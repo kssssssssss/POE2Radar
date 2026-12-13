@@ -33,4 +33,13 @@ public sealed record RenderContext(
     List<(float ScreenX, float ScreenY, float GridX, float GridY, string Name)>? LandmarkScreenPositions = null,
     POE2Radar.Core.Pathfinding.ExplorationTracker? Exploration = null,
     string? InspectedName = null,
-    string? InspectedMeta = null);
+    string? InspectedMeta = null,
+    Poe2Live.MinimapUi GameMinimap = default,
+    string? AreaName = null,
+    bool IsTown = false,
+    int AreaAct = 0,
+    string? CharName = null,
+    string? PathTargetName = null,
+    bool ShowZoneGuide = false,
+    string? ZoneGuideTitle = null,
+    string? ZoneGuideNotes = null);

@@ -186,7 +186,9 @@ public sealed class RadarApp : IDisposable
             LandmarkScreenPositions: _landmarkScreenPos,
             Exploration: _exploration,
             InspectedName: _inspectedEntity,
-            InspectedMeta: _inspectedMeta);
+            InspectedMeta: _inspectedMeta,
+            GameMinimap: _live.GameMinimap,
+            PathTargetName: _manualPathPattern);
         _renderer.Render(ctx);
     }
 

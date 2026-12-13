@@ -19,6 +19,7 @@ public sealed class TerrainBitmap : IDisposable
     private int _builtForWidth;
     private int _builtForHeight;
     private uint _builtForAreaHash;
+    private (byte EdgeR, byte EdgeG, byte EdgeB, byte EdgeA, byte IntR, byte IntG, byte IntB, byte IntA) _builtColors;
 
     public TerrainBitmap(ID2D1RenderTarget renderTarget)
     {
@@ -35,30 +36,34 @@ public sealed class TerrainBitmap : IDisposable
     /// <paramref name="areaHash"/> match the cached bitmap. <paramref name="inTransition"/> forces
     /// an immediate drop (the area's hash may briefly persist while a zone is loading).
     /// </summary>
-    public void EnsureBuiltRaw(byte[] walkable, int width, int height, uint areaHash, bool inTransition)
+    public void EnsureBuiltRaw(
+        byte[] walkable, int width, int height, uint areaHash, bool inTransition,
+        byte edgeR = 60, byte edgeG = 220, byte edgeB = 255, byte edgeAlpha = 180,
+        byte interiorR = 80, byte interiorG = 100, byte interiorB = 130, byte interiorAlpha = 30)
     {
+        var colors = (edgeR, edgeG, edgeB, edgeAlpha, interiorR, interiorG, interiorB, interiorAlpha);
         if (_bitmap is not null && (inTransition || areaHash != _builtForAreaHash))
         {
             _bitmap.Dispose(); _bitmap = null; _builtForAreaHash = 0;
         }
         if (inTransition || width <= 0 || height <= 0) return;
-        if (_bitmap is not null && width == _builtForWidth && height == _builtForHeight && areaHash == _builtForAreaHash) return;
-        BuildFrom(walkable, width, height, areaHash);
+        if (_bitmap is not null && width == _builtForWidth && height == _builtForHeight && areaHash == _builtForAreaHash && colors == _builtColors) return;
+        BuildFrom(walkable, width, height, areaHash, edgeR, edgeG, edgeB, edgeAlpha, interiorR, interiorG, interiorB, interiorAlpha);
     }
 
-    private void BuildFrom(byte[] walkable, int w, int h, uint areaHash)
+    private void BuildFrom(
+        byte[] walkable, int w, int h, uint areaHash,
+        byte edgeR, byte edgeG, byte edgeB, byte edgeAlpha,
+        byte interiorR, byte interiorG, byte interiorB, byte interiorAlpha)
     {
         var pixels = new byte[w * h * 4]; // BGRA
 
         // Render style with per-pixel alpha:
-        //   • Walkable interior → very faint blue-grey wash (alpha ≈ 30/255). Reads as
+        //   • Walkable interior → faint wash (alpha ≈ interiorAlpha/255). Reads as
         //     "you can walk here" without occluding what's behind.
         //   • Wall edge (walkable cell adjacent to an unwalkable cell or grid boundary) →
-        //     bright cyan at moderate alpha (~180/255). Strong enough to outline rooms.
+        //     highlighted outline at edgeAlpha/255. Strong enough to outline rooms.
         //   • Walls themselves stay alpha 0 so PoE's actual map shows through.
-
-        const byte interiorAlpha = 30;
-        const byte edgeAlpha     = 180;
 
         for (var y = 0; y < h; y++)
         {
@@ -84,16 +89,16 @@ public sealed class TerrainBitmap : IDisposable
 
                 if (isEdge)
                 {
-                    pixels[idx + 0] = 255;        // B
-                    pixels[idx + 1] = 220;        // G
-                    pixels[idx + 2] = 60;         // R
+                    pixels[idx + 0] = edgeB;      // B
+                    pixels[idx + 1] = edgeG;      // G
+                    pixels[idx + 2] = edgeR;      // R
                     pixels[idx + 3] = edgeAlpha;
                 }
                 else
                 {
-                    pixels[idx + 0] = 130;        // B
-                    pixels[idx + 1] = 100;        // G
-                    pixels[idx + 2] = 80;         // R
+                    pixels[idx + 0] = interiorB;  // B
+                    pixels[idx + 1] = interiorG;  // G
+                    pixels[idx + 2] = interiorR;  // R
                     pixels[idx + 3] = interiorAlpha;
                 }
             }
@@ -125,6 +130,7 @@ public sealed class TerrainBitmap : IDisposable
         _builtForWidth     = w;
         _builtForHeight    = h;
         _builtForAreaHash  = areaHash;
+        _builtColors       = (edgeR, edgeG, edgeB, edgeAlpha, interiorR, interiorG, interiorB, interiorAlpha);
     }
 
     public void Dispose()

@@ -60,9 +60,6 @@ public sealed class OverlayRenderer : IDisposable
     private enum Icon { Circle, Triangle, Star, Diamond, Plus, Square }
     private ID2D1PathGeometry? _geoTriangle, _geoStar, _geoDiamond, _geoPlus;
 
-    // SVG icon library geometry cache (built lazily from IconLibrary, keyed by icon name)
-    private readonly Dictionary<string, ID2D1PathGeometry?> _geoCache = new(StringComparer.OrdinalIgnoreCase);
-
     private ID2D1SolidColorBrush? _bPlayer, _bMonster, _bNpc, _bChest, _bTrans, _bObject, _bOther, _bText, _bPanel, _bLandmark;
     private ID2D1SolidColorBrush? _bMagic, _bRare, _bUnique;
     private ID2D1SolidColorBrush? _bCheatOn, _bCheatOff, _bCheatMiss, _bFog, _bRing, _bOutline, _bFriendly;
@@ -250,36 +247,23 @@ public sealed class OverlayRenderer : IDisposable
             foreach (var e in ctx.Entities)
             {
                 if (e.Category != Poe2Live.EntityCategory.Transition) continue;
-                var trName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
-                var destArea = ctx.GameData?.GetArea(trName);
-                var label = destArea != null ? $"→ {destArea.Name}" : $"→ {trName}";
+                var trName = ShortenMetadata(e.Metadata);
+                var label = $"→ {trName}";
                 if (!lines.Any(l => l.text == label))
                     lines.Add((label, _bTrans!));
             }
 
             // Landmarks (boss arenas, quest rewards, etc.)
-            var poiHidden = ctx.Hidden;
             foreach (var lm in ctx.Landmarks)
             {
-                if (poiHidden != null && (poiHidden.IsHidden(lm.Name) || poiHidden.IsHidden(lm.Path))) continue;
                 lines.Add(($"◆ {lm.Name}", _bLandmark!));
-            }
-
-            // Quest pins
-            if (ctx.MapPins is { Count: > 0 } pins)
-            {
-                foreach (var pin in pins)
-                {
-                    if (string.IsNullOrEmpty(pin.Name) || pin.Name == "¢") continue;
-                    lines.Add(($"● {pin.Name}", pin.Type == "quest" ? _bUnique! : _bNpc!));
-                }
             }
 
             // Live bosses
             foreach (var e in ctx.Entities)
             {
                 if (!e.IsBoss || !e.IsAlive) continue;
-                var bName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                var bName = ShortenMetadata(e.Metadata);
                 lines.Add(($"★ BOSS: {bName}", _bUnique!));
             }
 
@@ -468,64 +452,18 @@ public sealed class OverlayRenderer : IDisposable
         rt.Transform = prev;
     }
 
-    private ID2D1PathGeometry? GetLibraryGeometry(string name)
-    {
-        if (_geoCache.TryGetValue(name, out var cached)) return cached;
-        if (!IconLibrary.Map.TryGetValue(name, out var def)) { _geoCache[name] = null; return null; }
-        var factory = (ID2D1Factory)_window.RenderTarget.Factory;
-        var geo = factory.CreatePathGeometry();
-        using var sink = geo.Open();
-        foreach (var pathD in def.Paths)
-        {
-            var figs = SvgPath.Parse(pathD);
-            foreach (var fig in figs)
-            {
-                var ox = def.VbX + def.VbW / 2f;
-                var oy = def.VbY + def.VbH / 2f;
-                var scale = 2f / MathF.Max(def.VbW, def.VbH);
-                NumVec2 Norm(System.Numerics.Vector2 v) => new((v.X - ox) * scale, (v.Y - oy) * scale);
-
-                sink.BeginFigure(Norm(fig.Start), FigureBegin.Filled);
-                foreach (var seg in fig.Segs)
-                {
-                    switch (seg.Kind)
-                    {
-                        case SvgPath.SegKind.Line:
-                            sink.AddLine(Norm(seg.End)); break;
-                        case SvgPath.SegKind.Cubic:
-                            sink.AddBezier(new BezierSegment(Norm(seg.C1), Norm(seg.C2), Norm(seg.End))); break;
-                        case SvgPath.SegKind.Quad:
-                            sink.AddQuadraticBezier(new QuadraticBezierSegment { Point1 = Norm(seg.C1), Point2 = Norm(seg.End) }); break;
-                    }
-                }
-                sink.EndFigure(fig.Closed ? FigureEnd.Closed : FigureEnd.Open);
-            }
-        }
-        sink.Close();
-        _geoCache[name] = geo;
-        return geo;
-    }
-
     private void DrawStyledIcon(ID2D1RenderTarget rt, string shapeName, NumVec2 p, float r, ID2D1SolidColorBrush brush, bool filled = true)
     {
-        if (string.Equals(shapeName, "Circle", StringComparison.OrdinalIgnoreCase))
+        var icon = shapeName.ToLowerInvariant() switch
         {
-            if (filled) rt.FillEllipse(new Ellipse(p, r, r), brush);
-            else rt.DrawEllipse(new Ellipse(p, r, r), brush, 1.2f);
-            return;
-        }
-        if (string.Equals(shapeName, "Square", StringComparison.OrdinalIgnoreCase))
-        {
-            var h = r * 0.9f; var rect = new Vortice.RawRectF(p.X - h, p.Y - h, p.X + h, p.Y + h);
-            if (filled) rt.FillRectangle(rect, brush); else rt.DrawRectangle(rect, brush, 1.5f);
-            return;
-        }
-        var geo = GetLibraryGeometry(shapeName);
-        if (geo is null) { rt.FillEllipse(new Ellipse(p, r, r), brush); return; }
-        var prev = rt.Transform;
-        rt.Transform = new Matrix3x2(r, 0f, 0f, r, p.X, p.Y);
-        if (filled) rt.FillGeometry(geo, brush); else rt.DrawGeometry(geo, brush, 1.5f / r);
-        rt.Transform = prev;
+            "square" => Icon.Square,
+            "triangle" => Icon.Triangle,
+            "star" => Icon.Star,
+            "diamond" => Icon.Diamond,
+            "plus" => Icon.Plus,
+            _ => Icon.Circle,
+        };
+        DrawIcon(rt, icon, p, r, brush, filled);
     }
 
     private void SetStyleBrush(IconStyle style)
@@ -572,7 +510,8 @@ public sealed class OverlayRenderer : IDisposable
             ParseHex(ts?.InteriorColor ?? "#506482", out var iR, out var iG, out var iB);
             var iA = (byte)Math.Clamp((int)((ts?.InteriorOpacity ?? ctx.Radar?.TerrainInteriorAlpha ?? 0.12f) * 255), 0, 255);
             _terrain.EnsureBuiltRaw(t.Walkable, t.Width, t.Height, ctx.AreaHash, inTransition: false,
-                edgeR: eR, edgeG: eG, edgeB: eB, edgeAlpha: eA, interiorAlpha: iA);
+                edgeR: eR, edgeG: eG, edgeB: eB, edgeAlpha: eA,
+                interiorR: iR, interiorG: iG, interiorB: iB, interiorAlpha: iA);
             if (_terrain.Bitmap is { } bmp)
             {
                 var p00 = Project(new NumVec2(0, 0), player, center, scale);
@@ -615,12 +554,10 @@ public sealed class OverlayRenderer : IDisposable
 
         var rs = ctx.Radar;
         var hideJunk = rs?.HideJunkEntities ?? true;
-        var hidden = ctx.Hidden;
         ctx.EntityScreenPositions?.Clear();
         foreach (var e in ctx.Entities)
         {
             if (hideJunk && JunkFilter.IsJunk(e.Metadata)) continue;
-            if (hidden != null && hidden.IsHidden(e.Metadata)) continue;
             var drawRange = rs?.EntityDrawRange ?? 0f;
             if (drawRange > 0 && e.Category != Poe2Live.EntityCategory.Transition)
             {
@@ -740,9 +677,7 @@ public sealed class OverlayRenderer : IDisposable
                 {
                     var trFs = rs?.TransitionFontSize ?? 12f;
                     var trTf = GetTextFormat(trFs, ref _tfTransition, ref _lastTrFs);
-                    var trName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
-                    var destArea = ctx.GameData?.GetArea(trName);
-                    var destLabel = destArea != null ? $"→ {destArea.Name}" : trName;
+                    var destLabel = ShortenMetadata(e.Metadata);
                     rt.DrawText(destLabel, trTf, new Rect(p.X + r + 3, p.Y - trFs / 2, p.X + 300, p.Y + trFs), _bTrans!);
                 }
             }
@@ -753,7 +688,7 @@ public sealed class OverlayRenderer : IDisposable
                 {
                     var mFs = rs?.NameplateFontSize ?? 12f;
                     var mTf = GetTextFormat(mFs, ref _tfChest, ref _lastChFs);
-                    var mName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                    var mName = ShortenMetadata(e.Metadata);
                     var mBrush = e.Rarity == Poe2Live.Rarity.Unique ? _bUnique! : _bRare!;
                     rt.DrawText(mName, mTf, new Rect(p.X + r + 3, p.Y - mFs / 2, p.X + 300, p.Y + mFs), mBrush);
                 }
@@ -765,7 +700,7 @@ public sealed class OverlayRenderer : IDisposable
                 {
                     var npcFs = rs?.LandmarkFontSize ?? 14f;
                     var npcTf = GetTextFormat(npcFs, ref _tfLandmark, ref _lastLmFs);
-                    var npcName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                    var npcName = ShortenMetadata(e.Metadata);
                     rt.DrawText(npcName, npcTf, new Rect(p.X + r + 5, p.Y - npcFs / 2, p.X + 300, p.Y + npcFs), _bNpc!);
                 }
             }
@@ -776,7 +711,7 @@ public sealed class OverlayRenderer : IDisposable
                 {
                     var poiFs = rs?.LandmarkFontSize ?? 14f;
                     var poiTf = GetTextFormat(poiFs, ref _tfLandmark, ref _lastLmFs);
-                    var poiName = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                    var poiName = ShortenMetadata(e.Metadata);
                     rt.DrawText(poiName, poiTf, new Rect(p.X + r + 6, p.Y - poiFs / 2, p.X + 300, p.Y + poiFs), _bLandmark!);
                 }
             }
@@ -810,7 +745,6 @@ public sealed class OverlayRenderer : IDisposable
         ctx.LandmarkScreenPositions?.Clear();
         foreach (var lm in ctx.Landmarks)
         {
-            if (hidden != null && (hidden.IsHidden(lm.Name) || hidden.IsHidden(lm.Path))) continue;
             var p = Project(new NumVec2(lm.Center.X, lm.Center.Y), player, center, scale);
             var d = rs?.LandmarkIconSize ?? 5f;
             var diamond = new[] { new NumVec2(p.X, p.Y - d), new NumVec2(p.X + d, p.Y), new NumVec2(p.X, p.Y + d), new NumVec2(p.X - d, p.Y) };
@@ -1012,12 +946,10 @@ public sealed class OverlayRenderer : IDisposable
 
         // Entity dots
         var hideJunkMm = rs.HideJunkEntities;
-        var hiddenMm = ctx.Hidden;
         var mmDotScale = rs.MinimapDotScale;
         foreach (var e in ctx.Entities)
         {
             if (hideJunkMm && JunkFilter.IsJunk(e.Metadata)) continue;
-            if (hiddenMm != null && hiddenMm.IsHidden(e.Metadata)) continue;
             if (!e.IsAlive && e.HpMax > 0 && rs.ShowDeadMonsters != true) continue;
             if (!e.IsTargetable && rs.HideUntargetable) continue;
             if (e.IsFriendly && e.Category == Poe2Live.EntityCategory.Monster && !rs.ShowFriendlyEntities) continue;
@@ -1061,27 +993,25 @@ public sealed class OverlayRenderer : IDisposable
             if (e.IsBoss && e.IsAlive && rs.MinimapLabelBoss)
             {
                 var mmLabelTf = GetTextFormat(mmLabelFs, ref _tfTransition, ref _lastTrFs);
-                var bossLabel = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                var bossLabel = ShortenMetadata(e.Metadata);
                 rt.DrawText(bossLabel, mmLabelTf, new Rect(p.X + r + 2, p.Y - mmLabelFs / 2, p.X + 150, p.Y + mmLabelFs), _bUnique!);
             }
             else if (e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && e.Rarity == Poe2Live.Rarity.Unique && rs.MinimapLabelUnique)
             {
                 var mmLabelTf = GetTextFormat(mmLabelFs, ref _tfTransition, ref _lastTrFs);
-                var uLabel = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                var uLabel = ShortenMetadata(e.Metadata);
                 rt.DrawText(uLabel, mmLabelTf, new Rect(p.X + r + 2, p.Y - mmLabelFs / 2, p.X + 120, p.Y + mmLabelFs), _bUnique!);
             }
             else if (e.Category == Poe2Live.EntityCategory.Transition && rs.MinimapLabelTransition)
             {
                 var mmLabelTf = GetTextFormat(mmLabelFs, ref _tfTransition, ref _lastTrFs);
-                var trLabel = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
-                var destArea = ctx.GameData?.GetArea(trLabel);
-                if (destArea != null) trLabel = destArea.Name;
+                var trLabel = ShortenMetadata(e.Metadata);
                 rt.DrawText(trLabel, mmLabelTf, new Rect(p.X + r + 2, p.Y - mmLabelFs / 2, p.X + 120, p.Y + mmLabelFs), _bTrans!);
             }
             else if (e.Category == Poe2Live.EntityCategory.Npc && e.Poi && rs.MinimapLabelNpc)
             {
                 var mmLabelTf = GetTextFormat(mmLabelFs, ref _tfTransition, ref _lastTrFs);
-                var npcLabel = ctx.EntityNames?.ResolveOrShorten(e.Metadata) ?? e.Metadata.Split('/')[^1];
+                var npcLabel = ShortenMetadata(e.Metadata);
                 rt.DrawText(npcLabel, mmLabelTf, new Rect(p.X + r + 2, p.Y - mmLabelFs / 2, p.X + 120, p.Y + mmLabelFs), _bNpc!);
             }
         }
@@ -1124,6 +1054,15 @@ public sealed class OverlayRenderer : IDisposable
             _bText!, 1f);
     }
 
+    private static string ShortenMetadata(string meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return "";
+        var slash = meta.LastIndexOf('/');
+        var name = slash >= 0 ? meta[(slash + 1)..] : meta;
+        var at = name.IndexOf('@');
+        return at >= 0 ? name[..at] : name;
+    }
+
     private static void ParseHex(string hex, out byte r, out byte g, out byte b)
     {
         hex = hex.TrimStart('#');
@@ -1152,10 +1091,8 @@ public sealed class OverlayRenderer : IDisposable
         _bStyle?.Dispose();
         foreach (var b in _leagueBrushes.Values) b?.Dispose(); _leagueBrushes.Clear();
         _geoTriangle?.Dispose(); _geoStar?.Dispose(); _geoDiamond?.Dispose(); _geoPlus?.Dispose();
-        var disposed = new HashSet<nint>();
-        foreach (var g in _geoCache.Values) { if (g != null && disposed.Add(g.NativePointer)) g.Dispose(); }
-        _geoCache.Clear();
         _tf?.Dispose(); _tfLandmark?.Dispose(); _tfTransition?.Dispose(); _tfChest?.Dispose(); _tfStatus?.Dispose();
+        _tfPathTarget?.Dispose(); _tfGuideTitle?.Dispose(); _tfGuideBody?.Dispose();
         _terrain?.Dispose();
     }
 }
