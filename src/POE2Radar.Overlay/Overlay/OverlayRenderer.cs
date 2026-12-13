@@ -95,7 +95,7 @@ public sealed class OverlayRenderer : IDisposable
         _bOutline = rt.CreateSolidColorBrush(new Color4(0f, 0f, 0f, 0.8f));
         _bFriendly = rt.CreateSolidColorBrush(new Color4(0.2f, 0.9f, 0.3f, 0.9f));
         _bStyle = rt.CreateSolidColorBrush(ColText);
-        _tf = _window.DWriteFactory.CreateTextFormat("Consolas", null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, 12f, "en-us");
+        _tf = _window.DWriteFactory.CreateTextFormat("Microsoft YaHei", null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, 12f, "zh-cn");
         _ready = true;
     }
 
@@ -104,7 +104,7 @@ public sealed class OverlayRenderer : IDisposable
         font ??= _lastFont;
         if (cached != null && Math.Abs(lastSize - size) < 0.1f && font == _lastFont) return cached;
         cached?.Dispose();
-        cached = _window.DWriteFactory.CreateTextFormat(font, null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, size, "en-us");
+        cached = _window.DWriteFactory.CreateTextFormat(font, null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, size, "zh-cn");
         lastSize = size;
         return cached;
     }
@@ -113,7 +113,7 @@ public sealed class OverlayRenderer : IDisposable
     {
         if (!_window.IsValid) return;
         EnsureResources();
-        var font = ctx.Radar?.FontFamily ?? "Consolas";
+        var font = ctx.Radar?.FontFamily ?? "Microsoft YaHei";
         if (font != _lastFont)
         {
             _lastFont = font;
@@ -122,7 +122,7 @@ public sealed class OverlayRenderer : IDisposable
             _tfChest?.Dispose(); _tfChest = null;
             _tfStatus?.Dispose(); _tfStatus = null;
             _tf?.Dispose();
-            _tf = _window.DWriteFactory.CreateTextFormat(font, null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, 12f, "en-us");
+            _tf = _window.DWriteFactory.CreateTextFormat(font, null, FontWeight.Normal, Vortice.DirectWrite.FontStyle.Normal, FontStretch.Normal, 12f, "zh-cn");
         }
         var rt = _window.RenderTarget;
         rt.BeginDraw();
@@ -176,61 +176,82 @@ public sealed class OverlayRenderer : IDisposable
             else if (e.Category == Poe2Live.EntityCategory.Transition) transitions++;
         }
 
+        var zh = L10n.IsZh(ctx.Radar);
         var fs = ctx.Radar?.StatusFontSize ?? 12f;
         var stf = GetTextFormat(fs, ref _tfStatus, ref _lastStatusFs);
-        var cw = fs * 0.6f;
-        var lh = fs + 4f;
+        var lh = fs + 5f;
 
         var zoneName = ctx.AreaName ?? ctx.AreaCode;
-        var townTag = ctx.IsTown ? " [Town]" : "";
-        var zoneInfo = ctx.AreaAct > 0 ? $"{zoneName} (Act {ctx.AreaAct}){townTag}" : $"{zoneName}{townTag}";
+        var townTag = ctx.IsTown ? L10n.Pick(zh, " [城镇]", " [Town]") : "";
+        var zoneInfo = ctx.AreaAct > 0
+            ? (zh ? $"{zoneName} (第{ctx.AreaAct}章){townTag}" : $"{zoneName} (Act {ctx.AreaAct}){townTag}")
+            : $"{zoneName}{townTag}";
+        var flaskText = L10n.FlaskStatus(ctx.FlaskNote, zh);
         var line = !ctx.InGame
-            ? "waiting for in-game..."
-            : $"{zoneInfo}  {ctx.CharName ?? ""} Lv{ctx.CharLevel}  HP {ctx.HpPct:F0}%  MP {ctx.ManaPct:F0}%  flask:{ctx.FlaskNote}";
-        rt.FillRectangle(new Vortice.RawRectF(6, 6, 6 + line.Length * cw + 10, 6 + lh), _bPanel!);
-        rt.DrawText(line, stf, new Rect(12, 8, 1200, 8 + lh), _bText!, DrawTextOptions.Clip);
+            ? L10n.Pick(zh, "等待进入游戏...", "waiting for in-game...")
+            : (zh
+                ? $"{zoneInfo}  {ctx.CharName ?? ""} Lv{ctx.CharLevel}  生命 {ctx.HpPct:F0}%  魔力 {ctx.ManaPct:F0}%  药剂:{flaskText}"
+                : $"{zoneInfo}  {ctx.CharName ?? ""} Lv{ctx.CharLevel}  HP {ctx.HpPct:F0}%  MP {ctx.ManaPct:F0}%  flask:{flaskText}");
+        var lineW = L10n.EstimateTextWidth(line, fs);
+        rt.FillRectangle(new Vortice.RawRectF(6, 6, 6 + lineW + 14, 6 + lh), _bPanel!);
+        rt.DrawText(line, stf, new Rect(12, 8, 1400, 8 + lh), _bText!, DrawTextOptions.Clip);
 
         if (ctx.InGame)
         {
-            var hud = $"Alive:{alive} (Normal:{normals} Magic:{magics} Rare:{rares} Unique:{uniques})  NPC:{npcs}  Chest:{chests}  Exit:{transitions}";
-            var hudY = 6 + lh + 2f;
-            rt.FillRectangle(new Vortice.RawRectF(6, hudY, 6 + hud.Length * cw + 10, hudY + lh), _bPanel!);
-
-            var cx = 12f;
-            void DrawSeg(string t, ID2D1SolidColorBrush b) { rt.DrawText(t, stf, new Rect(cx, hudY + 2, cx + 600, hudY + lh), b); cx += t.Length * cw; }
-            DrawSeg($"Alive:{alive} (", _bText!);
-            DrawSeg($"Normal:{normals} ", _bMonster!);
-            DrawSeg($"Magic:{magics} ", _bMagic!);
-            DrawSeg($"Rare:{rares} ", _bRare!);
-            DrawSeg($"Unique:{uniques}", _bUnique!);
-            DrawSeg($")  ", _bText!);
-            DrawSeg($"NPC:{npcs}  ", _bNpc!);
-            DrawSeg($"Chest:{chests}  ", _bChest!);
-            DrawSeg($"Exit:{transitions}", _bTrans!);
-            if (bosses > 0) DrawSeg($"  BOSS:{bosses}", _bUnique!);
+            var segs = new List<(string Text, ID2D1SolidColorBrush Brush)>
+            {
+                (zh ? $"存活:{alive} (" : $"Alive:{alive} (", _bText!),
+                (zh ? $"普通:{normals} " : $"Normal:{normals} ", _bMonster!),
+                (zh ? $"魔法:{magics} " : $"Magic:{magics} ", _bMagic!),
+                (zh ? $"稀有:{rares} " : $"Rare:{rares} ", _bRare!),
+                (zh ? $"传奇:{uniques}" : $"Unique:{uniques}", _bUnique!),
+                (")  ", _bText!),
+                ($"NPC:{npcs}  ", _bNpc!),
+                (zh ? $"宝箱:{chests}  " : $"Chest:{chests}  ", _bChest!),
+                (zh ? $"出口:{transitions}" : $"Exit:{transitions}", _bTrans!),
+            };
+            if (bosses > 0) segs.Add(($"  BOSS:{bosses}", _bUnique!));
             foreach (var (league, count) in leagueCounts)
             {
                 if (LeagueStyles.TryGetValue(league, out var style))
-                    DrawSeg($"  {style.Label}:{count}", GetLeagueBrush(rt, league));
+                    segs.Add(($"  {L10n.LeagueName(league, style.Label, zh)}:{count}", GetLeagueBrush(rt, league)));
+            }
+
+            var hudY = 6 + lh + 2f;
+            var hudTotalW = segs.Sum(s => L10n.EstimateTextWidth(s.Text, fs));
+            rt.FillRectangle(new Vortice.RawRectF(6, hudY, 6 + hudTotalW + 14, hudY + lh), _bPanel!);
+
+            var cx = 12f;
+            foreach (var (text, brush) in segs)
+            {
+                var w = L10n.EstimateTextWidth(text, fs);
+                rt.DrawText(text, stf, new Rect(cx, hudY + 2, cx + w + 24, hudY + lh), brush);
+                cx += w;
             }
         }
 
         if (ctx.CheatStatus is { Count: > 0 } cheats)
         {
-            var cx = 12f;
             var cy = 6 + lh * 2 + 4f;
-            var label = "cheats: ";
-            rt.FillRectangle(new Vortice.RawRectF(6, cy - 2, 500, cy + lh), _bPanel!);
-            rt.DrawText(label, stf, new Rect(cx, cy, cx + 200, cy + lh), _bText!, DrawTextOptions.Clip);
-            cx += label.Length * cw;
-
-            foreach (var (_, info) in cheats)
+            var cheatSegs = new List<(string Text, ID2D1SolidColorBrush Brush)>
             {
-                var tag = info.Active ? "ON" : info.Found ? "off" : "--";
+                (zh ? "功能: " : "cheats: ", _bText!),
+            };
+            foreach (var (cname, info) in cheats)
+            {
+                var tag = info.Active ? L10n.Pick(zh, "开", "ON") : info.Found ? L10n.Pick(zh, "关", "off") : "--";
                 var brush = info.Active ? _bCheatOn! : info.Found ? _bCheatOff! : _bCheatMiss!;
-                var text = $"{info.ShortName}[{tag}] ";
-                rt.DrawText(text, stf, new Rect(cx, cy, cx + 200, cy + lh), brush, DrawTextOptions.Clip);
-                cx += text.Length * cw;
+                cheatSegs.Add(($"{L10n.CheatName(cname, info.ShortName, zh)}[{tag}] ", brush));
+            }
+            var cheatW = cheatSegs.Sum(s => L10n.EstimateTextWidth(s.Text, fs));
+            rt.FillRectangle(new Vortice.RawRectF(6, cy - 2, 6 + cheatW + 14, cy + lh), _bPanel!);
+
+            var cx = 12f;
+            foreach (var (text, brush) in cheatSegs)
+            {
+                var w = L10n.EstimateTextWidth(text, fs);
+                rt.DrawText(text, stf, new Rect(cx, cy, cx + w + 24, cy + lh), brush, DrawTextOptions.Clip);
+                cx += w;
             }
         }
 
@@ -240,7 +261,6 @@ public sealed class OverlayRenderer : IDisposable
             var poiY = 6 + lh * 3 + 8f;
             var poiFs = fs * 0.9f;
             var poiTf = GetTextFormat(poiFs, ref _tfTransition, ref _lastTrFs);
-            var poiCw = poiFs * 0.6f;
             var lines = new List<(string text, ID2D1SolidColorBrush brush)>();
 
             // Exits/transitions
@@ -269,16 +289,17 @@ public sealed class OverlayRenderer : IDisposable
 
             if (lines.Count > 0)
             {
-                var maxLen = lines.Max(l => l.text.Length);
-                var panelW = maxLen * poiCw + 20f;
-                var panelH = lines.Count * (poiFs + 3) + 6f;
+                var poiHeader = L10n.Pick(zh, "地图要点:", "POI IN MAP:");
+                var maxW = Math.Max(L10n.EstimateTextWidth(poiHeader, poiFs), lines.Max(l => L10n.EstimateTextWidth(l.text, poiFs)));
+                var panelW = maxW + 24f;
+                var panelH = (lines.Count + 1) * (poiFs + 4) + 6f;
                 rt.FillRectangle(new Vortice.RawRectF(6, poiY - 2, 6 + panelW, poiY + panelH), _bPanel!);
-                rt.DrawText("POI IN MAP:", poiTf, new Rect(10, poiY, 200, poiY + poiFs), _bText!);
-                poiY += poiFs + 3;
+                rt.DrawText(poiHeader, poiTf, new Rect(10, poiY, 10 + panelW, poiY + poiFs + 2), _bText!);
+                poiY += poiFs + 4;
                 foreach (var (text, brush) in lines)
                 {
                     rt.DrawText(text, poiTf, new Rect(12, poiY, 12 + panelW, poiY + poiFs + 2), brush);
-                    poiY += poiFs + 3;
+                    poiY += poiFs + 4;
                 }
             }
         }
@@ -719,11 +740,13 @@ public sealed class OverlayRenderer : IDisposable
             {
                 if (rs?.ShowChestLabels != false)
                 {
+                    var zh = L10n.IsZh(rs);
                     var chFs = rs?.ChestFontSize ?? 12f;
                     var chTf = GetTextFormat(chFs, ref _tfChest, ref _lastChFs);
-                    var chLabel = DetectChestType(e.Metadata);
+                    var chLabel = L10n.ChestType(DetectChestType(e.Metadata), zh);
                     if (string.IsNullOrEmpty(chLabel))
-                        chLabel = e.Rarity == Poe2Live.Rarity.Unique ? "Unique" : e.Rarity == Poe2Live.Rarity.Rare ? "Rare" : "";
+                        chLabel = e.Rarity == Poe2Live.Rarity.Unique ? L10n.RarityName(Poe2Live.Rarity.Unique, zh)
+                            : e.Rarity == Poe2Live.Rarity.Rare ? L10n.RarityName(Poe2Live.Rarity.Rare, zh) : "";
                     if (e.IsLocked) chLabel = "🔒 " + chLabel;
                     if (!string.IsNullOrEmpty(chLabel))
                         rt.DrawText(chLabel, chTf, new Rect(p.X + r + 3, p.Y - chFs / 2, p.X + 200, p.Y + chFs), brush);
@@ -817,13 +840,13 @@ public sealed class OverlayRenderer : IDisposable
         var meta = ctx.InspectedMeta;
 
         const float ix = 10, iy = 72;
-        var boxW = Math.Max(name.Length, meta.Length) * 7.3f + 20;
+        var boxW = Math.Max(L10n.EstimateTextWidth(name, 12f), L10n.EstimateTextWidth(meta, 12f)) + 24f;
         rt.FillRoundedRectangle(
-            new RoundedRectangle(new Vortice.RawRectF(ix, iy, ix + boxW, iy + 42), 4, 4), _bPanel!);
+            new RoundedRectangle(new Vortice.RawRectF(ix, iy, ix + boxW, iy + 44), 4, 4), _bPanel!);
         rt.DrawRoundedRectangle(
-            new RoundedRectangle(new Vortice.RawRectF(ix, iy, ix + boxW, iy + 42), 4, 4), _bPlayer!, 1f);
-        rt.DrawText(name, _tf!, new Rect(ix + 6, iy + 3, ix + boxW, iy + 18), _bText!);
-        rt.DrawText(meta, _tf!, new Rect(ix + 6, iy + 21, ix + boxW, iy + 36), _bCheatOff!);
+            new RoundedRectangle(new Vortice.RawRectF(ix, iy, ix + boxW, iy + 44), 4, 4), _bPlayer!, 1f);
+        rt.DrawText(name, _tf!, new Rect(ix + 6, iy + 3, ix + boxW, iy + 20), _bText!);
+        rt.DrawText(meta, _tf!, new Rect(ix + 6, iy + 22, ix + boxW, iy + 40), _bCheatOff!);
     }
 
     private IDWriteTextFormat? _tfPathTarget;
@@ -838,8 +861,8 @@ public sealed class OverlayRenderer : IDisposable
         var tf = GetTextFormat(fs, ref _tfPathTarget, ref _lastPathTargetFs);
 
         var text = $">> {name}";
-        float boxW = text.Length * (fs * 0.55f) + 24;
-        float boxH = fs + 12;
+        float boxW = L10n.EstimateTextWidth(text, fs) + 28f;
+        float boxH = fs + 14f;
         float boxX = ctx.WindowWidth * 0.5f - boxW * 0.5f;
         float boxY = 52;
 

@@ -6,6 +6,9 @@ namespace POE2Radar.Overlay;
 
 public sealed class RadarSettings
 {
+    // Language ("zh" = 中文, "en" = English)
+    public string Language { get; set; } = "zh";
+
     // Visibility
     public bool ShowMonsters { get; set; } = true;
     public bool ShowRareMonsters { get; set; } = true;
@@ -46,7 +49,7 @@ public sealed class RadarSettings
     public float LandmarkOutlineWidth { get; set; } = 1.6f;
 
     // Fonts (no cap — scale up for 4K)
-    public string FontFamily { get; set; } = "Consolas";
+    public string FontFamily { get; set; } = "Microsoft YaHei";
     public float StatusFontSize { get; set; } = 12f;
     public float LandmarkFontSize { get; set; } = 14f;
     public float TransitionFontSize { get; set; } = 12f;

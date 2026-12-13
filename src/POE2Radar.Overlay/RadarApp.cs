@@ -321,10 +321,13 @@ public sealed class RadarApp : IDisposable
                 bestDist = d2;
                 bestMeta = e.Metadata;
                 var parts = e.Metadata.Split('/');
-                bestName = $"{e.Category} | {parts[^1].Split('@')[0]} | {e.Rarity}" +
+                var zh = L10n.IsZh(_radarSettings);
+                var rarText = L10n.RarityName(e.Rarity, zh);
+                bestName = $"{L10n.CategoryName(e.Category, zh)} | {parts[^1].Split('@')[0]}" +
+                    (string.IsNullOrEmpty(rarText) ? "" : $" | {rarText}") +
                     (e.HpMax > 0 ? $" | HP {e.HpCur}/{e.HpMax}" : "") +
                     (e.Poi ? " | POI" : "") +
-                    (e.IsFriendly ? " | Friendly" : "");
+                    (e.IsFriendly ? L10n.Pick(zh, " | 友方", " | Friendly") : "");
             }
         }
 

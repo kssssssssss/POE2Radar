@@ -4,11 +4,14 @@ public static class DashboardHtml
 {
     public const string Page = """
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Radar Dashboard</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>雷达控制台</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#1a1a24;color:#e0e0e0;font-family:'Segoe UI',sans-serif;padding:16px;max-width:900px;margin:0 auto}
-h1{font-size:18px;color:#78b4ff;margin-bottom:8px}
+body{background:#1a1a24;color:#e0e0e0;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;padding:16px;max-width:960px;margin:0 auto}
+.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+h1{font-size:18px;color:#78b4ff;margin:0}
+.lang-btn{padding:4px 12px;background:#2a3a5a;border:1px solid #5577aa;color:#cfe4ff;border-radius:5px;cursor:pointer;font-size:12px}
+.lang-btn:hover{background:#3a4f7a}
 h2{font-size:14px;color:#78b4ff;margin:12px 0 6px}
 .status{background:#252530;padding:8px 12px;border-radius:6px;margin-bottom:12px;font-size:13px;color:#aaa}
 .status span{color:#fff}
@@ -52,61 +55,64 @@ tr.watched{background:#2a3a2a}
 .db-cat{color:#78b4ff;font-size:11px}
 .count{background:#333;padding:2px 6px;border-radius:10px;font-size:11px;color:#aaa;margin-left:4px}
 .setting-row{display:flex;align-items:center;gap:10px;margin-bottom:6px;min-height:28px}
-.setting-row label{width:160px;font-size:13px;color:#ccc;flex-shrink:0}
+.setting-row label{width:200px;font-size:13px;color:#ccc;flex-shrink:0}
 .setting-row .val{font-size:12px;color:#78b4ff;width:50px;text-align:right}
 .section{background:#252530;border-radius:6px;padding:10px 14px;margin-bottom:10px}
 .section h3{font-size:13px;color:#78b4ff;margin-bottom:8px}
 .saved{color:#5f5;font-size:12px;opacity:0;transition:opacity 0.3s}
 .saved.show{opacity:1}
 </style></head><body>
-<h1>Radar Dashboard</h1>
-<div class="status" id="status">Connecting...</div>
+<div class="topbar">
+  <h1 data-i18n="title">雷达控制台</h1>
+  <button class="lang-btn" id="langToggle" onclick="toggleLang()">EN / 中文</button>
+</div>
+<div class="status" id="status" data-i18n="connecting">正在连接...</div>
 
 <div class="tabs">
-  <button class="tab active" onclick="showTab('entities')">Live Entities</button>
-  <button class="tab" onclick="showTab('watched')">Watched</button>
-  <button class="tab" onclick="showTab('database')">Database</button>
-  <button class="tab" onclick="showTab('settings')">Radar Settings</button>
-  <button class="tab" onclick="showTab('rules')">Auto-Skills</button>
-  <button class="tab" onclick="showTab('pathing')">Pathing</button>
-  <button class="tab" onclick="showTab('minimap')">Minimap</button>
-  <button class="tab" onclick="showTab('landmarks')">Landmarks</button>
-  <button class="tab" onclick="showTab('gamedata')">Game Data</button>
-  <button class="tab" onclick="showTab('hidden')">Hidden</button>
-  <button class="tab" onclick="showTab('keybinds')">Keybinds</button>
-  <button class="tab" onclick="showTab('devtest')" style="color:#f88">DevTest</button>
-  <button class="tab" onclick="showTab('inspector')">Inspector</button>
+  <button class="tab active" data-tab="entities" data-i18n="tab_entities" onclick="showTab('entities')">实时实体</button>
+  <button class="tab" data-tab="watched" data-i18n="tab_watched" onclick="showTab('watched')">关注列表</button>
+  <button class="tab" data-tab="database" data-i18n="tab_database" onclick="showTab('database')">实体数据库</button>
+  <button class="tab" data-tab="settings" data-i18n="tab_settings" onclick="showTab('settings')">雷达设置</button>
+  <button class="tab" data-tab="rules" data-i18n="tab_rules" onclick="showTab('rules')">自动技能</button>
+  <button class="tab" data-tab="pathing" data-i18n="tab_pathing" onclick="showTab('pathing')">自动寻路</button>
+  <button class="tab" data-tab="minimap" data-i18n="tab_minimap" onclick="showTab('minimap')">小地图</button>
+  <button class="tab" data-tab="landmarks" data-i18n="tab_landmarks" onclick="showTab('landmarks')">地形地标</button>
+  <button class="tab" data-tab="gamedata" data-i18n="tab_gamedata" onclick="showTab('gamedata')">游戏数据</button>
+  <button class="tab" data-tab="hidden" data-i18n="tab_hidden" onclick="showTab('hidden')">隐藏规则</button>
+  <button class="tab" data-tab="keybinds" data-i18n="tab_keybinds" onclick="showTab('keybinds')">快捷键</button>
+  <button class="tab" data-tab="devtest" data-i18n="tab_devtest" onclick="showTab('devtest')" style="color:#f88">实验功能</button>
+  <button class="tab" data-tab="inspector" data-i18n="tab_inspector" onclick="showTab('inspector')">实体检查器</button>
 </div>
 
 <!-- LIVE ENTITIES -->
 <div class="panel active" id="tab-entities">
   <div class="search">
-    <input type="text" id="search" placeholder="Search metadata..." oninput="filterEntities()">
-    <label><input type="checkbox" id="aliveOnly" onchange="refresh()"> Alive only</label>
-    <span class="auto-refresh">Auto-refresh 2s</span>
+    <input type="text" id="search" data-i18n-ph="ph_search_meta" placeholder="搜索元数据路径..." oninput="filterEntities()">
+    <label><input type="checkbox" id="aliveOnly" onchange="refresh()"> <span data-i18n="alive_only">仅存活</span></label>
+    <span class="auto-refresh" data-i18n="auto_refresh">每 2 秒自动刷新</span>
   </div>
   <div class="filter-btns" id="catFilters"></div>
   <div class="scrollbox"><table><thead>
-    <tr><th>Cat</th><th>Rarity</th><th>Metadata</th><th>HP</th><th>Dist</th><th></th></tr>
+    <tr><th data-i18n="col_cat">分类</th><th data-i18n="col_rarity">稀有度</th><th data-i18n="col_meta">元数据路径</th><th data-i18n="col_hp">生命</th><th data-i18n="col_dist">距离</th><th></th></tr>
   </thead><tbody id="entityBody"></tbody></table></div>
 </div>
 
 <!-- WATCHED -->
 <div class="panel" id="tab-watched">
-  <h2>Add Custom Watch</h2>
+  <h2 data-i18n="add_custom_watch">添加自定义关注</h2>
   <div class="add-form">
-    <input type="text" id="addPattern" placeholder="Metadata pattern" style="width:220px">
-    <input type="text" id="addLabel" placeholder="Radar nickname" style="width:130px">
+    <input type="text" id="addPattern" data-i18n-ph="ph_meta_pattern" placeholder="元数据匹配关键词" style="width:220px">
+    <input type="text" id="addLabel" data-i18n-ph="ph_radar_nick" placeholder="雷达显示名称" style="width:130px">
     <input type="color" id="addColor" value="#ff5555">
-    <button class="btn btn-add" onclick="addWatched()">Add</button>
+    <button class="btn btn-add" data-i18n="btn_add" onclick="addWatched()">添加</button>
   </div>
-  <p style="font-size:11px;color:#666;margin-bottom:8px">The nickname is displayed on the radar overlay next to the entity dot.</p>
+  <p style="font-size:11px;color:#666;margin-bottom:8px" data-i18n="watch_hint">自定义名称将直接显示在雷达覆盖层的实体圆点旁。</p>
   <div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">
-    <h2 style="margin:0">Current Watched</h2>
-    <button class="btn btn-save" onclick="exportWatched()" style="margin-left:auto">Export JSON</button>
-    <button class="btn btn-add" onclick="$('importFile').click()">Import JSON</button>
+    <h2 style="margin:0" data-i18n="current_watched">当前关注列表</h2>
+    <button class="btn btn-save" data-i18n="btn_export_json" onclick="exportWatched()" style="margin-left:auto">导出 JSON</button>
+    <button class="btn btn-add" data-i18n="btn_import_json" onclick="$('importFile').click()">导入 JSON</button>
     <input type="file" id="importFile" accept=".json" style="display:none" onchange="importWatched(this)">
-    <span class="saved" id="importMsg">Imported!</span>
+    <span class="saved" id="importMsg" data-i18n="msg_imported">导入成功！</span>
   </div>
   <div id="watchedList"></div>
 </div>
@@ -114,21 +120,21 @@ tr.watched{background:#2a3a2a}
 <!-- DATABASE -->
 <div class="panel" id="tab-database">
   <div class="search">
-    <input type="text" id="dbSearch" placeholder="Search all game entities..." style="width:350px" oninput="filterDb()">
-    <label style="font-size:12px;color:#aaa"><input type="checkbox" id="dbHideJunk" checked onchange="filterDb()"> Hide junk</label>
+    <input type="text" id="dbSearch" data-i18n-ph="ph_search_db" placeholder="搜索全部游戏实体..." style="width:350px" oninput="filterDb()">
+    <label style="font-size:12px;color:#aaa"><input type="checkbox" id="dbHideJunk" checked onchange="filterDb()"> <span data-i18n="hide_junk">过滤杂项</span></label>
     <span id="dbCount" class="count"></span>
   </div>
   <div class="filter-btns" id="dbCatFilters"></div>
   <div class="scrollbox"><table><thead>
-    <tr><th>Category</th><th>Path</th><th></th></tr>
+    <tr><th data-i18n="col_category">分类</th><th data-i18n="col_path">路径</th><th></th></tr>
   </thead><tbody id="dbBody"></tbody></table></div>
 </div>
 
 <!-- RADAR SETTINGS -->
 <div class="panel" id="tab-settings">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <h2 style="margin:0">Radar Settings</h2>
-    <div><span class="saved" id="savedMsg">Saved!</span> <button class="btn btn-save" onclick="saveSettings()">Save</button> <button class="btn" style="background:#2a3a5a;color:#8cf" onclick="exportSettings()">Export</button> <button class="btn" style="background:#2a5a3a;color:#8f8" onclick="$('importFile').click()">Import</button><input type="file" id="importFile" accept=".json" style="display:none" onchange="importSettings(event)"> <button class="btn" style="background:#5a2a2a;color:#f88" onclick="resetSettings()">Reset</button></div>
+    <h2 style="margin:0" data-i18n="tab_settings">雷达设置</h2>
+    <div><span class="saved" id="savedMsg" data-i18n="msg_saved">已保存！</span> <button class="btn btn-save" data-i18n="btn_save" onclick="saveSettings()">保存</button> <button class="btn" style="background:#2a3a5a;color:#8cf" data-i18n="btn_export" onclick="exportSettings()">导出</button> <button class="btn" style="background:#2a5a3a;color:#8f8" data-i18n="btn_import" onclick="$('importSettingsFile').click()">导入</button><input type="file" id="importSettingsFile" accept=".json" style="display:none" onchange="importSettings(event)"> <button class="btn" style="background:#5a2a2a;color:#f88" data-i18n="btn_reset" onclick="resetSettings()">重置</button></div>
   </div>
   <div id="settingsBody"></div>
 </div>
@@ -136,54 +142,53 @@ tr.watched{background:#2a3a2a}
 <!-- AUTO-SKILLS -->
 <div class="panel" id="tab-rules">
   <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-    <h2 style="margin:0">Auto-Skill Rules</h2>
-    <button class="btn btn-save" id="rulesToggle" onclick="toggleRules()">Loading...</button>
-    <span style="font-size:11px;color:#888">F8 also toggles in-game</span>
+    <h2 style="margin:0" data-i18n="rules_title">自动技能 / 药剂规则</h2>
+    <button class="btn btn-save" id="rulesToggle" onclick="toggleRules()">...</button>
+    <span style="font-size:11px;color:#888" data-i18n="rules_f8_hint">游戏内按 F8 也可切换总开关</span>
   </div>
-  <p style="font-size:12px;color:#aaa;margin-bottom:10px">
-    Each rule: if ALL conditions are true → press the key. Rules checked every tick. Cooldown prevents spam.
+  <p style="font-size:12px;color:#aaa;margin-bottom:10px" data-i18n="rules_desc">
+    每条规则：当所有已设条件同时满足时自动按下对应按键。每帧检测，冷却时间用于防连发。
   </p>
   <div id="rulesList"></div>
   <div class="section" style="margin-top:10px">
-    <h3>Add Rule</h3>
+    <h3 data-i18n="add_rule">添加规则</h3>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-      <input type="text" id="ruleAddName" placeholder="Name" style="width:100px">
-      <label style="font-size:12px;color:#ccc">Key:</label>
-      <input type="text" id="ruleAddKey" placeholder="e.g. Q, 1, R" style="width:50px">
-      <label style="font-size:12px;color:#ccc">CD:</label>
+      <input type="text" id="ruleAddName" data-i18n-ph="ph_rule_name" placeholder="规则名称" style="width:100px">
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_key">按键:</label>
+      <input type="text" id="ruleAddKey" placeholder="Q, 1, R" style="width:55px">
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_cd">冷却(秒):</label>
       <input type="number" id="ruleAddCd" value="2" min="0.1" max="30" step="0.5" style="width:50px">
       <label style="font-size:12px;color:#ccc">HP&lt;</label>
       <input type="number" id="ruleAddHp" placeholder="-" min="0" max="100" style="width:50px">
-      <label style="font-size:12px;color:#ccc">Mana&lt;</label>
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_mana_lt">魔力&lt;</label>
       <input type="number" id="ruleAddMana" placeholder="-" min="0" max="100" style="width:50px">
       <label style="font-size:12px;color:#ccc">ES&lt;</label>
       <input type="number" id="ruleAddEs" placeholder="-" min="0" max="100" style="width:50px">
-      <label style="font-size:12px;color:#ccc">Enemies&ge;</label>
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_enemies_ge">附近敌人&ge;</label>
       <input type="number" id="ruleAddEnemies" placeholder="-" min="0" max="50" style="width:50px">
       <label style="font-size:12px;color:#ccc">Boss:</label>
-      <select id="ruleAddBoss" style="width:60px"><option value="">-</option><option value="true">Yes</option><option value="false">No</option></select>
-      <label style="font-size:12px;color:#ccc">Wait(s):</label>
+      <select id="ruleAddBoss" style="width:60px"><option value="">-</option><option value="true" data-i18n="opt_yes">是</option><option value="false" data-i18n="opt_no">否</option></select>
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_wait">延迟(秒):</label>
       <input type="number" id="ruleAddWait" placeholder="-" min="0" max="10" step="0.1" style="width:50px">
-      <label style="font-size:12px;color:#ccc">Moving:</label>
-      <select id="ruleAddMoving" style="width:60px"><option value="">-</option><option value="true">Yes</option><option value="false">No</option></select>
-      <label style="font-size:12px;color:#ccc">Hold Key:</label>
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_moving">移动中:</label>
+      <select id="ruleAddMoving" style="width:60px"><option value="">-</option><option value="true" data-i18n="opt_yes">是</option><option value="false" data-i18n="opt_no">否</option></select>
+      <label style="font-size:12px;color:#ccc" data-i18n="lbl_hold_key">需按住键:</label>
       <input type="text" id="ruleAddHoldKey" placeholder="-" style="width:40px">
-      <button class="btn btn-add" onclick="addRule()">Add</button>
+      <button class="btn btn-add" data-i18n="btn_add" onclick="addRule()">添加</button>
     </div>
   </div>
 </div>
 
 <!-- PATHING -->
 <div class="panel" id="tab-pathing">
-  <p style="font-size:12px;color:#aaa;margin-bottom:10px">
-    The radar auto-paths to the <b>nearest</b> entity matching any enabled target below.<br>
-    Press <b>F7</b> in-game to cycle through targets manually.
+  <p style="font-size:12px;color:#aaa;margin-bottom:10px" data-i18n="pathing_desc">
+    雷达会自动向下方已启用目标中<b>最近</b>的实体规划 A* 寻路。游戏内按 <b>F7</b> 手动切换目标，按 <b>Esc</b> 恢复自动最近。
   </p>
   <div class="add-form">
-    <input type="text" id="pathAddPattern" placeholder="Metadata pattern" style="width:200px">
-    <input type="text" id="pathAddLabel" placeholder="Label" style="width:120px">
-    <button class="btn btn-add" onclick="addPathTarget()">Add</button>
-    <button class="btn" style="background:#2a4a5a;color:#5cf;margin-left:auto" onclick="cyclePathTarget()">Cycle Next (F7)</button>
+    <input type="text" id="pathAddPattern" data-i18n-ph="ph_meta_pattern" placeholder="元数据匹配关键词" style="width:200px">
+    <input type="text" id="pathAddLabel" data-i18n-ph="ph_label" placeholder="显示名称" style="width:120px">
+    <button class="btn btn-add" data-i18n="btn_add" onclick="addPathTarget()">添加</button>
+    <button class="btn" style="background:#2a4a5a;color:#5cf;margin-left:auto" data-i18n="btn_cycle_next" onclick="cyclePathTarget()">切换下一个 (F7)</button>
   </div>
   <div id="pathingList" style="margin-top:8px"></div>
 </div>
@@ -191,67 +196,64 @@ tr.watched{background:#2a3a2a}
 <!-- MINIMAP -->
 <div class="panel" id="tab-minimap">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <h2 style="margin:0">Minimap Settings</h2>
-    <div><span class="saved" id="mmSavedMsg">Saved!</span> <button class="btn btn-save" onclick="saveSettings();$('mmSavedMsg').classList.add('show');setTimeout(()=>$('mmSavedMsg').classList.remove('show'),1500)">Save</button></div>
+    <h2 style="margin:0" data-i18n="minimap_title">小地图设置</h2>
+    <div><span class="saved" id="mmSavedMsg" data-i18n="msg_saved">已保存！</span> <button class="btn btn-save" data-i18n="btn_save" onclick="saveSettings();$('mmSavedMsg').classList.add('show');setTimeout(()=>$('mmSavedMsg').classList.remove('show'),1500)">保存</button></div>
   </div>
   <div id="minimapSettingsBody"></div>
 </div>
 
 <!-- LANDMARKS -->
 <div class="panel" id="tab-landmarks">
-  <div class="search"><input type="text" id="lmSearch" placeholder="Search landmarks..." style="width:300px" oninput="filterLandmarks()"></div>
+  <div class="search"><input type="text" id="lmSearch" data-i18n-ph="ph_search_lm" placeholder="搜索地标..." style="width:300px" oninput="filterLandmarks()"></div>
   <div class="scrollbox"><table><thead>
-    <tr><th>Name</th><th>Path</th><th>Tiles</th><th>Dist</th><th></th></tr>
+    <tr><th data-i18n="col_name">名称</th><th data-i18n="col_path">路径</th><th data-i18n="col_tiles">瓦片数</th><th data-i18n="col_dist">距离</th><th></th></tr>
   </thead><tbody id="lmBody"></tbody></table></div>
 </div>
 
 <!-- DEVTEST -->
 <div class="panel" id="tab-devtest">
   <div style="background:#3a1a1a;border:1px solid #f44;border-radius:6px;padding:10px;margin-bottom:12px">
-    <h2 style="margin:0;color:#f88">⚠ DevTest — Game Memory Writes</h2>
-    <p style="color:#faa;font-size:12px;margin:6px 0 0">These write directly to game entity memory. <b>WILL LIKELY CRASH</b> — component byte field offsets need re-validation for the current game patch. The header delta between ComponentList pointers and setter function bases has not been resolved yet. Use at your own risk.</p>
+    <h2 style="margin:0;color:#f88" data-i18n="devtest_warn_title">⚠ 实验功能 — 游戏内存写入</h2>
+    <p style="color:#faa;font-size:12px;margin:6px 0 0" data-i18n="devtest_warn_desc">这些选项会直接写入游戏实体内存，<b>极有可能导致游戏崩溃</b>——部分组件字节偏移尚未在当前版本完成重新验证，请谨慎使用。</p>
   </div>
   <div id="devtestBody"></div>
-  <div style="margin-top:10px"><button class="btn btn-save" onclick="saveSettings()">Save</button></div>
+  <div style="margin-top:10px"><button class="btn btn-save" data-i18n="btn_save" onclick="saveSettings()">保存</button></div>
 </div>
 
 <!-- GAME DATA -->
 <div class="panel" id="tab-gamedata">
   <div style="display:flex;gap:8px;margin-bottom:10px">
-    <button class="btn btn-save" onclick="loadGdAreas()">World Areas</button>
-    <button class="btn btn-save" onclick="loadGdBuffs()">Buffs</button>
-    <button class="btn btn-save" onclick="loadGdPins()">Map Pins (current zone)</button>
+    <button class="btn btn-save" data-i18n="btn_gd_areas" onclick="loadGdAreas()">世界区域</button>
+    <button class="btn btn-save" data-i18n="btn_gd_buffs" onclick="loadGdBuffs()">增益效果</button>
+    <button class="btn btn-save" data-i18n="btn_gd_pins" onclick="loadGdPins()">地图标记 (当前区域)</button>
   </div>
-  <div class="search"><input type="text" id="gdSearch" placeholder="Search..." style="width:300px" oninput="searchGameData()"></div>
+  <div class="search"><input type="text" id="gdSearch" data-i18n-ph="ph_search" placeholder="搜索..." style="width:300px" oninput="searchGameData()"></div>
   <div class="scrollbox" id="gdResults" style="font-size:12px"></div>
 </div>
 
 <!-- HIDDEN ENTITIES -->
 <div class="panel" id="tab-hidden">
-  <h2>Hidden Entities / Landmarks</h2>
-  <p style="font-size:12px;color:#aaa;margin-bottom:10px">
-    Patterns listed here are hidden from the radar overlay. <b>Ctrl+Click</b> on any entity or landmark in-game to add it here.
-    You can also use the <b>Hide</b> buttons in the Live Entities and Landmarks tabs.<br>
-    <b>Wildcards:</b> Use <code>*</code> (any chars) and <code>?</code> (single char). Example: <code>*StrongBox</code> hides everything ending in StrongBox.
-    Without wildcards, patterns match as substring (current behavior).
+  <h2 data-i18n="hidden_title">隐藏实体 / 地标</h2>
+  <p style="font-size:12px;color:#aaa;margin-bottom:10px" data-i18n="hidden_desc">
+    下方列表中的匹配规则将从雷达覆盖层隐藏。支持通配符 <code>*</code>（任意字符）和 <code>?</code>（单个字符），无通配符时按子串匹配。
   </p>
   <div class="add-form">
-    <input type="text" id="hiddenAddPattern" placeholder="Pattern (e.g. AbyssCrack, *StrongBox, Breach*)" style="width:280px">
-    <button class="btn btn-add" onclick="addHidden()">Add</button>
+    <input type="text" id="hiddenAddPattern" data-i18n-ph="ph_hidden_pat" placeholder="匹配规则 (如 AbyssCrack, *StrongBox)" style="width:280px">
+    <button class="btn btn-add" data-i18n="btn_add" onclick="addHidden()">添加</button>
   </div>
   <div style="margin-top:8px" id="hiddenList"></div>
 </div>
 
 <!-- KEYBINDS -->
 <div class="panel" id="tab-keybinds">
-  <h2>Hotkey Bindings</h2>
-  <p style="font-size:12px;color:#aaa;margin-bottom:10px">
-    Click a key field and press any key to rebind. Click <b>Save</b> to persist. Changes take effect immediately after save.
+  <h2 data-i18n="keybinds_title">快捷键绑定</h2>
+  <p style="font-size:12px;color:#aaa;margin-bottom:10px" data-i18n="keybinds_desc">
+    点击按键输入框并按下目标键即可修改，点击<b>保存</b>后立即生效并持久化。
   </p>
   <div id="keybindsBody"></div>
   <div style="margin-top:10px">
-    <button class="btn btn-save" onclick="saveKeybinds()">Save</button>
-    <span class="saved" id="kbSavedMsg">Saved!</span>
+    <button class="btn btn-save" data-i18n="btn_save" onclick="saveKeybinds()">保存</button>
+    <span class="saved" id="kbSavedMsg" data-i18n="msg_saved">已保存！</span>
   </div>
 </div>
 
@@ -259,8 +261,8 @@ tr.watched{background:#2a3a2a}
 <div class="panel" id="tab-inspector">
   <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
     <select id="inspEntity" onchange="inspectEntity()" style="flex:1;min-width:200px;padding:4px;background:#1e1e1e;color:#eee;border:1px solid #555"></select>
-    <button onclick="loadInspectorEntities()" style="padding:4px 12px;cursor:pointer">Refresh</button>
-    <label style="font-size:12px"><input type="checkbox" id="inspAutoRefresh" checked> Auto-refresh</label>
+    <button data-i18n="btn_refresh" onclick="loadInspectorEntities()" style="padding:4px 12px;cursor:pointer">刷新</button>
+    <label style="font-size:12px"><input type="checkbox" id="inspAutoRefresh" checked> <span data-i18n="lbl_auto_refresh">自动刷新</span></label>
     <span style="font-size:12px;color:#888" id="inspStatus"></span>
   </div>
   <div id="inspComponents" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px"></div>
@@ -268,14 +270,203 @@ tr.watched{background:#2a3a2a}
 </div>
 
 <script>
-let entities=[],watched=[],landmarks=[],db=[],settings={},catFilter='',dbCatFilter='';
+let entities=[],watched=[],landmarks=[],db=[],settings={},catFilter='',dbCatFilter='',activeTab='entities';
+let lang=localStorage.getItem('poe2radar_lang')||'zh';
 const $=id=>document.getElementById(id);
 const esc=s=>s.replace(/'/g,"\\'").replace(/"/g,'&quot;');
 
+const I18N={
+  zh:{
+    title:'雷达控制台',connecting:'正在连接...',waiting:'等待进入游戏...',conn_lost:'连接已断开',
+    tab_entities:'实时实体',tab_watched:'关注列表',tab_database:'实体数据库',tab_settings:'雷达设置',
+    tab_rules:'自动技能',tab_pathing:'自动寻路',tab_minimap:'小地图',tab_landmarks:'地形地标',
+    tab_gamedata:'游戏数据',tab_hidden:'隐藏规则',tab_keybinds:'快捷键',tab_devtest:'实验功能',tab_inspector:'实体检查器',
+    ph_search_meta:'搜索元数据路径...',alive_only:'仅存活',auto_refresh:'每 2 秒自动刷新',
+    col_cat:'分类',col_rarity:'稀有度',col_meta:'元数据路径',col_hp:'生命',col_dist:'距离',col_category:'分类',col_path:'路径',col_name:'名称',col_tiles:'瓦片数',
+    add_custom_watch:'添加自定义关注',ph_meta_pattern:'元数据匹配关键词',ph_radar_nick:'雷达显示名称',btn_add:'添加',
+    watch_hint:'自定义名称将直接显示在雷达覆盖层的实体圆点旁。',current_watched:'当前关注列表',
+    btn_export_json:'导出 JSON',btn_import_json:'导入 JSON',msg_imported:'导入成功！',msg_saved:'已保存！',msg_reset:'已重置！',
+    ph_search_db:'搜索全部游戏实体...',hide_junk:'过滤杂项',btn_save:'保存',btn_export:'导出',btn_import:'导入',btn_reset:'重置',
+    rules_title:'自动技能 / 药剂规则',rules_f8_hint:'游戏内按 F8 也可切换总开关',
+    rules_desc:'每条规则：当所有已设条件同时满足时自动按下对应按键。每帧检测，冷却时间用于防连发。',
+    add_rule:'添加规则',ph_rule_name:'规则名称',lbl_key:'按键:',lbl_cd:'冷却(秒):',lbl_mana_lt:'魔力<',lbl_enemies_ge:'附近敌人≥',
+    opt_yes:'是',opt_no:'否',lbl_wait:'延迟(秒):',lbl_moving:'移动中:',lbl_hold_key:'需按住键:',
+    pathing_desc:'雷达会自动向下方已启用目标中<b>最近</b>的实体规划 A* 寻路。游戏内按 <b>F7</b> 手动切换目标，按 <b>Esc</b> 恢复自动最近。',
+    ph_label:'显示名称',btn_cycle_next:'切换下一个 (F7)',minimap_title:'小地图设置',ph_search_lm:'搜索地标...',
+    devtest_warn_title:'⚠ 实验功能 — 游戏内存写入',
+    devtest_warn_desc:'这些选项会直接写入游戏实体内存，<b>极有可能导致游戏崩溃</b>——部分组件字节偏移尚未在当前版本完成重新验证，请谨慎使用。',
+    btn_gd_areas:'世界区域',btn_gd_buffs:'增益效果',btn_gd_pins:'地图标记 (当前区域)',ph_search:'搜索...',
+    hidden_title:'隐藏实体 / 地标',
+    hidden_desc:'下方列表中的匹配规则将从雷达覆盖层隐藏。支持通配符 <code>*</code>（任意字符）和 <code>?</code>（单个字符），无通配符时按子串匹配。',
+    ph_hidden_pat:'匹配规则 (如 AbyssCrack, *StrongBox)',keybinds_title:'快捷键绑定',
+    keybinds_desc:'点击按键输入框并按下目标键即可修改，点击<b>保存</b>后立即生效并持久化。',
+    btn_refresh:'刷新',lbl_auto_refresh:'自动刷新',
+    all:'全部',watch:'关注',nav:'导航',inspect:'检查',hide:'隐藏',on:'启用',off:'关闭',active:'当前',
+    prompt_nick:'输入雷达显示名称：',no_watched:'暂无关注实体。',no_rules:'暂无规则，可在下方添加。',
+    no_pathing:'暂无寻路目标，可在上方添加。',no_hidden:'暂无隐藏规则，雷达当前显示全部实体。',
+    loading:'加载中...',entities_unit:'个实体',matches_unit:'条匹配',narrow_search:'仅展示前 200 条，共 {n} 条，请缩小搜索范围。',
+    confirm_reset:'确定将全部雷达设置重置为默认值？此操作不可撤销。',
+    imported_n:'已导入 {n} 条！',invalid_json:'无效的 JSON 文件',press_key:'... 请按键 ...',dup_key:'按键冲突！',
+    select_entity:'-- 选择实体 --',no_comps:'未解析到组件（实体可能已超出范围）',
+    col_field:'字段',col_offset:'偏移',col_type:'类型',col_value:'值',
+    lbl_hp:'生命',lbl_mp:'魔力',lbl_flask:'药剂',lbl_entities:'实体',lbl_lvl:'等级',lbl_town:'城镇',lbl_act:'第{n}章',
+    prompt_hide_ent:'隐藏匹配规则（匹配该规则的实体将从雷达隐藏）：',
+    prompt_hide_lm:'隐藏匹配规则（匹配该规则的地标将从雷达隐藏）：',
+    key_prefix:'按键: ',cd_prefix:'冷却: ',boss_nearby:'附近有Boss',no_boss:'无Boss',moving:'移动中',standing:'静止中',
+    lang_btn:'Switch to EN',
+  },
+  en:{
+    title:'Radar Dashboard',connecting:'Connecting...',waiting:'Waiting for in-game...',conn_lost:'Connection lost',
+    tab_entities:'Live Entities',tab_watched:'Watched',tab_database:'Database',tab_settings:'Radar Settings',
+    tab_rules:'Auto-Skills',tab_pathing:'Pathing',tab_minimap:'Minimap',tab_landmarks:'Landmarks',
+    tab_gamedata:'Game Data',tab_hidden:'Hidden',tab_keybinds:'Keybinds',tab_devtest:'DevTest',tab_inspector:'Inspector',
+    ph_search_meta:'Search metadata...',alive_only:'Alive only',auto_refresh:'Auto-refresh 2s',
+    col_cat:'Cat',col_rarity:'Rarity',col_meta:'Metadata',col_hp:'HP',col_dist:'Dist',col_category:'Category',col_path:'Path',col_name:'Name',col_tiles:'Tiles',
+    add_custom_watch:'Add Custom Watch',ph_meta_pattern:'Metadata pattern',ph_radar_nick:'Radar nickname',btn_add:'Add',
+    watch_hint:'The nickname is displayed on the radar overlay next to the entity dot.',current_watched:'Current Watched',
+    btn_export_json:'Export JSON',btn_import_json:'Import JSON',msg_imported:'Imported!',msg_saved:'Saved!',msg_reset:'Reset!',
+    ph_search_db:'Search all game entities...',hide_junk:'Hide junk',btn_save:'Save',btn_export:'Export',btn_import:'Import',btn_reset:'Reset',
+    rules_title:'Auto-Skill Rules',rules_f8_hint:'F8 also toggles in-game',
+    rules_desc:'Each rule: if ALL conditions are true → press the key. Rules checked every tick. Cooldown prevents spam.',
+    add_rule:'Add Rule',ph_rule_name:'Name',lbl_key:'Key:',lbl_cd:'CD:',lbl_mana_lt:'Mana<',lbl_enemies_ge:'Enemies≥',
+    opt_yes:'Yes',opt_no:'No',lbl_wait:'Wait(s):',lbl_moving:'Moving:',lbl_hold_key:'Hold Key:',
+    pathing_desc:'The radar auto-paths to the <b>nearest</b> entity matching any enabled target below. Press <b>F7</b> in-game to cycle targets manually.',
+    ph_label:'Label',btn_cycle_next:'Cycle Next (F7)',minimap_title:'Minimap Settings',ph_search_lm:'Search landmarks...',
+    devtest_warn_title:'⚠ DevTest — Game Memory Writes',
+    devtest_warn_desc:'These write directly to game entity memory. <b>WILL LIKELY CRASH</b> — component byte field offsets need re-validation for the current game patch. Use at your own risk.',
+    btn_gd_areas:'World Areas',btn_gd_buffs:'Buffs',btn_gd_pins:'Map Pins (current zone)',ph_search:'Search...',
+    hidden_title:'Hidden Entities / Landmarks',
+    hidden_desc:'Patterns listed here are hidden from the radar overlay. Supports wildcards <code>*</code> (any chars) and <code>?</code> (single char). Without wildcards, patterns match as substring.',
+    ph_hidden_pat:'Pattern (e.g. AbyssCrack, *StrongBox)',keybinds_title:'Hotkey Bindings',
+    keybinds_desc:'Click a key field and press any key to rebind. Click <b>Save</b> to persist. Changes take effect immediately after save.',
+    btn_refresh:'Refresh',lbl_auto_refresh:'Auto-refresh',
+    all:'All',watch:'Watch',nav:'Nav',inspect:'Inspect',hide:'Hide',on:'ON',off:'OFF',active:'ACTIVE',
+    prompt_nick:'Nickname for radar:',no_watched:'No watched entities yet.',no_rules:'No rules. Add one below.',
+    no_pathing:'No pathing targets. Add patterns above.',no_hidden:'No hidden patterns. Everything is visible on the radar.',
+    loading:'Loading...',entities_unit:'entities',matches_unit:'matches',narrow_search:'Showing 200/{n}. Narrow search.',
+    confirm_reset:'Reset ALL settings to defaults? This cannot be undone.',
+    imported_n:'Imported {n} entries!',invalid_json:'Invalid JSON file',press_key:'... press key ...',dup_key:'duplicate!',
+    select_entity:'-- Select entity --',no_comps:'No components resolved (entity may be out of range)',
+    col_field:'Field',col_offset:'Offset',col_type:'Type',col_value:'Value',
+    lbl_hp:'HP',lbl_mp:'MP',lbl_flask:'Flask',lbl_entities:'Entities',lbl_lvl:'Lv',lbl_town:'Town',lbl_act:'Act {n}',
+    prompt_hide_ent:'Hide pattern (entities matching this will be hidden from the radar):',
+    prompt_hide_lm:'Hide pattern (landmarks matching this will be hidden from the radar):',
+    key_prefix:'Key: ',cd_prefix:'CD: ',boss_nearby:'Boss nearby',no_boss:'No boss',moving:'Moving',standing:'Standing',
+    lang_btn:'切换中文',
+  }
+};
+
+const ZH_MAP={
+  // Categories & Rarities & Leagues
+  'Monster':'怪物','Player':'玩家','Npc':'NPC','Chest':'宝箱','Transition':'出口','Object':'物件','Other':'其他',
+  'Normal':'普通','Magic':'魔法','Rare':'稀有','Unique':'传奇','NonMonster':'-',
+  'Expedition':'先祖秘藏','Breach':'裂隙','Ritual':'祭祀','Delirium':'惊悸迷雾','Abyss':'深渊','Incursion':'穿越',
+  'Legion':'军团','Betrayal':'辛迪加','Ultimatum':'致命贪婪','Sanctum':'圣所','Delve':'矿坑','Heist':'夺宝奇兵','Blight':'菌潮','Hellscape':'天灾',
+  // Settings sections
+  'Language':'语言设置','Visibility':'显示开关','Label Toggles (dot still shown, only text hidden)':'标签文字开关（隐藏文字但保留圆点）',
+  'Visual Clutter Reduction':'画面精简与过滤','Dot Sizes':'圆点尺寸','Outline':'描边设置',
+  'Font Sizes (no limit — scale up for 4K)':'字体与字号（无上限，支持 4K 放大）','Colors':'颜色配置',
+  'Terrain / Map Outline':'地形与地图轮廓','Performance':'性能设置','Calibration':'地图校准',
+  'Exploration Fog':'探索迷雾','Map Drawing':'地图绘制细节','Boss Highlight':'Boss 高亮',
+  'Nameplate HP Bars':'世界血条（头顶）','Pathfinding':'自动寻路','Auto-Flask':'自动药剂',
+  'Auto-Logout (kill game on low HP)':'低血自动强退（防死亡掉经验）',
+  // Settings items
+  'Interface Language':'界面语言（同步覆盖层与 F9 窗口）',
+  'Monsters (all)':'显示怪物（全部）','Rare Monsters':'稀有怪物','Unique Monsters':'传奇怪物','NPCs':'显示 NPC',
+  'Chests':'显示宝箱','Transitions / Exits':'传送门 / 区域出口','Other Players':'其他玩家','Landmarks':'地形地标',
+  'Terrain':'可行走地形图','Status HUD (top-left)':'左上角状态栏 HUD','Watched Entity Labels':'关注实体标签',
+  'Remember Entities Beyond Bubble':'记住离开视野的实体（出口/NPC/宝箱）',
+  'Transition / Exit Labels':'出口文字标签','NPC Labels':'NPC 文字标签','Landmark Labels':'地标文字标签',
+  'POI Labels (non-NPC)':'POI 兴趣点标签（非 NPC）','Monster Names (Rare/Unique)':'怪物名称（稀有/传奇）','Chest Type Labels':'宝箱类型标签',
+  'Hide Junk (attachments, effects, cosmetics)':'隐藏杂项（特效/装饰/挂载件）','Hide Untargetable Entities':'隐藏不可选中实体',
+  'Show Dead Corpses (off = cleaner map)':'显示已死亡尸体（关闭更清爽）','Show Normal (white) Monsters':'显示普通白怪',
+  'Show Normal Chests (not just Rare/Unique)':'显示普通宝箱（不仅稀有/传奇）','Show Friendly Monsters (minions, allies)':'显示友方怪物（召唤物/盟友）',
+  'Show Immobile Entities (speed=0, decorative)':'显示静止实体（移速=0）','Max Draw Range (0 = unlimited, grid units)':'最大绘制距离（0=无限，格）',
+  'Min HP% to Show (0 = show all, hides near-dead)':'最低显示血量%（0=全部显示）','Show Distance Ring on Map':'地图显示距离圆环','Ring Radius (grid units)':'圆环半径（格）',
+  'Normal Monster':'普通怪物','Magic Monster':'魔法怪物','Rare Monster':'稀有怪物','Unique Monster':'传奇怪物',
+  'Chest':'宝箱','Transition':'区域出口','Player':'玩家','Watched Entity':'关注实体','Landmark':'地形地标',
+  'Dot Outline Width':'圆点描边宽度','Dot Outline Color':'圆点描边颜色','Landmark Outline Width':'地标菱形线宽',
+  'Font Family':'字体名称（支持中文字体如 Microsoft YaHei）','Status Bar':'状态栏字号','Transitions':'出口字号',
+  'Watched Labels':'关注标签字号','HP Nameplates':'血条文字字号',
+  'Overlay Opacity':'地形层透明度','Edge Color':'边界轮廓颜色','Edge Opacity':'边界透明度','Interior Opacity':'可行走区域填充透明度',
+  'FPS Cap (15-360, lower = less CPU)':'帧率上限（15-360，越低越省 CPU）',
+  'Auto-reset on zone change':'切换区域自动重置校准','Offset X':'X 轴偏移','Offset Y':'Y 轴偏移','Scale':'缩放倍率',
+  'Show Unexplored Fog':'显示未探索迷雾','Fog Darkness':'迷雾不透明度','Fog Resolution (lower = sharper, more CPU)':'迷雾精度（越小越清晰）','Fog Cell Size':'迷雾格尺寸',
+  'Map Center Y Shift':'地图中心 Y 偏移','Player Blip Size (map)':'玩家标记大小','Landmark Icon Size':'地标图标大小',
+  'Path End Marker Size':'寻路终点标记大小','Click Inspect Distance (px)':'点击检查判定半径（px）',
+  'Highlight Bosses (large star icon)':'高亮 Boss（大星形图标）','Boss Dot Size':'Boss 圆点尺寸',
+  'Show HP Bars':'显示头顶血条','Bar Width Scale':'血条宽度倍率','Bar Height (px)':'血条高度（px）','Y Offset (negative = above)':'Y 轴偏移（负值向上）','Name Font Size':'名称字号',
+  'Enable Pathfinding':'启用 A* 寻路','Show Ground Waypoints (when map closed)':'关闭大地图时显示地面路径指引','Target Pattern':'默认寻路目标关键词',
+  'Path Color':'路径颜色','Path Width':'路径线宽','Max Nodes (higher = longer paths, more CPU)':'最大搜索节点数（越大路径越长）',
+  'HP Threshold %':'生命药剂触发阈值 %','Mana Threshold %':'魔力药剂触发阈值 %','Life Flask Key (VK code, 0x31=1)':'生命药剂键码（0x31=1）',
+  'Mana Flask Key (VK code, 0x32=2)':'魔力药剂键码（0x32=2）','Life Flask Cooldown (ms)':'生命药剂冷却（毫秒）','Mana Flask Cooldown (ms)':'魔力药剂冷却（毫秒）',
+  'Enable Auto-Logout':'启用低血自动强退','HP Threshold % (quit at or below)':'强退生命阈值 %（低于等于即退出）',
+  // Minimap
+  'General':'基础设置','Entity Dots — Show/Hide':'实体圆点显示','Labels — Show/Hide':'小地图文字标签',
+  'Show Minimap (when big map closed)':'大地图关闭时显示小地图','Size (px)':'小地图尺寸（px）','Zoom':'缩放倍率','Opacity':'不透明度',
+  'Corner (topleft, topright, bottomleft, bottomright)':'停靠位置（topleft/topright/bottomleft/bottomright）',
+  'Offset X (px)':'X 偏移（px）','Offset Y (px)':'Y 偏移（px）','Player Blip Size':'玩家圆点大小','Dot Scale (all dots)':'全局圆点缩放',
+  'Show Monsters':'显示怪物','Show Bosses (large dot)':'显示 Boss（大圆点）','Show NPCs':'显示 NPC','Show Chests':'显示宝箱',
+  'Show Transitions':'显示出口','Show Terrain':'显示地形','Show Path Line':'显示寻路线',
+  'Label: Bosses':'标签：Boss','Label: Unique Monsters':'标签：传奇怪','Label: Transitions / Exits':'标签：出口',
+  'Label: POI NPCs':'标签：关键 NPC','Label: Watched Entities':'标签：关注实体','Label Font Size':'标签字号',
+  // Keybinds
+  'Cheat: No Atlas Fog':'功能：去异界迷雾','Cheat: Reveal Map':'功能：全图高亮','Cheat: Infinite Zoom':'功能：无限视距',
+  'Cheat: Enemy HP Bars':'功能：敌人血条','Cheat: Light Radius':'功能：玩家光照','Cycle Landmarks (path-to)':'切换地标寻路',
+  'Cycle Entities (path-to)':'切换实体寻路','Toggle Auto-Flask':'开关自动药剂','Open Settings Panel':'打开快捷设置窗口',
+  'Toggle Overlay Visibility':'显隐雷达覆盖层','Open Dashboard':'打开 Web 控制台',
+  // DevTest
+  'Rendering (game memory writes)':'渲染修改（写入游戏内存）','Physics & Collision':'物理与碰撞','Targeting':'目标选中',
+  'Behavior':'实体行为','World Interaction':'世界交互','Entity Manipulation':'实体属性修改','Scope':'作用范围',
+  'Raw Field Writes (very experimental)':'底层字段写入（高度实验性）',
+  'Hide Normal Monster HP Bars':'隐藏普通怪血条','Hide Normal+Magic HP Bars':'隐藏普通+魔法怪血条','Hide ALL Monster HP Bars':'隐藏全部怪物血条',
+  'Hide Buff/Debuff VFX':'隐藏 Buff/Debuff 特效','Make Normal Monsters Invisible':'隐藏普通怪模型','Force Hover Highlight':'强制悬停高亮',
+  'Disable Selection Boxes':'禁用选中框','Hide Info Tooltips':'隐藏信息提示','Hide Overhead Icons':'隐藏头顶图标','Force Outline Glow':'强制轮廓发光',
+  'Disable Monster Collision':'禁用怪物阻挡碰撞','Disable Push':'禁用推挤','Phase Through Terrain':'穿模通过障碍',
+  'Force All Targetable':'强制全部可选中','Force All Attackable':'强制全部可攻击','Freeze Normals (speed=0)':'冻结普通怪（移速=0）',
+  'Prevent Corpse Sinking':'防止尸体下沉','Instant Zone Transitions':'无延迟传送','Unblock Doors':'解除门体阻挡',
+  'Unlock Chests':'解锁宝箱','Open Chests on Damage':'受击开启宝箱','Make Monsters Friendly':'怪物改为友方阵营',
+  'Flag All as Boss':'全部标记为 Boss','Remove Boss Flag':'移除 Boss 标记','Scale Override (0=off)':'缩放覆盖（0=关闭）',
+  'Tint R (-1=off)':'染色 R（-1=关闭）','Tint G (-1=off)':'染色 G（-1=关闭）','Tint B (-1=off)':'染色 B（-1=关闭）',
+  'Label Distance (0=off)':'标签可视距离（0=关闭）','Apply to NPCs':'同时作用于 NPC','Apply to Chests':'同时作用于宝箱',
+};
+
+function t(k){return (I18N[lang]&&I18N[lang][k])||I18N.en[k]||k;}
+function tr(s){return lang==='zh'?(ZH_MAP[s]||s):s;}
+
+function applyI18n(){
+  document.documentElement.lang=lang==='zh'?'zh-CN':'en';
+  document.title=t('title');
+  document.querySelectorAll('[data-i18n]').forEach(el=>{el.innerHTML=t(el.getAttribute('data-i18n'));});
+  document.querySelectorAll('[data-i18n-ph]').forEach(el=>{el.placeholder=t(el.getAttribute('data-i18n-ph'));});
+  if($('langToggle'))$('langToggle').textContent=t('lang_btn');
+  renderEntities();
+  if(activeTab==='watched')refreshWatched();
+  if(activeTab==='database'&&db.length)filterDb();
+  if(activeTab==='settings')renderSettings();
+  if(activeTab==='minimap')renderMinimapSettings();
+  if(activeTab==='devtest')loadDevTest();
+  if(activeTab==='rules')refreshRules();
+  if(activeTab==='pathing')refreshPathing();
+  if(activeTab==='landmarks')filterLandmarks();
+  if(activeTab==='hidden')refreshHidden();
+  if(activeTab==='keybinds')loadKeybinds();
+}
+
+async function toggleLang(){
+  lang=lang==='zh'?'en':'zh';
+  localStorage.setItem('poe2radar_lang',lang);
+  settings.language=lang;
+  applyI18n();
+  refresh();
+  try{await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:lang})});}catch{}
+}
+
 function showTab(name){
-  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  activeTab=name;
+  document.querySelectorAll('.tab').forEach(tb=>tb.classList.remove('active'));
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
-  [...document.querySelectorAll('.tab')].find(t=>t.textContent.toLowerCase().includes(name.slice(0,4))||t.getAttribute('onclick')?.includes(name))?.classList.add('active');
+  document.querySelector(`.tab[data-tab="${name}"]`)?.classList.add('active');
   $('tab-'+name).classList.add('active');
   if(name==='watched')refreshWatched();
   if(name==='rules')refreshRules();
@@ -295,31 +486,34 @@ function showTab(name){
 async function refresh(){
   try{
     const s=await(await fetch('/state')).json();
+    const actStr=s.act?` · ${t('lbl_act').replace('{n}',s.act)}`:'';
+    const townStr=s.isTown?` · ${t('lbl_town')}`:'';
+    const wpStr=s.hasWaypoint?' · WP':'';
     $('status').innerHTML=s.inGame
-      ?`<span style="color:#fff">${s.areaName||s.areaCode}</span> <span style="color:#888">(${s.areaCode} · Act ${s.act||'?'} · lvl ${s.areaLevel}${s.isTown?' · Town':''}${s.hasWaypoint?' · WP':''})</span> | ${s.player?.name||''} Lv${s.player?.level||'?'} | HP ${s.hpPct.toFixed(0)}% | Entities: ${s.entityCount}`
-      :'Waiting for in-game...';
+      ?`<span style="color:#fff">${s.areaName||s.areaCode}</span> <span style="color:#888">(${s.areaCode}${actStr} · ${t('lbl_lvl')} ${s.areaLevel}${townStr}${wpStr})</span> | ${t('lbl_hp')} ${s.hpPct.toFixed(0)}% · ${t('lbl_mp')} ${(s.manaPct??100).toFixed(0)}% | ${t('lbl_flask')}: ${s.flask||'-'} | ${t('lbl_entities')}: ${s.entityCount}`
+      :t('waiting');
     const alive=$('aliveOnly').checked?'&alive=true':'';
     entities=await(await fetch('/entities?limit=1000'+alive)).json();
     renderEntities();
-  }catch(e){$('status').textContent='Connection lost';}
+  }catch(e){$('status').textContent=t('conn_lost');}
 }
 function renderEntities(){
   const search=$('search').value.toLowerCase();
   const cats=[...new Set(entities.map(e=>e.category))];
   $('catFilters').innerHTML=['All',...cats].map(c=>
-    `<button class="filter-btn ${catFilter===(c==='All'?'':c)?'active':''}" onclick="setCat('${c==='All'?'':c}')">${c}</button>`).join('');
+    `<button class="filter-btn ${catFilter===(c==='All'?'':c)?'active':''}" onclick="setCat('${c==='All'?'':c}')">${c==='All'?t('all'):tr(c)}</button>`).join('');
   const f=entities.filter(e=>(!catFilter||e.category===catFilter)&&(!search||e.metadata.toLowerCase().includes(search)));
   $('entityBody').innerHTML=f.map(e=>`<tr class="${e.watched?'watched':''}">
-    <td><span class="cat cat-${e.category}">${e.category}</span>${e.boss?'<span style="color:#f44;font-weight:bold" title="Boss"> ★</span>':''}${e.league&&e.league!=='None'?`<span style="color:#0af;font-size:10px" title="League Mechanic"> ${e.league}</span>`:''}</td>
-    <td><span class="rarity-${e.rarity}">${e.rarity}</span></td>
-    <td class="meta-short" title="${e.metadata}">${e.name||e.metadata}${e.locked?'<span style="color:#fa0" title="Locked"> 🔒</span>':''}${e.large?'<span style="color:#0af" title="Large"> L</span>':''}</td>
+    <td><span class="cat cat-${e.category}">${tr(e.category)}</span>${e.boss?'<span style="color:#f44;font-weight:bold" title="Boss"> ★</span>':''}${e.league&&e.league!=='None'?`<span style="color:#0af;font-size:10px"> ${tr(e.league)}</span>`:''}</td>
+    <td><span class="rarity-${e.rarity}">${tr(e.rarity)}</span></td>
+    <td class="meta-short" title="${e.metadata}">${e.name||e.metadata}${e.locked?'<span style="color:#fa0"> 🔒</span>':''}${e.large?'<span style="color:#0af"> L</span>':''}</td>
     <td>${e.hpMax>0?e.hpCur+'/'+e.hpMax:'-'}</td><td>${e.dist}</td>
     <td style="white-space:nowrap">
       ${e.watched?`<button class="btn btn-rm" onclick="rmByMeta('${esc(e.metadata)}')">-</button>`
-                 :`<button class="btn btn-add" onclick="quickWatch('${esc(e.metadata)}')">Watch</button>`}
-      <button class="btn" style="background:#2a4a5a;color:#5cf" onclick="navigateTo('${esc(e.metadata)}')">Nav</button>
-      ${e.addr?`<button class="btn" style="background:#3a2a4a;color:#c8f" onclick="inspectFromList('${e.addr}')">Inspect</button>`:''}
-      <button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromEntity('${esc(e.metadata)}')">Hide</button>
+                 :`<button class="btn btn-add" onclick="quickWatch('${esc(e.metadata)}')">${t('watch')}</button>`}
+      <button class="btn" style="background:#2a4a5a;color:#5cf" onclick="navigateTo('${esc(e.metadata)}')">${t('nav')}</button>
+      ${e.addr?`<button class="btn" style="background:#3a2a4a;color:#c8f" onclick="inspectFromList('${e.addr}')">${t('inspect')}</button>`:''}
+      <button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromEntity('${esc(e.metadata)}')">${t('hide')}</button>
     </td>
   </tr>`).join('');
 }
@@ -335,7 +529,7 @@ async function navigateTo(meta){
 // ── WATCHED ──
 async function quickWatch(meta){
   const parts=meta.split('/');const def=parts[parts.length-1].replace(/@\d+$/,'');
-  const nick=prompt('Nickname for radar:',def);if(nick===null)return;
+  const nick=prompt(t('prompt_nick'),def);if(nick===null)return;
   await doAdd(meta,nick||def,$('addColor').value);
 }
 async function addWatched(){
@@ -352,16 +546,16 @@ async function refreshWatched(){
   watched=await(await fetch('/api/watched')).json();
   $('watchedList').innerHTML=watched.map(w=>
     `<div class="watched-item">
-      <input type="color" value="${w.color}" onchange="editWatched('${esc(w.pattern)}',{color:this.value})" title="Color">
+      <input type="color" value="${w.color}" onchange="editWatched('${esc(w.pattern)}',{color:this.value})">
       <input type="text" value="${w.label}" style="width:120px;background:#1e1e28;border:1px solid #444;color:#afc;border-radius:3px;padding:2px 6px;font-size:13px;font-weight:bold"
-        onchange="editWatched('${esc(w.pattern)}',{label:this.value})" title="Nickname">
+        onchange="editWatched('${esc(w.pattern)}',{label:this.value})">
       <input type="number" value="${w.size??7}" min="1" max="30" step="0.5" style="width:55px;background:#1e1e28;border:1px solid #444;color:#78b4ff;border-radius:3px;padding:2px 4px;font-size:12px"
-        onchange="editWatched('${esc(w.pattern)}',{size:parseFloat(this.value)})" title="Dot size">
+        onchange="editWatched('${esc(w.pattern)}',{size:parseFloat(this.value)})">
       <div class="pattern" title="${w.pattern}">${w.pattern}</div>
-      <label style="font-size:11px;color:#888;white-space:nowrap"><input type="checkbox" ${w.enabled?'checked':''} onchange="editWatched('${esc(w.pattern)}',{enabled:this.checked})"> on</label>
+      <label style="font-size:11px;color:#888;white-space:nowrap"><input type="checkbox" ${w.enabled?'checked':''} onchange="editWatched('${esc(w.pattern)}',{enabled:this.checked})"> ${t('on')}</label>
       <button class="btn btn-rm" onclick="rmWatched('${esc(w.pattern)}')">X</button>
     </div>`
-  ).join('')||'<div style="color:#666;padding:8px">No watched entities yet.</div>';
+  ).join('')||`<div style="color:#666;padding:8px">${t('no_watched')}</div>`;
 }
 async function editWatched(pattern,changes){
   const w=watched.find(w=>w.pattern===pattern);if(!w)return;
@@ -380,10 +574,10 @@ async function importWatched(input){
   try{
     const r=await fetch('/api/watched/import',{method:'POST',headers:{'Content-Type':'application/json'},body:text});
     const res=await r.json();
-    if(res.ok){$('importMsg').textContent=`Imported ${res.imported} entries!`;$('importMsg').classList.add('show');setTimeout(()=>$('importMsg').classList.remove('show'),2000);}
-    else alert('Import error: '+res.error);
+    if(res.ok){$('importMsg').textContent=t('imported_n').replace('{n}',res.imported);$('importMsg').classList.add('show');setTimeout(()=>$('importMsg').classList.remove('show'),2000);}
+    else alert(res.error);
     refreshWatched();refresh();
-  }catch(e){alert('Invalid JSON file');}
+  }catch(e){alert(t('invalid_json'));}
   input.value='';
 }
 
@@ -391,27 +585,30 @@ async function importWatched(input){
 const JUNK_PATTERNS=['/attachments','monstermods','microtransactions','/timelines/','stashskins','/fx/','/mat/','/ao/','/epk/','/graph/','/audio/','/pet/','/clone/','playersummoned','essencemoddaemons','tormentedspirits','/daemon/','bossroomminimapicon','/environment/','hairstyles','/outfits/','/runemarked'];
 function isJunk(p){const l=p.toLowerCase();return JUNK_PATTERNS.some(j=>l.includes(j));}
 
-async function loadDb(){$('dbCount').textContent='Loading...';db=await(await fetch('/api/database')).json();$('dbCount').textContent=db.length+' entities';filterDb();}
+async function loadDb(){$('dbCount').textContent=t('loading');db=await(await fetch('/api/database')).json();$('dbCount').textContent=db.length+' '+t('entities_unit');filterDb();}
 function filterDb(){
   const s=($('dbSearch')?.value||'').toLowerCase();const cats=new Set();const hj=$('dbHideJunk')?.checked;
   const f=db.filter(p=>{if(hj&&isJunk(p))return false;if(s&&!p.toLowerCase().includes(s))return false;const c=getCat(p);cats.add(c);return!dbCatFilter||c===dbCatFilter;});
   $('dbCatFilters').innerHTML=['All',...[...cats].sort()].map(c=>
-    `<button class="filter-btn ${dbCatFilter===(c==='All'?'':c)?'active':''}" onclick="setDbCat('${c==='All'?'':c}')">${c}</button>`).join('');
+    `<button class="filter-btn ${dbCatFilter===(c==='All'?'':c)?'active':''}" onclick="setDbCat('${c==='All'?'':c}')">${c==='All'?t('all'):c}</button>`).join('');
   const show=f.slice(0,200);
   $('dbBody').innerHTML=show.map(p=>{const isW=watched.some(w=>p.includes(w.pattern));
     return`<tr class="${isW?'watched':''}"><td><span class="db-cat">${getCat(p)}</span></td>
     <td class="db-path" title="${p}">${p}</td>
     <td>${isW?`<button class="btn btn-rm" onclick="rmByMeta('${esc(p)}')">-</button>`
-             :`<button class="btn btn-add" onclick="dbWatch('${esc(p)}')">Watch</button>`}</td></tr>`;
-  }).join('')+(f.length>200?`<tr><td colspan=3 style="color:#666">Showing 200/${f.length}. Narrow search.</td></tr>`:'');
-  $('dbCount').textContent=f.length+' matches';
+             :`<button class="btn btn-add" onclick="dbWatch('${esc(p)}')">${t('watch')}</button>`}</td></tr>`;
+  }).join('')+(f.length>200?`<tr><td colspan=3 style="color:#666">${t('narrow_search').replace('{n}',f.length)}</td></tr>`:'');
+  $('dbCount').textContent=f.length+' '+t('matches_unit');
 }
 function setDbCat(c){dbCatFilter=c;filterDb();}
 function getCat(p){const parts=p.split('/');return parts.length>=2?parts[1]:'?';}
-async function dbWatch(path){const def=path.split('/').pop();const nick=prompt('Nickname for radar:',def);if(nick===null)return;await doAdd(path,nick||def,'#ff5555');filterDb();}
+async function dbWatch(path){const def=path.split('/').pop();const nick=prompt(t('prompt_nick'),def);if(nick===null)return;await doAdd(path,nick||def,'#ff5555');filterDb();}
 
 // ── SETTINGS ──
 const settingsDef = [
+  {section:'Language',items:[
+    {key:'language',label:'Interface Language',type:'select',options:[{v:'zh',l:'中文'},{v:'en',l:'English'}]},
+  ]},
   {section:'Visibility',items:[
     {key:'showMonsters',label:'Monsters (all)',type:'bool'},
     {key:'showRareMonsters',label:'Rare Monsters',type:'bool'},
@@ -548,20 +745,25 @@ const settingsDef = [
 
 async function loadSettings(){
   settings=await(await fetch('/api/settings')).json();
+  renderSettings();
+}
+function renderSettings(){
   let html='';
   for(const sec of settingsDef){
     const collapsed=sec.section.startsWith('Game Tweaks')||sec.section==='DevTest';
     const sid='sec_'+sec.section.replace(/[^a-zA-Z]/g,'');
-    html+=`<div class="section"><h3 style="cursor:pointer;user-select:none" onclick="document.getElementById('${sid}').style.display=document.getElementById('${sid}').style.display==='none'?'':'none'">${collapsed?'▶':'▼'} ${sec.section}</h3><div id="${sid}" style="${collapsed?'display:none':''}">`;
+    html+=`<div class="section"><h3 style="cursor:pointer;user-select:none" onclick="document.getElementById('${sid}').style.display=document.getElementById('${sid}').style.display==='none'?'':'none'">${collapsed?'▶':'▼'} ${tr(sec.section)}</h3><div id="${sid}" style="${collapsed?'display:none':''}">`;
     for(const item of sec.items){
       const v=settings[item.key]??'';
-      html+=`<div class="setting-row"><label>${item.label}</label>`;
+      html+=`<div class="setting-row"><label>${tr(item.label)}</label>`;
       if(item.type==='bool')
         html+=`<input type="checkbox" ${v?'checked':''} onchange="setSetting('${item.key}',this.checked)">`;
+      else if(item.type==='select')
+        html+=`<select style="background:#1e1e28;border:1px solid #444;color:#fff;padding:4px 8px;border-radius:4px" onchange="setSetting('${item.key}',this.value);if('${item.key}'==='language'){lang=this.value;localStorage.setItem('poe2radar_lang',lang);applyI18n();saveSettings();}">${item.options.map(o=>`<option value="${o.v}" ${v===o.v?'selected':''}>${o.l}</option>`).join('')}</select>`;
       else if(item.type==='color')
         html+=`<input type="color" value="${v}" onchange="setSetting('${item.key}',this.value)">`;
       else if(item.type==='text')
-        html+=`<input type="text" value="${v||''}" style="width:250px" onchange="setSetting('${item.key}',this.value)" placeholder="e.g. AreaTransition, Waypoint">`;
+        html+=`<input type="text" value="${v||''}" style="width:250px" onchange="setSetting('${item.key}',this.value)" placeholder="AreaTransition, Waypoint">`;
       else if(item.type==='num')
         html+=`<input type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${v}"
           oninput="setSetting('${item.key}',parseFloat(this.value));this.nextElementSibling.textContent=this.value">
@@ -575,7 +777,7 @@ async function loadSettings(){
 function setSetting(key,val){settings[key]=val;}
 async function saveSettings(){
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
-  $('savedMsg').classList.add('show');setTimeout(()=>$('savedMsg').classList.remove('show'),1500);
+  $('savedMsg').textContent=t('msg_saved');$('savedMsg').classList.add('show');setTimeout(()=>$('savedMsg').classList.remove('show'),1500);
 }
 function exportSettings(){
   const blob=new Blob([JSON.stringify(settings,null,2)],{type:'application/json'});
@@ -588,15 +790,15 @@ async function importSettings(e){
     const imported=JSON.parse(text);
     await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(imported)});
     await loadSettings();
-    $('savedMsg').textContent='Imported!';$('savedMsg').classList.add('show');setTimeout(()=>{$('savedMsg').classList.remove('show');$('savedMsg').textContent='Saved!';},2000);
-  }catch(ex){alert('Invalid settings file: '+ex.message)}
+    $('savedMsg').textContent=t('msg_imported');$('savedMsg').classList.add('show');setTimeout(()=>{$('savedMsg').classList.remove('show');$('savedMsg').textContent=t('msg_saved');},2000);
+  }catch(ex){alert(t('invalid_json')+': '+ex.message)}
   e.target.value='';
 }
 async function resetSettings(){
-  if(!confirm('Reset ALL settings to defaults? This cannot be undone.'))return;
+  if(!confirm(t('confirm_reset')))return;
   await fetch('/api/settings/reset',{method:'POST'});
   await loadSettings();
-  $('savedMsg').textContent='Reset!';$('savedMsg').classList.add('show');setTimeout(()=>{$('savedMsg').classList.remove('show');$('savedMsg').textContent='Saved!';},2000);
+  $('savedMsg').textContent=t('msg_reset');$('savedMsg').classList.add('show');setTimeout(()=>{$('savedMsg').classList.remove('show');$('savedMsg').textContent=t('msg_saved');},2000);
 }
 
 // ── AUTO-SKILLS ──
@@ -612,29 +814,29 @@ function parseKey(s){
 
 async function refreshRules(){
   const data=await(await fetch('/api/rules')).json();
-  $('rulesToggle').textContent=data.enabled?'ON':'OFF';
+  $('rulesToggle').textContent=data.enabled?t('on'):t('off');
   $('rulesToggle').style.background=data.enabled?'#2a5a2a':'#5a2a2a';
   $('rulesList').innerHTML=data.rules.map((r,i)=>
     `<div class="watched-item" style="flex-wrap:wrap">
       <label><input type="checkbox" ${r.enabled?'checked':''} onchange="updateRule(${i},{enabled:this.checked})"></label>
       <input type="text" value="${r.name}" style="width:90px;background:#1e1e28;border:1px solid #444;color:#afc;border-radius:3px;padding:2px 6px;font-size:13px;font-weight:bold"
         onchange="updateRule(${i},{name:this.value})">
-      <span style="color:#78b4ff;font-size:12px">Key: ${vkName(r.key)}</span>
-      <span style="color:#aaa;font-size:11px">CD: ${r.cooldownSec}s</span>
+      <span style="color:#78b4ff;font-size:12px">${t('key_prefix')}${vkName(r.key)}</span>
+      <span style="color:#aaa;font-size:11px">${t('cd_prefix')}${r.cooldownSec}s</span>
       ${r.hpBelow?`<span style="color:#f88;font-size:11px">HP&lt;${r.hpBelow}%</span>`:''}
       ${r.hpAbove?`<span style="color:#f88;font-size:11px">HP&gt;${r.hpAbove}%</span>`:''}
-      ${r.manaBelow?`<span style="color:#88f;font-size:11px">Mana&lt;${r.manaBelow}%</span>`:''}
+      ${r.manaBelow?`<span style="color:#88f;font-size:11px">${t('lbl_mana_lt')}${r.manaBelow}%</span>`:''}
       ${r.esBelow?`<span style="color:#8ff;font-size:11px">ES&lt;${r.esBelow}%</span>`:''}
-      ${r.enemiesNearby?`<span style="color:#ff8;font-size:11px">Enemies&ge;${r.enemiesNearby}</span>`:''}
-      ${r.bossNearby===true?'<span style="color:#f80;font-size:11px">Boss nearby</span>':''}
-      ${r.bossNearby===false?'<span style="color:#888;font-size:11px">No boss</span>':''}
-      ${r.waitSec?`<span style="color:#8f8;font-size:11px">Wait ${r.waitSec}s</span>`:''}
-      ${r.requireKeyHeld?`<span style="color:#c8f;font-size:11px">Hold:${vkName(r.requireKeyHeld)}</span>`:''}
-      ${r.playerMoving===true?'<span style="color:#aaf;font-size:11px">Moving</span>':''}
-      ${r.playerMoving===false?'<span style="color:#aaf;font-size:11px">Standing</span>':''}
+      ${r.enemiesNearby?`<span style="color:#ff8;font-size:11px">${t('lbl_enemies_ge')}${r.enemiesNearby}</span>`:''}
+      ${r.bossNearby===true?`<span style="color:#f80;font-size:11px">${t('boss_nearby')}</span>`:''}
+      ${r.bossNearby===false?`<span style="color:#888;font-size:11px">${t('no_boss')}</span>`:''}
+      ${r.waitSec?`<span style="color:#8f8;font-size:11px">${t('lbl_wait')}${r.waitSec}s</span>`:''}
+      ${r.requireKeyHeld?`<span style="color:#c8f;font-size:11px">${t('lbl_hold_key')}${vkName(r.requireKeyHeld)}</span>`:''}
+      ${r.playerMoving===true?`<span style="color:#aaf;font-size:11px">${t('moving')}</span>`:''}
+      ${r.playerMoving===false?`<span style="color:#aaf;font-size:11px">${t('standing')}</span>`:''}
       <button class="btn btn-rm" style="margin-left:auto" onclick="deleteRule(${i})">X</button>
     </div>`
-  ).join('')||'<div style="color:#666;padding:8px">No rules. Add one below.</div>';
+  ).join('')||`<div style="color:#666;padding:8px">${t('no_rules')}</div>`;
 }
 async function toggleRules(){await fetch('/api/rules/toggle');refreshRules();}
 async function updateRule(i,changes){
@@ -668,16 +870,16 @@ async function addRule(){
 async function refreshPathing(){
   const data=await(await fetch('/api/pathing')).json();
   const targets=data.targets, cur=data.current;
-  $('pathingList').innerHTML=targets.map((t,i)=>
+  $('pathingList').innerHTML=targets.map((t2,i)=>
     `<div class="watched-item" style="${i===cur?'border-left:3px solid #5cf':'border-left:3px solid transparent'}">
-      <label style="font-size:11px;color:#888;white-space:nowrap"><input type="checkbox" ${t.enabled?'checked':''} onchange="editPathTarget('${esc(t.pattern)}',{enabled:this.checked})"> </label>
-      <input type="text" value="${t.label}" style="width:120px;background:#1e1e28;border:1px solid #444;color:#afc;border-radius:3px;padding:2px 6px;font-size:13px;font-weight:bold"
-        onchange="editPathTarget('${esc(t.pattern)}',{label:this.value})">
-      <div class="pattern" title="${t.pattern}">${t.pattern}</div>
-      ${i===cur?'<span style="color:#5cf;font-size:11px;font-weight:bold">ACTIVE</span>':''}
-      <button class="btn btn-rm" onclick="rmPathTarget('${esc(t.pattern)}')">X</button>
+      <label style="font-size:11px;color:#888;white-space:nowrap"><input type="checkbox" ${t2.enabled?'checked':''} onchange="editPathTarget('${esc(t2.pattern)}',{enabled:this.checked})"> </label>
+      <input type="text" value="${t2.label}" style="width:120px;background:#1e1e28;border:1px solid #444;color:#afc;border-radius:3px;padding:2px 6px;font-size:13px;font-weight:bold"
+        onchange="editPathTarget('${esc(t2.pattern)}',{label:this.value})">
+      <div class="pattern" title="${t2.pattern}">${t2.pattern}</div>
+      ${i===cur?`<span style="color:#5cf;font-size:11px;font-weight:bold">${t('active')}</span>`:''}
+      <button class="btn btn-rm" onclick="rmPathTarget('${esc(t2.pattern)}')">X</button>
     </div>`
-  ).join('')||'<div style="color:#666;padding:8px">No pathing targets. Add patterns above.</div>';
+  ).join('')||`<div style="color:#666;padding:8px">${t('no_pathing')}</div>`;
 }
 async function addPathTarget(){
   const p=$('pathAddPattern').value.trim(),l=$('pathAddLabel').value.trim();
@@ -702,7 +904,7 @@ function filterLandmarks(){
   const s=($('lmSearch')?.value||'').toLowerCase();
   $('lmBody').innerHTML=landmarks.filter(l=>!s||l.name.toLowerCase().includes(s)||l.path.toLowerCase().includes(s))
     .map(l=>`<tr><td>${l.name}</td><td class="meta-short" title="${l.path}">${l.path}</td><td>${l.tiles}</td><td>${l.dist}</td>
-      <td><button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromLandmark('${esc(l.name)}','${esc(l.path)}')">Hide</button></td></tr>`).join('');
+      <td><button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromLandmark('${esc(l.name)}','${esc(l.path)}')">${t('hide')}</button></td></tr>`).join('');
 }
 
 // ── DevTest ──
@@ -775,10 +977,10 @@ const devtestDef = [
 function loadDevTest(){
   let html='';
   for(const sec of devtestDef){
-    html+=`<div class="section"><h3 style="color:#f88">${sec.section}</h3>`;
+    html+=`<div class="section"><h3 style="color:#f88">${tr(sec.section)}</h3>`;
     for(const item of sec.items){
       const v=settings[item.key]??'';
-      html+=`<div class="setting-row"><label>${item.label}</label>`;
+      html+=`<div class="setting-row"><label>${tr(item.label)}</label>`;
       if(item.type==='bool')
         html+=`<input type="checkbox" ${v?'checked':''} onchange="setSetting('${item.key}',this.checked)">`;
       else if(item.type==='num')
@@ -864,12 +1066,15 @@ const minimapDef = [
 ];
 async function loadMinimapSettings(){
   if(!settings||!Object.keys(settings).length) settings=await(await fetch('/api/settings')).json();
+  renderMinimapSettings();
+}
+function renderMinimapSettings(){
   let html='';
   for(const sec of minimapDef){
-    html+=`<div class="section"><h3>${sec.section}</h3>`;
+    html+=`<div class="section"><h3>${tr(sec.section)}</h3>`;
     for(const item of sec.items){
       const v=settings[item.key]??'';
-      html+=`<div class="setting-row"><label>${item.label}</label>`;
+      html+=`<div class="setting-row"><label>${tr(item.label)}</label>`;
       if(item.type==='bool')
         html+=`<input type="checkbox" ${v?'checked':''} onchange="setSetting('${item.key}',this.checked)">`;
       else if(item.type==='color')
@@ -896,7 +1101,7 @@ async function refreshHidden(){
       <span style="font-family:monospace;font-size:13px;color:#fa0;flex:1">${p}</span>
       <button class="btn btn-rm" onclick="removeHidden('${esc(p)}')">X</button>
     </div>`
-  ).join('')||'<div style="color:#666;padding:8px">No hidden patterns. Everything is visible on the radar.</div>';
+  ).join('')||`<div style="color:#666;padding:8px">${t('no_hidden')}</div>`;
 }
 async function addHidden(){
   const p=$('hiddenAddPattern').value.trim();
@@ -912,13 +1117,13 @@ async function removeHidden(pattern){
 function hideFromEntity(meta){
   const parts=meta.split('/');
   const short=parts[parts.length-1].replace(/@\d+$/,'');
-  const pattern=prompt('Hide pattern (entities matching this will be hidden from the radar):',short);
+  const pattern=prompt(t('prompt_hide_ent'),short);
   if(pattern===null||!pattern.trim())return;
   fetch('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pattern:pattern.trim()})})
     .then(()=>{refresh();});
 }
 function hideFromLandmark(name,path){
-  const pattern=prompt('Hide pattern (landmarks matching this will be hidden from the radar):',name);
+  const pattern=prompt(t('prompt_hide_lm'),name);
   if(pattern===null||!pattern.trim())return;
   fetch('/api/hidden',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pattern:pattern.trim()})})
     .then(()=>{refreshLandmarks();});
@@ -940,9 +1145,9 @@ async function loadInspectorEntities(){
     const data=await(await fetch('/entities?limit=999')).json();
     inspEntities=data;
     const sel=$('inspEntity');
-    sel.innerHTML='<option value="">-- Select entity --</option>'+
-      data.map(e=>`<option value="${e.addr}">[${e.category}] ${e.name||e.metadata.split('/').pop()} (${e.addr})${e.boss?' ★':''}${e.locked?' 🔒':''}</option>`).join('');
-    $('inspStatus').textContent=`${data.length} entities`;
+    sel.innerHTML=`<option value="">${t('select_entity')}</option>`+
+      data.map(e=>`<option value="${e.addr}">[${tr(e.category)}] ${e.name||e.metadata.split('/').pop()} (${e.addr})${e.boss?' ★':''}${e.locked?' 🔒':''}</option>`).join('');
+    $('inspStatus').textContent=`${data.length} ${t('entities_unit')}`;
   }catch(ex){$('inspStatus').textContent='Error: '+ex.message}
 }
 let inspSchema={};
@@ -975,7 +1180,7 @@ async function inspectEntity(){
       const fc=Object.keys(fields||{}).length;
       html+=`<h3 id="insp-${name}" style="margin:12px 0 4px;color:#0af">${name} <span style="color:#666;font-size:11px">(${fc} fields)</span></h3>`;
       const schema=inspSchema[name]||{};
-      html+='<table style="width:100%"><thead><tr><th style="text-align:left">Field</th><th>Offset</th><th>Type</th><th>Value</th></tr></thead><tbody>';
+      html+=`<table style="width:100%"><thead><tr><th style="text-align:left">${t('col_field')}</th><th>${t('col_offset')}</th><th>${t('col_type')}</th><th>${t('col_value')}</th></tr></thead><tbody>`;
       for(const[fn,fv]of Object.entries(fields||{})){
         const s=schema[fn]||{};
         const nonZero=fv!==null&&fv!==0&&fv!==false;
@@ -987,7 +1192,7 @@ async function inspectEntity(){
       }
       html+='</tbody></table>';
     }
-    $('inspResults').innerHTML=html||'<p style="color:#888">No components resolved (entity may be out of range)</p>';
+    $('inspResults').innerHTML=html||`<p style="color:#888">${t('no_comps')}</p>`;
   }catch(ex){$('inspResults').innerHTML=`<p style="color:#f66">${ex.message}</p>`}
 }
 function scrollToComp(name){const el=document.getElementById('insp-'+name);if(el)el.scrollIntoView({behavior:'smooth'})}
@@ -1031,14 +1236,14 @@ function loadKeybinds(){
     const vk=settings[kb.key]??kb.def;
     const dup=seen[vk]&&seen[vk].length>1;
     html+=`<div class="setting-row">
-      <label>${kb.label}</label>
+      <label>${tr(kb.label)}</label>
       <input type="text" readonly value="${vkDisplay(vk)}" id="kb_${kb.key}"
         style="width:80px;text-align:center;cursor:pointer;background:#1e1e28;border:1px solid ${dup?'#f55':'#555'};color:#78b4ff;font-weight:bold"
-        onfocus="this.value='... press key ...';this.style.borderColor='#78b4ff'"
+        onfocus="this.value=t('press_key');this.style.borderColor='#78b4ff'"
         onkeydown="captureKey(event,'${kb.key}');return false"
         onblur="this.value=vkDisplay(settings['${kb.key}']??${kb.def});this.style.borderColor='#555'">
       <span style="color:#666;font-size:11px;margin-left:8px">VK: 0x${vk.toString(16).toUpperCase()}</span>
-      ${dup?'<span style="color:#f55;font-size:11px;margin-left:4px">duplicate!</span>':''}
+      ${dup?`<span style="color:#f55;font-size:11px;margin-left:4px">${t('dup_key')}</span>`:''}
     </div>`;
   }
   $('keybindsBody').innerHTML=html;
@@ -1057,7 +1262,16 @@ async function saveKeybinds(){
   $('kbSavedMsg').classList.add('show');setTimeout(()=>$('kbSavedMsg').classList.remove('show'),1500);
 }
 
-refresh();refreshWatched();setInterval(refresh,2000);setInterval(inspAutoTick,2000);
+async function initApp(){
+  try{
+    settings=await(await fetch('/api/settings')).json();
+    if(settings.language){lang=settings.language;localStorage.setItem('poe2radar_lang',lang);}
+  }catch{}
+  applyI18n();
+  refresh();refreshWatched();
+  setInterval(refresh,2000);setInterval(inspAutoTick,2000);
+}
+initApp();
 </script></body></html>
 """;
 }

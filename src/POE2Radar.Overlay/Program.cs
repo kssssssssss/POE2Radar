@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using POE2Radar.Core;
 using POE2Radar.Overlay;
+
+Console.OutputEncoding = Encoding.UTF8;
 
 // ── Self-relaunch with random process name ──
 if (!args.Contains("--launched"))

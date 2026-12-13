@@ -8,6 +8,7 @@ public sealed class SettingsForm : Form
     private readonly CheatManager _cheats;
     private readonly RadarSettings _rs;
     private readonly Dictionary<string, CheckBox> _cheatBoxes = new();
+    private Label? _headerLabel;
 
     public SettingsForm(CheatManager cheats, RadarSettings rs)
     {
@@ -17,33 +18,36 @@ public sealed class SettingsForm : Form
 
     private void BuildUI()
     {
-        Text = "Settings (F9)";
+        var zh = L10n.IsZh(_rs);
+        Text = L10n.Pick(zh, "快捷设置 (F9)", "Settings (F9)");
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
         TopMost = true; StartPosition = FormStartPosition.Manual;
         Location = new Point(50, 50);
         BackColor = Color.FromArgb(35, 35, 45);
         ForeColor = Color.White;
-        Font = new Font("Segoe UI", 9.5f);
+        Font = new Font("Microsoft YaHei UI", 9.5f);
         ShowInTaskbar = false;
 
         var panel = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(35, 35, 45) };
         var y = 12;
 
-        panel.Controls.Add(new Label
+        _headerLabel = new Label
         {
-            Text = "Cheats (F11 for full radar settings)",
+            Text = L10n.Pick(zh, "功能开关 (按 F11 打开完整 Web 控制台)", "Cheats (F11 for full radar settings)"),
             Location = new Point(10, y), AutoSize = true,
             ForeColor = Color.FromArgb(120, 180, 255),
-            Font = new Font("Segoe UI", 10f, System.Drawing.FontStyle.Bold),
-        });
-        y += 24;
+            Font = new Font("Microsoft YaHei UI", 10f, System.Drawing.FontStyle.Bold),
+        };
+        panel.Controls.Add(_headerLabel);
+        y += 26;
 
         foreach (var (name, info) in _cheats.GetStatus())
         {
             var capName = name;
+            var labelText = L10n.CheatFullName(name, info.ShortName, zh) + (info.Found ? "" : L10n.Pick(zh, " (不可用)", " (n/a)"));
             var cb = new CheckBox
             {
-                Text = info.ShortName + (info.Found ? "" : " (n/a)"),
+                Text = labelText,
                 Location = new Point(14, y + 2), AutoSize = true,
                 Checked = info.Active, Enabled = info.Found,
                 ForeColor = info.Found ? Color.White : Color.Gray,
@@ -54,10 +58,10 @@ public sealed class SettingsForm : Form
 
             if (info.HasSlider)
             {
-                var sp = new Panel { Location = new Point(90, y - 1), Size = new Size(230, 30), BackColor = SystemColors.Control };
+                var sp = new Panel { Location = new Point(155, y - 1), Size = new Size(190, 30), BackColor = SystemColors.Control };
                 var tb = new TrackBar
                 {
-                    Location = new Point(0, 0), Size = new Size(200, 30),
+                    Location = new Point(0, 0), Size = new Size(186, 30),
                     Minimum = (int)info.Min, Maximum = (int)info.Max,
                     Value = Math.Clamp((int)info.Value, (int)info.Min, (int)info.Max),
                     TickStyle = TickStyle.None, SmallChange = 50, LargeChange = 200,
@@ -65,7 +69,7 @@ public sealed class SettingsForm : Form
                 };
                 sp.Controls.Add(tb);
                 panel.Controls.Add(sp);
-                var vl = new Label { Text = $"{(int)info.Value}", Location = new Point(325, y + 5), AutoSize = true, ForeColor = Color.FromArgb(130, 200, 255) };
+                var vl = new Label { Text = $"{(int)info.Value}", Location = new Point(352, y + 5), AutoSize = true, ForeColor = Color.FromArgb(130, 200, 255) };
                 panel.Controls.Add(vl);
                 tb.Scroll += (_, _) => { _cheats.SetConstantValue(capName, tb.Value); vl.Text = $"{tb.Value}"; if (!cb.Checked) cb.Checked = true; };
                 cb.CheckedChanged += (_, _) => { if (cb.Checked) _cheats.SetConstantValue(capName, tb.Value); else _cheats.Toggle(capName); };
@@ -79,13 +83,23 @@ public sealed class SettingsForm : Form
         }
 
         Controls.Add(panel);
-        ClientSize = new Size(400, y + 20);
+        ClientSize = new Size(420, y + 20);
     }
 
     public void SyncState()
     {
+        var zh = L10n.IsZh(_rs);
+        Text = L10n.Pick(zh, "快捷设置 (F9)", "Settings (F9)");
+        if (_headerLabel != null)
+            _headerLabel.Text = L10n.Pick(zh, "功能开关 (按 F11 打开完整 Web 控制台)", "Cheats (F11 for full radar settings)");
         foreach (var (name, info) in _cheats.GetStatus())
-            if (_cheatBoxes.TryGetValue(name, out var cb) && cb.Checked != info.Active) cb.Checked = info.Active;
+        {
+            if (_cheatBoxes.TryGetValue(name, out var cb))
+            {
+                cb.Text = L10n.CheatFullName(name, info.ShortName, zh) + (info.Found ? "" : L10n.Pick(zh, " (不可用)", " (n/a)"));
+                if (cb.Checked != info.Active) cb.Checked = info.Active;
+            }
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
