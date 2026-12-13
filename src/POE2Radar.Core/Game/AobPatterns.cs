@@ -48,21 +48,32 @@ public static class AobPatterns
 
     /// <summary>
     /// PoE2 "Game States" pattern (GameHelper2 StaticOffsetsPatterns.cs):
-    ///   <c>48 39 2D ^ ?? ?? ?? ?? 0F 85 16 01 00 00</c>
+    ///   <c>83 EC 40 48 8B F1 33 ED 48 39 2D ^ ?? ?? ?? ?? 0F 85 ?? ?? 00 00 B9 ?? 01 00 00</c>
     /// The instruction is <c>cmp [rip+rel32], rbp</c> (48 39 2D + rel32 = 7 bytes); the rel32
     /// resolves to the GameStates global pointer slot. Deref the slot → GameState root.
-    /// The trailing <c>0F 85 …</c> (jnz) is included for uniqueness.
+    /// Wildcards the jnz target (drifted 0x116 → 0x120 on 2026-12-13) and sizeof(GameState) low byte
+    /// while anchoring on the surrounding prologue + alloc size for a unique hit.
     /// </summary>
     public static readonly Pattern[] GameStateRefs =
     [
         new Pattern(
             Bytes: new byte?[] {
+                0x83, 0xEC, 0x40, 0x48, 0x8B, 0xF1, 0x33, 0xED,
                 0x48, 0x39, 0x2D, null, null, null, null,
-                0x0F, 0x85, 0x16, 0x01, 0x00, 0x00
+                0x0F, 0x85, null, null, 0x00, 0x00,
+                0xB9, null, 0x01, 0x00, 0x00
+            },
+            DispOffset:  11,  // rel32 starts after 8-byte prefix + 48 39 2D
+            InstrLen:    15,  // 8-byte prefix + 7-byte cmp [rip+rel32], rbp
+            Description: "PoE2 GameStates global slot (resilient pattern, validated 2026-12-13)"),
+        new Pattern(
+            Bytes: new byte?[] {
+                0x48, 0x39, 0x2D, null, null, null, null,
+                0x0F, 0x85, 0x20, 0x01, 0x00, 0x00
             },
             DispOffset:  3,   // rel32 starts after 48 39 2D
             InstrLen:    7,   // cmp [rip+rel32], rbp
-            Description: "PoE2 GameStates global slot (GameHelper2 'Game States')"),
+            Description: "PoE2 GameStates global slot (exact 2026-12-13 build)"),
     ];
 
     // Future root objects can be added here in the same form:

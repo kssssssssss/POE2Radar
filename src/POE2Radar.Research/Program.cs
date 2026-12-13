@@ -24,6 +24,9 @@ Console.WriteLine($"Attached to {process.ProcessName} (PID {process.ProcessId})"
 Console.WriteLine($"Main module base: 0x{process.MainModuleBase:X16}  size: 0x{process.MainModuleSize:X}");
 var reader = new MemoryReader(process);
 
+if (HasFlag(args, "--verify"))
+    return RunVerify(process, reader);
+
 if (HasFlag(args, "--aob"))
     return RunAobScan(process, reader);
 
@@ -125,13 +128,13 @@ static int RunEntityProbe(MemoryReader reader, nint entity)
 
     // Render.CurrentWorldPosition validated @ +0x138 on live PoE2 (GameHelper2's 0xB8 is stale here).
     if (byName.TryGetValue("Render", out var render) && render != 0 &&
-        reader.TryReadStruct<POE2Radar.Core.Game.Vector3>(render + 0x138, out var world))
+        reader.TryReadStruct<POE2Radar.Core.Game.Vector3>(render + Poe2.Render.CurrentWorldPosition, out var world))
     {
         Console.WriteLine($"  Render.World : ({world.X:F1}, {world.Y:F1}, {world.Z:F1})");
         Console.WriteLine($"  → Grid       : ({world.X / WorldToGridRatio:F1}, {world.Y / WorldToGridRatio:F1})");
     }
     if (byName.TryGetValue("Life", out var life) && life != 0 &&
-        reader.TryReadStruct<POE2Radar.Core.Game.VitalStruct>(life + 0x1A8, out var hp))
+        reader.TryReadStruct<POE2Radar.Core.Game.VitalStruct>(life + Poe2.Life.Health, out var hp))
     {
         Console.WriteLine($"  Life.Health  : {hp.Current} / {hp.Max}");
     }
@@ -200,8 +203,8 @@ static int RunCamera(ProcessHandle process, MemoryReader reader)
     Win.GetClientRect(Win.GetForegroundWindow(), out var rc);
     int W = rc.right - rc.left, H = rc.bottom - rc.top;
     if (W <= 0) { W = 1920; H = 1080; }
-    var cam368 = SafePtr(reader, igs + 0x368);
-    Console.WriteLine($"InGameState 0x{igs:X}  Camera(*+0x368) 0x{cam368:X}  player world=({w.X:F1},{w.Y:F1},{w.Z:F1})  window={W}x{H}");
+    var camObj = SafePtr(reader, igs + Poe2.InGameState.Camera);
+    Console.WriteLine($"InGameState 0x{igs:X}  Camera(*+0x{Poe2.InGameState.Camera:X}) 0x{camObj:X}  player world=({w.X:F1},{w.Y:F1},{w.Z:F1})  window={W}x{H}");
     var monsters = new List<POE2Radar.Core.Game.Vector3>();
     var head = SafePtr(reader, ai + Poe2.AreaInstance.AwakeEntities);
     if (head != 0)
@@ -231,13 +234,13 @@ static int RunCamera(ProcessHandle process, MemoryReader reader)
         return ((cx/cw/2f + 0.5f) * W, (0.5f - cy/cw/2f) * H, cw);
     }
 
-    // Zoom per the community note (Camera+0x528) — a sanity readout.
-    if (cam368 != 0 && reader.TryReadStruct<float>(cam368 + 0x528, out var zoom)) Console.WriteLine($"  Camera.Zoom(*+0x528) = {zoom}");
+    // Zoom per Poe2.Camera.Zoom — a sanity readout.
+    if (camObj != 0 && reader.TryReadStruct<float>(camObj + Poe2.Camera.Zoom, out var zoom)) Console.WriteLine($"  Camera.Zoom(*+0x{Poe2.Camera.Zoom:X}) = {zoom}");
 
-    // Scan candidate camera objects: the +0x368 camera first, then any pointer in InGameState.
+    // Scan candidate camera objects: the Camera object first, then any pointer in InGameState.
     var objs = new List<(string label, nint addr)>();
-    if (cam368 != 0) objs.Add(("Camera+0x368", cam368));
-    for (var o = 0; o < 0x600; o += 8) { var p = SafePtr(reader, igs + o); if (p != 0 && p != cam368) objs.Add(($"IGS+0x{o:X3}", p)); }
+    if (camObj != 0) objs.Add(($"Camera+0x{Poe2.InGameState.Camera:X}", camObj));
+    for (var o = 0; o < 0x600; o += 8) { var p = SafePtr(reader, igs + o); if (p != 0 && p != camObj) objs.Add(($"IGS+0x{o:X3}", p)); }
 
     var buf = new byte[0x600];
     foreach (var (label, cam) in objs)
@@ -272,12 +275,12 @@ static int RunCamera(ProcessHandle process, MemoryReader reader)
 // name/level, camera/zoom — and dump the camera object so the WorldToScreen matrix can be found.
 static int RunInfo(ProcessHandle process, MemoryReader reader)
 {
-    var (igs, _, ai, lp) = ResolveChain(process, reader);
+    var (_, igs, ai, lp) = ResolveChain(process, reader);
     if (ai == 0) { Console.Error.WriteLine("Could not resolve chain (in game?)."); return 1; }
     Console.WriteLine($"InGameState 0x{igs:X}  AreaInstance 0x{ai:X}  LocalPlayer 0x{lp:X}");
 
-    // Area name: AreaInstance+0xA0 -> AreaInfo -> +0x00 -> UTF-16 "Code\0Name\0".
-    var areaInfo = SafePtr(reader, ai + 0xA0);
+    // Area name: AreaInstance+AreaInfoPtr -> AreaInfo -> +0x00 -> UTF-16 "Code\0Name\0".
+    var areaInfo = SafePtr(reader, ai + Poe2.AreaInstance.AreaInfoPtr);
     var strPtr = SafePtr(reader, areaInfo);
     var code = reader.ReadStringUtf16(strPtr, 64);
     var name = code.Length > 0 ? reader.ReadStringUtf16(strPtr + (nint)((code.Length + 1) * 2), 64) : "";
@@ -288,20 +291,20 @@ static int RunInfo(ProcessHandle process, MemoryReader reader)
     {
         var c = ResolveComponentAddr(reader, lp, compName);
         if (c == 0) continue;
-        var nm0x1B0 = reader.ReadStringUtf16(c + 0x1B0, 32);
-        var nmStd = ReadStdWString(reader, c + 0x1B0);
-        reader.TryReadStruct<int>(c + 0x204, out var lvl204);
-        reader.TryReadStruct<byte>(c + 0x204, out var lvlByte);
-        Console.WriteLine($"  [{compName}] @0x{c:X}  name@0x1B0(raw)='{nm0x1B0}' (std)='{nmStd}'  lvl@0x204 int={lvl204} byte={lvlByte}");
+        var nmRaw = reader.ReadStringUtf16(c + Poe2.PlayerComponent.Name, 32);
+        var nmStd = ReadStdWString(reader, c + Poe2.PlayerComponent.Name);
+        reader.TryReadStruct<int>(c + Poe2.PlayerComponent.Level, out var lvlInt);
+        reader.TryReadStruct<byte>(c + Poe2.PlayerComponent.Level, out var lvlByte);
+        Console.WriteLine($"  [{compName}] @0x{c:X}  name@0x{Poe2.PlayerComponent.Name:X}(raw)='{nmRaw}' (std)='{nmStd}'  lvl@0x{Poe2.PlayerComponent.Level:X} int={lvlInt} byte={lvlByte}");
     }
 
-    // Camera: InGameState+0x368 -> Camera; Zoom @ +0x528. Dump +0x000..+0x160 to spot the 4x4 matrix.
-    var cam = SafePtr(reader, igs + 0x368);
+    // Camera: InGameState+Camera -> Camera; Zoom @ Poe2.Camera.Zoom.
+    var cam = SafePtr(reader, igs + Poe2.InGameState.Camera);
     Console.WriteLine($"Camera 0x{cam:X}");
     if (cam != 0)
     {
-        reader.TryReadStruct<float>(cam + 0x528, out var zoom);
-        Console.WriteLine($"  Zoom@0x528 = {zoom}");
+        reader.TryReadStruct<float>(cam + Poe2.Camera.Zoom, out var zoom);
+        Console.WriteLine($"  Zoom@0x{Poe2.Camera.Zoom:X} = {zoom}");
         var buf = new byte[0x160];
         if (reader.TryReadBytes(cam, buf) == buf.Length)
             for (var i = 0; i < buf.Length; i += 16)
@@ -398,7 +401,7 @@ static int RunTiles(ProcessHandle process, MemoryReader reader)
 {
     var (_, _, ai, _) = ResolveChain(process, reader);
     if (ai == 0) { Console.Error.WriteLine("Could not resolve chain (in game?)."); return 1; }
-    var terrain = ai + 0x8A0;
+    var terrain = ai + Poe2.AreaInstance.TerrainMetadata;
     reader.TryReadStruct<long>(terrain + 0x18, out var tilesX);
     reader.TryReadStruct<nint>(terrain + 0x28, out var first);
     reader.TryReadStruct<nint>(terrain + 0x30, out var last);
@@ -808,6 +811,49 @@ static int RunDump(MemoryReader reader, nint addr, int len)
         var hex = string.Join(' ', Enumerable.Range(0, n).Select(j => buf[i + j].ToString("X2")));
         Console.WriteLine($"  +0x{i:X3}  {hex}");
     }
+    return 0;
+}
+
+static int RunVerify(ProcessHandle process, MemoryReader reader)
+{
+    nint slot = 0;
+    foreach (var pat in AobPatterns.GameStateRefs)
+    {
+        foreach (var s in AobScanner.ScanForResolvedAddresses(process, reader, pat).Distinct())
+        {
+            if (new Poe2Live(reader, s).TryResolve(out _, out _, out _)) { slot = s; break; }
+        }
+        if (slot != 0) break;
+    }
+    if (slot == 0) { Console.Error.WriteLine("FAIL: Could not resolve GameState slot / in-game chain."); return 1; }
+
+    var live = new Poe2Live(reader, slot);
+    if (!live.TryResolve(out var igs, out var ai, out var lp))
+    { Console.Error.WriteLine("FAIL: TryResolve returned false."); return 1; }
+
+    Console.WriteLine($"GameStateSlot : 0x{slot:X16}");
+    Console.WriteLine($"InGameState   : 0x{igs:X16}");
+    Console.WriteLine($"AreaInstance  : 0x{ai:X16}");
+    Console.WriteLine($"LocalPlayer   : 0x{lp:X16}");
+    Console.WriteLine($"Area          : code='{live.AreaCode(ai)}'  level={live.AreaLevel(ai)}  hash=0x{live.AreaHash(ai):X8}");
+    Console.WriteLine($"Player        : name='{live.PlayerName(lp)}'  level={live.PlayerLevel(lp)}  grid={live.PlayerGrid(lp)}");
+    var vit = live.PlayerVitals(lp);
+    Console.WriteLine(vit is { } v
+        ? $"Vitals        : HP={v.HpCur}/{v.HpUnreserved} ({v.HpPct:F0}%)  Mana={v.ManaCur}/{v.ManaUnreserved} ({v.ManaPct:F0}%)  ES={v.EsCur}/{v.EsUnreserved} ({v.EsPct:F0}%)"
+        : "Vitals        : <null>");
+    var ents = live.Entities(ai);
+    Console.WriteLine($"Entities      : {ents.Count} ({string.Join(", ", ents.GroupBy(e => e.Category).Select(g => $"{g.Key}={g.Count()}"))})");
+    var terr = live.Terrain(ai);
+    Console.WriteLine(terr is { } t ? $"Terrain       : {t.Width}x{t.Height} ({t.Walkable.Count(b => b != 0)} walkable cells)" : "Terrain       : <null>");
+    var lms = live.Landmarks(ai);
+    Console.WriteLine($"Landmarks     : {lms.Count}");
+    var map = live.ReadMap(igs, ai);
+    Console.WriteLine($"MapUI         : visible={map.IsVisible} shift=({map.ShiftX:F1},{map.ShiftY:F1}) zoom={map.Zoom:F3}  minimapAvail={live.GameMinimap.Available} minimapZoom={live.GameMinimap.Zoom:F3}");
+    var cam = live.CameraMatrix(igs);
+    Console.WriteLine(cam != null ? $"CameraMatrix  : OK (m0={cam[0]:F5}, m5={cam[5]:F5}, m15={cam[15]:F2})" : "CameraMatrix  : <null>");
+    Console.WriteLine("\nCheats:");
+    var cm = new POE2Radar.Core.Cheats.CheatManager(process, reader);
+    cm.ScanAndResolve();
     return 0;
 }
 

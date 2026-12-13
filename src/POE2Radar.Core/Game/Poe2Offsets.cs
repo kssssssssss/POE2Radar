@@ -24,21 +24,21 @@ public static class Poe2
     /// </summary>
     public static class GameState
     {
-        public const int CurrentStatePtr = 0x08;  // (GH2) StdVector — current state
-        public const int States          = 0x48;  // (GH2) inline array of 12 × StdTuple2D<IntPtr> (16 bytes each)
-        public const int StateSlotStride = 0x10;   // each slot is StdTuple2D<IntPtr> (ptr + extra)
-        public const int StateSlotCount  = 12;
+        public const int CurrentStatePtr = 0x10;  // ✓ StdVector — current state (was 0x08; shifted +0x08 on 2026-12-13)
+        public const int States          = 0x50;  // ✓ inline array of 13 × StdTuple2D<IntPtr> (was 0x48; shifted +0x08)
+        public const int StateSlotStride = 0x10;  // each slot is StdTuple2D<IntPtr> (ptr + extra)
+        public const int StateSlotCount  = 13;
     }
 
     /// <summary>
-    /// InGameState. Resolve it from <c>GameState.CurrentStatePtr</c> (StdVector @ +0x08): the
+    /// InGameState. Resolve it from <c>GameState.CurrentStatePtr</c> (StdVector @ +0x10): the
     /// vector's first element is the active state pointer when in-game. ✓ (matches States[] slot).
     /// </summary>
     public static class InGameState
     {
         public const int AreaInstanceData = 0x290; // ✓ → AreaInstance (validated: target holds the local player)
-        public const int UiRoot           = 0x2F0; // ✓ → root UiElement (self-ref; children are UI elements)
-        public const int Camera           = 0x368; // ✓ → Camera object (Zoom @ +0x528 == 1.0 confirmed)
+        public const int UiRoot           = 0x308; // ✓ → root UiElement (was 0x2F0; shifted +0x18 on 2026-12-13)
+        public const int Camera           = 0x328; // ✓ → Camera object (was 0x368; W2S @ +0x190, Zoom @ +0x518 confirmed)
         public const int WorldData        = 0x310; // (GH2-drift) → WorldData (area name + camera) — TBD
         public const int UiRootStructPtr  = 0x340; // (GH2-drift) reads 0 here — TBD
     }
@@ -57,17 +57,17 @@ public static class Poe2
     /// </summary>
     public static class AreaInstance
     {
-        public const int AreaInfoPtr      = 0x0A0;  // ✓ → AreaInfo; +0x00 → UTF-16 "Code\0Name\0" (Code validated 'G1_town')
-        public const int LocalPlayer      = 0x5A0;  // ✓ → player Entity (value-scanned player matched here)
-        public const int ServerDataPtr    = 0x580;  // candidate (heap ptr just before the player slot)
-        public const int AwakeEntities    = 0x6C0;  // ✓ StdMap of live entities (id→EntityPtr); validated size=378
-        public const int SleepingEntities = 0x6D0;  // ✓ StdMap (validated size=58)
-        public const int TerrainMetadata  = 0x8A0;  // ✓ TerrainStruct base (GH2's 0xD20 drifted)
-        public const int CurrentAreaLevel = 0x0C4;  // ✓ int — per-area, validated 27/32 (GH2's 0xBC drifted)
-        public const int CurrentAreaHash  = 0x11C;  // ✓ uint — per-area random hash (GH2's 0xFC drifted; +0x120 paired seed)
+        public const int AreaInfoPtr      = 0x0A8;  // ✓ → AreaInfo; +0x00 → UTF-16 Code (was 0x0A0; validated 'G_Endgame_Town')
+        public const int LocalPlayer      = 0x5E8;  // ✓ → player Entity (was 0x5A0; shifted +0x48 on 2026-12-13)
+        public const int ServerDataPtr    = 0x5C8;  // ✓ heap ptr 0x20 before LocalPlayer (was 0x580; shifted +0x48)
+        public const int AwakeEntities    = 0x750;  // ✓ StdMap of live entities (was 0x6C0; shifted +0x90)
+        public const int SleepingEntities = 0x760;  // ✓ StdMap of sleeping/visual entities (was 0x6D0; shifted +0x90)
+        public const int TerrainMetadata  = 0x940;  // ✓ TerrainStruct base (was 0x8A0; shifted +0xA0)
+        public const int CurrentAreaLevel = 0x0CC;  // ✓ int — per-area level (was 0x0C4; shifted +0x08, validated 65)
+        public const int CurrentAreaHash  = 0x12C;  // ✓ uint — per-area random hash (was 0x11C; shifted +0x10; +0x130 paired seed)
     }
 
-    /// <summary>Entity StdMap conventions. Maps live at AreaInstance+0x6C0 (Awake) / +0x6D0 (Sleeping).</summary>
+    /// <summary>Entity StdMap conventions. Maps live at AreaInstance+0x750 (Awake) / +0x760 (Sleeping).</summary>
     public static class EntityList
     {
         public const int StdMapSize = 0x10; // each StdMap is {Head ptr, int Size, pad} = 16 bytes
@@ -148,20 +148,20 @@ public static class Poe2
         public const int ModelBounds          = 0x144; // candidate (3 floats right after world pos)
     }
 
-    /// <summary>Player component — character name + level. ✓ validated (name StdWString, level byte 27).</summary>
+    /// <summary>Player component — character name + level. ✓ validated (name StdWString @ +0x1B0, level byte @ +0x20C = 91).</summary>
     public static class PlayerComponent
     {
         public const int Name  = 0x1B0; // ✓ StdWString
-        public const int Level = 0x204; // ✓ byte (low byte of a u32 slot)
+        public const int Level = 0x20C; // ✓ byte (was 0x204; shifted +0x08 on 2026-12-13)
     }
 
-    /// <summary>Camera object (at InGameState+0x368). Holds the WorldToScreen matrix.</summary>
+    /// <summary>Camera object (at InGameState+0x328). Holds the WorldToScreen matrix.</summary>
     public static class Camera
     {
         // The matrix is stored duplicated (two identical 0x40-byte copies back-to-back); the first
-        // copy is at +0x1A0. Row-major Matrix4x4; screen = project(world * M). Validated visually.
-        public const int WorldToScreenMatrix = 0x1A0;
-        public const int Zoom = 0x528; // float, == 1.0 confirmed
+        // copy is at +0x190 (was +0x1A0). Row-major Matrix4x4; screen = project(world * M).
+        public const int WorldToScreenMatrix = 0x190; // ✓ (shifted -0x10 on 2026-12-13)
+        public const int Zoom = 0x518; // ✓ float, == 1.0 confirmed (and verified via InfiniteZoom movss [rsi+0x518], xmm1)
     }
 
     /// <summary>MinimapIcon component — present on entities the game marks as map POIs (waypoints,
@@ -338,23 +338,23 @@ public static class Poe2
     }
 
     /// <summary>
-    /// MapUiElement (large map + minimap share this class/vtable). ✓ validated live: exactly two
-    /// elements carry DefaultShift=(0,-20) with Zoom=0.5. Struct shape matches GH2 (shifted +0x70):
-    /// Shift→DefaultShift = 8, DefaultShift→Zoom = 0x38.
+    /// MapUiElement (large map + minimap share this class/vtable). ✓ validated live 2026-12-13:
+    /// exactly two elements carry DefaultShift=(0,-20) with Zoom=0.55/1.0. Shifted -0x18 from prior build
+    /// (matching UiElement.Flags 0x180→0x168): Shift→DefaultShift = 8, DefaultShift→Zoom = 0x38.
     /// </summary>
     public static class MapUiElement
     {
-        public const int Shift        = 0x368; // ✓ StdTuple2D<float>
-        public const int DefaultShift = 0x370; // ✓ StdTuple2D<float> (0,-20)
-        public const int Zoom         = 0x3A8; // ✓ float (0.5 live)
+        public const int Shift        = 0x350; // ✓ StdTuple2D<float> (was 0x368; -0x18)
+        public const int DefaultShift = 0x358; // ✓ StdTuple2D<float> (0,-20) (was 0x370; -0x18)
+        public const int Zoom         = 0x390; // ✓ float (0.55 / 1.0 live) (was 0x3A8; -0x18)
     }
 
-    /// <summary>UiElement base — ✓ validated live (GH2's offsets drifted: Self 0x30→0x8, Flags 0x1B8→0x180).</summary>
+    /// <summary>UiElement base — ✓ validated live 2026-12-13 (Flags 0x180→0x168, -0x18).</summary>
     public static class UiElement
     {
         public const int Self           = 0x08;  // ✓ self pointer
         public const int Children       = 0x10;  // ✓ StdVector of child UiElement pointers
-        public const int Flags          = 0x180; // ✓ uint; IsVisibleLocal = bit 0x0B (toggle-diff: 0x2EF1↔0x26F1)
+        public const int Flags          = 0x168; // ✓ uint; IsVisibleLocal = bit 0x0B (0x502EF1 vs 0x5026F1, xor=0x800)
         public const int FlagVisibleBit = 0x0B;  // ✓ visible bit (set when shown)
         // Full visibility is hierarchical: an element is shown iff its own bit 0x0B AND every
         // ancestor's bit are set. Walk Parent up to UiRoot (Parent offset still TBD).

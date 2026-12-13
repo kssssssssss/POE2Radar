@@ -92,7 +92,7 @@ public sealed class Poe2Live
         if (gameState == 0) return false;
 
         // InGameState = first element of the CurrentStatePtr StdVector; fall back to States[].
-        var candidates = new List<nint>(13);
+        var candidates = new List<nint>(Poe2.GameState.StateSlotCount + 1);
         var vecFirst = Ptr(gameState + Poe2.GameState.CurrentStatePtr);
         if (vecFirst != 0) candidates.Add(Ptr(vecFirst));
         for (var i = 0; i < Poe2.GameState.StateSlotCount; i++)
@@ -153,7 +153,7 @@ public sealed class Poe2Live
         return c == 0 ? "" : ReadStdWString(c + Poe2.PlayerComponent.Name);
     }
 
-    /// <summary>Local character level (byte @ Player+0x204).</summary>
+    /// <summary>Local character level (byte @ Player+0x20C).</summary>
     public int PlayerLevel(nint localPlayer)
     {
         var c = PlayerComp(localPlayer);
@@ -786,7 +786,7 @@ public sealed class Poe2Live
     /// <summary>Resolve a component address by name. Public for use by the component inspector.</summary>
     public nint ResolveComponentAddress(nint entity, string name) => ResolveComponent(entity, name);
 
-    /// <summary>WorldToScreen matrix (16 floats, row-major) from Camera@InGameState+0x368. Null if unavailable.</summary>
+    /// <summary>WorldToScreen matrix (16 floats, row-major) from Camera@InGameState+0x328. Null if unavailable.</summary>
     public float[]? CameraMatrix(nint inGameState)
     {
         var cam = Ptr(inGameState + Poe2.InGameState.Camera);
