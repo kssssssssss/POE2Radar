@@ -114,6 +114,9 @@ Output: `Overlay.exe` (self-contained, no runtime needed).
 | `POE2Radar.Core` | Memory reading, offset tables, AOB scanning, cheat engine |
 | `POE2Radar.Overlay` | Tick loop, Direct2D overlay, WinForms settings, HTTP API + web dashboard |
 | `POE2Radar.Research` | Dev-time offset discovery and validation tools |
+| `mcp-server` | Node.js MCP server exposing live game data & controls to AI clients |
+
+For detailed usage of every tool, HTTP REST API endpoints, MCP tools, and Core C# APIs, see [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
 
 ## Credits
 
