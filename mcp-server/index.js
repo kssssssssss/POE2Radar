@@ -164,5 +164,56 @@ server.tool("search_database",
   }
 );
 
+// ── Script Mode ──
+
+server.tool("list_scripts", "List all saved JavaScript automation/campaign scripts and current runner status", {}, async () => {
+  const res = await api("/api/scripts");
+  return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+});
+
+server.tool("get_script",
+  "Read the source code of a saved script",
+  { name: z.string().describe("Script filename, e.g. 01_campaign_auto.js") },
+  async ({ name }) => {
+    const res = await api(`/api/scripts/file?name=${encodeURIComponent(name)}`);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("save_script",
+  "Create or update a JavaScript automation/campaign script",
+  {
+    name: z.string().describe("Script filename, e.g. act1_quest.js"),
+    code: z.string().describe("JavaScript code using game/player/world/nav/combat/input/script APIs"),
+  },
+  async ({ name, code }) => {
+    const res = await api("/api/scripts/file", "POST", { name, code });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("run_script",
+  "Run a saved script or inline JavaScript code (supports dryRun=true for safe testing without sending real OS input)",
+  {
+    name: z.string().optional().describe("Saved script name to run"),
+    code: z.string().optional().describe("Inline JS code to execute directly"),
+    dryRun: z.boolean().optional().describe("If true, simulates input calls safely without clicking/typing"),
+  },
+  async ({ name, code, dryRun }) => {
+    const res = await api("/api/scripts/run", "POST", { name, code, dryRun: !!dryRun });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("stop_script", "Stop the currently running script and release all held keys/buttons", {}, async () => {
+  const res = await api("/api/scripts/stop", "POST");
+  return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+});
+
+server.tool("script_status", "Get live status, current step, elapsed time, errors, and logs of the script engine", {}, async () => {
+  const res = await api("/api/scripts/status");
+  return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+});
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

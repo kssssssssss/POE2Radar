@@ -19,9 +19,11 @@ internal static class Bootstrap
         }
 
         Console.WriteLine("Scanning for GameState via 'Game States' AOB pattern...");
+        nint fallbackSlot = 0;
         foreach (var pattern in AobPatterns.GameStateRefs)
         {
-            foreach (var slot in AobScanner.ScanForResolvedAddresses(process, reader, pattern).Distinct())
+            var slots = AobScanner.ScanForResolvedAddresses(process, reader, pattern).Distinct().ToList();
+            foreach (var slot in slots)
             {
                 var live = new Poe2Live(reader, slot);
                 if (live.TryResolve(out _, out _, out var localPlayer))
@@ -30,10 +32,30 @@ internal static class Bootstrap
                     return slot;
                 }
             }
+
+            // If a pattern matched uniquely and dereferences to a valid heap GameState object
+            // (e.g. user is at login / character select / loading screen), accept it and wait in-game.
+            if (fallbackSlot == 0 && slots.Count == 1 && LooksLikeGameStateSlot(reader, slots[0]))
+                fallbackSlot = slots[0];
         }
 
-        Console.Error.WriteLine("Pattern matched but no slot resolved to an in-game chain.");
-        Console.Error.WriteLine("Make sure you're loaded into a zone (not at login / character select).");
+        if (fallbackSlot != 0)
+        {
+            Console.WriteLine($"  GameState slot: 0x{fallbackSlot:X16}  (waiting to enter a zone...)");
+            return fallbackSlot;
+        }
+
+        Console.Error.WriteLine("Pattern matched but no slot resolved to a valid GameState.");
         return 0;
+    }
+
+    private static bool LooksLikeGameStateSlot(MemoryReader reader, nint slot)
+    {
+        if (!reader.TryReadStruct<nint>(slot, out var gs)) return false;
+        var u = (ulong)gs;
+        if (u < 0x10000 || u > 0x7FFFFFFFFFFF) return false;
+        if (!reader.TryReadStruct<nint>(gs + Poe2.GameState.CurrentStatePtr, out var first)) return false;
+        var fu = (ulong)first;
+        return fu >= 0x10000 && fu <= 0x7FFFFFFFFFFF;
     }
 }

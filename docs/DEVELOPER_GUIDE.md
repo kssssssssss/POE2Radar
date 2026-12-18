@@ -75,9 +75,10 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `F3` | 开关 **InfiniteZoom**（解除镜头缩放上限） |
 | `F4` | 开关 **EnemyHealthBars**（强制显示敌人血条） |
 | `F5` | 开关 **PlayerLightRadius**（修改玩家光照半径，数值在 F9 窗口滑动条调节） |
+| `F6` | 启动 / 停止当前选中的脚本（默认 `01_campaign_auto.js`） |
 | `F7` | 循环切换手动寻路目标（来源 `config/pathing_targets.json` 中已启用项） |
 | `Esc` | 清除手动寻路目标，恢复自动寻找最近目标 |
-| `F8` | 开关自动药剂 / 自动技能总开关（仅游戏窗口前台聚焦时触发） |
+| `F8` | 开关自动药剂 / 自动技能总开关（与 Web 控制台完全同步，仅游戏窗口前台聚焦时触发） |
 | `F9` | 打开 / 隐藏 WinForms 设置窗口（作弊开关与光照滑动条） |
 | `F10` | 显示 / 隐藏整个雷达覆盖层 |
 | `F11` | 在默认浏览器打开 Web 控制台（`http://localhost:7777`） |
@@ -97,6 +98,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `config/watched_entities.json` | 关注实体规则表（`pattern`, `label`, `color`, `enabled`, `size`），为空时加载内置 `default_watched.json` |
 | `config/pathing_targets.json` | 自动寻路优先级目标列表（默认含 `AreaTransition`, `Waypoint`, `Checkpoint`, `QuestChest`, `QuestObject` 等） |
 | `config/auto_rules.json` | 自动化按键规则列表（默认含 Life Flask、Mana Flask、Guard Skill） |
+| `config/scripts/*.js` | JavaScript 自动过剧情/战斗脚本及持久化状态 `_state.json` |
 
 ---
 
@@ -180,6 +182,12 @@ npm install
 | `get_rules` | 无 | `GET /api/rules` | 获取自动药剂/自动技能规则引擎开关与规则列表 |
 | `add_rule` | `name` (必填), `key` (必填，如 `"Q"`, `"1"`), `cooldown?` (`2`), `hpBelow?`, `manaBelow?`, `enemiesNearby?` | `POST /api/rules` | 新增自动化按键规则（单字符自动转为大写 ASCII/VK 码） |
 | `search_database` | `query` (必填) | `GET /api/database` | 在内置 6,692 条 GGPK 实体路径数据库中模糊检索（最多返回 50 条） |
+| `list_scripts` | 无 | `GET /api/scripts` | 列出所有已保存脚本与当前脚本引擎运行状态 |
+| `get_script` | `name` (必填) | `GET /api/scripts/file` | 读取指定脚本源代码 |
+| `save_script` | `name` (必填), `code` (必填) | `POST /api/scripts/file` | 创建或更新 JavaScript 脚本文件 |
+| `run_script` | `name?`, `code?`, `dryRun?` | `POST /api/scripts/run` | 运行已保存脚本或内联代码（`dryRun=true` 仅模拟日志不发键鼠） |
+| `stop_script` | 无 | `POST /api/scripts/stop` | 立即中止运行中脚本并释放所有按住的键鼠 |
+| `script_status` | 无 | `GET /api/scripts/status` | 获取脚本引擎状态、当前步骤、耗时、错误与实时日志 |
 
 ---
 
@@ -210,6 +218,12 @@ npm install
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/rules` | 自动化规则增删改查 |
 | `GET` / `POST` | `/api/rules/toggle` | 切换自动化规则引擎总开关 |
 | `GET` | `/api/database` | 获取完整 GGPK 实体元数据路径数组（6,692 条） |
+| `GET` | `/api/scripts` | 列出 `config/scripts/*.js` 脚本文件与当前脚本引擎状态 |
+| `GET` / `POST` / `DELETE` | `/api/scripts/file` | 读取 / 创建更新 / 删除脚本文件 |
+| `POST` | `/api/scripts/run` | 启动指定脚本或内联 JS 代码（支持 `dryRun` 模拟模式） |
+| `POST` | `/api/scripts/stop` | 强制中止当前运行中的脚本并释放所有按键 |
+| `GET` | `/api/scripts/status` | 获取脚本运行状态、步骤、耗时、错误信息与最近 250 条日志 |
+| `POST` | `/api/scripts/logs/clear` | 清空脚本运行日志 |
 
 ### 3.3 核心接口详情
 
@@ -441,3 +455,37 @@ if (live.TryResolve(out var igs, out var ai, out var lp))
     Console.WriteLine($"Area={area}, Grid={grid}, HP={vitals?.HpCur}/{vitals?.HpUnreserved}, Entities={entities.Count}");
 }
 ```
+
+---
+
+## 5. 脚本模式（JavaScript 自动过剧情引擎）
+
+脚本模式内置纯托管 **Jint (ES2023)** JavaScript 引擎，在独立可取消后台线程执行，支持在 Web 控制台「脚本模式」标签页直接编辑、模拟测试（Dry-Run）与实时查看日志，也可通过游戏内 `F6` 键或 HTTP/MCP 接口控制。
+
+### 5.1 内置模板脚本（自动生成于 `config/scripts/`）
+- **`01_campaign_auto.js`**：自动过剧情主流程模板，按 `areaCode` 映射剧情目标表，自动清怪 → 寻路至地标/任务点/传送门 → 交互过图 → 遇未知区域自动探索。
+- **`02_combat_farm.js`**：自动清图战斗示例，持续索敌、走位贴近、轮换技能与探索全图。
+- **`03_self_test.js`**：安全诊断脚本，校验 `game`/`player`/`world`/`nav`/`script` 全部 API 与坐标投影。
+
+### 5.2 脚本 API 速查
+
+| 命名空间 | 方法 | 说明 |
+|---|---|---|
+| **全局** | `log(msg)`, `sleep(ms)`, `waitUntil(fn, timeoutMs=15000, pollMs=100)`, `isRunning()` | 日志输出、可取消休眠、条件轮询、运行态检测 |
+| **`game`** | `inGame()`, `isFocused()`, `areaCode()`, `areaLevel()`, `areaHash()`, `isMapOpen()`, `windowRect()`, `waitInGame(ms)`, `waitForZoneChange(fromHash, ms)`, `waitForArea(pattern, ms)` | 区域与窗口信息、等待进图与切图 |
+| **`player`** | `grid()`, `world()`, `hpPct()`, `manaPct()`, `esPct()`, `vitals()`, `name()`, `level()`, `distanceTo(x, y)` | 角色坐标、血蓝护盾三围、距离计算 |
+| **`world`** | `entities(filter?)`, `findNearest(patOrFilter)`, `findMonsters(maxDist=80)`, `findTransitions(pat?)`, `findNpcs(pat?)`, `findChests(onlyClosed=true)`, `landmarks(pat?)`, `nearestLandmark(pat?)`, `terrainInfo()`, `worldToScreen(wx, wy, wz)`, `gridToScreen(gx, gy)`, `entityToScreen(ent)` | 实体/怪物/出口/NPC/宝箱/地标检索与 3D→屏幕坐标投影 |
+| **`nav`** | `findPath(x, y)`, `setHighlight(x, y, label?)`, `clearHighlight()`, `stepToward(x, y, opts?)`, `moveTo(x, y, opts?)`, `moveToEntity(pat, opts?)`, `moveToLandmark(pat, opts?)`, `findUnexploredPoint(minD, maxD)`, `exploreNext(opts?)`, `interact(pat, opts?)` | A* 寻路、带卡位脱困与沿途清怪的移动、未知区域探索、点击交互与过图 |
+| **`combat`** | `aimAt(ent)`, `attack(ent, skillKey="RMB", holdMs=80)`, `clearNearby(opts?)`, `setAutoRules(bool)`, `isAutoRulesEnabled()` | 瞄准攻击、按 Boss/传奇/稀有优先清怪与低血翻滚走位、联动自动药剂引擎 |
+| **`input`** | `tap(key, holdMs=35)`, `keyDown(key)`, `keyUp(key)`, `moveMouse(sx, sy)`, `moveMouseClient(cx, cy)`, `click(sx, sy, btn="LMB", holdMs=40)`, `clickClient(cx, cy, btn, holdMs)`, `releaseAll()` | 前台门控的键鼠操作（`dryRun=true` 时仅记录日志不发送真实输入） |
+| **`script`** | `setStep(text)`, `get(key, def?)`, `set(key, val)`, `clearState()`, `isDryRun()` | 在覆盖层与控制台更新当前步骤、持久化跨图剧情进度（`_state.json`） |
+
+### 5.3 自动化测试套件
+
+执行内置自检套件验证自动战斗引擎、脚本引擎、HTTP API 与实时游戏内存（无需启动 UI 窗口，不发送真实键鼠输入）：
+
+```powershell
+dotnet build POE2Radar.slnx
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selftest
+```
+

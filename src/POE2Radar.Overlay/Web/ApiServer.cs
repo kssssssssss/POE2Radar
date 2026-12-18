@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using POE2Radar.Core.Game;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Scripting;
 
 namespace POE2Radar.Overlay.Web;
 
@@ -14,6 +15,7 @@ public sealed class ApiServer : IDisposable
     private readonly WatchedEntities _watched;
     private readonly PathingTargets _pathing;
     private readonly AutoRuleEngine _autoRules;
+    private readonly ScriptEngine? _scripts;
     private readonly RadarSettings _settings;
     private volatile bool _running;
 
@@ -21,12 +23,20 @@ public sealed class ApiServer : IDisposable
 
     public WatchedEntities Watched => _watched;
 
-    public ApiServer(Func<RadarState> state, WatchedEntities watched, RadarSettings settings, PathingTargets pathing, AutoRuleEngine autoRules, int port = 7777)
+    public ApiServer(
+        Func<RadarState> state,
+        WatchedEntities watched,
+        RadarSettings settings,
+        PathingTargets pathing,
+        AutoRuleEngine autoRules,
+        ScriptEngine? scripts = null,
+        int port = 7777)
     {
         _state = state;
         _watched = watched;
         _pathing = pathing;
         _autoRules = autoRules;
+        _scripts = scripts;
         _settings = settings;
         _listener.Prefixes.Add($"http://localhost:{port}/");
     }
@@ -290,6 +300,87 @@ public sealed class ApiServer : IDisposable
             case "/api/database":
             {
                 WriteJson(ctx, LoadEntityDatabase());
+                break;
+            }
+
+            case "/api/scripts":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                WriteJson(ctx, new { scripts = _scripts.Storage.List(), status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/file":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                if (method == "GET")
+                {
+                    var name = q["name"];
+                    if (string.IsNullOrEmpty(name)) { WriteJson(ctx, new { error = "missing name" }, 400); break; }
+                    var code = _scripts.Storage.Read(name);
+                    if (code == null) { WriteJson(ctx, new { error = "not found" }, 404); break; }
+                    WriteJson(ctx, new { name, code });
+                }
+                else if (method == "POST")
+                {
+                    var body = ReadBody(ctx);
+                    var doc = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                    if (doc == null || !doc.TryGetValue("name", out var nEl)) { WriteJson(ctx, new { error = "missing name" }, 400); break; }
+                    var name = nEl.GetString() ?? "";
+                    var code = doc.TryGetValue("code", out var cEl) ? cEl.GetString() ?? "" : "";
+                    var savedName = _scripts.Storage.Save(name, code);
+                    WriteJson(ctx, new { ok = true, name = savedName });
+                }
+                else if (method == "DELETE")
+                {
+                    var name = q["name"];
+                    if (string.IsNullOrEmpty(name)) { WriteJson(ctx, new { error = "missing name" }, 400); break; }
+                    var ok = _scripts.Storage.Delete(name);
+                    WriteJson(ctx, new { ok });
+                }
+                break;
+            }
+
+            case "/api/scripts/run":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var dryRun = doc != null && doc.TryGetValue("dryRun", out var drEl) && drEl.ValueKind == JsonValueKind.True;
+                var name = doc != null && doc.TryGetValue("name", out var nEl) ? nEl.GetString() : null;
+                var code = doc != null && doc.TryGetValue("code", out var cEl) ? cEl.GetString() : null;
+                bool ok;
+                if (!string.IsNullOrEmpty(code))
+                    ok = _scripts.RunCode(code, string.IsNullOrEmpty(name) ? "<inline>" : name, dryRun);
+                else if (!string.IsNullOrEmpty(name))
+                    ok = _scripts.RunFile(name, dryRun);
+                else
+                { WriteJson(ctx, new { error = "missing name or code" }, 400); break; }
+                WriteJson(ctx, new { ok, status = _scripts.GetStatus() }, ok ? 200 : 404);
+                break;
+            }
+
+            case "/api/scripts/stop":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.Stop();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/status":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                WriteJson(ctx, _scripts.GetStatus());
+                break;
+            }
+
+            case "/api/scripts/logs/clear":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.ClearLogs();
+                WriteJson(ctx, new { ok = true });
                 break;
             }
 

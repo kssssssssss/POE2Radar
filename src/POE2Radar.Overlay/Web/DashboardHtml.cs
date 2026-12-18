@@ -61,6 +61,20 @@ tr.watched{background:#2a3a2a}
 .section h3{font-size:13px;color:#78b4ff;margin-bottom:8px}
 .saved{color:#5f5;font-size:12px;opacity:0;transition:opacity 0.3s}
 .saved.show{opacity:1}
+.script-layout{display:flex;gap:12px;align-items:flex-start}
+.script-sidebar{width:220px;flex-shrink:0;background:#22222e;border-radius:6px;padding:8px}
+.script-item{padding:6px 8px;border-radius:4px;cursor:pointer;margin-bottom:4px;background:#2a2a38;border-left:3px solid transparent}
+.script-item:hover{background:#343448}
+.script-item.active{background:#304060;border-left-color:#78b4ff}
+.script-item .sname{font-size:12px;font-weight:bold;color:#e8f0ff;word-break:break-all}
+.script-item .sdesc{font-size:10px;color:#889;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.script-main{flex:1;min-width:0}
+.script-editor{width:100%;height:300px;background:#14141c;color:#d8e8ff;border:1px solid #444;border-radius:6px;padding:10px;font-family:Consolas,'Cascadia Code',monospace;font-size:12px;line-height:1.45;resize:vertical;tab-size:2}
+.script-logs{height:160px;overflow-y:auto;background:#121218;border:1px solid #333;border-radius:6px;padding:8px;font-family:Consolas,monospace;font-size:11px;color:#bcd;white-space:pre-wrap}
+.script-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:bold}
+.badge-run{background:#1f5a2e;color:#7f9}
+.badge-dry{background:#5a481a;color:#fd6}
+.badge-stop{background:#3a3a48;color:#aaa}
 </style></head><body>
 <div class="topbar">
   <h1 data-i18n="title">雷达控制台</h1>
@@ -74,6 +88,7 @@ tr.watched{background:#2a3a2a}
   <button class="tab" data-tab="database" data-i18n="tab_database" onclick="showTab('database')">实体数据库</button>
   <button class="tab" data-tab="settings" data-i18n="tab_settings" onclick="showTab('settings')">雷达设置</button>
   <button class="tab" data-tab="rules" data-i18n="tab_rules" onclick="showTab('rules')">自动技能</button>
+  <button class="tab" data-tab="scripts" data-i18n="tab_scripts" onclick="showTab('scripts')" style="color:#7f9">脚本模式</button>
   <button class="tab" data-tab="pathing" data-i18n="tab_pathing" onclick="showTab('pathing')">自动寻路</button>
   <button class="tab" data-tab="minimap" data-i18n="tab_minimap" onclick="showTab('minimap')">小地图</button>
   <button class="tab" data-tab="landmarks" data-i18n="tab_landmarks" onclick="showTab('landmarks')">地形地标</button>
@@ -179,6 +194,59 @@ tr.watched{background:#2a3a2a}
   </div>
 </div>
 
+<!-- SCRIPTS -->
+<div class="panel" id="tab-scripts">
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap">
+    <h2 style="margin:0" data-i18n="scripts_title">脚本模式 (JavaScript 自动过剧情 / 战斗)</h2>
+    <span id="scriptBadge" class="script-badge badge-stop" data-i18n="script_stopped">已停止</span>
+    <span id="scriptStepText" style="font-size:12px;color:#9cf"></span>
+    <span style="font-size:11px;color:#888;margin-left:auto" data-i18n="script_f6_hint">游戏内按 F6 启停脚本</span>
+  </div>
+  <div class="script-layout">
+    <div class="script-sidebar">
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <button class="btn btn-add" style="flex:1" data-i18n="btn_new_script" onclick="newScript()">+ 新建</button>
+        <button class="btn btn-rm" data-i18n="btn_del_script" onclick="deleteCurrentScript()">删除</button>
+      </div>
+      <div id="scriptList"></div>
+    </div>
+    <div class="script-main">
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+        <input type="text" id="scriptName" data-i18n-ph="ph_script_name" placeholder="脚本名 (如 act1_quest.js)" style="width:200px">
+        <button class="btn btn-save" data-i18n="btn_save" onclick="saveCurrentScript()">保存</button>
+        <button class="btn btn-add" data-i18n="btn_run_script" onclick="runCurrentScript(false)">▶ 运行</button>
+        <button class="btn" style="background:#5a4a1a;color:#fd6" data-i18n="btn_dry_run" onclick="runCurrentScript(true)">🧪 模拟测试</button>
+        <button class="btn btn-rm" data-i18n="btn_stop_script" onclick="stopScript()">■ 停止</button>
+        <span class="saved" id="scriptSavedMsg" data-i18n="msg_saved">已保存！</span>
+      </div>
+      <textarea id="scriptEditor" class="script-editor" spellcheck="false"></textarea>
+      <div style="display:flex;align-items:center;margin:8px 0 4px">
+        <h3 style="margin:0;font-size:12px;color:#78b4ff" data-i18n="script_logs_title">运行日志</h3>
+        <span id="scriptErrorText" style="font-size:11px;color:#f77;margin-left:10px"></span>
+        <button class="btn" style="background:#333;color:#ccc;margin-left:auto" data-i18n="btn_clear_logs" onclick="clearScriptLogs()">清空</button>
+      </div>
+      <div id="scriptLogs" class="script-logs"></div>
+      <details style="margin-top:8px;background:#22222e;border-radius:6px;padding:8px;font-size:11px;color:#bbb">
+        <summary style="cursor:pointer;color:#78b4ff;font-weight:bold" data-i18n="script_api_ref">脚本 API 速查（点击展开）</summary>
+        <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">全局函数: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning()
+game:     inGame() | isFocused() | areaCode() | areaLevel() | areaHash() | isMapOpen() | windowRect()
+          waitInGame(ms) | waitForZoneChange(fromHash, ms) | waitForArea(pattern, ms)
+player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | distanceTo(x, y)
+world:    entities(filter?) | findNearest(patOrFilter) | findMonsters(maxDist) | findTransitions(pat?)
+          findNpcs(pat?) | findChests(onlyClosed) | landmarks(pat?) | nearestLandmark(pat?) | terrainInfo()
+          worldToScreen(wx, wy, wz) | gridToScreen(gx, gy) | entityToScreen(ent)
+nav:      findPath(x, y) | stepToward(x, y, opts?) | moveTo(x, y, opts?) | moveToEntity(pat, opts?)
+          moveToLandmark(pat, opts?) | findUnexploredPoint(minD, maxD) | exploreNext(opts?)
+          interact(pat, { expectZoneChange, arriveDist, retries, combatRadius }) | setHighlight(x, y, label)
+combat:   aimAt(ent) | attack(ent, skillKey, holdMs) | clearNearby({ radius, skills, kiteHpPct, timeoutMs })
+          setAutoRules(bool) | isAutoRulesEnabled()
+input:    tap(key, holdMs) | keyDown(key) | keyUp(key) | moveMouse(sx, sy) | click(sx, sy, btn) | releaseAll()
+script:   setStep(text) | get(key, def) | set(key, val) | clearState() | isDryRun()</pre>
+      </details>
+    </div>
+  </div>
+</div>
+
 <!-- PATHING -->
 <div class="panel" id="tab-pathing">
   <p style="font-size:12px;color:#aaa;margin-bottom:10px" data-i18n="pathing_desc">
@@ -279,7 +347,7 @@ const I18N={
   zh:{
     title:'雷达控制台',connecting:'正在连接...',waiting:'等待进入游戏...',conn_lost:'连接已断开',
     tab_entities:'实时实体',tab_watched:'关注列表',tab_database:'实体数据库',tab_settings:'雷达设置',
-    tab_rules:'自动技能',tab_pathing:'自动寻路',tab_minimap:'小地图',tab_landmarks:'地形地标',
+    tab_rules:'自动技能',tab_scripts:'脚本模式',tab_pathing:'自动寻路',tab_minimap:'小地图',tab_landmarks:'地形地标',
     tab_gamedata:'游戏数据',tab_hidden:'隐藏规则',tab_keybinds:'快捷键',tab_devtest:'实验功能',tab_inspector:'实体检查器',
     ph_search_meta:'搜索元数据路径...',alive_only:'仅存活',auto_refresh:'每 2 秒自动刷新',
     col_cat:'分类',col_rarity:'稀有度',col_meta:'元数据路径',col_hp:'生命',col_dist:'距离',col_category:'分类',col_path:'路径',col_name:'名称',col_tiles:'瓦片数',
@@ -313,12 +381,16 @@ const I18N={
     prompt_hide_ent:'隐藏匹配规则（匹配该规则的实体将从雷达隐藏）：',
     prompt_hide_lm:'隐藏匹配规则（匹配该规则的地标将从雷达隐藏）：',
     key_prefix:'按键: ',cd_prefix:'冷却: ',boss_nearby:'附近有Boss',no_boss:'无Boss',moving:'移动中',standing:'静止中',
+    scripts_title:'脚本模式 (JavaScript 自动过剧情 / 战斗)',script_stopped:'已停止',script_running:'运行中',script_dry:'模拟运行中',
+    script_f6_hint:'游戏内按 F6 启停脚本',btn_new_script:'+ 新建',btn_del_script:'删除',ph_script_name:'脚本名 (如 act1_quest.js)',
+    btn_run_script:'▶ 运行',btn_dry_run:'🧪 模拟测试',btn_stop_script:'■ 停止',script_logs_title:'运行日志',btn_clear_logs:'清空',
+    script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
     lang_btn:'Switch to EN',
   },
   en:{
     title:'Radar Dashboard',connecting:'Connecting...',waiting:'Waiting for in-game...',conn_lost:'Connection lost',
     tab_entities:'Live Entities',tab_watched:'Watched',tab_database:'Database',tab_settings:'Radar Settings',
-    tab_rules:'Auto-Skills',tab_pathing:'Pathing',tab_minimap:'Minimap',tab_landmarks:'Landmarks',
+    tab_rules:'Auto-Skills',tab_scripts:'Scripts',tab_pathing:'Pathing',tab_minimap:'Minimap',tab_landmarks:'Landmarks',
     tab_gamedata:'Game Data',tab_hidden:'Hidden',tab_keybinds:'Keybinds',tab_devtest:'DevTest',tab_inspector:'Inspector',
     ph_search_meta:'Search metadata...',alive_only:'Alive only',auto_refresh:'Auto-refresh 2s',
     col_cat:'Cat',col_rarity:'Rarity',col_meta:'Metadata',col_hp:'HP',col_dist:'Dist',col_category:'Category',col_path:'Path',col_name:'Name',col_tiles:'Tiles',
@@ -352,6 +424,10 @@ const I18N={
     prompt_hide_ent:'Hide pattern (entities matching this will be hidden from the radar):',
     prompt_hide_lm:'Hide pattern (landmarks matching this will be hidden from the radar):',
     key_prefix:'Key: ',cd_prefix:'CD: ',boss_nearby:'Boss nearby',no_boss:'No boss',moving:'Moving',standing:'Standing',
+    scripts_title:'Script Mode (JavaScript Campaign & Combat Automation)',script_stopped:'Stopped',script_running:'Running',script_dry:'Dry-Run',
+    script_f6_hint:'Press F6 in-game to start/stop',btn_new_script:'+ New',btn_del_script:'Delete',ph_script_name:'Script name (e.g. act1.js)',
+    btn_run_script:'▶ Run',btn_dry_run:'🧪 Dry-Run',btn_stop_script:'■ Stop',script_logs_title:'Execution Logs',btn_clear_logs:'Clear',
+    script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
     lang_btn:'切换中文',
   }
 };
@@ -470,6 +546,7 @@ function showTab(name){
   $('tab-'+name).classList.add('active');
   if(name==='watched')refreshWatched();
   if(name==='rules')refreshRules();
+  if(name==='scripts')loadScriptsTab();
   if(name==='pathing')refreshPathing();
   if(name==='landmarks')refreshLandmarks();
   if(name==='database'&&db.length===0)loadDb();
@@ -1262,6 +1339,108 @@ async function saveKeybinds(){
   $('kbSavedMsg').classList.add('show');setTimeout(()=>$('kbSavedMsg').classList.remove('show'),1500);
 }
 
+// ── SCRIPTS ──
+let scriptFiles=[], currentScript='';
+async function loadScriptsTab(){
+  const res=await(await fetch('/api/scripts')).json();
+  scriptFiles=res.scripts||[];
+  renderScriptList();
+  renderScriptStatus(res.status);
+  if(!currentScript && scriptFiles.length>0) await selectScript(scriptFiles[0].name);
+}
+function renderScriptList(){
+  $('scriptList').innerHTML=scriptFiles.map(s=>
+    `<div class="script-item ${s.name===currentScript?'active':''}" onclick="selectScript('${esc(s.name)}')">
+      <div class="sname">${s.name}</div>
+      <div class="sdesc" title="${esc(s.description||'')}">${s.description||''}</div>
+    </div>`
+  ).join('');
+}
+async function selectScript(name){
+  currentScript=name;
+  $('scriptName').value=name;
+  renderScriptList();
+  const res=await(await fetch('/api/scripts/file?name='+encodeURIComponent(name))).json();
+  if(res.code!==undefined) $('scriptEditor').value=res.code;
+}
+function newScript(){
+  currentScript='';
+  $('scriptName').value='custom_campaign.js';
+  $('scriptEditor').value='// 自定义过剧情脚本\nscript.setStep("启动中");\nlog("当前区域: " + game.areaCode());\n';
+  renderScriptList();
+  $('scriptName').focus();
+}
+async function saveCurrentScript(){
+  const name=$('scriptName').value.trim();
+  const code=$('scriptEditor').value;
+  if(!name) return;
+  const res=await(await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})})).json();
+  if(res.ok){
+    currentScript=res.name;
+    $('scriptName').value=res.name;
+    $('scriptSavedMsg').classList.add('show');
+    setTimeout(()=>$('scriptSavedMsg').classList.remove('show'),1500);
+    await loadScriptsTab();
+  }else if(res.error) alert(res.error);
+}
+async function deleteCurrentScript(){
+  const name=$('scriptName').value.trim();
+  if(!name) return;
+  if(!confirm(t('confirm_del_script').replace('{n}',name))) return;
+  await fetch('/api/scripts/file?name='+encodeURIComponent(name),{method:'DELETE'});
+  currentScript='';
+  $('scriptName').value='';
+  $('scriptEditor').value='';
+  await loadScriptsTab();
+}
+async function runCurrentScript(dryRun){
+  const name=$('scriptName').value.trim()||'<inline>';
+  const code=$('scriptEditor').value;
+  if(name!=='<inline>') await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})});
+  const res=await(await fetch('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code,dryRun:!!dryRun})})).json();
+  if(res.status) renderScriptStatus(res.status);
+}
+async function stopScript(){
+  const res=await(await fetch('/api/scripts/stop',{method:'POST'})).json();
+  if(res.status) renderScriptStatus(res.status);
+}
+async function clearScriptLogs(){
+  await fetch('/api/scripts/logs/clear',{method:'POST'});
+  $('scriptLogs').textContent='';
+}
+function renderScriptStatus(st){
+  if(!st) return;
+  const badge=$('scriptBadge');
+  if(st.running){
+    badge.className='script-badge '+(st.dryRun?'badge-dry':'badge-run');
+    badge.textContent=(st.dryRun?t('script_dry'):t('script_running'))+` (${st.elapsedSec}s)`;
+  }else{
+    badge.className='script-badge badge-stop';
+    badge.textContent=t('script_stopped');
+  }
+  $('scriptStepText').textContent=st.scriptName?`[${st.scriptName}] ${st.step||''}`:'';
+  $('scriptErrorText').textContent=st.lastError||'';
+  const logsEl=$('scriptLogs');
+  const atBottom=logsEl.scrollTop+logsEl.clientHeight>=logsEl.scrollHeight-20;
+  logsEl.textContent=(st.logs||[]).map(l=>`[${l.time}] ${l.message}`).join('\n');
+  if(atBottom) logsEl.scrollTop=logsEl.scrollHeight;
+}
+async function pollScriptStatus(){
+  if(activeTab!=='scripts') return;
+  try{
+    const st=await(await fetch('/api/scripts/status')).json();
+    renderScriptStatus(st);
+  }catch{}
+}
+$('scriptEditor')?.addEventListener('keydown',e=>{
+  if(e.key==='Tab'){
+    e.preventDefault();
+    const el=e.target, s=el.selectionStart, end=el.selectionEnd;
+    el.value=el.value.substring(0,s)+'  '+el.value.substring(end);
+    el.selectionStart=el.selectionEnd=s+2;
+  }
+});
+
 async function initApp(){
   try{
     settings=await(await fetch('/api/settings')).json();
@@ -1269,7 +1448,7 @@ async function initApp(){
   }catch{}
   applyI18n();
   refresh();refreshWatched();
-  setInterval(refresh,2000);setInterval(inspAutoTick,2000);
+  setInterval(refresh,2000);setInterval(inspAutoTick,2000);setInterval(pollScriptStatus,1000);
 }
 initApp();
 </script></body></html>

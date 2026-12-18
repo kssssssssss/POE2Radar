@@ -8,6 +8,7 @@ using static POE2Radar.Core.Pathfinding.ExplorationTracker;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Native;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Web;
 
 #pragma warning disable CA1416
@@ -28,10 +29,19 @@ public sealed class RadarApp : IDisposable
     private readonly WatchedEntities _watched;
     private readonly PathingTargets _pathing;
     private readonly AutoRuleEngine _autoRules;
+    private readonly ScriptEngine _scripts;
     private readonly ApiServer _api;
     private readonly RadarSettings _radarSettings;
     private SettingsForm? _settingsForm;
     private volatile RadarState _state = RadarState.Empty;
+    private volatile ScriptGameSnapshot _scriptSnapshot = EmptySnapshot;
+    private volatile List<(int X, int Y)>? _scriptPathPoints;
+    private volatile string? _scriptPathLabel;
+
+    private static readonly ScriptGameSnapshot EmptySnapshot = new(
+        false, false, "", 0, 0, false, NumVec2.Zero, default, "", 0, null,
+        Array.Empty<Poe2Live.EntityDot>(), Array.Empty<Poe2Live.Landmark>(),
+        null, 0, static (_, _) => false, null, 0, 0, 0, 0);
 
     private DateTime _worldAt = DateTime.MinValue;
     private List<Poe2Live.EntityDot> _entities = new();
@@ -55,18 +65,21 @@ public sealed class RadarApp : IDisposable
     private DateTime _inspectedAt;
     private readonly List<(float ScreenX, float ScreenY, float GridX, float GridY, string Name)> _landmarkScreenPos = new();
 
-    private const int LifeVk = 0x31, ManaVk = 0x32;
-    private static readonly TimeSpan LifeCooldown = TimeSpan.FromMilliseconds(2500);
-    private static readonly TimeSpan ManaCooldown = TimeSpan.FromMilliseconds(2000);
-    private bool _autoFlask = true;
-    private DateTime _lifeFiredAt = DateTime.MinValue, _manaFiredAt = DateTime.MinValue;
     private DateTime _nextToggleAt = DateTime.MinValue;
-    private float _hpPct = 100f, _manaPct = 100f;
+    private DateTime _lastAutoKeyAt = DateTime.MinValue;
+    private DateTime _moveSampleAt = DateTime.MinValue;
+    private NumVec2 _moveSampleGrid;
+    private bool _playerMoving;
+    private float _hpPct = 100f, _manaPct = 100f, _esPct = 0f;
+    private bool _hasEs;
+    private Poe2Live.Vitals? _lastVitals;
+    private Vector3 _lastPlayerWorld;
     private string _flaskNote = "";
     private string _areaCode = "", _charName = "";
     private int _charLevel;
     private float[]? _cameraMatrix;
     private bool _overlayVisible = true;
+    private string _lastScriptName = "01_campaign_auto.js";
 
     private DateTime _nextCheatKeyAt = DateTime.MinValue;
     private static readonly (int Vk, string Name)[] CheatKeys =
@@ -88,7 +101,7 @@ public sealed class RadarApp : IDisposable
         _cheats = new CheatManager(process, reader);
         Console.WriteLine("\nScanning cheat patterns...");
         _cheats.ScanAndResolve();
-        Console.WriteLine("Hotkeys: F1-F5 cheats, F8 flask, F9 settings, F10 overlay, F11 web dashboard\n");
+        Console.WriteLine("Hotkeys: F1-F5 cheats, F6 script start/stop, F7 pathing, F8 auto-rules, F9 settings, F10 overlay, F11 web dashboard\n");
         _window = OverlayWindow.Create();
         _renderer = new OverlayRenderer(_window);
         var configDir = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? ".", "config");
@@ -96,7 +109,9 @@ public sealed class RadarApp : IDisposable
         _watched = new WatchedEntities(Path.Combine(configDir, "watched_entities.json"));
         _pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
         _autoRules = new AutoRuleEngine(Path.Combine(configDir, "auto_rules.json"));
-        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules);
+        var scriptStorage = new ScriptStorage(Path.Combine(configDir, "scripts"));
+        _scripts = new ScriptEngine(new RadarScriptRuntime(this), scriptStorage);
+        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
     }
@@ -135,15 +150,22 @@ public sealed class RadarApp : IDisposable
             areaLevel = _live.AreaLevel(areaInstance);
 
             player = _live.PlayerGrid(localPlayer) ?? NumVec2.Zero;
+            _lastPlayerWorld = _live.PlayerWorld(localPlayer) ?? default;
             _exploration.Update(player.X, player.Y, areaInstance);
             map = _live.ReadMap(inGameState, areaInstance);
             _areaCode = _live.AreaCode(areaInstance);
             _charName = _live.PlayerName(localPlayer);
             _charLevel = _live.PlayerLevel(localPlayer);
             _cameraMatrix = _live.CameraMatrix(inGameState);
-            TickAutoFlask(localPlayer);
 
             var now = DateTime.UtcNow;
+            if ((now - _moveSampleAt).TotalMilliseconds >= 150)
+            {
+                _playerMoving = (player - _moveSampleGrid).Length() > 0.25f;
+                _moveSampleGrid = player;
+                _moveSampleAt = now;
+            }
+
             if ((now - _worldAt).TotalMilliseconds >= 1000.0 / WorldHz)
             {
                 _worldAt = now;
@@ -152,14 +174,52 @@ public sealed class RadarApp : IDisposable
                 _landmarks = _live.Landmarks(areaInstance);
                 UpdatePath(player);
             }
+            TickAutoFlask(localPlayer, player);
         }
 
+        var isFocused = _gameHwnd != 0 && GetForegroundWindow() == _gameHwnd;
+        SendInputNative.TryGetClientScreenRect(_gameHwnd, out var wx, out var wy, out var ww, out var wh);
+        var expRef = _exploration;
+        _scriptSnapshot = new ScriptGameSnapshot(
+            InGame: inGame,
+            IsFocused: isFocused,
+            AreaCode: _areaCode,
+            AreaLevel: areaLevel,
+            AreaHash: _areaHash,
+            MapVisible: map.IsVisible,
+            PlayerGrid: player,
+            PlayerWorld: _lastPlayerWorld,
+            PlayerName: _charName,
+            PlayerLevel: _charLevel,
+            Vitals: _lastVitals,
+            Entities: _entities,
+            Landmarks: _landmarks,
+            Terrain: _terrain,
+            ExploredCount: expRef.ExploredCount,
+            IsCellExplored: (gx, gy) => expRef.IsExplored(gx, gy),
+            CameraMatrix: _cameraMatrix != null ? (float[])_cameraMatrix.Clone() : null,
+            WindowX: wx,
+            WindowY: wy,
+            WindowWidth: ww > 0 ? ww : _window.Width,
+            WindowHeight: wh > 0 ? wh : _window.Height);
+
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
-            _hpPct, _manaPct, _autoFlask, _flaskNote, _areaCode, _charName, _charLevel);
+            _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel);
+
+        var scriptRunning = _scripts.IsRunning;
+        var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;
+        var scriptDetail = string.IsNullOrEmpty(_scriptPathLabel)
+            ? _scripts.CurrentStep
+            : $"{_scripts.CurrentStep} → {_scriptPathLabel}";
+        var activePathBanner = scriptRunning
+            ? (L10n.IsZh(_radarSettings)
+                ? $"脚本 [{_scripts.CurrentScriptName}] {scriptDetail}"
+                : $"Script [{_scripts.CurrentScriptName}] {scriptDetail}")
+            : _manualPathPattern;
 
         var ctx = new RenderContext(
             InGame: inGame,
-            Active: _gameHwnd != 0 && GetForegroundWindow() == _gameHwnd,
+            Active: isFocused,
             WindowWidth: _window.Width,
             WindowHeight: _window.Height,
             PlayerGrid: player,
@@ -181,19 +241,36 @@ public sealed class RadarApp : IDisposable
             Radar: _radarSettings,
             OverlayVisible: _overlayVisible,
             Watched: _watched,
-            PathPoints: _pathPoints,
+            PathPoints: activePathPoints,
             EntityScreenPositions: _entityScreenPos,
             LandmarkScreenPositions: _landmarkScreenPos,
             Exploration: _exploration,
             InspectedName: _inspectedEntity,
             InspectedMeta: _inspectedMeta,
             GameMinimap: _live.GameMinimap,
-            PathTargetName: _manualPathPattern);
+            PathTargetName: activePathBanner);
         _renderer.Render(ctx);
     }
 
     private void HandleSettingsToggle()
     {
+        // F6 start/stop active script
+        if (Down(0x75) && DateTime.UtcNow >= _nextToggleAt)
+        {
+            _nextToggleAt = DateTime.UtcNow.AddMilliseconds(400);
+            if (_scripts.IsRunning)
+            {
+                _scripts.Stop();
+                Console.WriteLine("\nScript: STOPPED (F6)");
+            }
+            else
+            {
+                var name = string.IsNullOrEmpty(_scripts.CurrentScriptName) || _scripts.CurrentScriptName == "<inline>"
+                    ? _lastScriptName : _scripts.CurrentScriptName;
+                _lastScriptName = name;
+                _scripts.RunFile(name, dryRun: false);
+            }
+        }
         // F7 cycle pathing target, Escape = back to auto-nearest
         if (Down(0x1B) && DateTime.UtcNow >= _nextToggleAt && (_manualPathPattern != null || _manualPathGridTarget != null))
         {
@@ -253,30 +330,62 @@ public sealed class RadarApp : IDisposable
         }
     }
 
-    private void TickAutoFlask(nint localPlayer)
+    private void TickAutoFlask(nint localPlayer, NumVec2 playerGrid)
     {
         if (_live.PlayerVitals(localPlayer) is not { } v) return;
-        _hpPct = v.HpPct; _manaPct = v.ManaPct;
+        _lastVitals = v;
+        _hpPct = v.HpPct;
+        _manaPct = v.ManaPct;
+        _esPct = v.EsPct;
+        _hasEs = v.EsUnreserved > 0;
 
-        if (!_autoFlask) { _flaskNote = "OFF (F8)"; return; }
+        if (!_autoRules.Enabled) { _flaskNote = "OFF (F8)"; return; }
         if (GetForegroundWindow() != _gameHwnd) { _flaskNote = "paused"; return; }
         _flaskNote = "armed";
 
-        // Count nearby enemies for rule conditions
-        var playerGrid = _live.PlayerGrid(localPlayer) ?? System.Numerics.Vector2.Zero;
-        var nearbyCount = 0;
-        foreach (var e in _entities)
+        var now = DateTime.UtcNow;
+        if ((now - _lastAutoKeyAt).TotalMilliseconds < 40) return;
+
+        var entities = _entities;
+        int CountHostiles(float radius)
         {
-            if (e.Category != Poe2Live.EntityCategory.Monster || !e.IsAlive) continue;
-            if ((e.Grid - playerGrid).Length() < 60f) nearbyCount++;
+            int count = 0;
+            foreach (var e in entities)
+            {
+                if (e.Category != Poe2Live.EntityCategory.Monster || !e.IsAlive || e.IsFriendly || !e.IsTargetable) continue;
+                if ((e.Grid - playerGrid).Length() <= radius) count++;
+            }
+            return count;
         }
+        bool HasBoss(float radius)
+        {
+            foreach (var e in entities)
+            {
+                if (e.Category != Poe2Live.EntityCategory.Monster || !e.IsAlive || e.IsFriendly || !e.IsBoss) continue;
+                if ((e.Grid - playerGrid).Length() <= radius) return true;
+            }
+            return false;
+        }
+
+        var ruleCtx = new AutoRuleContext(
+            HpPct: _hpPct,
+            ManaPct: _manaPct,
+            EsPct: _esPct,
+            HasEs: _hasEs,
+            PlayerMoving: _playerMoving,
+            CountHostileMonsters: CountHostiles,
+            HasBossWithin: HasBoss,
+            IsKeyHeld: SendInputNative.IsKeyDown);
 
         foreach (var rule in _autoRules.Rules)
         {
-            if (!_autoRules.Evaluate(rule, _hpPct, _manaPct, nearbyCount)) continue;
-            SendInputNative.Tap((ushort)rule.Key);
-            _autoRules.MarkFired(rule);
-            _flaskNote = $"{rule.Name}";
+            if (!_autoRules.Evaluate(rule, in ruleCtx, now)) continue;
+            SendInputNative.TapAsync((ushort)rule.Key, holdMs: 35);
+            _autoRules.MarkFired(rule, now);
+            _lastAutoKeyAt = now;
+            _flaskNote = rule.Name;
+            Console.WriteLine($"\n[AutoRule] 触发: {rule.Name} (VK=0x{rule.Key:X2}, HP={_hpPct:F0}%, MP={_manaPct:F0}%)");
+            break; // one rule per tick + global spacing
         }
     }
 
@@ -489,9 +598,9 @@ public sealed class RadarApp : IDisposable
     {
         if (Down(0x77) && DateTime.UtcNow >= _nextToggleAt)
         {
-            _autoFlask = !_autoFlask;
+            _autoRules.Enabled = !_autoRules.Enabled;
             _nextToggleAt = DateTime.UtcNow.AddMilliseconds(300);
-            Console.WriteLine($"\nAuto-flask: {(_autoFlask ? "ON" : "OFF")}");
+            Console.WriteLine($"\nAuto-rules: {(_autoRules.Enabled ? "ON" : "OFF")}");
         }
         if (DateTime.UtcNow < _nextKeyAt) return;
         var changed = true;
@@ -530,8 +639,26 @@ public sealed class RadarApp : IDisposable
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
+    private sealed class RadarScriptRuntime(RadarApp app) : IScriptRuntime
+    {
+        public ScriptGameSnapshot GetSnapshot() => app._scriptSnapshot;
+        public IScriptInput Input => NativeScriptInput.Instance;
+        public bool AutoRulesEnabled
+        {
+            get => app._autoRules.Enabled;
+            set => app._autoRules.Enabled = value;
+        }
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label)
+        {
+            app._scriptPathPoints = path;
+            app._scriptPathLabel = label;
+        }
+    }
+
     public void Dispose()
     {
+        _scripts.Dispose();
+        SendInputNative.ReleaseAll();
         _cheats.RestoreAll();
         _settingsForm?.Dispose();
         _api.Dispose();

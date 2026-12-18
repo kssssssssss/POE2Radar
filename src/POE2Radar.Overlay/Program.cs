@@ -7,6 +7,9 @@ using POE2Radar.Overlay;
 
 Console.OutputEncoding = Encoding.UTF8;
 
+if (args.Contains("--selftest"))
+    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunAll();
+
 // ── Self-relaunch with random process name ──
 if (!args.Contains("--launched"))
 {
