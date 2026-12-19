@@ -102,6 +102,60 @@ tr.watched{background:#2a3a2a}
 .btn-dbg{background:#4a3a70;color:#dcf}.btn-dbg:hover{background:#5e4a8c}
 .btn-step{background:#2d4a66;color:#9df}.btn-step:hover{background:#3b6085}
 .btn-step:disabled{opacity:0.4;cursor:not-allowed}
+.build-banner{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:12px;background:#1c3528;border:1px solid #356e50;color:#8fe8b0;font-size:11px;font-weight:bold}
+.build-toolbar{background:#22222e;border:1px solid #343448;border-radius:6px;padding:10px;margin-bottom:10px;display:flex;flex-direction:column;gap:8px}
+.build-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.build-grid{display:grid;grid-template-columns:430px 1fr;gap:12px;align-items:start}
+@media(max-width:980px){.build-grid{grid-template-columns:1fr}}
+.build-card{background:#22222e;border:1px solid #343448;border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.build-card h3{font-size:13px;color:#78b4ff;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.build-card h4{font-size:12px;color:#9cc4ff;margin:8px 0 5px;display:flex;align-items:center;justify-content:space-between}
+.build-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
+.build-form-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 8px}
+.build-field{display:flex;flex-direction:column;gap:2px}
+.build-field label{font-size:11px;color:#9aa}
+.build-field input,.build-field select{width:100%;background:#181822;border:1px solid #445;color:#eee;padding:4px 6px;border-radius:4px;font-size:12px}
+.build-select{background:#181822;border:1px solid #445;color:#eee;padding:4px 8px;border-radius:4px;font-size:12px}
+.build-stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px}
+.bstat{background:#181822;border:1px solid #2e2e40;border-radius:5px;padding:6px 8px}
+.bstat .blbl{font-size:10px;color:#889;margin-bottom:2px}
+.bstat .bval{font-size:13px;font-weight:bold;color:#e8f0ff}
+.b-badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:bold;white-space:nowrap}
+.b-ok{background:#1d4d2f;color:#7ff0a4;border:1px solid #2f7a4b}
+.b-warn{background:#4d3c16;color:#ffd266;border:1px solid #8a6a24}
+.b-err{background:#521f24;color:#ff8f96;border:1px solid #8f353d}
+.b-info{background:#1f3858;color:#8ec8ff;border:1px solid #396294}
+.b-muted{background:#303040;color:#aab;border:1px solid #48485c}
+.build-node-list{display:flex;flex-wrap:wrap;gap:5px;max-height:190px;overflow-y:auto;padding:2px}
+.pnode{padding:3px 7px;border-radius:4px;font-size:11px;cursor:pointer;border:1px solid #445;background:#1a1a26;color:#ccd;display:inline-flex;align-items:center;gap:4px;user-select:none;transition:border-color 0.15s,background 0.15s}
+.pnode:hover{border-color:#78b4ff;background:#262a3e}
+.pnode.alloc{background:#1c422c;border-color:#44aa6e;color:#d6ffe4}
+.pnode.pending-add{background:#1e3a60;border-color:#78b4ff;color:#dff0ff;box-shadow:0 0 0 1px #78b4ff inset}
+.pnode.pending-rm{background:#522026;border-color:#ff7780;color:#ffd8db;text-decoration:line-through}
+.pnode.rec{border-style:dashed;border-color:#e8b948}
+.pnode .pk{font-size:9px;padding:0 4px;border-radius:3px;background:rgba(255,255,255,0.09);color:#aac}
+.build-sim-box{margin-top:8px;background:#161620;border:1px solid #35354a;border-radius:6px;padding:8px;font-size:12px}
+.build-skill-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media(max-width:760px){.build-skill-cols{grid-template-columns:1fr}}
+.build-skill-col{background:#181822;border:1px solid #2e2e40;border-radius:5px;padding:8px}
+.build-skill-col h4{margin:0 0 6px;font-size:12px}
+.bskill-item{background:#222230;border:1px solid #323246;border-radius:4px;padding:6px 7px;margin-bottom:5px;font-size:11px}
+.bskill-item .bsk-name{font-weight:bold;color:#e8f0ff;display:flex;align-items:center;justify-content:space-between;gap:4px}
+.bskill-item .bsk-sub{color:#9ab;margin-top:3px;line-height:1.4}
+.bdiff-list{list-style:none;padding:0;margin:4px 0;font-size:12px;line-height:1.5}
+.bdiff-list li{padding:3px 6px;background:#181822;border-radius:4px;margin-bottom:3px;border-left:2px solid #4a6a9a}
+.bdiff-list.warn li{border-left-color:#e5a93c;color:#ffe2a8}
+.bdiff-list.err li{border-left-color:#e55c65;color:#ffb8bd}
+.bdiff-list.ok li{border-left-color:#4ec97b;color:#c8f7d9}
+.bchip{display:inline-block;padding:1px 6px;margin:2px 3px 2px 0;border-radius:3px;font-size:11px;background:#262c3e;color:#cfe2ff;border:1px solid #3a4664}
+.bchip.add{background:#1b3e2b;color:#a8f5c4;border-color:#2e6f4c}
+.bchip.rm{background:#4a2024;color:#ffb0b6;border-color:#7d333a}
+.bchip.gold{background:#3d3218;color:#ffe08a;border-color:#735d28}
+.build-import-box{background:#181822;border:1px solid #445577;border-radius:6px;padding:8px;margin-top:4px}
+.build-import-box textarea{width:100%;height:110px;background:#111118;color:#cde;border:1px solid #38384c;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;resize:vertical}
+.build-gear-strip{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.bgear-pill{padding:2px 7px;border-radius:4px;background:#181822;border:1px solid #343448;color:#bcd;font-size:11px;cursor:pointer}
+.bgear-pill:hover{border-color:#78b4ff;color:#fff}
 </style></head><body>
 <div class="topbar">
   <h1 data-i18n="title">雷达控制台</h1>
@@ -124,6 +178,7 @@ tr.watched{background:#2a3a2a}
   <button class="tab" data-tab="keybinds" data-i18n="tab_keybinds" onclick="showTab('keybinds')">快捷键</button>
   <button class="tab" data-tab="devtest" data-i18n="tab_devtest" onclick="showTab('devtest')" style="color:#f88">实验功能</button>
   <button class="tab" data-tab="inspector" data-i18n="tab_inspector" onclick="showTab('inspector')">实体检查器</button>
+  <button class="tab" data-tab="build" data-i18n="tab_build" onclick="showTab('build')" style="color:#ffd966">构筑引擎</button>
 </div>
 
 <!-- LIVE ENTITIES -->
@@ -467,6 +522,227 @@ script:   setStep(text) | get(key, def) | set(key, val) | clearState() | isDryRu
   <div class="scrollbox" id="inspResults" style="font-size:12px"></div>
 </div>
 
+<!-- BUILD ENGINE -->
+<div class="panel" id="tab-build">
+  <div class="build-toolbar">
+    <div class="build-row" style="justify-content:space-between">
+      <div class="build-row">
+        <h2 style="margin:0" data-i18n="build_title">POE2 构筑引擎</h2>
+        <span class="build-banner" data-i18n="build_local_badge">仅作用于本地构筑方案 · 不修改游戏内存</span>
+      </div>
+      <span id="buildStatusMsg" style="font-size:12px;color:#9cf"></span>
+    </div>
+    <div class="build-row">
+      <label style="font-size:12px;color:#bbb" data-i18n="build_lbl_profile">构筑方案:</label>
+      <select id="buildProfileSelect" class="build-select" style="min-width:240px" onchange="onBuildProfileChange()"></select>
+      <span id="buildProfileMeta" style="font-size:11px;color:#889"></span>
+    </div>
+    <div class="build-row">
+      <span style="font-size:11px;color:#9aa" data-i18n="build_lbl_presets">预设模拟角色:</span>
+      <button class="btn" style="background:#2a3e5a;color:#aee" data-i18n="build_demo_act1" onclick="loadBuildDemo('act1_starter',5,'Clear')">Act 1 开荒 Lv5</button>
+      <button class="btn" style="background:#3a3258;color:#d6b8ff" data-i18n="build_demo_act2" onclick="loadBuildDemo('act2_midgame',24,'Boss')">Act 2 首领 Lv24</button>
+      <button class="btn" style="background:#26463a;color:#9ff0c8" data-i18n="build_demo_act5" onclick="loadBuildDemo('act5_endgame_prep',56,'Survival')">Act 5 补抗 Lv56</button>
+      <button class="btn" style="background:#38384a;color:#ddd" data-i18n="build_demo_generic" onclick="loadBuildDemo('',null,null)">通用模拟角色</button>
+      <span style="color:#445">|</span>
+      <button class="btn btn-save" style="padding:3px 12px;font-size:12px" data-i18n="build_btn_eval" onclick="evaluateBuild()">重新评估</button>
+      <button class="btn btn-add" data-i18n="build_btn_import" onclick="toggleBuildImport()">导入角色或旧助手JSON</button>
+      <button class="btn" style="background:#2a4a5a;color:#8df" data-i18n="build_btn_export_plan" onclick="exportBuildPlan()">导出本地方案</button>
+      <button class="btn" style="background:#3a4a2a;color:#cf8" data-i18n="build_btn_export_char" onclick="exportBuildCharacter()">导出角色数据</button>
+    </div>
+    <div id="buildImportBox" class="build-import-box" style="display:none">
+      <div class="build-row" style="margin-bottom:6px;justify-content:space-between">
+        <span style="font-size:11px;color:#9cf" data-i18n="build_import_hint">支持标准 CharacterState JSON 或旧版 deadeye-plan.json（自动迁移）</span>
+        <div class="build-row">
+          <button class="btn" style="background:#2a3a5a;color:#aef" data-i18n="build_btn_pick_file" onclick="$('buildImportFile').click()">选择 JSON 文件</button>
+          <input type="file" id="buildImportFile" accept=".json" style="display:none" onchange="onBuildImportFile(this)">
+        </div>
+      </div>
+      <textarea id="buildImportText" data-i18n-ph="build_import_ph" placeholder="粘贴 CharacterState 或 deadeye-plan.json 内容..."></textarea>
+      <div class="build-row" style="margin-top:6px">
+        <button class="btn btn-add" data-i18n="build_btn_confirm_import" onclick="importBuildJson()">确认导入并评估</button>
+        <button class="btn btn-rm" data-i18n="build_btn_cancel" onclick="toggleBuildImport(false)">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="build-grid">
+    <!-- LEFT COLUMN: Character State + Passive Simulator + Equipment Swap -->
+    <div>
+      <div class="build-card">
+        <h3>
+          <span data-i18n="build_char_title">角色状态（本地模拟）</span>
+          <span id="bcCharBadge" class="b-badge b-info">-</span>
+        </h3>
+        <div class="build-form">
+          <div class="build-field" style="grid-column:span 2">
+            <label data-i18n="build_lbl_char_name">角色名称</label>
+            <input type="text" id="bcName" oninput="onBuildCharInput(true)">
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_level">等级</label>
+            <input type="number" id="bcLevel" min="1" max="100" value="5" oninput="onBuildCharInput(true)">
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_act">章节 (Act 1-6)</label>
+            <select id="bcAct" onchange="onBuildCharInput(false)">
+              <option value="1">Act 1</option><option value="2">Act 2</option><option value="3">Act 3</option>
+              <option value="4">Act 4</option><option value="5">Act 5</option><option value="6">Act 6</option>
+            </select>
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_goal">当前目标</label>
+            <select id="bcGoal" onchange="onBuildCharInput(false)">
+              <option value="Clear" data-i18n="build_goal_clear">清图 (Clear)</option>
+              <option value="Boss" data-i18n="build_goal_boss">首领 (Boss)</option>
+              <option value="Survival" data-i18n="build_goal_survival">生存 (Survival)</option>
+            </select>
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_spirit">最大精魂</label>
+            <input type="number" id="bcSpirit" min="0" max="500" value="30" oninput="onBuildCharInput(true)">
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_avail_pass">可用普通天赋点</label>
+            <input type="number" id="bcAvailPass" min="0" max="200" value="0" oninput="onBuildCharInput(true)">
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_lbl_avail_asc">可用升华天赋点</label>
+            <input type="number" id="bcAvailAsc" min="0" max="20" value="0" oninput="onBuildCharInput(true)">
+          </div>
+          <div class="build-field" style="grid-column:span 2">
+            <label data-i18n="build_lbl_gold">金币 (用于洗点预算模拟)</label>
+            <input type="number" id="bcGold" min="0" max="10000000" step="100" value="1800" oninput="onBuildCharInput(true)">
+          </div>
+        </div>
+        <div style="margin-top:8px">
+          <div style="font-size:11px;color:#889" data-i18n="build_equipped_summary">已装备槽位（点击可填入下方对比表单）:</div>
+          <div id="bcGearStrip" class="build-gear-strip"></div>
+        </div>
+      </div>
+
+      <!-- Virtual Passive Tree Allocate / Respec Simulator -->
+      <div class="build-card">
+        <h3>
+          <span data-i18n="build_passive_title">虚拟天赋树加点 / 洗点模拟器</span>
+          <span id="bpTreeBadge" class="b-badge b-muted">-</span>
+        </h3>
+        <div class="build-row" style="margin-bottom:6px;font-size:11px">
+          <label style="color:#bbb"><input type="checkbox" id="bpIgnoreGold" onchange="simulatePassives()"> <span data-i18n="build_ignore_gold">忽略洗点金币</span></label>
+          <button class="btn" style="background:#333;color:#ccc;margin-left:auto" data-i18n="build_btn_clear_sel" onclick="clearPassiveSelection()">清除待预览节点</button>
+        </div>
+        <div style="font-size:11px;color:#889;margin-bottom:4px" data-i18n="build_passive_hint">点击未分配节点预览【+加点】，点击已分配节点预览【-洗点】；虚线金框为当前构筑推荐节点。</div>
+        <h4><span data-i18n="build_normal_nodes">普通天赋节点</span><span id="bpNormalCount" style="color:#889;font-weight:normal"></span></h4>
+        <div id="bpNormalNodes" class="build-node-list"></div>
+        <h4><span data-i18n="build_asc_nodes">升华天赋节点</span><span id="bpAscCount" style="color:#889;font-weight:normal"></span></h4>
+        <div id="bpAscNodes" class="build-node-list"></div>
+        <div id="bpAttrChoices" style="margin-top:6px"></div>
+        <div id="bpSimResult" class="build-sim-box" style="display:none"></div>
+      </div>
+
+      <!-- Equipment Swap Comparison Panel -->
+      <div class="build-card">
+        <h3>
+          <span data-i18n="build_equip_title">装备更换收益对比</span>
+          <button class="btn" style="background:#2a3a52;color:#aef;font-size:11px" data-i18n="build_btn_fill_cur" onclick="prefillEqFromCurrent()">载入当前槽位</button>
+        </h3>
+        <div id="eqCurrentInfo" style="font-size:11px;color:#9ab;margin-bottom:6px"></div>
+        <div class="build-form">
+          <div class="build-field">
+            <label data-i18n="build_eq_slot">装备槽位</label>
+            <select id="eqSlot" onchange="onEqSlotChange()"></select>
+          </div>
+          <div class="build-field">
+            <label data-i18n="build_eq_name">候选装备名称</label>
+            <input type="text" id="eqName" data-i18n-ph="build_eq_name_ph" placeholder="如：新底材长弓 / 抗性靴">
+          </div>
+        </div>
+        <div class="build-form-3" style="margin-top:6px">
+          <div class="build-field"><label data-i18n="build_eq_ilvl">物品等级</label><input type="number" id="eqIlvl" value="10" min="1" max="100"></div>
+          <div class="build-field"><label data-i18n="build_eq_reqlvl">需求等级</label><input type="number" id="eqReqLvl" value="1" min="1" max="100"></div>
+          <div class="build-field"><label data-i18n="build_eq_type">物品类型</label><input type="text" id="eqItemType" placeholder="Bow / Boots"></div>
+          <div class="build-field"><label data-i18n="build_eq_reqstr">需求力量</label><input type="number" id="eqReqStr" value="0" min="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_reqdex">需求敏捷</label><input type="number" id="eqReqDex" value="0" min="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_reqint">需求智慧</label><input type="number" id="eqReqInt" value="0" min="0"></div>
+        </div>
+        <div id="eqWeaponFields" style="margin-top:6px;padding:6px;background:#181824;border-radius:4px;border:1px solid #2e2e44">
+          <div style="font-size:11px;color:#9cc4ff;margin-bottom:4px" data-i18n="build_eq_weapon_hdr">主手武器伤害面板 (MainHand)</div>
+          <div class="build-form-3">
+            <div class="build-field"><label data-i18n="build_eq_pmin">物理最小</label><input type="number" id="eqPhysMin" value="0" min="0" step="1"></div>
+            <div class="build-field"><label data-i18n="build_eq_pmax">物理最大</label><input type="number" id="eqPhysMax" value="0" min="0" step="1"></div>
+            <div class="build-field"><label data-i18n="build_eq_aps">攻击速度(APS)</label><input type="number" id="eqAps" value="1.3" min="0.1" max="5" step="0.05"></div>
+            <div class="build-field"><label data-i18n="build_eq_emin">元素最小</label><input type="number" id="eqElemMin" value="0" min="0" step="1"></div>
+            <div class="build-field"><label data-i18n="build_eq_emax">元素最大</label><input type="number" id="eqElemMax" value="0" min="0" step="1"></div>
+            <div class="build-field"><label data-i18n="build_eq_flatatk">点伤(+Attack)</label><input type="number" id="eqFlatAtk" value="0" min="0" step="1"></div>
+          </div>
+        </div>
+        <div class="build-form-3" style="margin-top:6px">
+          <div class="build-field"><label data-i18n="build_eq_life">+生命</label><input type="number" id="eqLife" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_fres">+火抗%</label><input type="number" id="eqFireRes" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_cres">+冰抗%</label><input type="number" id="eqColdRes" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_lres">+电抗%</label><input type="number" id="eqLightRes" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_ms">+移速%</label><input type="number" id="eqMs" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_as">+攻速%</label><input type="number" id="eqAs" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_projspd">+投射物速度%</label><input type="number" id="eqProjSpd" value="0"></div>
+          <div class="build-field"><label data-i18n="build_eq_skilllvl">+技能等级</label><input type="number" id="eqSkillLvls" value="0" min="0" max="10"></div>
+          <div class="build-field"><label data-i18n="build_eq_evasion">+闪避</label><input type="number" id="eqEvasion" value="0" min="0"></div>
+        </div>
+        <div class="build-row" style="margin-top:8px">
+          <button class="btn btn-save" style="padding:4px 14px;font-size:12px" data-i18n="build_btn_compare" onclick="compareEquipmentSwap()">对比更换收益</button>
+          <button class="btn btn-add" id="btnApplyEqSwap" data-i18n="build_btn_equip_local" onclick="applyEquipmentSwap()" disabled>应用装备到本地</button>
+        </div>
+        <div id="eqCompareResult" class="build-sim-box" style="display:none"></div>
+      </div>
+    </div>
+
+    <!-- RIGHT COLUMN: AI Build Adjustment Plan & Diff -->
+    <div>
+      <div class="build-card">
+        <h3>
+          <span id="bpStageTitle" data-i18n="build_plan_loading">等待评估构筑方案...</span>
+          <span id="bpNextStageBadge" class="b-badge b-info" style="display:none"></span>
+        </h3>
+        <div id="bpStatsGrid" class="build-stat-grid"></div>
+      </div>
+
+      <div class="build-card">
+        <h3>
+          <span data-i18n="build_skills_title">技能评估与辅助配置</span>
+        </h3>
+        <div id="bpActiveSkillSummary" style="margin-bottom:8px;font-size:11px;line-height:1.6"></div>
+        <div class="build-skill-cols">
+          <div class="build-skill-col">
+            <h4 style="color:#7ff0a4" data-i18n="build_col_avail">现在可用</h4>
+            <div id="bpSkillsAvail"></div>
+          </div>
+          <div class="build-skill-col">
+            <h4 style="color:#ffd266" data-i18n="build_col_next">下一次获取</h4>
+            <div id="bpSkillsNext"></div>
+          </div>
+          <div class="build-skill-col">
+            <h4 style="color:#ff9aa2" data-i18n="build_col_defer">暂缓及原因</h4>
+            <div id="bpSkillsDefer"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="build-card">
+        <h3 data-i18n="build_diff_title">当前 vs 目标构筑差异 (Diff)</h3>
+        <div id="bpDiffBody" style="font-size:12px"></div>
+      </div>
+
+      <div class="build-card">
+        <h3 data-i18n="build_paths_title">天赋与升华最短路径规划</h3>
+        <div id="bpPathsBody" style="font-size:12px"></div>
+      </div>
+
+      <div class="build-card">
+        <h3 data-i18n="build_notes_title">装备检查点 · 玩法提示 · 待核实项 &amp; 警告</h3>
+        <div id="bpNotesBody" style="font-size:12px"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 let entities=[],watched=[],landmarks=[],db=[],settings={},catFilter='',dbCatFilter='',activeTab='entities';
 let lang=localStorage.getItem('poe2radar_lang')||'zh';
@@ -524,6 +800,54 @@ const I18N={
     dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
     ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
+    tab_build:'构筑引擎',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
+    build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
+    build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
+    build_btn_eval:'重新评估',build_btn_import:'导入角色或旧助手JSON',build_btn_export_plan:'导出本地方案',build_btn_export_char:'导出角色数据',
+    build_import_hint:'支持标准 CharacterState JSON 或旧版 deadeye-plan.json（自动迁移）',
+    build_btn_pick_file:'选择 JSON 文件',build_import_ph:'粘贴 CharacterState 或 deadeye-plan.json 内容...',
+    build_btn_confirm_import:'确认导入并评估',build_btn_cancel:'取消',
+    build_char_title:'角色状态（本地模拟）',build_lbl_char_name:'角色名称',build_lbl_level:'等级',build_lbl_act:'章节 (Act 1-6)',
+    build_lbl_goal:'当前目标',build_goal_clear:'清图 (Clear)',build_goal_boss:'首领 (Boss)',build_goal_survival:'生存 (Survival)',
+    build_lbl_spirit:'最大精魂',build_lbl_avail_pass:'可用普通天赋点',build_lbl_avail_asc:'可用升华天赋点',build_lbl_gold:'金币 (洗点预算模拟)',
+    build_equipped_summary:'已装备槽位（点击可填入下方对比表单）:',build_no_equipped:'暂无已装备物品',
+    build_passive_title:'虚拟天赋树加点 / 洗点模拟器',build_ignore_gold:'忽略洗点金币',build_btn_clear_sel:'清除待预览节点',
+    build_passive_hint:'点击未分配节点预览【+加点】，点击已分配节点预览【-洗点】；虚线金框为当前构筑推荐节点。',
+    build_normal_nodes:'普通天赋节点',build_asc_nodes:'升华天赋节点',build_attr_choices:'属性分支节点选择:',
+    build_tree_verified:'天赋图已验证',build_tree_unverified:'待实机验证',
+    build_sim_allowed:'允许变更',build_sim_blocked:'变更受阻',build_sim_gold:'洗点金币',build_sim_norm_delta:'普通点数变化',build_sim_asc_delta:'升华点数变化',
+    build_sim_orphans:'断连孤立节点',build_sim_broken:'破坏的需求',build_sim_errors:'错误',build_sim_warnings:'提示',
+    build_btn_apply_local:'应用到本地角色',build_applied_ok:'已应用到本地角色并重新评估',
+    build_equip_title:'装备更换收益对比',build_btn_fill_cur:'载入当前槽位',build_cur_equipped:'当前槽位已装备',build_cur_empty:'当前槽位为空',
+    build_eq_slot:'装备槽位',build_eq_name:'候选装备名称',build_eq_name_ph:'如：新底材长弓 / 抗性靴',
+    build_eq_ilvl:'物品等级',build_eq_reqlvl:'需求等级',build_eq_type:'物品类型',
+    build_eq_reqstr:'需求力量',build_eq_reqdex:'需求敏捷',build_eq_reqint:'需求智慧',
+    build_eq_weapon_hdr:'主手武器伤害面板 (MainHand)',build_eq_pmin:'物理最小',build_eq_pmax:'物理最大',build_eq_aps:'攻速 (APS)',
+    build_eq_emin:'元素最小',build_eq_emax:'元素最大',build_eq_flatatk:'附加攻击点伤',
+    build_eq_life:'+生命',build_eq_fres:'+火抗%',build_eq_cres:'+冰抗%',build_eq_lres:'+电抗%',
+    build_eq_ms:'+移速%',build_eq_as:'+攻速%',build_eq_projspd:'+投射物速度%',build_eq_skilllvl:'+全技能等级',build_eq_evasion:'+闪避',
+    build_btn_compare:'对比更换收益',build_btn_equip_local:'应用装备到本地',
+    build_eq_verdict:'更换判定',build_eq_broken:'新触发的未满足需求',build_eq_satisfied:'新满足的需求',build_eq_reasons:'评估依据',
+    verdict_Upgrade:'推荐升级 (Upgrade)',verdict_Sidegrade:'平替/取舍 (Sidegrade)',verdict_Downgrade:'不建议更换 (Downgrade)',verdict_BlockedByRequirements:'需求不足无法穿戴 (Blocked)',
+    slot_MainHand:'主手武器',slot_OffHand:'副手/箭袋',slot_Helm:'头盔',slot_BodyArmour:'胸甲',slot_Gloves:'手套',slot_Boots:'鞋子',
+    slot_Amulet:'项链',slot_Ring1:'戒指 1',slot_Ring2:'戒指 2',slot_Belt:'腰带',slot_LifeFlask:'生命药剂',slot_ManaFlask:'魔力药剂',
+    build_plan_loading:'等待评估构筑方案...',build_stage_next:'下一阶段',
+    bstat_attr:'力量 / 敏捷 / 智慧',bstat_life:'最大生命',bstat_mana:'最大魔力',bstat_es:'能量护盾',bstat_eva_arm:'闪避 / 护甲',
+    bstat_res:'火 / 冰 / 电 / 混抗',bstat_ms:'移动速度',bstat_spirit:'精魂 (已用/上限)',bstat_dps:'预估 DPS',bstat_ehp:'预估 EHP',bstat_pts:'已投天赋 (普通/升华)',
+    build_skills_title:'技能评估与辅助配置',build_col_avail:'现在可用',build_col_next:'下一次获取',build_col_defer:'暂缓及原因',
+    build_active_clear:'清图技能',build_active_boss:'首领技能',build_active_spirit:'精魂技能',
+    build_usable_sup:'可用辅助',build_rec_sup:'推荐辅助',build_blocked_sup:'受阻辅助',build_none:'无',
+    build_diff_title:'当前 vs 目标构筑差异 (Diff)',build_diff_missing_sk:'缺失核心技能',build_diff_extra_sk:'额外/可替换技能',
+    build_diff_missing_sup:'各技能缺失辅助',build_diff_add_pass:'建议新增天赋节点',build_diff_rm_pass:'建议洗掉节点',
+    build_diff_add_asc:'建议新增升华节点',build_diff_stat_gaps:'属性与抗性缺口',build_diff_changes:'相较上次评估的变化',
+    build_paths_title:'天赋与升华最短路径规划',build_next_pass_plans:'后续普通天赋路线',build_next_asc_plans:'后续升华天赋路线',
+    build_safe_respec:'可安全洗点候选',build_pts_unit:'点',build_reachable:'可达',build_unreachable:'不可达',
+    build_btn_preview_path:'预览路径',build_btn_preview_respec:'预览洗点',
+    build_notes_title:'装备检查点 · 玩法提示 · 待核实项 & 警告',
+    build_gear_rec:'装备检查点建议',build_playstyle:'玩法与手法提示',build_pending_ver:'待核实项 (Pending Verification)',build_warnings:'警告与提醒',
+    build_msg_loaded:'构筑方案已就绪',build_msg_imported:'导入成功并已重新评估',build_msg_exported:'已导出 JSON',build_msg_err:'请求失败: ',
+    build_attr_str:'力量',build_attr_dex:'敏捷',build_attr_int:'智慧',
+    build_unit_stages:'阶段',build_unit_gems:'宝石',build_unit_nodes:'节点',bstat_res_short:'火/冰/电抗',
     lang_btn:'Switch to EN',
   },
   en:{
@@ -576,6 +900,54 @@ const I18N={
     dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
     ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
+    tab_build:'Build Engine',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
+    build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
+    build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
+    build_btn_eval:'Evaluate',build_btn_import:'Import Character / Legacy JSON',build_btn_export_plan:'Export Plan JSON',build_btn_export_char:'Export Character JSON',
+    build_import_hint:'Supports standard CharacterState JSON or legacy deadeye-plan.json (auto-migrated)',
+    build_btn_pick_file:'Pick JSON File',build_import_ph:'Paste CharacterState or deadeye-plan.json here...',
+    build_btn_confirm_import:'Import & Evaluate',build_btn_cancel:'Cancel',
+    build_char_title:'Character State (Local Simulator)',build_lbl_char_name:'Character Name',build_lbl_level:'Level',build_lbl_act:'Act (1-6)',
+    build_lbl_goal:'Goal',build_goal_clear:'Clear',build_goal_boss:'Boss',build_goal_survival:'Survival',
+    build_lbl_spirit:'Spirit Max',build_lbl_avail_pass:'Available Passive Pts',build_lbl_avail_asc:'Available Ascendancy Pts',build_lbl_gold:'Gold (Respec Budget)',
+    build_equipped_summary:'Equipped Slots (click to prefill comparison form):',build_no_equipped:'No equipped items yet',
+    build_passive_title:'Virtual Passive Tree Allocate / Respec',build_ignore_gold:'Ignore Respec Gold',build_btn_clear_sel:'Clear Selection',
+    build_passive_hint:'Click unallocated node to preview +Allocate, allocated node to preview -Respec; dashed gold = recommended target.',
+    build_normal_nodes:'Normal Passive Nodes',build_asc_nodes:'Ascendancy Nodes',build_attr_choices:'Attribute Choice Overrides:',
+    build_tree_verified:'Tree Verified',build_tree_unverified:'Pending Verification',
+    build_sim_allowed:'Allowed',build_sim_blocked:'Blocked',build_sim_gold:'Gold Cost',build_sim_norm_delta:'Normal Pts Δ',build_sim_asc_delta:'Ascendancy Pts Δ',
+    build_sim_orphans:'Orphaned Nodes',build_sim_broken:'Broken Requirements',build_sim_errors:'Errors',build_sim_warnings:'Warnings',
+    build_btn_apply_local:'Apply Locally',build_applied_ok:'Applied locally and re-evaluated',
+    build_equip_title:'Equipment Swap Comparison',build_btn_fill_cur:'Fill Current Slot',build_cur_equipped:'Currently Equipped',build_cur_empty:'Slot Currently Empty',
+    build_eq_slot:'Slot',build_eq_name:'Candidate Name',build_eq_name_ph:'e.g. New Bow / Res Boots',
+    build_eq_ilvl:'Item Level',build_eq_reqlvl:'Req Level',build_eq_type:'Item Type',
+    build_eq_reqstr:'Req Str',build_eq_reqdex:'Req Dex',build_eq_reqint:'Req Int',
+    build_eq_weapon_hdr:'MainHand Weapon Damage',build_eq_pmin:'Phys Min',build_eq_pmax:'Phys Max',build_eq_aps:'APS',
+    build_eq_emin:'Elem Min',build_eq_emax:'Elem Max',build_eq_flatatk:'Flat Added Attack',
+    build_eq_life:'+Life',build_eq_fres:'+FireRes%',build_eq_cres:'+ColdRes%',build_eq_lres:'+LightRes%',
+    build_eq_ms:'+MS%',build_eq_as:'+AtkSpd%',build_eq_projspd:'+ProjSpd%',build_eq_skilllvl:'+Skill Levels',build_eq_evasion:'+Evasion',
+    build_btn_compare:'Compare Swap',build_btn_equip_local:'Equip Locally',
+    build_eq_verdict:'Verdict',build_eq_broken:'Newly Broken Requirements',build_eq_satisfied:'Newly Satisfied Requirements',build_eq_reasons:'Reasons',
+    verdict_Upgrade:'Upgrade',verdict_Sidegrade:'Sidegrade',verdict_Downgrade:'Downgrade',verdict_BlockedByRequirements:'Blocked By Requirements',
+    slot_MainHand:'MainHand',slot_OffHand:'OffHand',slot_Helm:'Helm',slot_BodyArmour:'Body Armour',slot_Gloves:'Gloves',slot_Boots:'Boots',
+    slot_Amulet:'Amulet',slot_Ring1:'Ring 1',slot_Ring2:'Ring 2',slot_Belt:'Belt',slot_LifeFlask:'Life Flask',slot_ManaFlask:'Mana Flask',
+    build_plan_loading:'Waiting to evaluate build plan...',build_stage_next:'Next Stage',
+    bstat_attr:'Str / Dex / Int',bstat_life:'Max Life',bstat_mana:'Max Mana',bstat_es:'Energy Shield',bstat_eva_arm:'Evasion / Armour',
+    bstat_res:'F / C / L / Ch Res',bstat_ms:'Move Speed',bstat_spirit:'Spirit (Used/Max)',bstat_dps:'Est. DPS',bstat_ehp:'Est. EHP',bstat_pts:'Spent (Norm/Asc)',
+    build_skills_title:'Skill Classification & Supports',build_col_avail:'Available Now',build_col_next:'Next to Acquire',build_col_defer:'Deferred & Reasons',
+    build_active_clear:'Clear Skills',build_active_boss:'Boss Skills',build_active_spirit:'Spirit Skills',
+    build_usable_sup:'Usable Supports',build_rec_sup:'Recommended',build_blocked_sup:'Blocked Supports',build_none:'None',
+    build_diff_title:'Current vs Target Build Diff',build_diff_missing_sk:'Missing Skills',build_diff_extra_sk:'Extra Skills',
+    build_diff_missing_sup:'Missing Supports by Skill',build_diff_add_pass:'Passive Nodes to Add',build_diff_rm_pass:'Passive Nodes to Remove',
+    build_diff_add_asc:'Ascendancy Nodes to Add',build_diff_stat_gaps:'Stat & Resistance Gaps',build_diff_changes:'Changes Since Previous Evaluation',
+    build_paths_title:'Passive & Ascendancy Path Plans',build_next_pass_plans:'Next Passive Plans',build_next_asc_plans:'Next Ascendancy Plans',
+    build_safe_respec:'Safe Respec Candidates',build_pts_unit:'pts',build_reachable:'Reachable',build_unreachable:'Unreachable',
+    build_btn_preview_path:'Preview Path',build_btn_preview_respec:'Preview Respec',
+    build_notes_title:'Gear Checkpoints · Playstyle Tips · Pending Verification & Warnings',
+    build_gear_rec:'Gear Recommendations',build_playstyle:'Playstyle Tips',build_pending_ver:'Pending Verification',build_warnings:'Warnings',
+    build_msg_loaded:'Build plan ready',build_msg_imported:'Imported and evaluated',build_msg_exported:'JSON exported',build_msg_err:'Error: ',
+    build_attr_str:'Str',build_attr_dex:'Dex',build_attr_int:'Int',
+    build_unit_stages:'stages',build_unit_gems:'gems',build_unit_nodes:'nodes',bstat_res_short:'F/C/L Res',
     lang_btn:'切换中文',
   }
 };
@@ -694,6 +1066,15 @@ function applyI18n(){
     if(lastStratStatus)renderStrategyStatus(lastStratStatus);
     if(lastSimResult)renderSimResult(lastSimResult);
   }
+  if(typeof buildState!=='undefined'){
+    renderBuildProfileOptions();
+    renderEqSlotOptions();
+    if(buildState.character){ syncBuildCharForm(); }
+    if(buildState.profile) renderBuildPassiveNodes();
+    if(buildState.lastPassiveSim) renderPassiveSimResult(buildState.lastPassiveSim);
+    if(buildState.lastEqCompare) renderEqCompareResult(buildState.lastEqCompare);
+    if(buildState.plan) renderBuildPlan();
+  }
 }
 
 async function toggleLang(){
@@ -724,6 +1105,7 @@ function showTab(name){
   if(name==='hidden')refreshHidden();
   if(name==='keybinds'){if(!settings||!Object.keys(settings).length)loadSettings().then(loadKeybinds);else loadKeybinds();}
   if(name==='inspector'){if(!Object.keys(inspSchema).length)loadInspectorSchema();loadInspectorEntities();}
+  if(name==='build'){initBuildTab();}
 }
 
 // ── LIVE ENTITIES ──
@@ -1934,6 +2316,811 @@ if(_ed){
   });
 }
 $('replInput')?.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); evalRepl(); } });
+
+// ── BUILD ENGINE (LOCAL SIMULATOR & PLANNER) ──
+const BUILD_SLOTS=['MainHand','OffHand','Helm','BodyArmour','Gloves','Boots','Amulet','Ring1','Ring2','Belt','LifeFlask','ManaFlask'];
+const buildState={
+  initialized:false,
+  profiles:[],
+  profileId:'',
+  profile:null,
+  character:null,
+  plan:null,
+  previousPlan:null,
+  pendingAdd:new Set(),
+  pendingRemove:new Set(),
+  attrOverrides:{},
+  lastPassiveSim:null,
+  lastEqCompare:null,
+  evalTimer:null,
+};
+
+function bi(x){
+  if(x===null||x===undefined) return '';
+  if(typeof x==='string') return x;
+  return lang==='zh'?(x.zh||x.en||''):(x.en||x.zh||'');
+}
+function escAttr(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function slotLabel(slot){return t('slot_'+slot)||slot;}
+function verdictLabel(v){return t('verdict_'+v)||v;}
+function buildGemName(id){
+  if(!id) return '';
+  const g=(buildState.profile?.gems||[]).find(x=>x.id&&x.id.toLowerCase()===id.toLowerCase());
+  if(!g) return id;
+  return lang==='zh'?(g.nameZh||g.name||id):(g.name||g.nameZh||id);
+}
+function buildNodeObj(id){
+  if(!id) return null;
+  return (buildState.profile?.passiveTree?.nodes||[]).find(x=>x.id&&x.id.toLowerCase()===id.toLowerCase())||null;
+}
+function buildNodeName(id){
+  const n=buildNodeObj(id);
+  if(!n) return id||'';
+  return lang==='zh'?(n.nameZh||n.name||id):(n.name||n.nameZh||id);
+}
+function findEquippedSlotKey(slot){
+  const eq=buildState.character?.equippedItems;
+  if(!eq||!slot) return null;
+  const low=slot.toLowerCase();
+  return Object.keys(eq).find(k=>k.toLowerCase()===low)||null;
+}
+function getEquippedItem(slot){
+  const k=findEquippedSlotKey(slot);
+  return k?buildState.character.equippedItems[k]:null;
+}
+function setEquippedItem(slot,item){
+  if(!buildState.character) return;
+  if(!buildState.character.equippedItems) buildState.character.equippedItems={};
+  const oldKey=findEquippedSlotKey(slot);
+  if(oldKey && oldKey!==slot) delete buildState.character.equippedItems[oldKey];
+  buildState.character.equippedItems[slot]=item;
+}
+function fmtSigned(val,dec=0,suffix=''){
+  const n=Number(val)||0;
+  const txt=(n>0?'+':'')+n.toFixed(dec)+suffix;
+  const col=n>0.001?'#7ff0a4':(n<-0.001?'#ff8f96':'#99a');
+  return `<span style="color:${col};font-weight:bold">${txt}</span>`;
+}
+function setBuildStatus(msg,isErr=false){
+  const el=$('buildStatusMsg');
+  if(!el) return;
+  el.style.color=isErr?'#ff8f96':'#8fe8b0';
+  el.textContent=msg||'';
+}
+
+function renderEqSlotOptions(){
+  const sel=$('eqSlot'); if(!sel) return;
+  const prev=sel.value||'MainHand';
+  sel.innerHTML=BUILD_SLOTS.map(s=>`<option value="${s}">${escHtml(slotLabel(s))}</option>`).join('');
+  sel.value=BUILD_SLOTS.includes(prev)?prev:'MainHand';
+  renderEqCurrentInfo();
+}
+function renderBuildProfileOptions(){
+  const sel=$('buildProfileSelect'); if(!sel) return;
+  sel.innerHTML=buildState.profiles.map(p=>{
+    const name=lang==='zh'?(p.nameZh||p.name||p.id):(p.name||p.nameZh||p.id);
+    const cls=lang==='zh'?(p.classNameZh||p.className||''):(p.className||'');
+    const asc=lang==='zh'?(p.ascendancyZh||p.ascendancy||''):(p.ascendancy||'');
+    const extra=[cls,asc].filter(Boolean).join(' / ');
+    return `<option value="${escAttr(p.id)}">${escHtml(name)}${extra?' ('+escHtml(extra)+')':''}</option>`;
+  }).join('');
+  if(buildState.profileId) sel.value=buildState.profileId;
+  const cur=buildState.profiles.find(p=>p.id===buildState.profileId);
+  if($('buildProfileMeta') && cur){
+    const ver=cur.treeVerified?t('build_tree_verified'):t('build_tree_unverified');
+    $('buildProfileMeta').textContent=`${cur.gameVersion||''} · ${cur.stageCount??0} ${t('build_unit_stages')} · ${cur.gemCount??0} ${t('build_unit_gems')} · ${cur.nodeCount??0} ${t('build_unit_nodes')} · ${ver}`;
+  }
+}
+
+async function initBuildTab(){
+  renderEqSlotOptions();
+  if(buildState.initialized && buildState.profiles.length>0){
+    renderBuildProfileOptions();
+    if(buildState.plan) renderBuildPlan();
+    return;
+  }
+  try{
+    setBuildStatus(t('loading'));
+    const r=await fetch('/api/build/profiles');
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    buildState.profiles=await r.json();
+    buildState.initialized=true;
+    if(buildState.profiles.length>0){
+      buildState.profileId=buildState.profiles[0].id;
+      renderBuildProfileOptions();
+      await loadBuildProfile(buildState.profileId);
+      const isDeadeye=buildState.profileId.toLowerCase().includes('deadeye');
+      await loadBuildDemo(isDeadeye?'act1_starter':'', isDeadeye?5:12, 'Clear');
+    }
+  }catch(e){
+    setBuildStatus(t('build_msg_err')+e.message,true);
+  }
+}
+
+async function loadBuildProfile(id){
+  if(!id) return;
+  const r=await fetch('/api/build/profile?id='+encodeURIComponent(id));
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  buildState.profile=await r.json();
+  buildState.profileId=buildState.profile.id||id;
+  buildState.pendingAdd.clear();
+  buildState.pendingRemove.clear();
+  buildState.attrOverrides={};
+  buildState.lastPassiveSim=null;
+  buildState.lastEqCompare=null;
+  if($('bpSimResult')) $('bpSimResult').style.display='none';
+  if($('eqCompareResult')) $('eqCompareResult').style.display='none';
+  if($('btnApplyEqSwap')) $('btnApplyEqSwap').disabled=true;
+  renderBuildProfileOptions();
+  renderBuildPassiveNodes();
+}
+
+async function onBuildProfileChange(){
+  const id=$('buildProfileSelect')?.value;
+  if(!id) return;
+  try{
+    setBuildStatus(t('loading'));
+    buildState.previousPlan=null;
+    await loadBuildProfile(id);
+    const isDeadeye=id.toLowerCase().includes('deadeye');
+    await loadBuildDemo(isDeadeye?'act1_starter':'', isDeadeye?5:12, 'Clear');
+  }catch(e){
+    setBuildStatus(t('build_msg_err')+e.message,true);
+  }
+}
+
+async function loadBuildDemo(scenario,level,goal){
+  if(!buildState.profileId) return;
+  try{
+    setBuildStatus(t('loading'));
+    const lvl=level ?? (parseInt($('bcLevel')?.value,10)||12);
+    const g=goal || $('bcGoal')?.value || 'Clear';
+    let url=`/api/build/demo-character?profileId=${encodeURIComponent(buildState.profileId)}&level=${encodeURIComponent(lvl)}&goal=${encodeURIComponent(g)}`;
+    if(scenario) url+=`&scenario=${encodeURIComponent(scenario)}`;
+    const r=await fetch(url);
+    if(!r.ok){
+      const err=await r.json().catch(()=>({}));
+      throw new Error(err.error||('HTTP '+r.status));
+    }
+    buildState.character=await r.json();
+    buildState.previousPlan=null;
+    buildState.pendingAdd.clear();
+    buildState.pendingRemove.clear();
+    buildState.attrOverrides={};
+    buildState.lastPassiveSim=null;
+    buildState.lastEqCompare=null;
+    if($('bpSimResult')) $('bpSimResult').style.display='none';
+    if($('eqCompareResult')) $('eqCompareResult').style.display='none';
+    if($('btnApplyEqSwap')) $('btnApplyEqSwap').disabled=true;
+    syncBuildCharForm();
+    renderEqCurrentInfo();
+    await evaluateBuild();
+  }catch(e){
+    setBuildStatus(t('build_msg_err')+e.message,true);
+  }
+}
+
+function syncBuildCharForm(){
+  const c=buildState.character;
+  if(!c) return;
+  if($('bcName')) $('bcName').value=c.name||'';
+  if($('bcLevel')) $('bcLevel').value=c.level??1;
+  if($('bcAct')) $('bcAct').value=String(Math.min(6,Math.max(1,c.act||1)));
+  if($('bcGoal')) $('bcGoal').value=c.goal||'Clear';
+  if($('bcAvailPass')) $('bcAvailPass').value=c.availablePassivePoints??0;
+  if($('bcAvailAsc')) $('bcAvailAsc').value=c.availableAscendancyPoints??0;
+  if($('bcSpirit')) $('bcSpirit').value=c.spiritMax??0;
+  if($('bcGold')) $('bcGold').value=c.gold??0;
+  if($('bcCharBadge')) $('bcCharBadge').textContent=`${t('lbl_lvl')} ${c.level??1} · ${t('lbl_act').replace('{n}',c.act??1)}`;
+  renderBuildCharStrip();
+}
+
+function renderBuildCharStrip(){
+  const el=$('bcGearStrip'); if(!el) return;
+  const eq=buildState.character?.equippedItems||{};
+  const entries=Object.entries(eq).filter(([,v])=>!!v);
+  if(!entries.length){
+    el.innerHTML=`<span style="font-size:11px;color:#667">${escHtml(t('build_no_equipped'))}</span>`;
+    return;
+  }
+  el.innerHTML=entries.map(([slot,item])=>{
+    const name=lang==='zh'?(item.nameZh||item.name||slot):(item.name||item.nameZh||slot);
+    return `<span class="bgear-pill" onclick="selectEqSlotFromStrip('${escAttr(slot)}')" title="${escAttr(name)}"><b>${escHtml(slotLabel(slot))}</b>: ${escHtml(name)}</span>`;
+  }).join('');
+}
+
+function selectEqSlotFromStrip(slot){
+  const matched=BUILD_SLOTS.find(s=>s.toLowerCase()===String(slot).toLowerCase())||slot;
+  if($('eqSlot')) $('eqSlot').value=matched;
+  onEqSlotChange();
+  prefillEqFromCurrent();
+}
+
+function onBuildCharInput(debounced){
+  const c=buildState.character;
+  if(!c) return;
+  c.name=$('bcName')?.value||'';
+  c.level=Math.max(1,Math.min(100,parseInt($('bcLevel')?.value,10)||1));
+  c.act=Math.max(1,Math.min(6,parseInt($('bcAct')?.value,10)||1));
+  c.goal=$('bcGoal')?.value||'Clear';
+  c.availablePassivePoints=Math.max(0,parseInt($('bcAvailPass')?.value,10)||0);
+  c.availableAscendancyPoints=Math.max(0,parseInt($('bcAvailAsc')?.value,10)||0);
+  c.spiritMax=Math.max(0,parseInt($('bcSpirit')?.value,10)||0);
+  c.gold=Math.max(0,parseInt($('bcGold')?.value,10)||0);
+  if($('bcCharBadge')) $('bcCharBadge').textContent=`${t('lbl_lvl')} ${c.level} · ${t('lbl_act').replace('{n}',c.act)}`;
+  clearTimeout(buildState.evalTimer);
+  if(debounced) buildState.evalTimer=setTimeout(()=>evaluateBuild(),300);
+  else evaluateBuild();
+}
+
+async function evaluateBuild(){
+  if(!buildState.profileId || !buildState.character) return;
+  try{
+    setBuildStatus(t('loading'));
+    const body={
+      profileId:buildState.profileId,
+      character:buildState.character,
+      previousPlan:buildState.plan||null
+    };
+    const r=await fetch('/api/build/evaluate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await r.json();
+    if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+    buildState.previousPlan=buildState.plan;
+    buildState.plan=data;
+    renderBuildPlan();
+    renderBuildPassiveNodes();
+    setBuildStatus(t('build_msg_loaded'));
+  }catch(e){
+    setBuildStatus(t('build_msg_err')+e.message,true);
+  }
+}
+
+function toggleBuildImport(force){
+  const box=$('buildImportBox'); if(!box) return;
+  const show=typeof force==='boolean'?force:(box.style.display==='none');
+  box.style.display=show?'block':'none';
+  if(show) $('buildImportText')?.focus();
+}
+async function onBuildImportFile(input){
+  if(!input.files||!input.files[0]) return;
+  const txt=await input.files[0].text();
+  if($('buildImportText')) $('buildImportText').value=txt;
+  input.value='';
+  await importBuildJson();
+}
+async function importBuildJson(){
+  const json=($('buildImportText')?.value||'').trim();
+  if(!json){ setBuildStatus(t('invalid_json'),true); return; }
+  try{
+    setBuildStatus(t('loading'));
+    const r=await fetch('/api/build/import',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({profileId:buildState.profileId,json})
+    });
+    const res=await r.json();
+    if(!r.ok || !res.ok) throw new Error(res.error||('HTTP '+r.status));
+    if(res.profileId && res.profileId!==buildState.profileId){
+      await loadBuildProfile(res.profileId);
+    }
+    buildState.character=res.character;
+    buildState.previousPlan=buildState.plan;
+    buildState.plan=res.plan;
+    buildState.pendingAdd.clear();
+    buildState.pendingRemove.clear();
+    buildState.attrOverrides={};
+    buildState.lastPassiveSim=null;
+    buildState.lastEqCompare=null;
+    if($('bpSimResult')) $('bpSimResult').style.display='none';
+    if($('eqCompareResult')) $('eqCompareResult').style.display='none';
+    if($('btnApplyEqSwap')) $('btnApplyEqSwap').disabled=true;
+    syncBuildCharForm();
+    renderEqCurrentInfo();
+    renderBuildPassiveNodes();
+    renderBuildPlan();
+    toggleBuildImport(false);
+    setBuildStatus(t('build_msg_imported'));
+  }catch(e){
+    setBuildStatus(t('build_msg_err')+e.message,true);
+  }
+}
+function exportBuildPlan(){
+  if(!buildState.plan) return;
+  const blob=new Blob([JSON.stringify(buildState.plan,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`build_plan_${buildState.profileId||'local'}.json`;
+  a.click(); URL.revokeObjectURL(a.href);
+  setBuildStatus(t('build_msg_exported'));
+}
+function exportBuildCharacter(){
+  if(!buildState.character) return;
+  const blob=new Blob([JSON.stringify(buildState.character,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download=`character_${buildState.profileId||'local'}.json`;
+  a.click(); URL.revokeObjectURL(a.href);
+  setBuildStatus(t('build_msg_exported'));
+}
+
+// ── PASSIVE TREE VIRTUAL ALLOCATE / RESPEC ──
+function getAllocatedSet(){
+  const s=new Set();
+  for(const id of (buildState.character?.allocatedPassiveIds||[])) s.add(id.toLowerCase());
+  for(const id of (buildState.character?.allocatedAscendancyIds||[])) s.add(id.toLowerCase());
+  return s;
+}
+function renderBuildPassiveNodes(){
+  const tree=buildState.profile?.passiveTree;
+  const badge=$('bpTreeBadge');
+  if(!tree){
+    if(badge){badge.className='b-badge b-muted';badge.textContent='-';}
+    return;
+  }
+  if(badge){
+    badge.className='b-badge '+(tree.treeVerified?'b-ok':'b-warn');
+    badge.textContent=tree.treeVerified?t('build_tree_verified'):t('build_tree_unverified');
+  }
+  const alloc=getAllocatedSet();
+  const recSet=new Set([
+    ...(buildState.plan?.diff?.passiveNodesToAdd||[]),
+    ...(buildState.plan?.diff?.ascendancyNodesToAdd||[])
+  ].map(x=>x.toLowerCase()));
+
+  const normal=(tree.nodes||[]).filter(n=>!n.isAscendancy);
+  const asc=(tree.nodes||[]).filter(n=>!!n.isAscendancy);
+  if($('bpNormalCount')) $('bpNormalCount').textContent=`(${normal.filter(n=>alloc.has(n.id.toLowerCase())).length}/${normal.length})`;
+  if($('bpAscCount')) $('bpAscCount').textContent=`(${asc.filter(n=>alloc.has(n.id.toLowerCase())).length}/${asc.length})`;
+
+  const renderNodeChip=n=>{
+    const low=n.id.toLowerCase();
+    const isAlloc=alloc.has(low);
+    const isAdd=buildState.pendingAdd.has(n.id);
+    const isRm=buildState.pendingRemove.has(n.id);
+    const isRec=!isAlloc && recSet.has(low);
+    const cls=['pnode', isAlloc?'alloc':'', isAdd?'pending-add':'', isRm?'pending-rm':'', isRec?'rec':''].filter(Boolean).join(' ');
+    const nm=lang==='zh'?(n.nameZh||n.name||n.id):(n.name||n.nameZh||n.id);
+    const prefix=isAdd?'+':(isRm?'-':(isAlloc?'✓':''));
+    const kindShort=n.kind==='Notable'||n.kind==='AscendancyNotable'?'★':(n.kind==='Keystone'?'◆':(n.kind==='AttributeChoice'?'A':(n.kind==='Start'||n.kind==='AscendancyStart'?'S':'')));
+    const note=lang==='zh'?(n.notesZh||n.notes||''):(n.notes||n.notesZh||'');
+    return `<div class="${cls}" onclick="togglePassiveNode('${escAttr(n.id)}')" title="${escAttr(n.id + (note?' — '+note:''))}">
+      ${prefix?`<span>${prefix}</span>`:''}<span>${escHtml(nm)}</span>${kindShort?`<span class="pk">${kindShort}</span>`:''}${n.pointCost>1?`<span class="pk">${n.pointCost}p</span>`:''}
+    </div>`;
+  };
+  if($('bpNormalNodes')) $('bpNormalNodes').innerHTML=normal.map(renderNodeChip).join('');
+  if($('bpAscNodes')) $('bpAscNodes').innerHTML=asc.map(renderNodeChip).join('');
+
+  // Render attribute choice overrides for allocated or pendingAdd AttributeChoice nodes
+  const attrNodes=(tree.nodes||[]).filter(n=>n.kind==='AttributeChoice' && (alloc.has(n.id.toLowerCase()) || buildState.pendingAdd.has(n.id)));
+  const attrBox=$('bpAttrChoices');
+  if(attrBox){
+    if(!attrNodes.length){ attrBox.innerHTML=''; }
+    else{
+      const charChoices=buildState.character?.attributeChoices||{};
+      attrBox.innerHTML=`<div style="font-size:11px;color:#9aa;margin-bottom:4px">${escHtml(t('build_attr_choices'))}</div><div class="build-row">`+
+        attrNodes.map(n=>{
+          const nm=lang==='zh'?(n.nameZh||n.name||n.id):(n.name||n.nameZh||n.id);
+          const cur=buildState.attrOverrides[n.id] || charChoices[n.id] || n.defaultAttributeChoice || 'Dexterity';
+          return `<label style="font-size:11px;color:#ccc;display:inline-flex;align-items:center;gap:4px;background:#181822;padding:2px 6px;border-radius:4px;border:1px solid #334">
+            <span>${escHtml(nm)}:</span>
+            <select class="build-select" style="padding:1px 4px;font-size:11px" onchange="setPassiveAttrChoice('${escAttr(n.id)}',this.value)">
+              <option value="Strength" ${cur==='Strength'?'selected':''}>${escHtml(t('build_attr_str'))}</option>
+              <option value="Dexterity" ${cur==='Dexterity'?'selected':''}>${escHtml(t('build_attr_dex'))}</option>
+              <option value="Intelligence" ${cur==='Intelligence'?'selected':''}>${escHtml(t('build_attr_int'))}</option>
+            </select>
+          </label>`;
+        }).join('')+'</div>';
+    }
+  }
+}
+
+function togglePassiveNode(nodeId){
+  if(!buildState.character) return;
+  const alloc=getAllocatedSet();
+  if(alloc.has(nodeId.toLowerCase())){
+    if(buildState.pendingRemove.has(nodeId)) buildState.pendingRemove.delete(nodeId);
+    else buildState.pendingRemove.add(nodeId);
+  }else{
+    if(buildState.pendingAdd.has(nodeId)) buildState.pendingAdd.delete(nodeId);
+    else buildState.pendingAdd.add(nodeId);
+  }
+  renderBuildPassiveNodes();
+  simulatePassives();
+}
+function setPassiveAttrChoice(nodeId,attrKind){
+  buildState.attrOverrides[nodeId]=attrKind;
+  simulatePassives();
+}
+function clearPassiveSelection(){
+  buildState.pendingAdd.clear();
+  buildState.pendingRemove.clear();
+  buildState.attrOverrides={};
+  buildState.lastPassiveSim=null;
+  if($('bpSimResult')) $('bpSimResult').style.display='none';
+  renderBuildPassiveNodes();
+}
+function previewPassiveNodes(addIds,removeIds){
+  buildState.pendingAdd=new Set(addIds||[]);
+  buildState.pendingRemove=new Set(removeIds||[]);
+  renderBuildPassiveNodes();
+  simulatePassives();
+  $('bpSimResult')?.scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+function previewPlannedPath(isAsc,idx){
+  const list=isAsc?(buildState.plan?.nextAscendancyPlans||[]):(buildState.plan?.nextPassivePlans||[]);
+  const pl=list[idx];
+  if(pl && (pl.nodesToAllocate||[]).length) previewPassiveNodes(pl.nodesToAllocate,[]);
+}
+
+async function simulatePassives(){
+  const box=$('bpSimResult');
+  const hasChange=buildState.pendingAdd.size>0 || buildState.pendingRemove.size>0 || Object.keys(buildState.attrOverrides).length>0;
+  if(!hasChange){
+    buildState.lastPassiveSim=null;
+    if(box) box.style.display='none';
+    return;
+  }
+  if(!buildState.profileId || !buildState.character) return;
+  try{
+    const req={
+      addNodeIds:[...buildState.pendingAdd],
+      removeNodeIds:[...buildState.pendingRemove],
+      attributeChoiceOverrides:buildState.attrOverrides,
+      ignoreGoldCost:!!$('bpIgnoreGold')?.checked
+    };
+    const r=await fetch('/api/build/passive/simulate',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({profileId:buildState.profileId,character:buildState.character,request:req})
+    });
+    const res=await r.json();
+    if(!r.ok) throw new Error(res.error||('HTTP '+r.status));
+    buildState.lastPassiveSim=res;
+    renderPassiveSimResult(res);
+  }catch(e){
+    if(box){ box.style.display='block'; box.innerHTML=`<span style="color:#ff8f96">${escHtml(t('build_msg_err')+e.message)}</span>`; }
+  }
+}
+
+function renderPassiveSimResult(res){
+  const box=$('bpSimResult'); if(!box||!res) return;
+  box.style.display='block';
+  const b=res.beforeStats||{}, a=res.afterStats||{};
+  const ba=b.attributes||{}, aa=a.attributes||{};
+  const dpsD=(a.estimatedDps||0)-(b.estimatedDps||0);
+  const ehpD=(a.estimatedEhp||0)-(b.estimatedEhp||0);
+  const lifeD=(a.maxLife||0)-(b.maxLife||0);
+  const strD=(aa.strength||0)-(ba.strength||0);
+  const dexD=(aa.dexterity||0)-(ba.dexterity||0);
+  const intD=(aa.intelligence||0)-(ba.intelligence||0);
+  const frD=(a.fireRes||0)-(b.fireRes||0);
+  const crD=(a.coldRes||0)-(b.coldRes||0);
+  const lrD=(a.lightningRes||0)-(b.lightningRes||0);
+
+  let html=`<div class="build-row" style="margin-bottom:6px">
+    <span class="b-badge ${res.allowed?'b-ok':'b-err'}">${escHtml(res.allowed?t('build_sim_allowed'):t('build_sim_blocked'))}</span>
+    <span class="b-badge ${res.verified?'b-info':'b-warn'}">${escHtml(res.verified?t('build_tree_verified'):t('build_tree_unverified'))}</span>
+    <span style="font-size:11px;color:#ccc">${escHtml(t('build_sim_gold'))}: <b style="color:#ffd266">${res.goldCost??0}</b></span>
+    <span style="font-size:11px;color:#ccc">${escHtml(t('build_sim_norm_delta'))}: ${fmtSigned(res.normalPointsDelta)}</span>
+    <span style="font-size:11px;color:#ccc">${escHtml(t('build_sim_asc_delta'))}: ${fmtSigned(res.ascendancyPointsDelta)}</span>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;font-size:11px;background:#1c1c28;padding:6px;border-radius:4px;margin-bottom:6px">
+    <div>DPS: ${fmtSigned(dpsD,1)}</div>
+    <div>EHP: ${fmtSigned(ehpD,0)}</div>
+    <div>${escHtml(t('bstat_life'))}: ${fmtSigned(lifeD,0)}</div>
+    <div>${escHtml(t('bstat_attr'))}: ${fmtSigned(strD)}/${fmtSigned(dexD)}/${fmtSigned(intD)}</div>
+    <div style="grid-column:span 2">${escHtml(t('bstat_res_short'))}: ${fmtSigned(frD,0,'%')}/${fmtSigned(crD,0,'%')}/${fmtSigned(lrD,0,'%')}</div>
+  </div>`;
+
+  if((res.orphanedNodeIds||[]).length){
+    html+=`<div style="font-size:11px;color:#ff8f96;margin-bottom:4px"><b>${escHtml(t('build_sim_orphans'))}:</b> ${res.orphanedNodeIds.map(id=>escHtml(buildNodeName(id))).join(', ')}</div>`;
+  }
+  if((res.brokenRequirements||[]).length){
+    html+=`<div style="font-size:11px;color:#ff8f96;margin-bottom:4px"><b>${escHtml(t('build_sim_broken'))}:</b><ul class="bdiff-list err">${res.brokenRequirements.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if((res.errors||[]).length){
+    html+=`<div style="font-size:11px;color:#ff8f96;margin-bottom:4px"><b>${escHtml(t('build_sim_errors'))}:</b><ul class="bdiff-list err">${res.errors.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if((res.warnings||[]).length){
+    html+=`<div style="font-size:11px;color:#ffd266;margin-bottom:4px"><b>${escHtml(t('build_sim_warnings'))}:</b><ul class="bdiff-list warn">${res.warnings.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  html+=`<div class="build-row" style="margin-top:6px">
+    <button class="btn btn-add" onclick="applyPassiveSimulation()" ${res.allowed?'':'disabled'}>${escHtml(t('build_btn_apply_local'))}</button>
+  </div>`;
+  box.innerHTML=html;
+}
+
+async function applyPassiveSimulation(){
+  const sim=buildState.lastPassiveSim;
+  if(!sim || !sim.allowed || !sim.simulatedCharacter) return;
+  buildState.character=sim.simulatedCharacter;
+  buildState.pendingAdd.clear();
+  buildState.pendingRemove.clear();
+  buildState.attrOverrides={};
+  buildState.lastPassiveSim=null;
+  if($('bpSimResult')) $('bpSimResult').style.display='none';
+  syncBuildCharForm();
+  renderBuildPassiveNodes();
+  await evaluateBuild();
+  setBuildStatus(t('build_applied_ok'));
+}
+
+// ── EQUIPMENT SWAP COMPARISON ──
+function onEqSlotChange(){
+  const slot=$('eqSlot')?.value||'MainHand';
+  const wBox=$('eqWeaponFields');
+  if(wBox) wBox.style.display=(slot==='MainHand')?'block':'none';
+  if($('eqItemType')){
+    const cur=getEquippedItem(slot);
+    $('eqItemType').value=cur?.itemType||(slot==='MainHand'?(buildState.profile?.primaryWeaponTypes?.[0]||'Bow'):slot);
+  }
+  renderEqCurrentInfo();
+}
+function renderEqCurrentInfo(){
+  const el=$('eqCurrentInfo'); if(!el) return;
+  const slot=$('eqSlot')?.value||'MainHand';
+  const cur=getEquippedItem(slot);
+  if(!cur){
+    el.innerHTML=`${escHtml(t('build_cur_empty'))} (${escHtml(slotLabel(slot))})`;
+    return;
+  }
+  const nm=lang==='zh'?(cur.nameZh||cur.name||cur.id):(cur.name||cur.nameZh||cur.id);
+  const w=cur.weapon?` · DMG ${cur.weapon.physMin}-${cur.weapon.physMax} / Elem ${cur.weapon.elemMin}-${cur.weapon.elemMax} @ ${cur.weapon.attacksPerSecond} APS`:'';
+  el.innerHTML=`${escHtml(t('build_cur_equipped'))}: <b style="color:#cfe4ff">${escHtml(nm)}</b> (iLvl ${cur.itemLevel??1}${w})`;
+}
+function prefillEqFromCurrent(){
+  const slot=$('eqSlot')?.value||'MainHand';
+  const cur=getEquippedItem(slot);
+  const st=cur?.stats||{};
+  const req=cur?.requiredAttributes||{};
+  const w=cur?.weapon||null;
+  if($('eqName')) $('eqName').value=cur?((lang==='zh'?(cur.nameZh||cur.name):(cur.name||cur.nameZh))+' +'):'';
+  if($('eqIlvl')) $('eqIlvl').value=cur?.itemLevel??(buildState.character?.level||10);
+  if($('eqReqLvl')) $('eqReqLvl').value=cur?.requiredLevel??1;
+  if($('eqItemType')) $('eqItemType').value=cur?.itemType||(slot==='MainHand'?(buildState.profile?.primaryWeaponTypes?.[0]||'Bow'):slot);
+  if($('eqReqStr')) $('eqReqStr').value=req.strength??0;
+  if($('eqReqDex')) $('eqReqDex').value=req.dexterity??0;
+  if($('eqReqInt')) $('eqReqInt').value=req.intelligence??0;
+  if($('eqPhysMin')) $('eqPhysMin').value=w?.physMin??0;
+  if($('eqPhysMax')) $('eqPhysMax').value=w?.physMax??0;
+  if($('eqElemMin')) $('eqElemMin').value=w?.elemMin??0;
+  if($('eqElemMax')) $('eqElemMax').value=w?.elemMax??0;
+  if($('eqAps')) $('eqAps').value=w?.attacksPerSecond??1.3;
+  if($('eqFlatAtk')) $('eqFlatAtk').value=st.flatAddedAttackDamage??0;
+  if($('eqLife')) $('eqLife').value=st.life??0;
+  if($('eqFireRes')) $('eqFireRes').value=st.fireRes??0;
+  if($('eqColdRes')) $('eqColdRes').value=st.coldRes??0;
+  if($('eqLightRes')) $('eqLightRes').value=st.lightningRes??0;
+  if($('eqMs')) $('eqMs').value=st.movementSpeedPct??0;
+  if($('eqAs')) $('eqAs').value=st.attackSpeedPct??0;
+  if($('eqProjSpd')) $('eqProjSpd').value=st.projectileSpeedPct??0;
+  if($('eqSkillLvls')) $('eqSkillLvls').value=(st.allSkillLevels||0)+(st.projectileSkillLevels||0);
+  if($('eqEvasion')) $('eqEvasion').value=st.evasion??0;
+}
+function buildCandidateItemFromForm(){
+  const slot=$('eqSlot')?.value||'MainHand';
+  const cur=getEquippedItem(slot);
+  const name=($('eqName')?.value||'').trim()||`Candidate ${slot}`;
+  const itemType=($('eqItemType')?.value||'').trim()||(cur?.itemType||(slot==='MainHand'?(buildState.profile?.primaryWeaponTypes?.[0]||'Bow'):slot));
+  const num=id=>parseFloat($(id)?.value)||0;
+  const intv=id=>parseInt($(id)?.value,10)||0;
+  const pMin=num('eqPhysMin'), pMax=num('eqPhysMax'), eMin=num('eqElemMin'), eMax=num('eqElemMax'), aps=num('eqAps')||1.3;
+  const isMain=slot==='MainHand';
+  const weapon=(isMain && (pMax>0 || eMax>0))?{
+    physMin:pMin,physMax:pMax,elemMin:eMin,elemMax:eMax,attacksPerSecond:aps,critChancePct:cur?.weapon?.critChancePct||5.5
+  }:null;
+  return {
+    id:'candidate_'+slot.toLowerCase()+'_'+Date.now(),
+    name:name,
+    nameZh:name,
+    slot:slot,
+    itemType:itemType,
+    itemLevel:Math.max(1,intv('eqIlvl')||1),
+    requiredLevel:Math.max(1,intv('eqReqLvl')||1),
+    requiredAttributes:{strength:Math.max(0,intv('eqReqStr')),dexterity:Math.max(0,intv('eqReqDex')),intelligence:Math.max(0,intv('eqReqInt'))},
+    weapon:weapon,
+    stats:{
+      life:num('eqLife'),
+      evasion:num('eqEvasion'),
+      fireRes:num('eqFireRes'),
+      coldRes:num('eqColdRes'),
+      lightningRes:num('eqLightRes'),
+      movementSpeedPct:num('eqMs'),
+      attackSpeedPct:num('eqAs'),
+      projectileSpeedPct:num('eqProjSpd'),
+      flatAddedAttackDamage:isMain?num('eqFlatAtk'):0,
+      allSkillLevels:Math.max(0,intv('eqSkillLvls'))
+    },
+    runes:[]
+  };
+}
+
+async function compareEquipmentSwap(){
+  if(!buildState.profileId || !buildState.character) return;
+  const candidate=buildCandidateItemFromForm();
+  const box=$('eqCompareResult');
+  try{
+    const r=await fetch('/api/build/equipment/compare',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({profileId:buildState.profileId,character:buildState.character,candidate})
+    });
+    const res=await r.json();
+    if(!r.ok) throw new Error(res.error||('HTTP '+r.status));
+    buildState.lastEqCompare=res;
+    if($('btnApplyEqSwap')) $('btnApplyEqSwap').disabled=(res.verdict==='BlockedByRequirements');
+    renderEqCompareResult(res);
+  }catch(e){
+    if(box){ box.style.display='block'; box.innerHTML=`<span style="color:#ff8f96">${escHtml(t('build_msg_err')+e.message)}</span>`; }
+  }
+}
+
+function renderEqCompareResult(res){
+  const box=$('eqCompareResult'); if(!box||!res) return;
+  box.style.display='block';
+  const vCls=res.verdict==='Upgrade'?'b-ok':(res.verdict==='Sidegrade'?'b-warn':'b-err');
+  const b=res.beforeStats||{}, a=res.afterStats||{};
+  let html=`<div class="build-row" style="margin-bottom:6px">
+    <span style="font-size:11px;color:#9aa">${escHtml(t('build_eq_verdict'))}:</span>
+    <span class="b-badge ${vCls}">${escHtml(verdictLabel(res.verdict))}</span>
+    <span style="font-size:11px;color:#889">${escHtml(slotLabel(res.slot))}</span>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;font-size:11px;background:#1c1c28;padding:6px;border-radius:4px;margin-bottom:6px">
+    <div>DPS: ${(b.estimatedDps||0).toFixed(1)} → ${(a.estimatedDps||0).toFixed(1)} (${fmtSigned(res.dpsDelta,1)} / ${fmtSigned(res.dpsDeltaPct,1,'%')})</div>
+    <div>EHP: ${(b.estimatedEhp||0).toFixed(0)} → ${(a.estimatedEhp||0).toFixed(0)} (${fmtSigned(res.ehpDelta,0)} / ${fmtSigned(res.ehpDeltaPct,1,'%')})</div>
+    <div>${escHtml(t('bstat_life'))}: ${fmtSigned(res.lifeDelta,0)} · ${escHtml(t('bstat_ms'))}: ${fmtSigned(res.movementSpeedDelta,0,'%')}</div>
+    <div>${escHtml(t('bstat_res_short'))}: ${fmtSigned(res.fireResDelta,0,'%')}/${fmtSigned(res.coldResDelta,0,'%')}/${fmtSigned(res.lightningResDelta,0,'%')}</div>
+  </div>`;
+  if((res.newlyBrokenRequirements||[]).length){
+    html+=`<div style="font-size:11px;color:#ff8f96"><b>${escHtml(t('build_eq_broken'))}:</b><ul class="bdiff-list err">${res.newlyBrokenRequirements.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if((res.newlySatisfiedRequirements||[]).length){
+    html+=`<div style="font-size:11px;color:#7ff0a4"><b>${escHtml(t('build_eq_satisfied'))}:</b><ul class="bdiff-list ok">${res.newlySatisfiedRequirements.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if((res.reasons||[]).length){
+    html+=`<div style="font-size:11px;color:#cde"><b>${escHtml(t('build_eq_reasons'))}:</b><ul class="bdiff-list">${res.reasons.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  box.innerHTML=html;
+}
+
+async function applyEquipmentSwap(){
+  const cmp=buildState.lastEqCompare;
+  if(!cmp || !buildState.character) return;
+  const item=cmp.candidateItem||buildCandidateItemFromForm();
+  setEquippedItem(cmp.slot||item.slot,item);
+  renderBuildCharStrip();
+  renderEqCurrentInfo();
+  await evaluateBuild();
+  setBuildStatus(t('build_applied_ok'));
+}
+
+// ── RENDER RIGHT COLUMN: PLAN & DIFF ──
+function renderBuildPlan(){
+  const p=buildState.plan;
+  if(!p) return;
+  const stageName=lang==='zh'?(p.activeStageNameZh||p.activeStageName||'-'):(p.activeStageName||p.activeStageNameZh||'-');
+  const nextName=lang==='zh'?(p.nextStageNameZh||p.nextStageName||''):(p.nextStageName||p.nextStageNameZh||'');
+  const profName=lang==='zh'?(p.profileNameZh||p.profileName||p.profileId):(p.profileName||p.profileNameZh||p.profileId);
+  if($('bpStageTitle')) $('bpStageTitle').textContent=`${profName} — ${stageName}`;
+  const nextBadge=$('bpNextStageBadge');
+  if(nextBadge){
+    if(nextName){ nextBadge.style.display='inline-block'; nextBadge.textContent=`${t('build_stage_next')}: ${nextName}`; }
+    else nextBadge.style.display='none';
+  }
+
+  // Stats grid
+  const s=p.stats||{};
+  const at=s.attributes||{};
+  const resCol=v=>v>=75?'#7ff0a4':(v>=40?'#ffd266':'#ff8f96');
+  const spCol=(s.spiritRemaining??0)<0?'#ff8f96':'#8ec8ff';
+  const statCards=[
+    {l:t('bstat_attr'), v:`<span style="color:#f99">${at.strength??0}</span> / <span style="color:#8f9">${at.dexterity??0}</span> / <span style="color:#8cf">${at.intelligence??0}</span>`},
+    {l:t('bstat_life'), v:`<span style="color:#ff8a8a">${Math.round(s.maxLife||0)}</span>`},
+    {l:t('bstat_mana'), v:`<span style="color:#7ab8ff">${Math.round(s.maxMana||0)}</span>`},
+    {l:t('bstat_es'), v:`<span style="color:#9ef">${Math.round(s.maxEnergyShield||0)}</span>`},
+    {l:t('bstat_eva_arm'), v:`${Math.round(s.evasion||0)} / ${Math.round(s.armour||0)}`},
+    {l:t('bstat_res'), v:`<span style="color:${resCol(s.fireRes||0)}">${Math.round(s.fireRes||0)}%</span> / <span style="color:${resCol(s.coldRes||0)}">${Math.round(s.coldRes||0)}%</span> / <span style="color:${resCol(s.lightningRes||0)}">${Math.round(s.lightningRes||0)}%</span> / <span style="color:#c9f">${Math.round(s.chaosRes||0)}%</span>`},
+    {l:t('bstat_ms'), v:`+${Math.round(s.movementSpeedPct||0)}%`},
+    {l:t('bstat_spirit'), v:`<span style="color:${spCol}">${s.spiritUsed??0} / ${s.spiritMax??0}</span> <span style="font-size:10px;color:#889">(${(s.spiritRemaining??0)>=0?'+':''}${s.spiritRemaining??0})</span>`},
+    {l:t('bstat_dps'), v:`<span style="color:#ffd266">${(s.estimatedDps||0).toFixed(1)}</span>`},
+    {l:t('bstat_ehp'), v:`<span style="color:#8fe8b0">${Math.round(s.estimatedEhp||0)}</span>`},
+    {l:t('bstat_pts'), v:`${s.normalPassivesSpent??0} / ${s.ascendancyPassivesSpent??0}`},
+  ];
+  if($('bpStatsGrid')){
+    $('bpStatsGrid').innerHTML=statCards.map(c=>`<div class="bstat"><div class="blbl">${escHtml(c.l)}</div><div class="bval">${c.v}</div></div>`).join('');
+  }
+
+  // Active skill summary
+  if($('bpActiveSkillSummary')){
+    const chips=(arr,cls)=>(arr&&arr.length)?arr.map(id=>`<span class="bchip ${cls}">${escHtml(buildGemName(id))}</span>`).join(''):`<span style="color:#667">${escHtml(t('build_none'))}</span>`;
+    $('bpActiveSkillSummary').innerHTML=
+      `<div><b style="color:#8ec8ff">${escHtml(t('build_active_clear'))}:</b> ${chips(p.activeClearSkills,'add')}</div>`+
+      `<div><b style="color:#ffd266">${escHtml(t('build_active_boss'))}:</b> ${chips(p.activeBossSkills,'gold')}</div>`+
+      `<div><b style="color:#c9f">${escHtml(t('build_active_spirit'))}:</b> ${chips(p.activeSpiritSkills,'')}</div>`;
+  }
+
+  // 3-column skills
+  const renderGemCard=g=>{
+    const nm=lang==='zh'?(g.nameZh||g.name||g.gemId):(g.name||g.nameZh||g.gemId);
+    const reasons=(g.missingReasons||[]).map(r=>`<div style="color:#ff9aa2">• ${escHtml(bi(r))}</div>`).join('');
+    const usable=(g.usableSupports||[]).length?`<div><span style="color:#7ff0a4">${escHtml(t('build_usable_sup'))}:</span> ${g.usableSupports.map(id=>escHtml(buildGemName(id))).join(', ')}</div>`:'';
+    const rec=(g.recommendedSupports||[]).length?`<div><span style="color:#9cc4ff">${escHtml(t('build_rec_sup'))}:</span> ${g.recommendedSupports.map(id=>escHtml(buildGemName(id))).join(', ')}</div>`:'';
+    const blocked=(g.blockedSupports||[]).length?`<div style="color:#ffd266">${escHtml(t('build_blocked_sup'))}: ${g.blockedSupports.map(bs=>escHtml(lang==='zh'?(bs.nameZh||bs.name||bs.gemId):(bs.name||bs.nameZh||bs.gemId))).join(', ')}</div>`:'';
+    return `<div class="bskill-item">
+      <div class="bsk-name"><span>${escHtml(nm)}</span><span class="b-badge b-muted" style="font-size:10px">${escHtml(g.kind||'')}</span></div>
+      <div class="bsk-sub">${usable}${rec}${blocked}${reasons}</div>
+    </div>`;
+  };
+  const emptyHtml=`<div style="font-size:11px;color:#667">${escHtml(t('build_none'))}</div>`;
+  if($('bpSkillsAvail')) $('bpSkillsAvail').innerHTML=(p.availableNow||[]).map(renderGemCard).join('')||emptyHtml;
+  if($('bpSkillsNext')) $('bpSkillsNext').innerHTML=(p.nextToAcquire||[]).map(renderGemCard).join('')||emptyHtml;
+  if($('bpSkillsDefer')) $('bpSkillsDefer').innerHTML=(p.deferred||[]).map(renderGemCard).join('')||emptyHtml;
+
+  // Diff card
+  const d=p.diff||{};
+  const chipList=(arr,cls,fn)=>(arr&&arr.length)?arr.map(x=>`<span class="bchip ${cls}">${escHtml(fn(x))}</span>`).join(''):`<span style="color:#667">${escHtml(t('build_none'))}</span>`;
+  let diffHtml='';
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_missing_sk'))}:</b> ${chipList(d.missingSkills,'rm',buildGemName)}</div>`;
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_extra_sk'))}:</b> ${chipList(d.extraSkills,'gold',buildGemName)}</div>`;
+  const msEntries=Object.entries(d.missingSupportsBySkill||{}).filter(([,v])=>v&&v.length);
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_missing_sup'))}:</b> `;
+  diffHtml+=msEntries.length?msEntries.map(([sk,sups])=>`<div style="margin:2px 0 2px 8px;font-size:11px"><span style="color:#9cf">${escHtml(buildGemName(sk))}</span>: ${sups.map(s2=>`<span class="bchip gold">${escHtml(buildGemName(s2))}</span>`).join('')}</div>`).join(''):`<span style="color:#667">${escHtml(t('build_none'))}</span>`;
+  diffHtml+=`</div>`;
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_add_pass'))}:</b> ${chipList(d.passiveNodesToAdd,'add',buildNodeName)}</div>`;
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_rm_pass'))}:</b> ${chipList(d.passiveNodesToRemove,'rm',buildNodeName)}</div>`;
+  diffHtml+=`<div style="margin-bottom:6px"><b>${escHtml(t('build_diff_add_asc'))}:</b> ${chipList(d.ascendancyNodesToAdd,'add',buildNodeName)}</div>`;
+  if((d.statGaps||[]).length){
+    diffHtml+=`<div style="margin-top:6px"><b>${escHtml(t('build_diff_stat_gaps'))}:</b><ul class="bdiff-list warn">${d.statGaps.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if((d.changesSincePreviousPlan||[]).length){
+    diffHtml+=`<div style="margin-top:6px"><b>${escHtml(t('build_diff_changes'))}:</b><ul class="bdiff-list ok">${d.changesSincePreviousPlan.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul></div>`;
+  }
+  if($('bpDiffBody')) $('bpDiffBody').innerHTML=diffHtml;
+
+  // Passive & Ascendancy Path Plans
+  const renderPathList=(arr,titleKey,isAsc)=>{
+    let h=`<h4><span>${escHtml(t(titleKey))}</span></h4>`;
+    if(!arr||!arr.length) return h+`<div style="font-size:11px;color:#667;margin-bottom:6px">${escHtml(t('build_none'))}</div>`;
+    h+=arr.map((pl,idx)=>{
+      const tName=lang==='zh'?(pl.targetNameZh||pl.targetName||pl.targetNodeId):(pl.targetName||pl.targetNameZh||pl.targetNodeId);
+      const note=lang==='zh'?(pl.notesZh||pl.notes||''):(pl.notes||pl.notesZh||'');
+      const pathStr=(pl.nodesToAllocate||[]).map(id=>escHtml(buildNodeName(id))).join(' → ');
+      return `<div class="bskill-item">
+        <div class="bsk-name">
+          <span>${escHtml(tName)} <span style="color:#ffd266">(${pl.pointCost??0} ${escHtml(t('build_pts_unit'))})</span></span>
+          <span class="build-row" style="gap:4px">
+            <span class="b-badge ${pl.reachable?'b-ok':'b-err'}" style="font-size:10px">${escHtml(pl.reachable?t('build_reachable'):t('build_unreachable'))}</span>
+            ${(pl.nodesToAllocate||[]).length?`<button class="btn" style="background:#263a5c;color:#aef;padding:1px 6px;font-size:10px" onclick="previewPlannedPath(${isAsc?1:0},${idx})">${escHtml(t('build_btn_preview_path'))}</button>`:''}
+          </span>
+        </div>
+        ${pathStr?`<div class="bsk-sub" style="color:#cfe2ff">${pathStr}</div>`:''}
+        ${note?`<div class="bsk-sub">${escHtml(note)}</div>`:''}
+      </div>`;
+    }).join('');
+    return h;
+  };
+  let pathsHtml=renderPathList(p.nextPassivePlans,'build_next_pass_plans',false)+renderPathList(p.nextAscendancyPlans,'build_next_asc_plans',true);
+  if((p.safeRespecCandidates||[]).length){
+    pathsHtml+=`<h4><span>${escHtml(t('build_safe_respec'))}</span></h4><div class="build-row">`+
+      p.safeRespecCandidates.map(id=>`<button class="btn" style="background:#4a2428;color:#ffb4ba;font-size:11px" onclick="previewPassiveNodes([],['${escAttr(id)}'])">${escHtml(t('build_btn_preview_respec'))}: ${escHtml(buildNodeName(id))}</button>`).join('')+
+      `</div>`;
+  }
+  if($('bpPathsBody')) $('bpPathsBody').innerHTML=pathsHtml;
+
+  // Gear, Playstyle, Pending Verification & Warnings
+  const renderBiSection=(arr,titleKey,cls='')=>{
+    let h=`<h4><span>${escHtml(t(titleKey))}</span></h4>`;
+    if(!arr||!arr.length) return h+`<div style="font-size:11px;color:#667;margin-bottom:4px">${escHtml(t('build_none'))}</div>`;
+    return h+`<ul class="bdiff-list ${cls}">${arr.map(x=>`<li>${escHtml(bi(x))}</li>`).join('')}</ul>`;
+  };
+  if($('bpNotesBody')){
+    $('bpNotesBody').innerHTML=
+      renderBiSection(p.gearRecommendations,'build_gear_rec','')+
+      renderBiSection(p.playstyleTips,'build_playstyle','ok')+
+      renderBiSection(p.pendingVerification,'build_pending_ver','warn')+
+      renderBiSection(p.warnings,'build_warnings','err');
+  }
+}
 
 async function initApp(){
   try{

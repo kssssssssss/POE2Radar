@@ -304,5 +304,91 @@ server.tool("run_offline_simulation",
   }
 );
 
+// ── Local Build Advisor ──
+
+server.tool("build_list_profiles",
+  "List all available local POE2 build profiles with stage, gem, and passive node counts",
+  {},
+  async () => {
+    const res = await api("/api/build/profiles");
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("build_get_profile",
+  "Get the full local BuildProfile definition (gems, stages, scaling rules, passive tree) by profile ID",
+  {
+    profileId: z.string().describe("Build profile ID, e.g. deadeye_leveling"),
+  },
+  async ({ profileId }) => {
+    const res = await api(`/api/build/profile?id=${encodeURIComponent(profileId)}`);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("build_evaluate",
+  "Evaluate a CharacterState against a local build profile and produce a BuildAdjustmentPlan with diff and recommendations",
+  {
+    profileId: z.string().describe("Build profile ID, e.g. deadeye_leveling"),
+    character: z.record(z.any()).describe("CharacterState JSON object to evaluate"),
+    previousPlan: z.record(z.any()).optional().describe("Optional previous BuildAdjustmentPlan JSON for computing change diffs"),
+  },
+  async ({ profileId, character, previousPlan }) => {
+    const body = { profileId, character };
+    if (previousPlan !== undefined) body.previousPlan = previousPlan;
+    const res = await api("/api/build/evaluate", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("build_simulate_passive",
+  "Simulate adding/removing passive or ascendancy nodes with connectivity, gold cost, and requirement checks",
+  {
+    profileId: z.string().describe("Build profile ID, e.g. deadeye_leveling"),
+    character: z.record(z.any()).describe("CharacterState JSON object"),
+    addNodeIds: z.array(z.string()).describe("Passive node IDs to allocate"),
+    removeNodeIds: z.array(z.string()).describe("Passive node IDs to remove/respec"),
+    attributeChoiceOverrides: z.record(z.string()).optional().describe("Optional map of attribute choice node ID to Strength, Dexterity, or Intelligence"),
+    ignoreGoldCost: z.boolean().optional().describe("If true, ignore gold cost validation during respec simulation"),
+  },
+  async ({ profileId, character, addNodeIds, removeNodeIds, attributeChoiceOverrides, ignoreGoldCost }) => {
+    const request = {
+      addNodeIds: addNodeIds ?? [],
+      removeNodeIds: removeNodeIds ?? [],
+      attributeChoiceOverrides: attributeChoiceOverrides ?? {},
+      ignoreGoldCost: !!ignoreGoldCost,
+    };
+    const res = await api("/api/build/passive/simulate", "POST", { profileId, character, request });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("build_compare_equipment",
+  "Compare a candidate EquipmentItem against the currently equipped item in the same slot (DPS, EHP, resistances, requirements)",
+  {
+    profileId: z.string().describe("Build profile ID, e.g. deadeye_leveling"),
+    character: z.record(z.any()).describe("CharacterState JSON object"),
+    candidate: z.record(z.any()).describe("Candidate EquipmentItem JSON object to compare"),
+  },
+  async ({ profileId, character, candidate }) => {
+    const res = await api("/api/build/equipment/compare", "POST", { profileId, character, candidate });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("build_import_character",
+  "Import a CharacterState or legacy deadeye-plan.json string and immediately evaluate a BuildAdjustmentPlan",
+  {
+    json: z.string().describe("Raw CharacterState JSON or legacy deadeye-plan.json string"),
+    profileId: z.string().optional().describe("Optional build profile ID override (defaults to character profileId or deadeye_leveling)"),
+  },
+  async ({ json, profileId }) => {
+    const body = { json };
+    if (profileId !== undefined) body.profileId = profileId;
+    const res = await api("/api/build/import", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

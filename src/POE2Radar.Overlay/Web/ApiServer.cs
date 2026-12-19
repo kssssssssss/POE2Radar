@@ -1,7 +1,10 @@
+using System.Collections.Specialized;
 using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Game;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Modules;
@@ -21,9 +24,18 @@ public sealed class ApiServer : IDisposable
     private readonly ScriptEngine? _scripts;
     private readonly StrategyRunner? _strategy;
     private readonly RadarSettings _settings;
+    private readonly BuildProfileRegistry _buildRegistry;
+    private readonly BuildAdvisor _buildAdvisor = new();
     private volatile bool _running;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions BuildJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+        Converters = { new JsonStringEnumConverter() }
+    };
 
     public WatchedEntities Watched => _watched;
 
@@ -35,7 +47,8 @@ public sealed class ApiServer : IDisposable
         AutoRuleEngine autoRules,
         ScriptEngine? scripts = null,
         int port = 7777,
-        StrategyRunner? strategy = null)
+        StrategyRunner? strategy = null,
+        BuildProfileRegistry? buildRegistry = null)
     {
         _state = state;
         _watched = watched;
@@ -44,6 +57,7 @@ public sealed class ApiServer : IDisposable
         _scripts = scripts;
         _strategy = strategy;
         _settings = settings;
+        _buildRegistry = buildRegistry ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
         _listener.Prefixes.Add($"http://localhost:{port}/");
     }
 
@@ -106,6 +120,13 @@ public sealed class ApiServer : IDisposable
         var path = ctx.Request.Url?.AbsolutePath ?? "/";
         var method = ctx.Request.HttpMethod;
         var q = ctx.Request.QueryString;
+
+        if (path.StartsWith("/api/build/", StringComparison.Ordinal)
+            && TryHandleBuildEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
         var s = _state();
 
         switch (path)
@@ -694,6 +715,469 @@ public sealed class ApiServer : IDisposable
         }
     }
 
+    private bool TryHandleBuildEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        switch (path)
+        {
+            case "/api/build/profiles":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                var profiles = _buildRegistry.ListProfiles().Select(p => new
+                {
+                    id = p.Id,
+                    name = p.Name,
+                    nameZh = p.NameZh,
+                    gameVersion = p.GameVersion,
+                    className = p.ClassName,
+                    classNameZh = p.ClassNameZh,
+                    ascendancy = p.Ascendancy,
+                    ascendancyZh = p.AscendancyZh,
+                    archetypeTags = p.ArchetypeTags,
+                    primaryWeaponTypes = p.PrimaryWeaponTypes,
+                    stageCount = p.Stages.Count,
+                    gemCount = p.Gems.Count,
+                    nodeCount = p.PassiveTree.Nodes.Count,
+                    treeVerified = p.PassiveTree.TreeVerified,
+                }).ToList();
+
+                WriteBuildJson(ctx, profiles);
+                return true;
+            }
+
+            case "/api/build/profile":
+            {
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    var id = q["id"];
+                    var profile = string.IsNullOrWhiteSpace(id) ? null : _buildRegistry.GetProfile(id.Trim());
+                    if (profile is null)
+                    {
+                        WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                        return true;
+                    }
+
+                    WriteBuildJson(ctx, profile);
+                    return true;
+                }
+
+                if (string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    var persist = true;
+                    var persistParam = q["persist"];
+                    if (!string.IsNullOrWhiteSpace(persistParam))
+                    {
+                        if (bool.TryParse(persistParam, out var parsedPersist))
+                            persist = parsedPersist;
+                        else if (string.Equals(persistParam, "0", StringComparison.Ordinal))
+                            persist = false;
+                    }
+
+                    var body = ReadBody(ctx);
+                    if (string.IsNullOrWhiteSpace(body))
+                    {
+                        WriteBuildJson(ctx, new { ok = false, errors = new[] { "Request body is empty." } }, 400);
+                        return true;
+                    }
+
+                    BuildProfile? profile;
+                    try
+                    {
+                        profile = JsonSerializer.Deserialize<BuildProfile>(body, BuildJson);
+                    }
+                    catch (JsonException ex)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, errors = new[] { $"Invalid JSON: {ex.Message}" } }, 400);
+                        return true;
+                    }
+
+                    if (profile is null)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, errors = new[] { "Profile JSON deserialized to null." } }, 400);
+                        return true;
+                    }
+
+                    var errors = BuildProfileRegistry.ValidateProfile(profile);
+                    if (errors.Count > 0)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, errors }, 400);
+                        return true;
+                    }
+
+                    var saved = _buildRegistry.RegisterOrSaveProfile(profile, persist);
+                    WriteBuildJson(ctx, new { ok = true, id = saved.Id, profile = saved });
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new { error = "GET or POST required" }, 405);
+                return true;
+            }
+
+            case "/api/build/demo-character":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                var profileId = FirstNonEmptyOrDefault("deadeye_leveling", q["profileId"]);
+                var profile = _buildRegistry.GetProfile(profileId);
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                    return true;
+                }
+
+                var scenario = q["scenario"]?.Trim();
+                var level = int.TryParse(q["level"], out var parsedLevel) ? parsedLevel : 5;
+                var goal = Enum.TryParse<BuildGoal>(q["goal"], ignoreCase: true, out var parsedGoal)
+                    ? parsedGoal
+                    : BuildGoal.Clear;
+
+                CharacterState character;
+                if (!string.IsNullOrWhiteSpace(scenario)
+                    && profile.Id.Equals("deadeye_leveling", StringComparison.OrdinalIgnoreCase)
+                    && (scenario.Equals("act1_starter", StringComparison.OrdinalIgnoreCase)
+                        || scenario.Equals("act2_midgame", StringComparison.OrdinalIgnoreCase)
+                        || scenario.Equals("act5_endgame_prep", StringComparison.OrdinalIgnoreCase)))
+                {
+                    character = SimulatedCharacterFactory.CreateDeadeyeScenario(profile, scenario);
+                }
+                else
+                {
+                    character = SimulatedCharacterFactory.CreateForProfile(profile, level, goal);
+                }
+
+                WriteBuildJson(ctx, character);
+                return true;
+            }
+
+            case "/api/build/import":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                string? wrapperProfileId = null;
+                string? innerProfileId = null;
+                string rawJson;
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(body, new JsonDocumentOptions
+                    {
+                        AllowTrailingCommas = true,
+                        CommentHandling = JsonCommentHandling.Skip
+                    });
+
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, error = "Import payload must be a JSON object." }, 400);
+                        return true;
+                    }
+
+                    if (TryGetJsonPropertyIgnoreCase(root, "json", out var jsonEl))
+                    {
+                        if (jsonEl.ValueKind == JsonValueKind.String)
+                        {
+                            rawJson = jsonEl.GetString() ?? "";
+                        }
+                        else if (jsonEl.ValueKind == JsonValueKind.Object)
+                        {
+                            rawJson = jsonEl.GetRawText();
+                        }
+                        else
+                        {
+                            WriteBuildJson(ctx, new { ok = false, error = "Field 'json' must be a JSON string or object." }, 400);
+                            return true;
+                        }
+
+                        if (TryGetJsonPropertyIgnoreCase(root, "profileId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String)
+                            wrapperProfileId = pidEl.GetString();
+
+                        innerProfileId = TryPeekProfileId(rawJson);
+                    }
+                    else
+                    {
+                        rawJson = body;
+                        if (TryGetJsonPropertyIgnoreCase(root, "profileId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String)
+                            innerProfileId = pidEl.GetString();
+                    }
+                }
+                catch (JsonException ex)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = ex.Message }, 400);
+                    return true;
+                }
+
+                var resolvedProfileId = FirstNonEmptyOrDefault("deadeye_leveling", wrapperProfileId, q["profileId"], innerProfileId);
+                var profile = _buildRegistry.GetProfile(resolvedProfileId);
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = $"profile not found: {resolvedProfileId}" }, 404);
+                    return true;
+                }
+
+                CharacterState character;
+                try
+                {
+                    character = BuildSerialization.ImportCharacterJson(rawJson, profile);
+                }
+                catch (Exception ex) when (ex is ArgumentException or JsonException)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = ex.Message }, 400);
+                    return true;
+                }
+
+                var plan = _buildAdvisor.Evaluate(profile, character);
+                WriteBuildJson(ctx, new { ok = true, profileId = profile.Id, character, plan });
+                return true;
+            }
+
+            case "/api/build/evaluate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                BuildEvaluateRequest? req;
+                try
+                {
+                    req = JsonSerializer.Deserialize<BuildEvaluateRequest>(body, BuildJson);
+                }
+                catch (JsonException ex)
+                {
+                    WriteBuildJson(ctx, new { error = $"Invalid JSON: {ex.Message}" }, 400);
+                    return true;
+                }
+
+                if (req?.Character is null)
+                {
+                    WriteBuildJson(ctx, new { error = "character is required" }, 400);
+                    return true;
+                }
+
+                var profileId = FirstNonEmptyOrDefault("deadeye_leveling", req.ProfileId, q["profileId"], req.Character.ProfileId);
+                var profile = _buildRegistry.GetProfile(profileId);
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                    return true;
+                }
+
+                var plan = _buildAdvisor.Evaluate(profile, req.Character.Clone(), req.PreviousPlan);
+                WriteBuildJson(ctx, plan);
+                return true;
+            }
+
+            case "/api/build/passive/simulate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                BuildPassiveSimulateRequest? payload;
+                try
+                {
+                    payload = JsonSerializer.Deserialize<BuildPassiveSimulateRequest>(body, BuildJson);
+                }
+                catch (JsonException ex)
+                {
+                    WriteBuildJson(ctx, new { error = $"Invalid JSON: {ex.Message}" }, 400);
+                    return true;
+                }
+
+                if (payload?.Character is null)
+                {
+                    WriteBuildJson(ctx, new { error = "character is required" }, 400);
+                    return true;
+                }
+
+                var profileId = FirstNonEmptyOrDefault("deadeye_leveling", payload.ProfileId, q["profileId"], payload.Character.ProfileId);
+                var profile = _buildRegistry.GetProfile(profileId);
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                    return true;
+                }
+
+                var rawReq = payload.Request;
+                var simRequest = rawReq is null
+                    ? new PassiveSimulationRequest()
+                    : new PassiveSimulationRequest
+                    {
+                        AddNodeIds = rawReq.AddNodeIds ?? [],
+                        RemoveNodeIds = rawReq.RemoveNodeIds ?? [],
+                        AttributeChoiceOverrides = rawReq.AttributeChoiceOverrides is null
+                            ? new Dictionary<string, AttributeKind>(StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, AttributeKind>(rawReq.AttributeChoiceOverrides, StringComparer.OrdinalIgnoreCase),
+                        IgnoreGoldCost = rawReq.IgnoreGoldCost,
+                    };
+
+                var result = PassiveTreeEngine.Simulate(profile, payload.Character.Clone(), simRequest);
+                WriteBuildJson(ctx, result);
+                return true;
+            }
+
+            case "/api/build/equipment/compare":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                BuildEquipmentCompareRequest? payload;
+                try
+                {
+                    payload = JsonSerializer.Deserialize<BuildEquipmentCompareRequest>(body, BuildJson);
+                }
+                catch (JsonException ex)
+                {
+                    WriteBuildJson(ctx, new { error = $"Invalid JSON: {ex.Message}" }, 400);
+                    return true;
+                }
+
+                if (payload?.Character is null)
+                {
+                    WriteBuildJson(ctx, new { error = "character is required" }, 400);
+                    return true;
+                }
+
+                if (payload.Candidate is null)
+                {
+                    WriteBuildJson(ctx, new { error = "candidate is required" }, 400);
+                    return true;
+                }
+
+                var profileId = FirstNonEmptyOrDefault("deadeye_leveling", payload.ProfileId, q["profileId"], payload.Character.ProfileId);
+                var profile = _buildRegistry.GetProfile(profileId);
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                    return true;
+                }
+
+                var comparison = EquipmentEvaluator.CompareSwap(profile, payload.Character.Clone(), payload.Candidate);
+                WriteBuildJson(ctx, comparison);
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private sealed class BuildEvaluateRequest
+    {
+        public string? ProfileId { get; set; }
+        public CharacterState? Character { get; set; }
+        public BuildAdjustmentPlan? PreviousPlan { get; set; }
+    }
+
+    private sealed class BuildPassiveSimulateRequest
+    {
+        public string? ProfileId { get; set; }
+        public CharacterState? Character { get; set; }
+        public PassiveSimulationRequest? Request { get; set; }
+    }
+
+    private sealed class BuildEquipmentCompareRequest
+    {
+        public string? ProfileId { get; set; }
+        public CharacterState? Character { get; set; }
+        public EquipmentItem? Candidate { get; set; }
+    }
+
+    private static string FirstNonEmptyOrDefault(string fallback, params string?[] values)
+    {
+        foreach (var v in values)
+        {
+            if (!string.IsNullOrWhiteSpace(v))
+                return v.Trim();
+        }
+        return fallback;
+    }
+
+    private static bool TryGetJsonPropertyIgnoreCase(JsonElement obj, string propertyName, out JsonElement value)
+    {
+        if (obj.TryGetProperty(propertyName, out value))
+            return true;
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string? TryPeekProfileId(string rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return null;
+
+        using var innerDoc = JsonDocument.Parse(rawJson, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = true,
+            CommentHandling = JsonCommentHandling.Skip
+        });
+
+        if (innerDoc.RootElement.ValueKind == JsonValueKind.Object
+            && TryGetJsonPropertyIgnoreCase(innerDoc.RootElement, "profileId", out var el)
+            && el.ValueKind == JsonValueKind.String)
+        {
+            return el.GetString();
+        }
+
+        return null;
+    }
+
     private void ApplySettings(Dictionary<string, JsonElement> patch)
     {
         _settings.WithLock(settings =>
@@ -790,6 +1274,9 @@ public sealed class ApiServer : IDisposable
 
     private static void WriteJson(HttpListenerContext ctx, object data, int status = 200)
         => TryWrite(ctx, status, "application/json", JsonSerializer.Serialize(data, Json));
+
+    private static void WriteBuildJson(HttpListenerContext ctx, object data, int status = 200)
+        => TryWrite(ctx, status, "application/json", JsonSerializer.Serialize(data, BuildJson));
 
     private static void WriteHtml(HttpListenerContext ctx, string html)
         => TryWrite(ctx, 200, "text/html; charset=utf-8", html);

@@ -1,0 +1,420 @@
+{
+  "Id": "witch_infernalist_sample",
+  "Name": "Infernalist Flame Wall & Raging Spirits",
+  "NameZh": "狱术师烈焰墙与狂怒之灵",
+  "GameVersion": "POE2 1.0",
+  "ClassName": "Witch",
+  "ClassNameZh": "女巫",
+  "Ascendancy": "Infernalist",
+  "AscendancyZh": "狱术师",
+  "ArchetypeTags": [
+    "Spell",
+    "Minion",
+    "Fire",
+    "EnergyShield"
+  ],
+  "PrimaryWeaponTypes": [
+    "Staff",
+    "Wand",
+    "Sceptre"
+  ],
+  "BaseAttributes": {
+    "Strength": 7,
+    "Dexterity": 7,
+    "Intelligence": 15
+  },
+  "Scaling": {
+    "PrimaryOffenseMode": "Spell",
+    "PrimaryElement": "Fire",
+    "UseProjectileScaling": false,
+    "ProjectileSpeedToDamageFactor": 0.0,
+    "ConditionalScalingBonuses": {},
+    "BaseOffensePower": 22.0,
+    "SkillLevelDpsMultiplierPct": 14.0,
+    "ExtraProjectileDpsMultiplierPct": 10.0,
+    "LifePerStrength": 2.0,
+    "ManaPerIntelligence": 2.0,
+    "BaseLifePerLevel": 12.0,
+    "BaseManaPerLevel": 4.0,
+    "TargetFireRes": 75,
+    "TargetColdRes": 75,
+    "TargetLightningRes": 75,
+    "TargetChaosRes": 0,
+    "RespecGoldBasePerPoint": 150,
+    "RespecGoldPerLevel": 60
+  },
+  "Gems": [
+    {
+      "Id": "flame_wall",
+      "Name": "Flame Wall",
+      "NameZh": "烈焰墙",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 13 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 9 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Fire", "AoE"],
+      "SupportedTags": [],
+      "UpgradePriority": 1,
+      "Notes": "Primary fire spell that ignites enemies and triggers Raging Spirits.",
+      "NotesZh": "主力火焰法术，点燃敌人并触发狂怒之灵。"
+    },
+    {
+      "Id": "spark",
+      "Name": "Spark",
+      "NameZh": "电球",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 9 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Lightning", "Projectile"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Cast through Flame Wall to add flat fire damage to projectiles.",
+      "NotesZh": "穿过烈焰墙释放可附加火焰点伤。"
+    },
+    {
+      "Id": "raging_spirits",
+      "Name": "Raging Spirits",
+      "NameZh": "狂怒之灵",
+      "Kind": "Spirit",
+      "Role": "Offense",
+      "UnlockLevel": 10,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 22 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "Fire", "Spirit"],
+      "SupportedTags": [],
+      "UpgradePriority": 1,
+      "Notes": "Summons flaming skulls whenever you cast Fire spells.",
+      "NotesZh": "释放火焰法术时自动召唤狂怒之灵。"
+    },
+    {
+      "Id": "spell_echo",
+      "Name": "Spell Echo",
+      "NameZh": "法术回响",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 14,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 24 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Spell"],
+      "SupportedTags": ["Spell"],
+      "UpgradePriority": 10,
+      "Notes": "Repeats supported Spell casts for faster clearing and spirit generation.",
+      "NotesZh": "重复触发法术释放，加快清图与招灵频率。"
+    },
+    {
+      "Id": "concentrated_area",
+      "Name": "Concentrated Area",
+      "NameZh": "集中效应",
+      "Kind": "Support",
+      "Role": "Boss",
+      "UnlockLevel": 18,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 24 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "AoE"],
+      "SupportedTags": ["AoE"],
+      "UpgradePriority": 11,
+      "Notes": "Boosts Flame Wall area damage on bosses.",
+      "NotesZh": "提升烈焰墙对首领的区域伤害。"
+    }
+  ],
+  "Stages": [
+    {
+      "Id": "witch_act1_starter",
+      "Name": "Act 1 Flame Wall + Spark Starter",
+      "NameZh": "第一章 · 烈焰墙与电球起步",
+      "MinLevel": 1,
+      "MaxLevel": 20,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_"],
+      "SkillSetups": [
+        {
+          "SkillId": "flame_wall",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["spell_echo"],
+          "MinSockets": 2,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "spark",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["spell_echo"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        }
+      ],
+      "SpiritOrderDefault": ["raging_spirits"],
+      "SpiritOrderSurvival": ["raging_spirits"],
+      "PassiveTargets": ["raw_destruction"],
+      "SurvivalPriorityPassives": ["lord_of_horrors", "raw_destruction"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 25,
+      "TargetColdRes": 35,
+      "TargetLightningRes": 25,
+      "TargetLife": 240,
+      "GearCheckpoints": [
+        {
+          "Id": "witch_act1_staff",
+          "MinLevel": 6,
+          "ItemLevelTarget": 8,
+          "Slot": "MainHand",
+          "PriorityStats": ["SpellDamagePct", "FireDamagePct", "SpellSkillLevels", "CastSpeedPct"],
+          "Notes": "Look for +Fire/Spell skill levels and Spell Damage on Staff, Wand, or Sceptre.",
+          "NotesZh": "法杖、魔杖或短杖优先找火焰/法术技能等级与法术伤害。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Drop Flame Wall in front of packs and fire Spark through it to ignite everything and spawn Raging Spirits.",
+          "Zh": "在怪群前放烈焰墙，穿过墙体释放电球并触发狂怒之灵。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act2_infernalist",
+      "Name": "Act 2-3 Infernalist Minion & Fire Core",
+      "NameZh": "第二至三章 · 狱术师火灵核心",
+      "MinLevel": 21,
+      "MaxLevel": 65,
+      "Acts": [2, 3],
+      "AreaPrefixes": ["G2_", "G3_"],
+      "SkillSetups": [
+        {
+          "SkillId": "flame_wall",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["spell_echo", "concentrated_area"],
+          "MinSockets": 3,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "spark",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["spell_echo"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "Optional once Raging Spirits and Loyal Hellhound handle clear.",
+          "SkipWhenZh": "狂怒之灵与忠诚地狱犬成型后可选。"
+        }
+      ],
+      "SpiritOrderDefault": ["raging_spirits"],
+      "SpiritOrderSurvival": ["raging_spirits"],
+      "PassiveTargets": ["raw_destruction", "lord_of_horrors"],
+      "SurvivalPriorityPassives": ["lord_of_horrors", "raw_destruction"],
+      "AscendancyTargets": ["loyal_hellhound"],
+      "TargetFireRes": 65,
+      "TargetColdRes": 55,
+      "TargetLightningRes": 55,
+      "TargetLife": 850,
+      "GearCheckpoints": [
+        {
+          "Id": "witch_act2_sceptre",
+          "MinLevel": 22,
+          "ItemLevelTarget": 24,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionDamagePct", "MinionSkillLevels"],
+          "Notes": "Equip a Sceptre with extra Spirit and Minion modifiers to scale Raging Spirits and Hellhound.",
+          "NotesZh": "副手短杖优先精魂上限、召唤物伤害与召唤物技能等级。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Unlock Loyal Hellhound as first Infernalist ascendancy for automatic ignite and 20% damage mitigation.",
+          "Zh": "首次狱术师升华点出忠诚地狱犬，自动点燃并分担承伤。"
+        }
+      ],
+      "SkipRules": []
+    }
+  ],
+  "PassiveTree": {
+    "TreeVersion": "POE2 1.0 (Witch Infernalist Sample Subgraph)",
+    "TreeVerified": true,
+    "ClassStartNodeId": "witch_start",
+    "AscendancyStartNodeId": "infernalist_start",
+    "Nodes": [
+      {
+        "Id": "witch_start",
+        "Name": "Witch Start",
+        "NameZh": "女巫起点",
+        "Kind": "Start",
+        "IsAscendancy": false,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": [],
+        "Tags": ["Start"],
+        "Notes": "Witch passive tree starting root.",
+        "NotesZh": "女巫普通天赋树起点。"
+      },
+      {
+        "Id": "witch_int_1",
+        "Name": "Intelligence Highway",
+        "NameZh": "智慧通路",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Intelligence",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Attribute travel node; default Intelligence.",
+        "NotesZh": "属性通路小点，默认选智慧。"
+      },
+      {
+        "Id": "witch_spell_1",
+        "Name": "Spell Power",
+        "NameZh": "法术威力",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "SpellDamagePct": 12,
+          "CastSpeedPct": 5
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Spell"],
+        "Notes": "Lead-in small node to Raw Destruction.",
+        "NotesZh": "通往 Raw Destruction 的前置小点。"
+      },
+      {
+        "Id": "raw_destruction",
+        "Name": "Raw Destruction",
+        "NameZh": "纯粹毁灭",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "SpellDamagePct": 25,
+          "MinionDamagePct": 20,
+          "FireDamagePct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Spell", "Minion"],
+        "Notes": "Dual-scaling notable boosting both Flame Wall and Raging Spirits.",
+        "NotesZh": "同时强化法术与召唤物的核心大点。"
+      },
+      {
+        "Id": "witch_minion_1",
+        "Name": "Minion Fortitude",
+        "NameZh": "召唤物坚韧",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "MinionDamagePct": 15,
+          "EnergyShieldPct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Minion", "Survival"],
+        "Notes": "Lead-in small node to Lord of Horrors.",
+        "NotesZh": "通往 Lord of Horrors 的前置小点。"
+      },
+      {
+        "Id": "lord_of_horrors",
+        "Name": "Lord of Horrors",
+        "NameZh": "恐怖领主",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "MinionDamagePct": 25,
+          "EnergyShield": 30,
+          "FireRes": 12
+        },
+        "Prerequisites": [],
+        "Tags": ["Minion", "Survival", "EnergyShield"],
+        "Notes": "Provides Energy Shield, Fire Resistance, and Minion scaling.",
+        "NotesZh": "提供能量护盾、火焰抗性与召唤物加成。"
+      },
+      {
+        "Id": "infernalist_start",
+        "Name": "Infernalist Start",
+        "NameZh": "狱术师升华起点",
+        "Kind": "AscendancyStart",
+        "IsAscendancy": true,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Start"],
+        "Notes": "Infernalist ascendancy root.",
+        "NotesZh": "狱术师升华起点。"
+      },
+      {
+        "Id": "inf_small_1",
+        "Name": "Infernal Flame",
+        "NameZh": "狱炎小点",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "FireDamagePct": 12,
+          "EnergyShieldPct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Fire"],
+        "Notes": "Lead-in ascendancy node to Loyal Hellhound.",
+        "NotesZh": "通往忠诚地狱犬的升华小点。"
+      },
+      {
+        "Id": "loyal_hellhound",
+        "Name": "Loyal Hellhound",
+        "NameZh": "忠诚地狱犬",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "MinionDamagePct": 25,
+          "FireDamagePct": 20,
+          "FireRes": 20,
+          "Life": 50
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Minion", "Survival"],
+        "Notes": "Summons a Loyal Hellhound that ignites foes and absorbs part of incoming damage.",
+        "NotesZh": "召唤忠诚地狱犬点燃敌人并分担部分伤害。"
+      }
+    ],
+    "Edges": [
+      ["witch_start", "witch_int_1"],
+      ["witch_int_1", "witch_spell_1"],
+      ["witch_spell_1", "raw_destruction"],
+      ["witch_int_1", "witch_minion_1"],
+      ["witch_minion_1", "lord_of_horrors"],
+      ["infernalist_start", "inf_small_1"],
+      ["inf_small_1", "loyal_hellhound"]
+    ]
+  },
+  "Sources": [
+    "Sample class-agnostic verification profile for POE2Radar BuildEngine (Witch -> Infernalist)"
+  ]
+}

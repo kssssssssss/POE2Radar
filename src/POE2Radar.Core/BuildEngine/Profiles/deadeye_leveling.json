@@ -1,0 +1,1603 @@
+{
+  "Id": "deadeye_leveling",
+  "Name": "Deadeye Lightning Arrow Leveling",
+  "NameZh": "锐眼闪电箭开荒",
+  "GameVersion": "POE2 1.0",
+  "ClassName": "Ranger",
+  "ClassNameZh": "游侠",
+  "Ascendancy": "Deadeye",
+  "AscendancyZh": "锐眼",
+  "ArchetypeTags": [
+    "Bow",
+    "Lightning",
+    "Projectile",
+    "LeagueStart",
+    "NoUniques"
+  ],
+  "PrimaryWeaponTypes": [
+    "Bow"
+  ],
+  "BaseAttributes": {
+    "Strength": 7,
+    "Dexterity": 15,
+    "Intelligence": 7
+  },
+  "Scaling": {
+    "PrimaryOffenseMode": "Attack",
+    "PrimaryElement": "Lightning",
+    "UseProjectileScaling": true,
+    "ProjectileSpeedToDamageFactor": 0.0,
+    "ConditionalScalingBonuses": {
+      "feathered_fletching": 1.0
+    },
+    "BaseOffensePower": 24.0,
+    "SkillLevelDpsMultiplierPct": 12.0,
+    "ExtraProjectileDpsMultiplierPct": 18.0,
+    "LifePerStrength": 2.0,
+    "ManaPerIntelligence": 2.0,
+    "BaseLifePerLevel": 12.0,
+    "BaseManaPerLevel": 4.0,
+    "TargetFireRes": 75,
+    "TargetColdRes": 75,
+    "TargetLightningRes": 75,
+    "TargetChaosRes": 0,
+    "RespecGoldBasePerPoint": 150,
+    "RespecGoldPerLevel": 60
+  },
+  "Gems": [
+    {
+      "Id": "bow_shot",
+      "Name": "Bow Shot",
+      "NameZh": "弓射击",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Bow"],
+      "Tags": ["Attack", "Projectile", "Bow"],
+      "SupportedTags": [],
+      "UpgradePriority": 99,
+      "Notes": "Default beach starter attack until first uncut skill gems drop.",
+      "NotesZh": "海滩起步默认攻击，拿到首批可切割技能石后替换。"
+    },
+    {
+      "Id": "lightning_arrow",
+      "Name": "Lightning Arrow",
+      "NameZh": "闪电箭矢",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 13, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 9, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Bow"],
+      "Tags": ["Attack", "Projectile", "Bow", "Lightning", "Chaining"],
+      "SupportedTags": [],
+      "UpgradePriority": 1,
+      "Notes": "Primary clearing skill and trigger for Lightning Rod chains. Upgrade first.",
+      "NotesZh": "主力清群技能，同时用来触发引雷针连锁。技能升级第一优先。"
+    },
+    {
+      "Id": "lightning_rod",
+      "Name": "Lightning Rod",
+      "NameZh": "引雷针",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 13, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 9, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Bow"],
+      "Tags": ["Attack", "Projectile", "Bow", "Lightning", "AoE"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Primary single-target boss skill: place 3-4 rods under the boss and trigger with Lightning Arrow. Upgrade second.",
+      "NotesZh": "主力单体首领技能：先在首领脚下放 3~4 根针，再用闪电箭矢触发连锁。升级第二优先。"
+    },
+    {
+      "Id": "frost_bomb",
+      "Name": "Frost Bomb",
+      "NameZh": "冰霜炸弹",
+      "Kind": "Active",
+      "Role": "Utility",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 16 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 11 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Cold", "AoE", "Exposure"],
+      "SupportedTags": [],
+      "UpgradePriority": 6,
+      "MaxRecommendedLevel": 3,
+      "StopLevelingNote": "Stop leveling Frost Bomb if Intelligence is tight.",
+      "StopLevelingNoteZh": "智力吃紧时停止升级冰霜炸弹。",
+      "Notes": "Third skill gem option in Act 1 for utility/exposure on tough targets.",
+      "NotesZh": "第一章第三颗才考虑的技能石，用于辅助压制高血目标。"
+    },
+    {
+      "Id": "barrage",
+      "Name": "Barrage",
+      "NameZh": "弹幕",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 14,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 34, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 10, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Bow"],
+      "Tags": ["Attack", "Projectile", "Bow", "Buff"],
+      "SupportedTags": [],
+      "UpgradePriority": 4,
+      "Notes": "Cast before Lightning Rod to cut rod-placement time on bosses. Skip if short on skill gems.",
+      "NotesZh": "接在引雷针之前释放以减少布针时间。缺技能石时先保主箭和引雷针。"
+    },
+    {
+      "Id": "voltaic_mark",
+      "Name": "Voltaic Mark",
+      "NameZh": "流电印记",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 22,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 48, "Intelligence": 20 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 10, "Intelligence": 5 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Mark", "Lightning", "Curse"],
+      "SupportedTags": [],
+      "UpgradePriority": 5,
+      "Notes": "Apply to rares and bosses; skip on trash packs that die in one arrow.",
+      "NotesZh": "用于精英与首领增伤；小怪一箭能清时无需逐只标记。"
+    },
+    {
+      "Id": "tornado_shot",
+      "Name": "Tornado Shot",
+      "NameZh": "龙卷射击",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 41,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 84, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 11, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Bow"],
+      "Tags": ["Attack", "Projectile", "Bow", "AoE"],
+      "SupportedTags": [],
+      "UpgradePriority": 7,
+      "Notes": "Optional Act 4 boss combo: shoot into tornado near boss. Skip if boss moves often or you want fewer buttons.",
+      "NotesZh": "第四章可选首领爆发组件：向首领附近的龙卷射箭。若首领频繁移动或不想多按键可跳过。"
+    },
+    {
+      "Id": "herald_of_thunder",
+      "Name": "Herald of Thunder",
+      "NameZh": "闪电之捷",
+      "Kind": "Spirit",
+      "Role": "Offense",
+      "UnlockLevel": 10,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 22, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 6, "Intelligence": 5 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Buff", "Lightning", "Herald", "Spirit"],
+      "SupportedTags": [],
+      "UpgradePriority": 3,
+      "Notes": "First Spirit gem priority for clearing damage. Upgrade after Lightning Arrow and Lightning Rod.",
+      "NotesZh": "首颗精魂宝石优先开启闪电之捷提升清图效率。升级顺位排在主箭与引雷针之后。"
+    },
+    {
+      "Id": "wind_dancer",
+      "Name": "Wind Dancer",
+      "NameZh": "风舞者",
+      "Kind": "Spirit",
+      "Role": "Defense",
+      "UnlockLevel": 26,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 52, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 9, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Buff", "Evasion", "Spirit", "Defense"],
+      "SupportedTags": [],
+      "UpgradePriority": 4,
+      "Notes": "Add in Act 3 when Spirit allows, or replace Herald of Thunder if survival is tight and only one Spirit skill fits.",
+      "NotesZh": "第三章精魂足够时加入；若生存吃紧且只能维持一个精魂技能，可用风舞者替换闪电之捷。"
+    },
+    {
+      "Id": "chain_1",
+      "Name": "Chain I",
+      "NameZh": "连锁 I",
+      "Kind": "Support",
+      "Role": "Clear",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 13, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile", "Chaining"],
+      "SupportedTags": ["Projectile"],
+      "UpgradePriority": 10,
+      "Notes": "First support for Lightning Arrow in the Chain starter route.",
+      "NotesZh": "连锁起步路线中闪电箭矢的第一颗辅助。"
+    },
+    {
+      "Id": "rapid_attacks_1",
+      "Name": "Rapid Attacks I",
+      "NameZh": "疾速攻击 I",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 15, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Attack", "Speed"],
+      "SupportedTags": ["Attack"],
+      "UpgradePriority": 11,
+      "Notes": "Second support for Lightning Arrow.",
+      "NotesZh": "闪电箭矢的第二颗辅助。"
+    },
+    {
+      "Id": "elemental_armament_1",
+      "Name": "Elemental Armament I",
+      "NameZh": "元素武装 I",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 15, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Attack", "Elemental"],
+      "SupportedTags": ["Attack"],
+      "UpgradePriority": 10,
+      "Notes": "First support for Lightning Rod. Requires Strength; keep usable supports if short on Strength.",
+      "NotesZh": "引雷针第一颗辅助；有力量需求，缺力量时先保留能用的辅助。"
+    },
+    {
+      "Id": "multishot_1",
+      "Name": "Multishot I",
+      "NameZh": "多重射击 I",
+      "Kind": "Support",
+      "Role": "Boss",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 15, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile"],
+      "SupportedTags": ["Projectile"],
+      "UpgradePriority": 11,
+      "Notes": "Second support for Lightning Rod to deploy multiple rods faster.",
+      "NotesZh": "引雷针第二颗辅助，加快布针速度。"
+    },
+    {
+      "Id": "concentrated_area",
+      "Name": "Concentrated Area",
+      "NameZh": "集中效应",
+      "Kind": "Support",
+      "Role": "Boss",
+      "UnlockLevel": 28,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 24 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "AoE"],
+      "SupportedTags": ["AoE"],
+      "UpgradePriority": 12,
+      "Notes": "Third link for Lightning Rod using the first Lesser Jeweller's Orb in Act 3.",
+      "NotesZh": "第三章首颗低阶工匠石给引雷针后补集中效应。"
+    },
+    {
+      "Id": "lightning_infusion",
+      "Name": "Lightning Infusion",
+      "NameZh": "闪电灌注",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 36,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 30, "Intelligence": 18 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Lightning"],
+      "SupportedTags": ["Attack", "Lightning"],
+      "UpgradePriority": 13,
+      "Notes": "Third link option for Lightning Arrow using the second Jeweller's Orb in Act 4.",
+      "NotesZh": "第四章第二颗工匠石给闪电箭矢后的第三连辅助。"
+    }
+  ],
+  "Stages": [
+    {
+      "Id": "act1_beach",
+      "Name": "Act 1 Beach Start",
+      "NameZh": "第一章 · 海滩起步",
+      "MinLevel": 1,
+      "MaxLevel": 1,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_1"],
+      "SkillSetups": [
+        {
+          "SkillId": "bow_shot",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Replace as soon as Lightning Arrow is cut at level 2.",
+          "SkipWhenZh": "2 级拿到闪电箭矢后即替换。"
+        }
+      ],
+      "SpiritOrderDefault": [],
+      "SpiritOrderSurvival": [],
+      "PassiveTargets": ["primal_sundering"],
+      "SurvivalPriorityPassives": ["primal_sundering"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 0,
+      "TargetColdRes": 0,
+      "TargetLightningRes": 0,
+      "TargetLife": 60,
+      "GearCheckpoints": [],
+      "PlaystyleTips": [
+        {
+          "En": "Finish the beach with Bow Shot; prioritize cutting Lightning Arrow and Lightning Rod as soon as uncut skill gems drop.",
+          "Zh": "海滩先用弓射击。拿到可切割技能石后，优先凑齐闪电箭矢和引雷针。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "act1_core",
+      "Name": "Act 1 Core Setup (LA + Rod + HoT)",
+      "NameZh": "第一章 · 核心两套伤害成型",
+      "MinLevel": 2,
+      "MaxLevel": 13,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Utility",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Consider only as the 3rd skill gem; stop leveling if Intelligence is tight.",
+          "SkipWhenZh": "第三颗才考虑冰霜炸弹，智力吃紧就停升。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder"],
+      "SpiritOrderSurvival": ["herald_of_thunder"],
+      "PassiveTargets": ["primal_sundering", "harness_the_elements", "catalysis"],
+      "SurvivalPriorityPassives": ["blur", "primal_sundering", "harness_the_elements", "catalysis"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 15,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 15,
+      "TargetLife": 260,
+      "GearCheckpoints": [
+        {
+          "Id": "act1_ms_boots",
+          "MinLevel": 4,
+          "ItemLevelTarget": 6,
+          "Slot": "Boots",
+          "PriorityStats": ["MovementSpeedPct", "Life", "ColdRes"],
+          "Notes": "Prioritize Movement Speed on boots for clearing and dodging Act 1 mechanics.",
+          "NotesZh": "鞋子优先移速，提升跑图与躲技能容错。"
+        },
+        {
+          "Id": "act1_cold_ring",
+          "MinLevel": 10,
+          "ItemLevelTarget": 12,
+          "Slot": "Ring1",
+          "PriorityStats": ["ColdRes", "Life", "FlatAddedAttackDamage"],
+          "Notes": "Keep a Cold Resistance ring ready before the Act 1 final boss.",
+          "NotesZh": "第一章尾王前保留冰抗戒指。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Fire Lightning Arrow through dense packs. Against bosses, place 3-4 Lightning Rods under the boss and fire Lightning Arrow to trigger chains; only re-place rods if the boss moves away.",
+          "Zh": "清怪时让闪电箭矢穿过密集怪群。打首领时先在脚下放 3~4 根引雷针，用闪电箭矢触发连锁；首领离开原地才补针。"
+        },
+        {
+          "En": "Check rod placement before swapping gear or respeccing. Upgrade priority: Lightning Arrow -> Lightning Rod -> Herald of Thunder.",
+          "Zh": "先检查针的位置，再考虑换装备或洗点。技能升级顺位：主箭 → 引雷针 → 闪电之捷。"
+        },
+        {
+          "En": "If Strength is short for Elemental Armament I, keep usable supports instead of breaking links. If Mana is tight, upgrade Mana Flask first.",
+          "Zh": "缺力量时先保留能用的辅助；缺魔先升级魔力药瓶，避免继续抬高蓝耗。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Skip Frost Bomb upgrades whenever Intelligence becomes tight.",
+          "Zh": "智力吃紧时跳过冰霜炸弹升级。"
+        }
+      ]
+    },
+    {
+      "Id": "act1_barrage",
+      "Name": "Act 1-2 Barrage & Lv16 Bow Check",
+      "NameZh": "第一至二章 · 加入弹幕与 16 级换弓",
+      "MinLevel": 14,
+      "MaxLevel": 21,
+      "Acts": [1, 2],
+      "AreaPrefixes": ["G1_", "G2_"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "barrage",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if short on uncut skill gems; prioritize Lightning Arrow and Lightning Rod.",
+          "SkipWhenZh": "缺技能石先保主箭和引雷针。"
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Utility",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Stop leveling if Intelligence is tight.",
+          "SkipWhenZh": "智力吃紧时停升。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder"],
+      "SpiritOrderSurvival": ["herald_of_thunder"],
+      "PassiveTargets": ["primal_sundering", "harness_the_elements", "catalysis", "acceleration"],
+      "SurvivalPriorityPassives": ["blur", "primal_sundering", "harness_the_elements", "catalysis", "acceleration"],
+      "AscendancyTargets": ["point_blank"],
+      "TargetFireRes": 35,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 35,
+      "TargetLife": 450,
+      "GearCheckpoints": [
+        {
+          "Id": "lv16_bow_check",
+          "MinLevel": 16,
+          "ItemLevelTarget": 16,
+          "Slot": "MainHand",
+          "PriorityStats": ["PhysicalDamage", "FlatAddedAttackDamage", "AttackSpeedPct"],
+          "Notes": "Compare candidate bows at Lv 16 under identical gems, buffs, and runes. Focus on high physical, flat added attack damage, and attack speed.",
+          "NotesZh": "16 级附近重点比较弓：用同一套宝石、增益和符文条件比较主箭伤害，优先高物理、攻击附加点伤和攻速。"
+        },
+        {
+          "Id": "lv16_quiver_check",
+          "MinLevel": 16,
+          "ItemLevelTarget": 16,
+          "Slot": "OffHand",
+          "PriorityStats": ["FlatAddedAttackDamage", "AttackSpeedPct", "ProjectileSkillLevels", "ProjectileSpeedPct"],
+          "Notes": "Look for flat attack damage, attack speed, +projectile skill levels, and projectile speed (scales with Feathered Fletching later).",
+          "NotesZh": "箭袋看攻击点伤、攻速、投射物技能等级与投射物速度。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Cast Barrage right before Lightning Rod on bosses to minimize setup time.",
+          "Zh": "弹幕接引雷针可显著减少布针时间。"
+        },
+        {
+          "En": "First ascendancy: Point Blank via Projectile Proximity Specialisation. Never facetank lethal boss abilities just for close-range bonus.",
+          "Zh": "首次升华选零点射击（Point Blank）；近距离收益不值得硬吃首领技能。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Skip Barrage if short on skill gems; keep Lightning Arrow and Lightning Rod leveled first.",
+          "Zh": "缺技能石时跳过弹幕，先保主箭和引雷针。"
+        }
+      ]
+    },
+    {
+      "Id": "act2_mark",
+      "Name": "Act 2 Voltaic Mark",
+      "NameZh": "第二章 · 加入流电印记",
+      "MinLevel": 22,
+      "MaxLevel": 32,
+      "Acts": [2],
+      "AreaPrefixes": ["G2_"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "barrage",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if short on skill gems.",
+          "SkipWhenZh": "缺技能石时跳过。"
+        },
+        {
+          "SkillId": "voltaic_mark",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Trash dies in one arrow — do not mark individual trash mobs.",
+          "SkipWhenZh": "小怪一箭能清，无需逐只标记。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder"],
+      "SpiritOrderSurvival": ["herald_of_thunder"],
+      "PassiveTargets": ["primal_sundering", "harness_the_elements", "catalysis", "acceleration", "coming_calamity"],
+      "SurvivalPriorityPassives": ["blur", "primal_sundering", "harness_the_elements", "catalysis", "acceleration", "coming_calamity"],
+      "AscendancyTargets": ["point_blank"],
+      "TargetFireRes": 45,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 50,
+      "TargetLife": 700,
+      "GearCheckpoints": [],
+      "PlaystyleTips": [
+        {
+          "En": "Use Voltaic Mark only on rares and bosses; clear trash directly with Lightning Arrow.",
+          "Zh": "流电印记只用于精英和首领，小怪直接用闪电箭矢清群。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Skip Voltaic Mark on trash packs.",
+          "Zh": "小怪跳过流电印记。"
+        }
+      ]
+    },
+    {
+      "Id": "act3_wind_dancer",
+      "Name": "Act 3 Wind Dancer & 1st Jeweller's Orb",
+      "NameZh": "第三章 · 风舞者与首颗工匠石",
+      "MinLevel": 33,
+      "MaxLevel": 40,
+      "Acts": [3],
+      "AreaPrefixes": ["G3_"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1", "concentrated_area"],
+          "MinSockets": 3,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "barrage",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if short on skill gems.",
+          "SkipWhenZh": "缺技能石时跳过。"
+        },
+        {
+          "SkillId": "voltaic_mark",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip on trash mobs.",
+          "SkipWhenZh": "小怪跳过。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder", "wind_dancer"],
+      "SpiritOrderSurvival": ["wind_dancer", "herald_of_thunder"],
+      "PassiveTargets": [
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching"
+      ],
+      "SurvivalPriorityPassives": [
+        "blur",
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching"
+      ],
+      "AscendancyTargets": ["point_blank", "endless_munitions"],
+      "TargetFireRes": 55,
+      "TargetColdRes": 55,
+      "TargetLightningRes": 55,
+      "TargetLife": 1000,
+      "GearCheckpoints": [
+        {
+          "Id": "ilvl33_bow_check",
+          "MinLevel": 33,
+          "ItemLevelTarget": 33,
+          "Slot": "MainHand",
+          "PriorityStats": ["PhysicalDamage", "FlatAddedAttackDamage", "AttackSpeedPct"],
+          "Notes": "Major bow upgrade checkpoint around item level 33. Compare Lightning Arrow DPS with identical gems, buffs, and runes.",
+          "NotesZh": "物品等级 33 附近重点换弓，保持同宝石/增益/符文比较主箭伤害。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Spend your first Lesser Jeweller's Orb on Lightning Rod and socket Concentrated Area.",
+          "Zh": "首颗低阶工匠石优先给引雷针，补集中效应（Concentrated Area）。"
+        },
+        {
+          "En": "Add Wind Dancer if Spirit allows; if survival is tight and only one Spirit buff fits, swap Herald of Thunder out for Wind Dancer.",
+          "Zh": "精魂足够再加风舞者；若生存吃紧且只能开一个精魂技能，用风舞者替换闪电之捷。"
+        },
+        {
+          "En": "Feathered Fletching gains extra value when your quiver rolls Projectile Speed.",
+          "Zh": "箭袋有投射物速度词缀时，Feathered Fletching 收益更高。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "If Spirit only supports one reservation and survival is tight, drop Herald of Thunder for Wind Dancer.",
+          "Zh": "精魂仅够开一个且生存吃紧时，停用闪电之捷改开风舞者。"
+        }
+      ]
+    },
+    {
+      "Id": "act4_tornado",
+      "Name": "Act 4 Tornado Shot & 2nd Jeweller's Orb",
+      "NameZh": "第四章 · 龙卷射击与第二颗工匠石",
+      "MinLevel": 41,
+      "MaxLevel": 54,
+      "Acts": [4],
+      "AreaPrefixes": ["G4_"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1", "lightning_infusion"],
+          "MinSockets": 3,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1", "concentrated_area"],
+          "MinSockets": 3,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "barrage",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if short on skill gems.",
+          "SkipWhenZh": "缺技能石时跳过。"
+        },
+        {
+          "SkillId": "voltaic_mark",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip on trash mobs.",
+          "SkipWhenZh": "小怪跳过。"
+        },
+        {
+          "SkillId": "tornado_shot",
+          "Purpose": "Boss",
+          "Priority": 5,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 2,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if bosses move frequently or you prefer fewer buttons; stick to Lightning Rod + Lightning Arrow.",
+          "SkipWhenZh": "首领频繁移动或不想多按键时，继续用引雷针和主箭即可。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder", "wind_dancer"],
+      "SpiritOrderSurvival": ["wind_dancer", "herald_of_thunder"],
+      "PassiveTargets": [
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching",
+        "blur",
+        "lightning_rod_notable"
+      ],
+      "SurvivalPriorityPassives": [
+        "blur",
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching",
+        "lightning_rod_notable"
+      ],
+      "AscendancyTargets": ["point_blank", "endless_munitions", "gathering_winds"],
+      "TargetFireRes": 65,
+      "TargetColdRes": 65,
+      "TargetLightningRes": 65,
+      "TargetLife": 1300,
+      "GearCheckpoints": [
+        {
+          "Id": "ilvl46_bow_check",
+          "MinLevel": 46,
+          "ItemLevelTarget": 46,
+          "Slot": "MainHand",
+          "PriorityStats": ["PhysicalDamage", "FlatAddedAttackDamage", "AttackSpeedPct"],
+          "Notes": "Major bow upgrade checkpoint around item level 46. Spend second Jeweller's Orb on Lightning Arrow.",
+          "NotesZh": "物品等级 46 附近重点换弓；第二颗工匠石给闪电箭矢。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Spend your second Jeweller's Orb on Lightning Arrow. Shoot into Tornado Shot near stationary bosses if using it.",
+          "Zh": "第二颗工匠石给主箭；若携带龙卷射击，向首领附近的龙卷射箭。"
+        },
+        {
+          "En": "If you already took Gathering Winds earlier, keep it and add Point Blank + Endless Munitions without respeccing.",
+          "Zh": "若已先点 Gathering Winds，可保留它并补前两项，无需为了顺序洗点。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Skip Tornado Shot against highly mobile bosses or to reduce button load.",
+          "Zh": "首领频繁移动或不想多按键时跳过龙卷射击。"
+        }
+      ]
+    },
+    {
+      "Id": "act5_6_endgame_prep",
+      "Name": "Acts 5-6 & Endgame Prep",
+      "NameZh": "第五、六章 · 抗性与生命补齐",
+      "MinLevel": 55,
+      "MaxLevel": 100,
+      "Acts": [5, 6],
+      "AreaPrefixes": ["G5_", "G6_", "Map"],
+      "SkillSetups": [
+        {
+          "SkillId": "lightning_arrow",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["chain_1", "rapid_attacks_1", "lightning_infusion"],
+          "MinSockets": 3,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "lightning_rod",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["elemental_armament_1", "multishot_1", "concentrated_area"],
+          "MinSockets": 3,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "barrage",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip if short on gem slots.",
+          "SkipWhenZh": "孔位紧张时跳过。"
+        },
+        {
+          "SkillId": "voltaic_mark",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 0,
+          "SkipWhen": "Skip on trash mobs.",
+          "SkipWhenZh": "小怪跳过。"
+        },
+        {
+          "SkillId": "tornado_shot",
+          "Purpose": "Boss",
+          "Priority": 5,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 2,
+          "JewellerPriority": 0,
+          "SkipWhen": "Optional boss skill; skip if boss moves too much.",
+          "SkipWhenZh": "可选首领技能；首领多动时跳过。"
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_thunder", "wind_dancer"],
+      "SpiritOrderSurvival": ["wind_dancer", "herald_of_thunder"],
+      "PassiveTargets": [
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching",
+        "blur",
+        "lightning_rod_notable",
+        "giantslayer"
+      ],
+      "SurvivalPriorityPassives": [
+        "blur",
+        "primal_sundering",
+        "harness_the_elements",
+        "catalysis",
+        "acceleration",
+        "coming_calamity",
+        "feathered_fletching",
+        "lightning_rod_notable",
+        "giantslayer"
+      ],
+      "AscendancyTargets": ["point_blank", "endless_munitions", "gathering_winds"],
+      "TargetFireRes": 75,
+      "TargetColdRes": 75,
+      "TargetLightningRes": 75,
+      "TargetLife": 1650,
+      "GearCheckpoints": [
+        {
+          "Id": "act56_res_life_cap",
+          "MinLevel": 55,
+          "ItemLevelTarget": 55,
+          "Slot": "BodyArmour",
+          "PriorityStats": ["Life", "FireRes", "ColdRes", "LightningRes", "Evasion"],
+          "Notes": "Cap Fire, Cold, and Lightning resistances toward 75% and build Life. Never break key resistances or attribute requirements for tooltip DPS.",
+          "NotesZh": "补齐生命与元素抗性，火冰电抗往 75% 靠。不为面板伤害拆掉关键抗性或属性需求。"
+        },
+        {
+          "Id": "act56_flask_bow_check",
+          "MinLevel": 55,
+          "ItemLevelTarget": 55,
+          "Slot": "LifeFlask",
+          "PriorityStats": ["FlaskTier", "BowLevel"],
+          "Notes": "Check Life Flask, Mana Flask, and Bow item level before entering endgame.",
+          "NotesZh": "检查生命药瓶、魔力药瓶与弓的物品等级。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Cap Fire/Cold/Lightning resistances toward 75% and keep Life & flasks current. Never drop essential resistances or attribute requirements for tooltip DPS.",
+          "Zh": "火冰电抗往 75% 靠，同步检查药瓶与弓等级；绝不为面板伤害拆掉关键抗性或属性需求。"
+        },
+        {
+          "En": "Evaluate respecs only when points are needed and only on verified leaf branches after checking gold, connectivity, and gem/gear requirements.",
+          "Zh": "只在缺必要点数时评估洗点，仅考虑不影响后续连接的分支末端，并先核对金币与装备/宝石属性。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Never swap in higher tooltip DPS gear if it breaks elemental resistance targets or gem/gear attribute requirements.",
+          "Zh": "若会破坏关键抗性或属性需求，放弃高面板装备替换。"
+        }
+      ]
+    }
+  ],
+  "PassiveTree": {
+    "TreeVersion": "POE2 1.0 (Deadeye Leveling Planner Subgraph)",
+    "TreeVerified": true,
+    "ClassStartNodeId": "ranger_start",
+    "AscendancyStartNodeId": "deadeye_start",
+    "Nodes": [
+      {
+        "Id": "ranger_start",
+        "Name": "Ranger Start",
+        "NameZh": "游侠起点",
+        "Kind": "Start",
+        "IsAscendancy": false,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": [],
+        "Tags": ["Start"],
+        "Notes": "Ranger passive tree starting root.",
+        "NotesZh": "游侠普通天赋树起点。"
+      },
+      {
+        "Id": "early_proj_leaf",
+        "Name": "Early Projectile Training",
+        "NameZh": "早期投射物训练",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileDamagePct": 8,
+          "AttackSpeedPct": 3
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Projectile", "Leaf"],
+        "Notes": "Optional starter leaf node off Ranger start; safe candidate to respec later without breaking tree connectivity.",
+        "NotesZh": "游侠起点的可选分支末端小点；后期缺点数时可安全评估洗掉而不影响主干连通。"
+      },
+      {
+        "Id": "start_proj_1",
+        "Name": "Projectile Damage",
+        "NameZh": "投射物伤害",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileDamagePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Travel", "Projectile"],
+        "Notes": "Opening travel node out of Ranger start.",
+        "NotesZh": "离开游侠起点的主干通路小点。"
+      },
+      {
+        "Id": "attr_choice_1",
+        "Name": "Attribute Highway I",
+        "NameZh": "属性通路 I",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Choose Str/Int first if gems or bow need it; otherwise Dexterity.",
+        "NotesZh": "遇到属性选择先满足宝石与弓的需求，无缺口再选敏捷。"
+      },
+      {
+        "Id": "primal_small_1",
+        "Name": "Elemental Damage",
+        "NameZh": "元素伤害",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Elemental"],
+        "Notes": "Lead-in small node to Primal Sundering.",
+        "NotesZh": "通往 Primal Sundering 的前置小点。"
+      },
+      {
+        "Id": "primal_sundering",
+        "Name": "Primal Sundering",
+        "NameZh": "原始裂解",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 25,
+          "IncreasedDamagePct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Elemental", "Tier1"],
+        "Notes": "1st damage notable target in opening sequence.",
+        "NotesZh": "伤害起步第 1 个目标大点。"
+      },
+      {
+        "Id": "attr_choice_2",
+        "Name": "Attribute Highway II",
+        "NameZh": "属性通路 II",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Central hub connecting Harness the Elements, Catalysis, Blur, and outer highway.",
+        "NotesZh": "连接 Harness the Elements、Catalysis、Blur 与外圈通路的关键属性节点。"
+      },
+      {
+        "Id": "harness_small_1",
+        "Name": "Elemental Mastery Path",
+        "NameZh": "元素掌控小点",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 12
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Elemental"],
+        "Notes": "Lead-in small node to Harness the Elements.",
+        "NotesZh": "通往 Harness the Elements 的前置小点。"
+      },
+      {
+        "Id": "harness_the_elements",
+        "Name": "Harness the Elements",
+        "NameZh": "驾驭元素",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 30,
+          "FireRes": 8,
+          "ColdRes": 8,
+          "LightningRes": 8
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Elemental", "Resistance", "Tier1"],
+        "Notes": "2nd damage notable target in opening sequence.",
+        "NotesZh": "伤害起步第 2 个目标大点。"
+      },
+      {
+        "Id": "catalysis_small_1",
+        "Name": "Elemental Evasion Path",
+        "NameZh": "元素闪避小点",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 10,
+          "EvasionPct": 6
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Evasion"],
+        "Notes": "Lead-in small node to Catalysis.",
+        "NotesZh": "通往 Catalysis 的前置小点。"
+      },
+      {
+        "Id": "catalysis",
+        "Name": "Catalysis",
+        "NameZh": "催化",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ElementalDamagePct": 24,
+          "AttackSpeedPct": 8,
+          "EvasionPct": 12
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Elemental", "Tier1"],
+        "Notes": "3rd damage notable target completing opening offense.",
+        "NotesZh": "伤害起步第 3 个目标大点。"
+      },
+      {
+        "Id": "attr_choice_5",
+        "Name": "Survival Branch Attribute",
+        "NameZh": "生存支线属性点",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Survival"],
+        "Notes": "Attribute choice heading toward Blur.",
+        "NotesZh": "通往 Blur 生存支线的属性节点。"
+      },
+      {
+        "Id": "blur_small_1",
+        "Name": "Evasion and Mobility",
+        "NameZh": "闪避与机动",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "EvasionPct": 15,
+          "MovementSpeedPct": 2
+        },
+        "Prerequisites": [],
+        "Tags": ["Survival", "Evasion"],
+        "Notes": "Lead-in small node to Blur.",
+        "NotesZh": "通往 Blur 的前置小点。"
+      },
+      {
+        "Id": "blur",
+        "Name": "Blur",
+        "NameZh": "模糊",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "EvasionPct": 25,
+          "MovementSpeedPct": 4,
+          "Life": 40
+        },
+        "Prerequisites": [],
+        "Tags": ["Survival", "Evasion", "MovementSpeed"],
+        "Notes": "Key defensive/mobility notable. Check if convenient earlier when dying frequently.",
+        "NotesZh": "关键生存与移速大点；频繁阵亡时可优先检查 Blur 是否顺路。"
+      },
+      {
+        "Id": "attr_choice_3",
+        "Name": "Attribute Highway III",
+        "NameZh": "属性通路 III",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Midgame highway hub connecting Acceleration, Coming Calamity, and Feathered Fletching.",
+        "NotesZh": "连接 Acceleration、Coming Calamity 与 Feathered Fletching 的中段属性节点。"
+      },
+      {
+        "Id": "accel_small_1",
+        "Name": "Attack and Projectile Speed",
+        "NameZh": "攻速与投射物速度",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "AttackSpeedPct": 6,
+          "ProjectileSpeedPct": 8
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Speed", "Projectile"],
+        "Notes": "Lead-in small node to Acceleration.",
+        "NotesZh": "通往 Acceleration 的前置小点。"
+      },
+      {
+        "Id": "acceleration",
+        "Name": "Acceleration",
+        "NameZh": "加速",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "AttackSpeedPct": 10,
+          "ProjectileSpeedPct": 15,
+          "MovementSpeedPct": 3
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Speed", "Clear"],
+        "Notes": "4th notable target: boosts clearing speed and projectile velocity.",
+        "NotesZh": "第 4 个目标大点：提升过图手感、攻速与投射物速度。"
+      },
+      {
+        "Id": "calamity_small_1",
+        "Name": "Lightning Amplification",
+        "NameZh": "闪电增幅",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "LightningDamagePct": 12
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Lightning"],
+        "Notes": "Lead-in small node to Coming Calamity.",
+        "NotesZh": "通往 Coming Calamity 的前置小点。"
+      },
+      {
+        "Id": "coming_calamity",
+        "Name": "Coming Calamity",
+        "NameZh": "灾厄降临",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "LightningDamagePct": 35,
+          "ElementalDamagePct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Lightning", "Herald"],
+        "Notes": "5th notable target: strong Herald and Lightning damage boost.",
+        "NotesZh": "第 5 个目标大点：强化捷与闪电输出。"
+      },
+      {
+        "Id": "attr_choice_4",
+        "Name": "Attribute Highway IV",
+        "NameZh": "属性通路 IV",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Outer highway hub leading to Feathered Fletching and endgame notables.",
+        "NotesZh": "通往 Feathered Fletching 与后期大点的外圈属性节点。"
+      },
+      {
+        "Id": "fletching_small_1",
+        "Name": "Fletching Velocity",
+        "NameZh": "制羽箭速",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileSpeedPct": 12
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Projectile"],
+        "Notes": "Lead-in small node to Feathered Fletching.",
+        "NotesZh": "通往 Feathered Fletching 的前置小点。"
+      },
+      {
+        "Id": "feathered_fletching",
+        "Name": "Feathered Fletching",
+        "NameZh": "羽箭制羽",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileSpeedPct": 15,
+          "ProjectileDamagePct": 15
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Projectile", "Scaling"],
+        "Notes": "6th notable target: converts Projectile Speed into Projectile Damage; especially strong with Projectile Speed on quiver.",
+        "NotesZh": "第 6 个目标大点：投射物速度转为投射物伤害；箭袋带投射物速度时价值更高。"
+      },
+      {
+        "Id": "attr_choice_6",
+        "Name": "Attribute Highway V",
+        "NameZh": "属性通路 V",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "Prerequisites": [],
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Tags": ["Attribute", "Travel"],
+        "Notes": "Late-campaign attribute node connecting Lightning Rod (Notable) and Giantslayer.",
+        "NotesZh": "连接引雷针大点与巨人杀手的后期属性节点。"
+      },
+      {
+        "Id": "lrod_small_1",
+        "Name": "Storm Precision",
+        "NameZh": "风暴精准",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "LightningDamagePct": 14,
+          "CritChancePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Lightning", "Crit"],
+        "Notes": "Lead-in small node to Lightning Rod (Notable).",
+        "NotesZh": "通往引雷针大点的前置小点。"
+      },
+      {
+        "Id": "lightning_rod_notable",
+        "Name": "Lightning Rod",
+        "NameZh": "引雷针（天赋）",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "LightningDamagePct": 30,
+          "MoreDamagePct": 15,
+          "CritDamageBonusPct": 20
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Lightning", "Boss"],
+        "Notes": "8th notable target (passive notable sharing the skill's name).",
+        "NotesZh": "第 8 个目标大点（与技能同名的天赋大点）。"
+      },
+      {
+        "Id": "giant_small_1",
+        "Name": "Boss Hunter Path",
+        "NameZh": "狩猎巨兽小点",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileDamagePct": 12,
+          "CritChancePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Boss"],
+        "Notes": "Lead-in small node to Giantslayer.",
+        "NotesZh": "通往 Giantslayer 的前置小点。"
+      },
+      {
+        "Id": "giantslayer",
+        "Name": "Giantslayer",
+        "NameZh": "巨人杀手",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileDamagePct": 25,
+          "MoreDamagePct": 12,
+          "CritDamageBonusPct": 25
+        },
+        "Prerequisites": [],
+        "Tags": ["Offense", "Boss", "Endgame"],
+        "Notes": "9th notable target for high-end rare and boss damage.",
+        "NotesZh": "第 9 个目标大点，强化精英与首领斩杀输出。"
+      },
+      {
+        "Id": "deadeye_start",
+        "Name": "Deadeye Start",
+        "NameZh": "锐眼升华起点",
+        "Kind": "AscendancyStart",
+        "IsAscendancy": true,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Start"],
+        "Notes": "Deadeye ascendancy tree root.",
+        "NotesZh": "锐眼升华天赋起点。"
+      },
+      {
+        "Id": "asc_small_proj_1",
+        "Name": "Projectile Damage (Ascendancy)",
+        "NameZh": "升华投射物伤害",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "ProjectileDamagePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Projectile"],
+        "Notes": "Small ascendancy travel node to Projectile Proximity Specialisation.",
+        "NotesZh": "通往投射物距离专精的升华小点。"
+      },
+      {
+        "Id": "point_blank",
+        "Name": "Projectile Proximity Specialisation · Point Blank",
+        "NameZh": "投射物距离专精 · 零点射击",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "MoreDamagePct": 20
+        },
+        "Prerequisites": [],
+        "ExclusiveGroup": "proj_proximity",
+        "Tags": ["Ascendancy", "Offense", "Boss"],
+        "Notes": "Fubgun 1st ascendancy: strong close-range multiplier, but never facetank lethal boss hits for it.",
+        "NotesZh": "Fubgun 首次升华：近距离高额增伤，但不值得为了触发而硬吃首领技能。"
+      },
+      {
+        "Id": "far_shot",
+        "Name": "Projectile Proximity Specialisation · Far Shot",
+        "NameZh": "投射物距离专精 · 远射",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "MoreDamagePct": 18
+        },
+        "Prerequisites": [],
+        "ExclusiveGroup": "proj_proximity",
+        "Tags": ["Ascendancy", "Offense"],
+        "Notes": "Long-range alternative mutually exclusive with Point Blank.",
+        "NotesZh": "与零点射击互斥的远距离增伤分支。"
+      },
+      {
+        "Id": "asc_small_muni_1",
+        "Name": "Attack Speed (Ascendancy)",
+        "NameZh": "升华攻击速度",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "AttackSpeedPct": 8
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Speed"],
+        "Notes": "Small ascendancy travel node to Endless Munitions.",
+        "NotesZh": "通往无尽弹药的升华小点。"
+      },
+      {
+        "Id": "endless_munitions",
+        "Name": "Endless Munitions",
+        "NameZh": "无尽弹药",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "ExtraProjectiles": 1,
+          "ProjectileDamagePct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Projectile", "Clear", "Boss"],
+        "Notes": "Fubgun 2nd ascendancy: +1 projectile boosts both Lightning Arrow clear and Lightning Rod coverage.",
+        "NotesZh": "Fubgun 第二次升华：额外投射物同时强化清图与布针覆盖。"
+      },
+      {
+        "Id": "asc_small_wind_1",
+        "Name": "Movement and Evasion (Ascendancy)",
+        "NameZh": "升华移速与闪避",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "MovementSpeedPct": 4,
+          "EvasionPct": 10
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Mobility", "Survival"],
+        "Notes": "Small ascendancy travel node to Gathering Winds.",
+        "NotesZh": "通往聚风的升华小点。"
+      },
+      {
+        "Id": "gathering_winds",
+        "Name": "Gathering Winds",
+        "NameZh": "聚风",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": {
+          "MovementSpeedPct": 10,
+          "AttackSpeedPct": 12,
+          "EvasionPct": 20
+        },
+        "Prerequisites": [],
+        "Tags": ["Ascendancy", "Mobility", "Survival", "Clear"],
+        "Notes": "Fubgun 3rd ascendancy (Tailwind). If already allocated first, keep it and add Point Blank + Endless Munitions without respeccing.",
+        "NotesZh": "Fubgun 第三次升华（顺风）。若已先点聚风，可保留它并补前两项，无需为了顺序洗点。"
+      }
+    ],
+    "Edges": [
+      ["ranger_start", "early_proj_leaf"],
+      ["ranger_start", "start_proj_1"],
+      ["start_proj_1", "attr_choice_1"],
+      ["attr_choice_1", "primal_small_1"],
+      ["primal_small_1", "primal_sundering"],
+      ["attr_choice_1", "attr_choice_2"],
+      ["attr_choice_2", "harness_small_1"],
+      ["harness_small_1", "harness_the_elements"],
+      ["attr_choice_2", "catalysis_small_1"],
+      ["catalysis_small_1", "catalysis"],
+      ["attr_choice_2", "attr_choice_5"],
+      ["attr_choice_5", "blur_small_1"],
+      ["blur_small_1", "blur"],
+      ["attr_choice_2", "attr_choice_3"],
+      ["attr_choice_3", "accel_small_1"],
+      ["accel_small_1", "acceleration"],
+      ["attr_choice_3", "calamity_small_1"],
+      ["calamity_small_1", "coming_calamity"],
+      ["attr_choice_3", "attr_choice_4"],
+      ["attr_choice_4", "fletching_small_1"],
+      ["fletching_small_1", "feathered_fletching"],
+      ["attr_choice_4", "attr_choice_6"],
+      ["attr_choice_6", "lrod_small_1"],
+      ["lrod_small_1", "lightning_rod_notable"],
+      ["attr_choice_6", "giant_small_1"],
+      ["giant_small_1", "giantslayer"],
+      ["deadeye_start", "asc_small_proj_1"],
+      ["asc_small_proj_1", "point_blank"],
+      ["asc_small_proj_1", "far_shot"],
+      ["deadeye_start", "asc_small_muni_1"],
+      ["asc_small_muni_1", "endless_munitions"],
+      ["deadeye_start", "asc_small_wind_1"],
+      ["asc_small_wind_1", "gathering_winds"]
+    ]
+  },
+  "Sources": [
+    "Local guide: 锐眼开荒.md & 配点助手.html (2026-12-19, POE2 1.0)",
+    "Fubgun 1.0 Deadeye Leveling Guide: https://mobalytics.gg/poe-2/builds/fubgun-deadeye-leveling?_lang=en_us",
+    "ARPGDB 1.0 Lightning Arrow Deadeye: https://arpgdb.com/path-of-exile-2/guides/lightning-arrow-deadeye-build/",
+    "52BD Chinese Staged Planner: https://52bd.com/poe2/planner/7228fd3281"
+  ]
+}

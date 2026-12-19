@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API、27 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎）、33 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)。
 
 ---
 
@@ -12,20 +12,20 @@
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎 |
-| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API 与 Web 控制台 |
+| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎、**离线构筑引擎**（`BuildEngine/*`） |
+| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API（含 `/api/build/*`）与 Web 控制台（含“构筑引擎 / Build Engine”标签页） |
 | **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期偏移发现、UI/NPC/任务探针与版本更新校验 CLI 工具（不参与 Overlay 打包） |
-| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 27 个工具 |
+| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 33 个工具（含 6 个 `build_*` 离线构筑工具） |
 
 ```mermaid
 flowchart LR
     PoE2["PathOfExile.exe (游戏进程)"]
-    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager)"]
+    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager / BuildEngine)"]
     Overlay["POE2Radar.Overlay (RadarApp / InputArbiter / ScriptEngine / StrategyRunner)"]
     Sim["Simulation (OfflineSimulatorRuntime / SessionReplayRuntime)"]
     API["ApiServer (http://localhost:7777 并发异步)"]
-    Web["Web Dashboard (浏览器控制台)"]
-    MCP["mcp-server (Node.js stdio 27 工具)"]
+    Web["Web Dashboard (浏览器控制台 / 构筑引擎 Tab)"]
+    MCP["mcp-server (Node.js stdio 33 工具)"]
     AI["AI 客户端 (Claude / Antigravity)"]
     Res["POE2Radar.Research (CLI 探针)"]
 
@@ -101,6 +101,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `config/pathing_targets.json` | 自动寻路优先级目标列表（默认含 `AreaTransition`, `Waypoint`, `Checkpoint`, `QuestChest`, `QuestObject`） |
 | `config/auto_rules.json` | 自动化按键规则列表（默认含 Life Flask、Mana Flask、Guard Skill） |
 | `config/scripts/*.js` | JavaScript 自动过剧情/战斗脚本及持久化状态 `_state.json` |
+| `config/builds/*.json` | 外部自定义构筑流派 JSON 配置（启动自动加载，同 `Id` 覆盖内置流派；亦可通过 `POST /api/build/profile?persist=true` 写入） |
 
 ---
 
@@ -170,7 +171,7 @@ npm install
 
 > 使用前确保 `POE2Radar.Overlay` 已启动并在 `http://localhost:7777` 监听。
 
-#### MCP 工具列表（共 27 个）
+#### MCP 工具列表（共 33 个）
 
 | 工具名 | 参数 | 对应 HTTP 接口 | 功能说明 |
 |---|---|---|---|
@@ -201,6 +202,12 @@ npm install
 | `strategy_status` | 无 | `GET /api/strategy/status` | 获取 `StrategyRunner` 运行状态、当前模式与战斗例程、tick 计数与 `InputArbiterStats` |
 | `strategy_traces` | `limit?` (`int`) | `GET /api/strategy/traces` | 获取最近策略决策追踪日志（默认 100 条，最多 300 条） |
 | `run_offline_simulation` | `scenario` (必填), `scriptName?`, `code?`, `maxTicks?` | `POST /api/sim/run` | 在离线 2D 物理模拟器中运行脚本或策略并获取指标与追踪结果 |
+| `build_list_profiles` | 无 | `GET /api/build/profiles` | 列出所有已注册构筑流派（内嵌 + `config/builds/*.json`）摘要信息（纯本地离线） |
+| `build_get_profile` | `id` (必填) | `GET /api/build/profile?id=<id>` | 获取指定构筑流派的完整 JSON 配置（缩放规则、宝石、阶段与天赋树） |
+| `build_evaluate` | `profileId?`, `character` (必填), `previousPlan?` | `POST /api/build/evaluate` | 对角色状态执行完整构筑评估，输出 `BuildAdjustmentPlan`（阶段、DPS/EHP、三档宝石、最短天赋路径、换装建议与增量 Diff） |
+| `build_simulate_passive` | `profileId?`, `character` (必填), `request` (必填：`addNodeIds?`, `removeNodeIds?`, `attributeChoiceOverrides?`, `ignoreGoldCost?`) | `POST /api/build/passive/simulate` | 离线模拟天赋加点/洗点与属性节点改选，校验断链、点数、金币与装备/宝石需求 |
+| `build_compare_equipment` | `profileId?`, `character` (必填), `candidate` (必填) | `POST /api/build/equipment/compare` | 对比候选装备与当前槽位装备，按 `Clear`/`Boss`/`Survival` 权重返回 `Upgrade`/`Sidegrade`/`Downgrade`/`BlockedByRequirements` 结论 |
+| `build_import_character` | `json` 或对象载荷 (必填), `profileId?` | `POST /api/build/import` | 导入标准 `CharacterState` JSON 或旧版 `配点助手.html` 的 `deadeye-plan.json`，返回规范化 `CharacterState` |
 
 ---
 
@@ -249,6 +256,14 @@ npm install
 | `POST` | `/api/strategy/start` | 启动后台 `StrategyRunner` 循环 `{ tickIntervalMs? }`（裁剪 `10..5000`，默认 `100`；非 POST 返回 `405`） |
 | `POST` | `/api/strategy/stop` | 停止后台 `StrategyRunner` 循环并释放非生存按键（非 POST 返回 `405`） |
 | `POST` | `/api/sim/run` | 在隔离临时目录运行离线 2D 仿真场景 `{ scenario?, scriptName?, code?, maxTicks? }`，支持 `script` 与 `strategy` 双模式（非 POST 返回 `405`） |
+| `GET` | `/api/build/profiles` | 列出所有已加载的构筑流派摘要（纯本地离线，不读写游戏内存/不发输入） |
+| `GET` | `/api/build/profile` | 按 `?id=<id>` 获取完整 `BuildProfile` JSON |
+| `POST` | `/api/build/profile` | 校验并热注册自定义 `BuildProfile` JSON；支持 `?persist=true\|false` 决定是否写入 `config/builds/<id>.json` |
+| `GET` | `/api/build/demo-character` | 按 `?profileId=<id>&scenario=<name>&level=<n>&goal=<Clear\|Boss\|Survival>` 生成离线演示 `CharacterState` |
+| `POST` | `/api/build/import` | 导入 `CharacterState` JSON 或旧版 `配点助手.html`（`deadeye-plan.json`）并规范化为 `CharacterState` |
+| `POST` | `/api/build/evaluate` | 对角色执行完整构筑评估并返回 `BuildAdjustmentPlan`（支持传入 `previousPlan` 计算增量 Diff） |
+| `POST` | `/api/build/passive/simulate` | 离线推演天赋加点、洗点与属性选择覆盖，返回连通性、金币与需求冲突报告 `PassiveSimulationResult` |
+| `POST` | `/api/build/equipment/compare` | 对比当前槽位装备与候选装备，返回目标加权 `EquipmentSwapComparison` 结论 |
 
 ### 3.3 核心接口详情
 
@@ -464,6 +479,55 @@ Query 参数：
 - 传入 `code` 或 `scriptName` 时进入 `mode: "script"`，在临时目录实例化 `OfflineSimulatorRuntime` 与 `ScriptEngine` 执行脚本（超时 5000ms），返回 `{ "ok", "mode": "script", "scenario", "metrics", "status" }`；找不到 `scriptName` 返回 `404`。
 - 均未传入时进入 `mode: "strategy"`，运行 `StrategyRunner`（`CampaignProfileMode(CampaignProfile.CreateDefaultClearfell())` 配合 `DefaultArpgCombatRoutine`）执行 `maxTicks` 步，返回 `{ "ok": true, "mode": "strategy", "scenario", "metrics", "status", "traces" }`（附带最近最多 50 条决策追踪）。
 
+#### `/api/build/*`（离线构筑引擎，零内存/零键鼠交互）
+全部 `/api/build/*` 端点使用 `camelCase` JSON 与**字符串枚举**（如 `"Clear"`, `"Boss"`, `"Survival"`, `"MainHand"`, `"Dexterity"`, `"Upgrade"`, `"BlockedByRequirements"`），严格本地离线执行，绝不读写 PoE2 游戏进程内存或发送键鼠输入。完整数据结构与新增 JSON 流派指南见 [BUILD_ENGINE.md](BUILD_ENGINE.md)。
+
+- **`GET /api/build/profiles`**：返回所有已注册流派摘要列表（内嵌 `deadeye_leveling`、`witch_infernalist_sample` 以及 `config/builds/*.json` 中加载的流派）。
+- **`GET /api/build/profile?id=<id>`**：返回完整 `BuildProfile` JSON；找不到返回 `404`。
+- **`POST /api/build/profile?persist=true|false`**：Body 传 `BuildProfile` JSON，经 `BuildProfileRegistry.ValidateProfile` 校验通过后热注册到内存；`persist=true` 时同步保存至 `config/builds/<id>.json`（校验失败返回 `400`）。
+- **`GET /api/build/demo-character?profileId=<id>&scenario=<name>&level=<n>&goal=<Clear|Boss|Survival>`**：生成离线演示 `CharacterState`。当 `scenario` 为 `act1_starter`、`act2_midgame`、`act5_endgame_prep` 时返回锐眼里程碑预设；未指定 `scenario` 时按任意 `profileId` + `level` + `goal` 通用生成。
+- **`POST /api/build/import`**：导入角色快照（自动兼容标准 `CharacterState` JSON 与旧版 `配点助手.html` 的 `deadeye-plan.json`，可通过 `?profileId=<id>` 或 Body 包装字段指定回退流派），返回规范化 `CharacterState`。
+- **`POST /api/build/evaluate`**：执行完整构筑评估，返回 `BuildAdjustmentPlan`：
+  ```json
+  {
+    "profileId": "deadeye_leveling",
+    "character": { "name": "Demo", "level": 24, "act": 2, "goal": "Boss", "...": "..." },
+    "previousPlan": null
+  }
+  ```
+- **`POST /api/build/passive/simulate`**：事务式推演天赋变动，返回 `PassiveSimulationResult`（含 `allowed`, `verified`, `errors`, `warnings`, `normalPointsDelta`, `ascendancyPointsDelta`, `goldCost`, `orphanedNodeIds`, `brokenRequirements`, `beforeStats`, `afterStats`, `simulatedCharacter`）：
+  ```json
+  {
+    "profileId": "deadeye_leveling",
+    "character": { "...": "..." },
+    "request": {
+      "addNodeIds": ["attr_choice_3", "accel_small_1", "acceleration"],
+      "removeNodeIds": ["early_proj_leaf"],
+      "attributeChoiceOverrides": { "attr_choice_3": "Intelligence" },
+      "ignoreGoldCost": false
+    }
+  }
+  ```
+- **`POST /api/build/equipment/compare`**：对比候选装备与当前对应槽位装备，返回 `EquipmentSwapComparison`（含 `verdict`, `dpsDelta`, `dpsDeltaPct`, `ehpDelta`, `ehpDeltaPct`, `fireResDelta`, `coldResDelta`, `lightningResDelta`, `movementSpeedDelta`, `newlyBrokenRequirements`, `newlySatisfiedRequirements`, `reasons`）：
+  ```json
+  {
+    "profileId": "deadeye_leveling",
+    "character": { "...": "..." },
+    "candidate": {
+      "id": "candidate_bow",
+      "name": "Upgraded Gale Bow",
+      "slot": "MainHand",
+      "itemType": "Bow",
+      "itemLevel": 33,
+      "requiredLevel": 33,
+      "requiredAttributes": { "strength": 0, "dexterity": 68, "intelligence": 0 },
+      "weapon": { "physMin": 50, "physMax": 96, "elemMin": 18, "elemMax": 42, "attacksPerSecond": 1.4, "critChancePct": 6.0 },
+      "stats": { "flatAddedAttackDamage": 18, "attackSpeedPct": 12, "dexterity": 18 },
+      "runes": []
+    }
+  }
+  ```
+
 ---
 
 ## 4. `POE2Radar.Core` C# 核心库接口
@@ -548,7 +612,20 @@ Query 参数：
   - `RestoreAll()`：恢复所有已修改的原始字节（程序退出时务必调用）。
 - **`GameVisualTweaks`**：按实体组件写入客户端渲染/物理/目标属性开关，由 `Tick(areaInstance, entities)` 驱动。
 
-### 4.6 Core 二次开发最小示例
+### 4.6 离线构筑引擎（`POE2Radar.Core.BuildEngine`）
+
+`POE2Radar.Core.BuildEngine` 提供完全离线、数据驱动的构筑规划库，不依赖游戏进程或输入系统（详见 [BUILD_ENGINE.md](BUILD_ENGINE.md)）：
+
+- **`BuildProfileRegistry`**：加载程序集内嵌流派（`deadeye_leveling.json`, `witch_infernalist_sample.json`）及外部 `config/builds/*.json`，提供 `ListProfiles()`、`GetProfile(id)`、`RegisterOrSaveProfile(profile, persistToDisk)`、`RegisterFromJson(json, persistToDisk)` 与 `ValidateProfile(profile)`。
+- **`StageResolver.Resolve(profile, character)`**：按等级、章节与区域前缀匹配 `(Active, Next)` 阶段。
+- **`StatCalculator.Compute(profile, character)`**：根据 `StatScalingRules` 与 `ConditionalScalingBonuses` 计算三围、抗性、精魂、`EstimatedDps` 与 `EstimatedEhp`。
+- **`RequirementChecker`**：提供 `CheckEquippedItems`、`CheckOwnedGems` 与 `EvaluateStageGems`（输出 `AvailableNow` / `NextToAcquire` / `Deferred`）。
+- **`PassiveTreeEngine`**：提供 `ValidateAllocation`、`FindShortestPathToTarget`、`FindSafeRespecLeafCandidates`、`EstimateRespecGoldCost` 与 `Simulate`。
+- **`EquipmentEvaluator.CompareSwap(profile, character, candidate)`**：按 `Clear` / `Boss` / `Survival` 权重返回 `EquipmentSwapComparison` 及 `SwapVerdict`。
+- **`BuildAdvisor.Evaluate(profile, character, previousPlan?)`**：汇总生成带版本与增量 `BuildDiff` 的 `BuildAdjustmentPlan`。
+- **`BuildSerialization` & `SimulatedCharacterFactory`**：负责 `CharacterState` / `BuildAdjustmentPlan` / 旧版 `deadeye-plan.json` 序列化，以及任意流派演示角色生成。
+
+### 4.7 Core 二次开发最小示例
 
 ```csharp
 using POE2Radar.Core;
@@ -728,7 +805,7 @@ Console.WriteLine($"Ticks={status.Ticks}, Area={status.AreaCode}, Kills={sim.Get
 
 ### 5.6 自动化测试套件（`--selftest`）
 
-`Overlay.dll --selftest` 内置 30 项自动化测试，无需启动 UI 窗口，且不发送真实操作系统键鼠输入：
+`Overlay.dll --selftest` 内置完整离线自动化测试套件（涵盖核心规则/脚本/仿真/策略 30 项回归测试以及 `BuildEngine` 离线构筑引擎与 `/api/build/*` 专项测试），无需启动 UI 窗口，且不触碰 PoE2 内存、不发送真实操作系统键鼠输入：
 
 ```powershell
 dotnet build POE2Radar.slnx
@@ -745,5 +822,6 @@ dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selfte
   - Test 28：`StrategyRunner` 六段抢占调度（`AutoFlaskPlugin` 生存 > `Combat` > `CampaignProfileMode`）。
   - Test 29：`StrategyRunner` 搭配 `SessionRecorderPlugin` 录制并经 `SessionReplayRuntime` 离线回放端到端校验。
   - Test 30：`ApiServer` 端点 `/api/strategy/status`、`/api/strategy/traces` 与 `/api/sim/run` 端到端校验。
+- **`BuildEngine` 离线构筑引擎与 `/api/build/*` 测试**：校验 `deadeye_leveling` 与 `witch_infernalist_sample` 双流派加载与 `ValidateProfile` 规则、`StageResolver`、`StatCalculator`（含 `ConditionalScalingBonuses`）、`RequirementChecker`、`PassiveTreeEngine`（BFS 最短路径、互斥升华、安全叶节点与洗点推演）、`EquipmentEvaluator`、`BuildSerialization` 旧版 `deadeye-plan.json` 导入以及全部 `/api/build/*` HTTP 端点。
 
 仅能在真实 PoE2 客户端内完成的核验项见仓库根目录 [MANUAL_TEST_REQUIRED.md](../MANUAL_TEST_REQUIRED.md)。

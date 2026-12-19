@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core;
+using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Pathfinding;
@@ -85,6 +86,13 @@ internal static class ScriptSelfTest
         RunTest("29. StrategyRunner + SessionRecorderPlugin -> SessionReplayRuntime E2E", TestStrategyRunnerRecorderReplayE2E);
         RunTest("30. ApiServer: /api/strategy/status, /api/strategy/traces & /api/sim/run E2E", TestApiServerStrategyAndSimEndpointsE2E);
         RunTest("31. Bilingual: Pipe-Alias Matching (EN/ZH-TW/ZH-CN) & ZH Dialog/Quest Profile", TestBilingualAliasesLocalizationAndDashboard);
+        RunTest("32. BuildEngine: JSON Profile Registry, Schema Validation & Stage Progression (Act 1 -> Act 5/6)", TestBuildEngineRegistryValidationAndStages);
+        RunTest("33. BuildEngine: Skill, Support & Spirit Requirement Checking (AvailableNow / NextToAcquire / Deferred)", TestBuildEngineSkillSupportSpiritRequirements);
+        RunTest("34. BuildEngine: Passive Tree Pathfinding, Connectivity, Virtual Allocate/Respec & Requirement Protection", TestBuildEnginePassiveTreeAndSimulation);
+        RunTest("35. BuildEngine: Equipment Swap Comparison (DPS/EHP/Res Cap & Requirement Guards)", TestBuildEngineEquipmentSwapComparison);
+        RunTest("36. BuildEngine: Current-vs-Target Build Diff, Legacy 配点助手.html Import & Plan Export Roundtrip", TestBuildEngineDiffLegacyImportAndRoundtrip);
+        RunTest("37. BuildEngine: Class-Agnostic Multi-Class Extensibility (Witch JSON + Dynamic Custom Class JSON)", TestBuildEngineMultiClassExtensibility);
+        RunTest("38. BuildEngine: ApiServer /api/build/* Local HTTP Endpoints E2E", TestBuildEngineApiServerEndpointsE2E);
 
         Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
@@ -2723,6 +2731,1094 @@ internal static class ScriptSelfTest
                 Console.WriteLine($"    [DB i18n] total={arr.GetArrayLength()}, nonJunk={nonJunkTotal}, hasCJK={nonJunkCjk} ({cjkPct:F1}%), directTranslated={nonJunkDirectTranslated} ({directPct:F1}%)");
                 Assert(cjkPct >= 95.0, $"Expected >=95% non-junk DB entries with CJK, got {cjkPct:F1}%");
                 Assert(directPct >= 85.0, $"Expected >=85% non-junk DB entries directly translated (non-fallback), got {directPct:F1}%");
+            }
+        }
+        finally { Directory.Delete(apiDir, true); }
+    }
+
+    private static string BuildWarriorTitanProfileJson(string profileId) => $$"""
+    {
+      "Id": "{{profileId}}",
+      "Name": "Warrior Titan Crushing Mace",
+      "NameZh": "战士泰坦碎击重锤",
+      "GameVersion": "POE2 1.0",
+      "ClassName": "Warrior",
+      "ClassNameZh": "战士",
+      "Ascendancy": "Titan",
+      "AscendancyZh": "泰坦",
+      "ArchetypeTags": ["Mace", "Physical", "Melee", "Slam"],
+      "PrimaryWeaponTypes": ["Mace"],
+      "BaseAttributes": { "Strength": 15, "Dexterity": 7, "Intelligence": 7 },
+      "Scaling": {
+        "PrimaryOffenseMode": "Attack",
+        "PrimaryElement": "Physical",
+        "UseProjectileScaling": false,
+        "ProjectileSpeedToDamageFactor": 0.0,
+        "ConditionalScalingBonuses": {},
+        "BaseOffensePower": 26.0,
+        "SkillLevelDpsMultiplierPct": 12.0,
+        "ExtraProjectileDpsMultiplierPct": 0.0,
+        "LifePerStrength": 2.0,
+        "ManaPerIntelligence": 2.0,
+        "BaseLifePerLevel": 12.0,
+        "BaseManaPerLevel": 4.0,
+        "TargetFireRes": 75,
+        "TargetColdRes": 75,
+        "TargetLightningRes": 75,
+        "TargetChaosRes": 0,
+        "RespecGoldBasePerPoint": 150,
+        "RespecGoldPerLevel": 60
+      },
+      "Gems": [
+        {
+          "Id": "rolling_slam",
+          "Name": "Rolling Slam",
+          "NameZh": "翻滚重击",
+          "Kind": "Active",
+          "Role": "Clear",
+          "UnlockLevel": 1,
+          "SpiritCost": 0,
+          "BaseRequirements": { "Strength": 14, "Dexterity": 0, "Intelligence": 0 },
+          "PerFiveLevelsRequirements": { "Strength": 8, "Dexterity": 0, "Intelligence": 0 },
+          "RequiredWeaponTypes": ["Mace"],
+          "Tags": ["Attack", "Melee", "Slam", "Physical"],
+          "SupportedTags": [],
+          "UpgradePriority": 1,
+          "Notes": "Primary physical mace slam.",
+          "NotesZh": "主力物理重锤重击。"
+        },
+        {
+          "Id": "brutality_1",
+          "Name": "Brutality I",
+          "NameZh": "残暴 I",
+          "Kind": "Support",
+          "Role": "Offense",
+          "UnlockLevel": 2,
+          "SpiritCost": 0,
+          "BaseRequirements": { "Strength": 15, "Dexterity": 0, "Intelligence": 0 },
+          "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+          "RequiredWeaponTypes": [],
+          "Tags": ["Support", "Physical"],
+          "SupportedTags": ["Physical"],
+          "UpgradePriority": 10,
+          "Notes": "Boosts pure physical damage.",
+          "NotesZh": "提高纯物理伤害。"
+        },
+        {
+          "Id": "herald_of_ash",
+          "Name": "Herald of Ash",
+          "NameZh": "灰烬之捷",
+          "Kind": "Spirit",
+          "Role": "Offense",
+          "UnlockLevel": 10,
+          "SpiritCost": 30,
+          "BaseRequirements": { "Strength": 22, "Dexterity": 0, "Intelligence": 0 },
+          "PerFiveLevelsRequirements": { "Strength": 6, "Dexterity": 0, "Intelligence": 0 },
+          "RequiredWeaponTypes": [],
+          "Tags": ["Buff", "Fire", "Spirit"],
+          "SupportedTags": [],
+          "UpgradePriority": 2,
+          "Notes": "Overkill burn aura for slam clear.",
+          "NotesZh": "重击清图溢出点燃光环。"
+        }
+      ],
+      "Stages": [
+        {
+          "Id": "warrior_act1_slam",
+          "Name": "Act 1 Rolling Slam Core",
+          "NameZh": "第一章 · 翻滚重击起步",
+          "MinLevel": 1,
+          "MaxLevel": 40,
+          "Acts": [1, 2],
+          "AreaPrefixes": ["G1_", "G2_"],
+          "SkillSetups": [
+            {
+              "SkillId": "rolling_slam",
+              "Purpose": "Clear",
+              "Priority": 1,
+              "Required": true,
+              "BossOnly": false,
+              "SupportOrder": ["brutality_1"],
+              "MinSockets": 2,
+              "JewellerPriority": 1
+            }
+          ],
+          "SpiritOrderDefault": ["herald_of_ash"],
+          "SpiritOrderSurvival": ["herald_of_ash"],
+          "PassiveTargets": ["crushing_blows"],
+          "SurvivalPriorityPassives": ["crushing_blows"],
+          "AscendancyTargets": ["crushing_impacts"],
+          "TargetFireRes": 30,
+          "TargetColdRes": 30,
+          "TargetLightningRes": 30,
+          "TargetLife": 300,
+          "GearCheckpoints": [],
+          "PlaystyleTips": [
+            { "En": "Upgrade physical Mace base frequently.", "Zh": "频繁更换高物理点伤重锤。" }
+          ],
+          "SkipRules": []
+        }
+      ],
+      "PassiveTree": {
+        "TreeVersion": "POE2 1.0 (Dynamic Warrior Titan Test)",
+        "TreeVerified": true,
+        "ClassStartNodeId": "warrior_start",
+        "AscendancyStartNodeId": "titan_start",
+        "Nodes": [
+          {
+            "Id": "warrior_start",
+            "Name": "Warrior Start",
+            "NameZh": "战士起点",
+            "Kind": "Start",
+            "IsAscendancy": false,
+            "PointCost": 0,
+            "Stats": {}
+          },
+          {
+            "Id": "warrior_str_1",
+            "Name": "Strength Highway",
+            "NameZh": "力量通路",
+            "Kind": "AttributeChoice",
+            "IsAscendancy": false,
+            "PointCost": 1,
+            "Stats": {},
+            "DefaultAttributeChoice": "Strength",
+            "AttributeChoiceAmount": 5
+          },
+          {
+            "Id": "crushing_blows",
+            "Name": "Crushing Blows",
+            "NameZh": "粉碎重击",
+            "Kind": "Notable",
+            "IsAscendancy": false,
+            "PointCost": 1,
+            "Stats": {
+              "PhysicalDamagePct": 35,
+              "AttackSpeedPct": 8,
+              "ArmourPct": 20,
+              "Life": 30
+            }
+          },
+          {
+            "Id": "titan_start",
+            "Name": "Titan Start",
+            "NameZh": "泰坦起点",
+            "Kind": "AscendancyStart",
+            "IsAscendancy": true,
+            "PointCost": 0,
+            "Stats": {}
+          },
+          {
+            "Id": "titan_small_1",
+            "Name": "Titan Might",
+            "NameZh": "泰坦之力",
+            "Kind": "AscendancySmall",
+            "IsAscendancy": true,
+            "PointCost": 1,
+            "Stats": { "PhysicalDamagePct": 12 }
+          },
+          {
+            "Id": "crushing_impacts",
+            "Name": "Crushing Impacts",
+            "NameZh": "碾压冲击",
+            "Kind": "AscendancyNotable",
+            "IsAscendancy": true,
+            "PointCost": 1,
+            "Stats": { "MoreDamagePct": 20, "Life": 40 }
+          }
+        ],
+        "Edges": [
+          ["warrior_start", "warrior_str_1"],
+          ["warrior_str_1", "crushing_blows"],
+          ["titan_start", "titan_small_1"],
+          ["titan_small_1", "crushing_impacts"]
+        ]
+      },
+      "Sources": ["Dynamic runtime extensibility test profile"]
+    }
+    """;
+
+    private static void TestBuildEngineRegistryValidationAndStages()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var profiles = registry.ListProfiles();
+            Assert(profiles.Count >= 2, $"Expected at least 2 embedded profiles, got {profiles.Count}");
+
+            var deadeye = registry.GetProfile("deadeye_leveling");
+            var witch = registry.GetProfile("witch_infernalist_sample");
+            Assert(deadeye is not null, "Embedded deadeye_leveling profile must load");
+            Assert(witch is not null, "Embedded witch_infernalist_sample profile must load");
+
+            var deadeyeErrors = BuildProfileRegistry.ValidateProfile(deadeye!);
+            Assert(deadeyeErrors.Count == 0, $"deadeye_leveling validation failed: {string.Join("; ", deadeyeErrors)}");
+            var witchErrors = BuildProfileRegistry.ValidateProfile(witch!);
+            Assert(witchErrors.Count == 0, $"witch_infernalist_sample validation failed: {string.Join("; ", witchErrors)}");
+
+            // Stage progression across Acts 1 -> 5/6
+            (int Level, int Act, string ExpectedStageId)[] stageCases =
+            [
+                (1, 1, "act1_beach"),
+                (5, 1, "act1_core"),
+                (16, 1, "act1_barrage"),
+                (24, 2, "act2_mark"),
+                (35, 3, "act3_wind_dancer"),
+                (43, 4, "act4_tornado"),
+                (56, 5, "act5_6_endgame_prep")
+            ];
+
+            for (int i = 0; i < stageCases.Length; i++)
+            {
+                var (level, act, expectedStageId) = stageCases[i];
+                var c = new CharacterState { ProfileId = deadeye!.Id, Level = level, Act = act };
+                var (active, next) = StageResolver.Resolve(deadeye, c);
+                Assert(active.Id == expectedStageId,
+                    $"Lv{level} Act{act}: expected stage '{expectedStageId}', got '{active.Id}'");
+
+                if (i + 1 < stageCases.Length)
+                    Assert(next is not null && next.Id == stageCases[i + 1].ExpectedStageId,
+                        $"Lv{level} Act{act}: expected next stage '{stageCases[i + 1].ExpectedStageId}', got '{next?.Id}'");
+                else
+                    Assert(next is null, $"Final stage '{active.Id}' should have null Next stage");
+            }
+
+            // Invalid profile JSON with broken edge referencing unknown node must be rejected
+            var invalidJson = """
+            {
+              "Id": "broken_profile",
+              "Name": "Broken Profile",
+              "ClassName": "Ranger",
+              "Gems": [],
+              "Stages": [],
+              "PassiveTree": {
+                "TreeVerified": true,
+                "ClassStartNodeId": "start_node",
+                "Nodes": [
+                  { "Id": "start_node", "Name": "Start", "Kind": "Start", "IsAscendancy": false, "PointCost": 0 }
+                ],
+                "Edges": [
+                  ["start_node", "ghost_missing_node"]
+                ]
+              }
+            }
+            """;
+
+            var parsedInvalid = JsonSerializer.Deserialize<BuildProfile>(invalidJson, BuildProfileRegistry.JsonOptions)!;
+            var invalidErrors = BuildProfileRegistry.ValidateProfile(parsedInvalid);
+            Assert(invalidErrors.Count > 0, "Invalid profile with broken edge should fail ValidateProfile");
+            Assert(invalidErrors.Any(e => e.Contains("ghost_missing_node", StringComparison.OrdinalIgnoreCase)),
+                $"Expected error mentioning 'ghost_missing_node', got: {string.Join("; ", invalidErrors)}");
+
+            bool threw = false;
+            try { registry.RegisterFromJson(invalidJson, persistToDisk: false); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "RegisterFromJson must throw InvalidOperationException for invalid profile");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEngineSkillSupportSpiritRequirements()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var deadeye = registry.GetProfile("deadeye_leveling")!;
+            var advisor = new BuildAdvisor();
+
+            // 1) Low-Str Deadeye trying to use Str-requiring support elemental_armament_1 (requires Str 15, Ranger base Str 7 -> short by 8)
+            var lowStrChar = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act1_starter");
+            var planLowStr = advisor.Evaluate(deadeye, lowStrChar);
+            var rodReport = planLowStr.AvailableNow.FirstOrDefault(r => r.GemId == "lightning_rod");
+            Assert(rodReport is not null, "lightning_rod should be in AvailableNow for act1_starter");
+            var blockedElemArm = rodReport!.BlockedSupports.FirstOrDefault(s => s.GemId == "elemental_armament_1");
+            Assert(blockedElemArm is not null, "elemental_armament_1 should be in lightning_rod.BlockedSupports when Str is low");
+            Assert(blockedElemArm!.Status == RequirementStatus.Deferred,
+                $"Blocked support should have Status=Deferred, got {blockedElemArm.Status}");
+            Assert(blockedElemArm.AttributeShortfall.Strength == 8,
+                $"Expected exact Strength shortfall 8 (15 - 7), got {blockedElemArm.AttributeShortfall.Strength}");
+            Assert(rodReport.UsableSupports.Contains("multishot_1"),
+                "Dex-only support multishot_1 should still remain usable");
+
+            // Also verify NextToAcquire bucket (herald_of_thunder unlocks at Lv10 so Deferred at Lv5; check Lv14 unowned barrage -> NextToAcquire)
+            var nextAcqChar = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act1_starter");
+            nextAcqChar.Level = 14;
+            nextAcqChar.EquippedItems[EquipmentSlot.MainHand].Stats = new StatBlock { Dexterity = 25 };
+            var planNextAcq = advisor.Evaluate(deadeye, nextAcqChar);
+            Assert(planNextAcq.NextToAcquire.Any(r => r.GemId == "barrage"),
+                "Unowned barrage meeting Lv14/Dex/Bow requirements should appear in NextToAcquire");
+
+            // 2) Low-Int character leveling Frost Bomb beyond MaxRecommendedLevel (3) -> emits bilingual warning
+            var frostChar = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act1_starter");
+            frostChar.OwnedGems.Add(new OwnedGemState { GemId = "frost_bomb", Level = 5, Sockets = 1, Enabled = true });
+            var frostPlan = advisor.Evaluate(deadeye, frostChar);
+            var frostWarn = frostPlan.Warnings.FirstOrDefault(w =>
+                w.En.Contains("Frost Bomb", StringComparison.OrdinalIgnoreCase)
+                && w.En.Contains("recommended max Lv 3", StringComparison.OrdinalIgnoreCase));
+            Assert(frostWarn is not null, $"Expected Frost Bomb max-level warning, got: {string.Join(" | ", frostPlan.Warnings.Select(w => w.En))}");
+            Assert(frostWarn!.Zh.Contains("冰霜炸弹", StringComparison.Ordinal) && frostWarn.Zh.Contains("3", StringComparison.Ordinal),
+                $"Expected Chinese Frost Bomb warning, got: '{frostWarn.Zh}'");
+
+            // 3) Spirit budget test: 30 Spirit at Lv35 Act3 (Herald of Thunder = 30, Wind Dancer = 30)
+            var spiritChar = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act2_midgame");
+            spiritChar.Level = 35;
+            spiritChar.Act = 3;
+            spiritChar.AreaCode = "G3_1";
+            spiritChar.SpiritMax = 30;
+            spiritChar.Goal = BuildGoal.Clear;
+            spiritChar.EquippedItems[EquipmentSlot.MainHand].Stats = new StatBlock { Dexterity = 40, Intelligence = 20 };
+            spiritChar.OwnedGems.Add(new OwnedGemState { GemId = "wind_dancer", Level = 5, Sockets = 2, Enabled = true });
+
+            var clearPlan = advisor.Evaluate(deadeye, spiritChar);
+            Assert(clearPlan.ActiveStageId == "act3_wind_dancer", $"Expected act3_wind_dancer, got {clearPlan.ActiveStageId}");
+            Assert(clearPlan.AvailableNow.Any(g => g.GemId == "herald_of_thunder"),
+                "Clear mode with 30 Spirit must prioritize herald_of_thunder into AvailableNow");
+            var deferredWind = clearPlan.Deferred.FirstOrDefault(g => g.GemId == "wind_dancer");
+            Assert(deferredWind is not null && deferredWind.SpiritShortfall == 30,
+                $"Clear mode with 30 Spirit must defer wind_dancer with SpiritShortfall=30, got {deferredWind?.SpiritShortfall}");
+
+            spiritChar.Goal = BuildGoal.Survival;
+            var survivalPlan = advisor.Evaluate(deadeye, spiritChar);
+            Assert(survivalPlan.AvailableNow.Any(g => g.GemId == "wind_dancer"),
+                "Survival mode with 30 Spirit must flip priority to wind_dancer in AvailableNow");
+            var deferredHerald = survivalPlan.Deferred.FirstOrDefault(g => g.GemId == "herald_of_thunder");
+            Assert(deferredHerald is not null && deferredHerald.SpiritShortfall == 30,
+                $"Survival mode with 30 Spirit must defer herald_of_thunder with SpiritShortfall=30, got {deferredHerald?.SpiritShortfall}");
+
+            // 4) Wrong weapon type (Staff instead of Bow) -> flags weapon-type mismatch on Bow skills
+            var staffChar = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act1_starter");
+            staffChar.EquippedItems[EquipmentSlot.MainHand] = new EquipmentItem
+            {
+                Id = "wrong_staff",
+                Name = "Gnarled Staff",
+                NameZh = "粗糙长杖",
+                Slot = EquipmentSlot.MainHand,
+                ItemType = "Staff",
+                ItemLevel = 5,
+                RequiredLevel = 2,
+                Stats = new StatBlock { Dexterity = 10 }
+            };
+            var staffPlan = advisor.Evaluate(deadeye, staffChar);
+            var deferredLa = staffPlan.Deferred.FirstOrDefault(g => g.GemId == "lightning_arrow");
+            Assert(deferredLa is not null, "Equipping Staff must defer Bow skill lightning_arrow");
+            Assert(deferredLa!.MissingReasons.Any(r => r.En.Contains("weapon type Bow", StringComparison.OrdinalIgnoreCase)),
+                $"Expected Bow weapon mismatch reason, got: {string.Join("; ", deferredLa.MissingReasons.Select(r => r.En))}");
+            Assert(staffPlan.Warnings.Any(w => w.En.Contains("Staff", StringComparison.OrdinalIgnoreCase)
+                && w.En.Contains("Bow", StringComparison.OrdinalIgnoreCase)),
+                "Equipping Staff on Deadeye must emit weapon-type mismatch warning");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEnginePassiveTreeAndSimulation()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var deadeye = registry.GetProfile("deadeye_leveling")!;
+
+            // 1) Shortest path BFS from fresh ranger_start
+            var fresh = new CharacterState
+            {
+                ProfileId = deadeye.Id,
+                ClassName = deadeye.ClassName,
+                Level = 30,
+                Act = 3,
+                BaseAttributes = deadeye.BaseAttributes with { },
+                AvailablePassivePoints = 15,
+                AvailableAscendancyPoints = 4,
+                Gold = 10000,
+                AllocatedPassiveIds = ["ranger_start"],
+                AllocatedAscendancyIds = ["deadeye_start"]
+            };
+
+            var pathPrimal = PassiveTreeEngine.FindShortestPathToTarget(deadeye, fresh, "primal_sundering");
+            Assert(pathPrimal.Verified && pathPrimal.Reachable && !pathPrimal.IsAscendancy,
+                "primal_sundering path should be verified, reachable, normal passive");
+            string[] expectedPrimal = ["start_proj_1", "attr_choice_1", "primal_small_1", "primal_sundering"];
+            Assert(pathPrimal.NodesToAllocate.SequenceEqual(expectedPrimal),
+                $"Expected primal_sundering path [{string.Join(",", expectedPrimal)}], got [{string.Join(",", pathPrimal.NodesToAllocate)}]");
+            Assert(pathPrimal.PointCost == 4, $"Expected primal_sundering cost 4, got {pathPrimal.PointCost}");
+
+            var pathFletching = PassiveTreeEngine.FindShortestPathToTarget(deadeye, fresh, "feathered_fletching");
+            string[] expectedFletching =
+            [
+                "start_proj_1", "attr_choice_1", "attr_choice_2", "attr_choice_3",
+                "attr_choice_4", "fletching_small_1", "feathered_fletching"
+            ];
+            Assert(pathFletching.Verified && pathFletching.Reachable && pathFletching.PointCost == 7,
+                $"Expected feathered_fletching cost 7, got {pathFletching.PointCost}");
+            Assert(pathFletching.NodesToAllocate.SequenceEqual(expectedFletching),
+                $"Unexpected feathered_fletching path: [{string.Join(",", pathFletching.NodesToAllocate)}]");
+
+            var pathPointBlank = PassiveTreeEngine.FindShortestPathToTarget(deadeye, fresh, "point_blank");
+            string[] expectedPb = ["asc_small_proj_1", "point_blank"];
+            Assert(pathPointBlank.Verified && pathPointBlank.Reachable && pathPointBlank.IsAscendancy && pathPointBlank.PointCost == 2,
+                $"Expected point_blank ascendancy path cost 2, got cost={pathPointBlank.PointCost}, isAsc={pathPointBlank.IsAscendancy}");
+            Assert(pathPointBlank.NodesToAllocate.SequenceEqual(expectedPb),
+                $"Unexpected point_blank path: [{string.Join(",", pathPointBlank.NodesToAllocate)}]");
+
+            // Verify normal and ascendancy points are counted separately in Simulate
+            var mixedAlloc = PassiveTreeEngine.Simulate(deadeye, fresh, new PassiveSimulationRequest
+            {
+                AddNodeIds = ["start_proj_1", "attr_choice_1", "asc_small_proj_1", "point_blank"]
+            });
+            Assert(mixedAlloc.Allowed, $"Mixed normal+ascendancy allocation should be allowed: {string.Join("; ", mixedAlloc.Errors.Select(e => e.En))}");
+            Assert(mixedAlloc.NormalPointsDelta == 2 && mixedAlloc.AscendancyPointsDelta == 2,
+                $"Expected NormalPointsDelta=2 and AscendancyPointsDelta=2, got {mixedAlloc.NormalPointsDelta}/{mixedAlloc.AscendancyPointsDelta}");
+            Assert(mixedAlloc.AfterStats.NormalPassivesSpent == 2 && mixedAlloc.AfterStats.AscendancyPassivesSpent == 2,
+                $"Expected NormalPassivesSpent=2 and AscendancyPassivesSpent=2, got {mixedAlloc.AfterStats.NormalPassivesSpent}/{mixedAlloc.AfterStats.AscendancyPassivesSpent}");
+
+            // 2) Virtual Allocate connected path -> Allowed=true, stats strictly increase, original NOT mutated
+            var starter = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act1_starter");
+            int origNodeCount = starter.AllocatedPassiveIds.Count;
+            int origAvailPts = starter.AvailablePassivePoints;
+            int origGold = starter.Gold;
+
+            var allocRes = PassiveTreeEngine.Simulate(deadeye, starter, new PassiveSimulationRequest
+            {
+                AddNodeIds = ["attr_choice_2", "harness_small_1", "harness_the_elements"]
+            });
+            Assert(allocRes.Allowed, $"Connected 3-pt allocate should be allowed: {string.Join("; ", allocRes.Errors.Select(e => e.En))}");
+            Assert(allocRes.NormalPointsDelta == 3 && allocRes.AscendancyPointsDelta == 0, "Expected 3 normal points spent");
+            Assert(allocRes.AfterStats.Attributes.Dexterity > allocRes.BeforeStats.Attributes.Dexterity,
+                $"Dexterity should strictly increase ({allocRes.BeforeStats.Attributes.Dexterity} -> {allocRes.AfterStats.Attributes.Dexterity})");
+            Assert(allocRes.AfterStats.TotalStats.ElementalDamagePct > allocRes.BeforeStats.TotalStats.ElementalDamagePct,
+                "ElementalDamagePct should strictly increase");
+            Assert(allocRes.AfterStats.EstimatedDps > allocRes.BeforeStats.EstimatedDps,
+                $"EstimatedDps should strictly increase ({allocRes.BeforeStats.EstimatedDps} -> {allocRes.AfterStats.EstimatedDps})");
+            Assert(starter.AllocatedPassiveIds.Count == origNodeCount
+                && starter.AvailablePassivePoints == origAvailPts
+                && starter.Gold == origGold,
+                "Original CharacterState must NOT be mutated by PassiveTreeEngine.Simulate");
+
+            // 3) ExclusiveGroup conflict: point_blank + far_shot -> Allowed=false with conflict error
+            var midgame = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act2_midgame");
+            midgame.AvailableAscendancyPoints = 2;
+            var conflictRes = PassiveTreeEngine.Simulate(deadeye, midgame, new PassiveSimulationRequest
+            {
+                AddNodeIds = ["far_shot"]
+            });
+            Assert(!conflictRes.Allowed, "Allocating both point_blank and far_shot must be rejected");
+            Assert(conflictRes.Errors.Any(e => e.En.Contains("Mutually exclusive", StringComparison.OrdinalIgnoreCase)
+                && e.En.Contains("proj_proximity", StringComparison.OrdinalIgnoreCase)),
+                $"Expected ExclusiveGroup conflict error, got: {string.Join("; ", conflictRes.Errors.Select(e => e.En))}");
+
+            // 4) Virtual Respec of safe leaf (early_proj_leaf) with enough gold -> Allowed=true, no orphans, gold deducted on clone
+            int expectedRespecGold = PassiveTreeEngine.EstimateRespecGoldCost(deadeye, starter.Level, 1);
+            Assert(expectedRespecGold == 450, $"Expected Lv5 1-pt respec gold 450, got {expectedRespecGold}");
+            var safeRespec = PassiveTreeEngine.Simulate(deadeye, starter, new PassiveSimulationRequest
+            {
+                RemoveNodeIds = ["early_proj_leaf"]
+            });
+            Assert(safeRespec.Allowed, $"Respeccing safe leaf early_proj_leaf should be allowed: {string.Join("; ", safeRespec.Errors.Select(e => e.En))}");
+            Assert(safeRespec.OrphanedNodeIds.Count == 0, "Safe leaf respec must leave 0 orphaned nodes");
+            Assert(safeRespec.GoldCost == expectedRespecGold, $"Expected GoldCost {expectedRespecGold}, got {safeRespec.GoldCost}");
+            Assert(safeRespec.SimulatedCharacter.Gold == starter.Gold - expectedRespecGold,
+                $"Simulated clone gold should be deducted to {starter.Gold - expectedRespecGold}, got {safeRespec.SimulatedCharacter.Gold}");
+            Assert(starter.Gold == origGold, "Original character gold must remain unchanged");
+
+            // 5) Virtual Respec of articulation/bridge node (start_proj_1) -> Allowed=false, OrphanedNodeIds non-empty
+            var bridgeRespec = PassiveTreeEngine.Simulate(deadeye, starter, new PassiveSimulationRequest
+            {
+                RemoveNodeIds = ["start_proj_1"]
+            });
+            Assert(!bridgeRespec.Allowed, "Respeccing bridge node start_proj_1 must be rejected");
+            Assert(bridgeRespec.OrphanedNodeIds.Contains("primal_sundering", StringComparer.OrdinalIgnoreCase),
+                $"Expected primal_sundering in OrphanedNodeIds, got [{string.Join(",", bridgeRespec.OrphanedNodeIds)}]");
+
+            // 6) Virtual Respec with insufficient gold -> Allowed=false
+            var brokeChar = starter.Clone();
+            brokeChar.Gold = 100;
+            var lowGoldRespec = PassiveTreeEngine.Simulate(deadeye, brokeChar, new PassiveSimulationRequest
+            {
+                RemoveNodeIds = ["early_proj_leaf"]
+            });
+            Assert(!lowGoldRespec.Allowed, "Respec with insufficient gold must be rejected");
+            Assert(lowGoldRespec.Errors.Any(e => e.En.Contains("gold", StringComparison.OrdinalIgnoreCase)),
+                $"Expected insufficient gold error, got: {string.Join("; ", lowGoldRespec.Errors.Select(e => e.En))}");
+
+            // 7) Virtual Respec of AttributeChoice node dropping Dex below equipped Bow requirement -> Allowed=false, BrokenRequirements non-empty
+            var attrGuardChar = new CharacterState
+            {
+                ProfileId = deadeye.Id,
+                ClassName = deadeye.ClassName,
+                Level = 5,
+                Act = 1,
+                BaseAttributes = deadeye.BaseAttributes with { }, // Dex 15
+                Gold = 5000,
+                AllocatedPassiveIds = ["ranger_start", "start_proj_1", "attr_choice_1"],
+                AttributeChoices = new Dictionary<string, AttributeKind>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["attr_choice_1"] = AttributeKind.Dexterity // +5 Dex -> total 20
+                },
+                EquippedItems = new Dictionary<EquipmentSlot, EquipmentItem>
+                {
+                    [EquipmentSlot.MainHand] = new EquipmentItem
+                    {
+                        Id = "dex18_bow",
+                        Name = "Dex-18 Recurve Bow",
+                        NameZh = "18敏捷反曲弓",
+                        Slot = EquipmentSlot.MainHand,
+                        ItemType = "Bow",
+                        ItemLevel = 5,
+                        RequiredLevel = 4,
+                        RequiredAttributes = new AttributeSet(0, 18, 0),
+                        Weapon = new WeaponDamageProfile(12, 22, 2, 5, 1.3, 5.5)
+                    }
+                }
+            };
+            var attrRespec = PassiveTreeEngine.Simulate(deadeye, attrGuardChar, new PassiveSimulationRequest
+            {
+                RemoveNodeIds = ["attr_choice_1"]
+            });
+            Assert(attrRespec.OrphanedNodeIds.Count == 0, "attr_choice_1 is a leaf in this test character");
+            Assert(!attrRespec.Allowed, "Respeccing attr_choice_1 when it breaks Bow Dex requirement must be rejected");
+            Assert(attrRespec.BrokenRequirements.Count > 0
+                && attrRespec.BrokenRequirements.Any(b => b.En.Contains("Dex +3", StringComparison.OrdinalIgnoreCase)),
+                $"Expected BrokenRequirements mentioning 'Dex +3', got: {string.Join("; ", attrRespec.BrokenRequirements.Select(b => b.En))}");
+
+            // 8) Unverified tree (TreeVerified = false) -> Verified == false without fabricating node IDs
+            var unverifiedJson = JsonSerializer.Serialize(deadeye, BuildProfileRegistry.JsonOptions);
+            var unverifiedProfile = JsonSerializer.Deserialize<BuildProfile>(unverifiedJson, BuildProfileRegistry.JsonOptions)!;
+            unverifiedProfile.PassiveTree.TreeVerified = false;
+            var unverifiedPath = PassiveTreeEngine.FindShortestPathToTarget(unverifiedProfile, fresh, "primal_sundering");
+            Assert(!unverifiedPath.Verified && !unverifiedPath.Reachable && unverifiedPath.NodesToAllocate.Count == 0,
+                $"Unverified tree must return Verified=false with 0 fabricated nodes, got Verified={unverifiedPath.Verified}, Count={unverifiedPath.NodesToAllocate.Count}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEngineEquipmentSwapComparison()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var deadeye = registry.GetProfile("deadeye_leveling")!;
+            var midgame = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye, "act2_midgame");
+
+            // 1) Upgrade Bow -> Upgrade, DpsDelta > 0, DpsDeltaPct > 0
+            var upgradeBow = new EquipmentItem
+            {
+                Id = "act2_upgrade_bow",
+                Name = "Stormcaller Recurve Bow",
+                NameZh = "唤雷反曲弓",
+                Slot = EquipmentSlot.MainHand,
+                ItemType = "Bow",
+                ItemLevel = 24,
+                RequiredLevel = 22,
+                RequiredAttributes = new AttributeSet(0, 48, 0),
+                Weapon = new WeaponDamageProfile(48, 92, 22, 46, 1.48, 6.5),
+                Stats = new StatBlock
+                {
+                    Dexterity = 18,
+                    FlatAddedAttackDamage = 20,
+                    AttackSpeedPct = 16,
+                    LightningDamagePct = 32
+                }
+            };
+            var upCmp = EquipmentEvaluator.CompareSwap(deadeye, midgame, upgradeBow);
+            Assert(upCmp.Verdict == SwapVerdict.Upgrade, $"Expected Upgrade verdict, got {upCmp.Verdict}");
+            Assert(upCmp.DpsDelta > 0 && upCmp.DpsDeltaPct > 0,
+                $"Upgrade bow must increase DPS: delta={upCmp.DpsDelta:F1}, pct={upCmp.DpsDeltaPct:F1}%");
+
+            // 2) Downgrade Bow -> Downgrade, DpsDelta < 0
+            var downgradeBow = new EquipmentItem
+            {
+                Id = "act1_crude_bow",
+                Name = "Worn Shortbow",
+                NameZh = "破旧短弓",
+                Slot = EquipmentSlot.MainHand,
+                ItemType = "Bow",
+                ItemLevel = 4,
+                RequiredLevel = 2,
+                RequiredAttributes = new AttributeSet(0, 12, 0),
+                Weapon = new WeaponDamageProfile(9, 17, 0, 0, 1.15, 5.0),
+                Stats = new StatBlock { Dexterity = 14 }
+            };
+            var downCmp = EquipmentEvaluator.CompareSwap(deadeye, midgame, downgradeBow);
+            Assert(downCmp.Verdict == SwapVerdict.Downgrade, $"Expected Downgrade verdict, got {downCmp.Verdict}");
+            Assert(downCmp.DpsDelta < 0, $"Downgrade bow must decrease DPS, got delta={downCmp.DpsDelta:F1}");
+
+            // 3a) Ring swap breaking Str/Int requirement of owned gems (act2_midgame relies on Ring1's +10 Str for elemental_armament_1!)
+            var glassRingNoAttr = new EquipmentItem
+            {
+                Id = "glass_dps_ring",
+                Name = "Glass Lightning Ring",
+                NameZh = "纯输出闪电戒指",
+                Slot = EquipmentSlot.Ring1,
+                ItemType = "Ring",
+                ItemLevel = 22,
+                RequiredLevel = 16,
+                Stats = new StatBlock { FlatAddedAttackDamage = 18, LightningDamagePct = 20 }
+            };
+            var blockedRingCmp = EquipmentEvaluator.CompareSwap(deadeye, midgame, glassRingNoAttr);
+            Assert(blockedRingCmp.Verdict == SwapVerdict.BlockedByRequirements,
+                $"Swapping out required Str/Int ring must yield BlockedByRequirements, got {blockedRingCmp.Verdict}");
+            Assert(blockedRingCmp.NewlyBrokenRequirements.Count > 0,
+                "Blocked ring swap must report NewlyBrokenRequirements");
+
+            // 3b) Ring swap dropping Cold Res below stage target (45%) without breaking attributes -> emits Cold Res drop warning
+            var resChar = midgame.Clone();
+            resChar.EquippedItems[EquipmentSlot.Boots].Stats = resChar.EquippedItems[EquipmentSlot.Boots].Stats with
+            {
+                ColdRes = 15, // 15 + 32 (Ring1) + 8 (Harness the Elements) = 55% >= 45% target
+                Strength = 12,
+                Intelligence = 15
+            };
+            var noColdResRing = new EquipmentItem
+            {
+                Id = "dps_no_cold_ring",
+                Name = "Offensive Ring (No Cold Res)",
+                NameZh = "无冰抗输出戒",
+                Slot = EquipmentSlot.Ring1,
+                ItemType = "Ring",
+                ItemLevel = 22,
+                RequiredLevel = 16,
+                Stats = new StatBlock { FlatAddedAttackDamage = 10, Life = 30, FireRes = 15, LightningRes = 15 }
+            };
+            var resWarnCmp = EquipmentEvaluator.CompareSwap(deadeye, resChar, noColdResRing);
+            Assert(resWarnCmp.ColdResDelta < -25, $"Expected ColdResDelta < -25, got {resWarnCmp.ColdResDelta}");
+            Assert(resWarnCmp.Reasons.Any(r => r.En.Contains("Cold Resistance drops below", StringComparison.OrdinalIgnoreCase)),
+                $"Expected Cold Resistance stage target warning, got: {string.Join(" | ", resWarnCmp.Reasons.Select(r => r.En))}");
+
+            // 4) Data-driven ConditionalScalingBonuses: feathered_fletching + Quiver with +25% ProjectileSpeedPct
+            var baseChar = midgame.Clone();
+            baseChar.AllocatedPassiveIds =
+            [
+                "ranger_start", "start_proj_1", "attr_choice_1", "attr_choice_2",
+                "attr_choice_3", "attr_choice_4", "fletching_small_1"
+            ];
+            var plainQuiver = new EquipmentItem
+            {
+                Id = "plain_quiver",
+                Name = "Plain Quiver",
+                NameZh = "普通箭袋",
+                Slot = EquipmentSlot.OffHand,
+                ItemType = "Quiver",
+                ItemLevel = 24,
+                RequiredLevel = 20,
+                Stats = new StatBlock { FlatAddedAttackDamage = 10, Dexterity = 12 }
+            };
+            var fastQuiver = new EquipmentItem
+            {
+                Id = "fast_quiver",
+                Name = "Velocity Quiver (+25% Proj Speed)",
+                NameZh = "疾速箭袋（+25% 投射物速度）",
+                Slot = EquipmentSlot.OffHand,
+                ItemType = "Quiver",
+                ItemLevel = 24,
+                RequiredLevel = 20,
+                Stats = new StatBlock { FlatAddedAttackDamage = 10, Dexterity = 12, ProjectileSpeedPct = 25 }
+            };
+            baseChar.EquippedItems[EquipmentSlot.OffHand] = plainQuiver;
+
+            var withoutFletching = EquipmentEvaluator.CompareSwap(deadeye, baseChar, fastQuiver);
+            Assert(Math.Abs(withoutFletching.DpsDelta) < 0.01,
+                $"Without feathered_fletching, +25% ProjectileSpeedPct alone should not change DPS (delta={withoutFletching.DpsDelta:F2})");
+
+            var withFletchingChar = baseChar.Clone();
+            withFletchingChar.AllocatedPassiveIds.Add("feathered_fletching");
+            var withFletching = EquipmentEvaluator.CompareSwap(deadeye, withFletchingChar, fastQuiver);
+            Assert(withFletching.DpsDelta > 0 && withFletching.AfterStats.EstimatedDps > withFletching.BeforeStats.EstimatedDps,
+                $"With feathered_fletching allocated, +25% ProjectileSpeedPct quiver must strictly increase EstimatedDps (delta={withFletching.DpsDelta:F2})");
+
+            // 5) Rune parity reminder when current weapon has runes and candidate has none
+            var runedChar = midgame.Clone();
+            runedChar.EquippedItems[EquipmentSlot.MainHand].Runes.Add("Iron Rune (+20% Phys)");
+            var runeCmp = EquipmentEvaluator.CompareSwap(deadeye, runedChar, upgradeBow);
+            Assert(runeCmp.Reasons.Any(r => r.En.Contains("Rune parity reminder", StringComparison.OrdinalIgnoreCase)
+                && r.Zh.Contains("符文条件提醒", StringComparison.Ordinal)),
+                $"Expected bilingual rune parity reminder, got: {string.Join(" | ", runeCmp.Reasons.Select(r => r.En))}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEngineDiffLegacyImportAndRoundtrip()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var deadeye = registry.GetProfile("deadeye_leveling")!;
+            var advisor = new BuildAdvisor();
+
+            // 1) Legacy 配点助手.html export JSON import
+            var legacyJson = """
+            {
+              "version": "POE2 1.0",
+              "build": "Ranger Deadeye Lightning Arrow",
+              "state": {
+                "level": 24,
+                "points": 3,
+                "spirit": 1,
+                "goal": "首领",
+                "skills": ["闪电箭矢","引雷针","弹幕","闪电之捷"],
+                "tree": ["Primal Sundering","Harness the Elements"],
+                "asc": ["Projectile Proximity Specialisation · Point Blank"]
+              }
+            }
+            """;
+
+            var char1 = BuildSerialization.ImportCharacterJson(legacyJson, deadeye);
+            Assert(char1.Level == 24, $"Expected Level 24, got {char1.Level}");
+            Assert(char1.Goal == BuildGoal.Boss, $"Expected Goal Boss, got {char1.Goal}");
+            Assert(char1.AvailablePassivePoints == 3, $"Expected AvailablePassivePoints 3, got {char1.AvailablePassivePoints}");
+            Assert(char1.SpiritMax == 30, $"Expected SpiritMax 30 for legacy spirit=1, got {char1.SpiritMax}");
+
+            var gemIds = char1.OwnedGems.Select(g => g.GemId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var expectedGem in new[] { "lightning_arrow", "lightning_rod", "barrage", "herald_of_thunder" })
+                Assert(gemIds.Contains(expectedGem), $"Legacy import missing matched gem '{expectedGem}'");
+
+            Assert(char1.AllocatedPassiveIds.Contains("primal_sundering", StringComparer.OrdinalIgnoreCase)
+                && char1.AllocatedPassiveIds.Contains("harness_the_elements", StringComparer.OrdinalIgnoreCase),
+                $"Legacy import failed to match English notables: [{string.Join(",", char1.AllocatedPassiveIds)}]");
+            Assert(char1.AllocatedAscendancyIds.Contains("point_blank", StringComparer.OrdinalIgnoreCase),
+                $"Legacy import failed to match ascendancy 'point_blank': [{string.Join(",", char1.AllocatedAscendancyIds)}]");
+
+            // 2) Evaluate plan1, then level up + add voltaic_mark -> Evaluate plan2 with previousPlan=plan1
+            char1.EquippedItems[EquipmentSlot.MainHand] = new EquipmentItem
+            {
+                Id = "test_bow",
+                Name = "Test Bow",
+                NameZh = "测试弓",
+                Slot = EquipmentSlot.MainHand,
+                ItemType = "Bow",
+                ItemLevel = 22,
+                RequiredLevel = 16,
+                Weapon = new WeaponDamageProfile(30, 56, 10, 22, 1.35, 6.0),
+                Stats = new StatBlock { Dexterity = 45, Intelligence = 20, Strength = 12 }
+            };
+
+            var plan1 = advisor.Evaluate(deadeye, char1);
+            Assert(plan1.ActiveStageId == "act2_mark", $"Expected act2_mark at Lv24, got {plan1.ActiveStageId}");
+            Assert(plan1.Diff.MissingSupportsBySkill.ContainsKey("lightning_arrow"),
+                "plan1.Diff.MissingSupportsBySkill should report missing supports for lightning_arrow");
+            Assert(plan1.Diff.PassiveNodesToAdd.Count > 0, "plan1.Diff.PassiveNodesToAdd should be populated");
+
+            var char2 = char1.Clone();
+            char2.Level = 34;
+            char2.Act = 3;
+            char2.AreaCode = "G3_1";
+            char2.OwnedGems.Add(new OwnedGemState { GemId = "voltaic_mark", Level = 6, Sockets = 2, Enabled = true });
+
+            var plan2 = advisor.Evaluate(deadeye, char2, plan1);
+            Assert(plan2.PlanVersion == 2, $"Expected PlanVersion 2, got {plan2.PlanVersion}");
+            Assert(plan2.ActiveStageId == "act3_wind_dancer", $"Expected stage switch to act3_wind_dancer, got {plan2.ActiveStageId}");
+            Assert(plan2.Diff.MissingSkills.Contains("wind_dancer", StringComparer.OrdinalIgnoreCase),
+                $"plan2.Diff.MissingSkills should include unowned wind_dancer, got [{string.Join(",", plan2.Diff.MissingSkills)}]");
+            Assert(plan2.Diff.MissingSupportsBySkill.ContainsKey("lightning_rod"),
+                "plan2.Diff.MissingSupportsBySkill should report missing supports for lightning_rod");
+            Assert(plan2.Diff.PassiveNodesToAdd.Count > 0, "plan2.Diff.PassiveNodesToAdd should be populated");
+            Assert(plan2.Diff.ChangesSincePreviousPlan.Any(c => c.En.Contains("Stage changed", StringComparison.OrdinalIgnoreCase)),
+                "ChangesSincePreviousPlan should report stage change");
+            Assert(plan2.Diff.ChangesSincePreviousPlan.Any(c => c.En.Contains("Character level", StringComparison.OrdinalIgnoreCase)),
+                "ChangesSincePreviousPlan should report level change");
+            Assert(plan2.Diff.ChangesSincePreviousPlan.Any(c => c.En.Contains("Voltaic Mark", StringComparison.OrdinalIgnoreCase)),
+                $"ChangesSincePreviousPlan should report newly available Voltaic Mark, got: {string.Join(" | ", plan2.Diff.ChangesSincePreviousPlan.Select(c => c.En))}");
+
+            // 3) ExportPlanJson -> ImportPlanJson and ExportCharacterJson -> ImportCharacterJson roundtrip
+            var planJson = BuildSerialization.ExportPlanJson(plan2);
+            var importedPlan = BuildSerialization.ImportPlanJson(planJson);
+            Assert(importedPlan is not null, "ImportPlanJson returned null");
+            Assert(importedPlan!.ProfileId == plan2.ProfileId
+                && importedPlan.ActiveStageId == plan2.ActiveStageId
+                && importedPlan.Level == plan2.Level
+                && importedPlan.PlanVersion == plan2.PlanVersion
+                && Math.Abs(importedPlan.Stats.EstimatedDps - plan2.Stats.EstimatedDps) < 0.01
+                && importedPlan.Diff.ChangesSincePreviousPlan.Count == plan2.Diff.ChangesSincePreviousPlan.Count,
+                "Plan JSON roundtrip mismatch");
+
+            var charJson = BuildSerialization.ExportCharacterJson(char2);
+            var importedChar = BuildSerialization.ImportCharacterJson(charJson, deadeye);
+            Assert(importedChar.Level == char2.Level
+                && importedChar.Goal == char2.Goal
+                && importedChar.SpiritMax == char2.SpiritMax
+                && importedChar.OwnedGems.Count == char2.OwnedGems.Count
+                && importedChar.AllocatedPassiveIds.Count == char2.AllocatedPassiveIds.Count
+                && importedChar.AllocatedAscendancyIds.Count == char2.AllocatedAscendancyIds.Count,
+                "Character JSON roundtrip mismatch");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEngineMultiClassExtensibility()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var registry = new BuildProfileRegistry(dir);
+            var advisor = new BuildAdvisor();
+
+            // 1) Embedded Witch Infernalist profile evaluation
+            var witch = registry.GetProfile("witch_infernalist_sample")!;
+            var witchChar = SimulatedCharacterFactory.CreateForProfile(witch, level: 12, goal: BuildGoal.Clear);
+            var witchPlan = advisor.Evaluate(witch, witchChar);
+
+            Assert(witchPlan.ProfileId == "witch_infernalist_sample", "Witch profileId mismatch");
+            Assert(witchPlan.ActiveStageId == "witch_act1_starter", $"Expected witch_act1_starter, got {witchPlan.ActiveStageId}");
+            Assert(witchPlan.Stats.EstimatedDps > 0, $"Witch Spell/Fire DPS should be > 0, got {witchPlan.Stats.EstimatedDps}");
+
+            var allWitchGems = witchPlan.AvailableNow.Concat(witchPlan.NextToAcquire).Concat(witchPlan.Deferred)
+                .Select(g => g.GemId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert(allWitchGems.Contains("flame_wall") && allWitchGems.Contains("spark") && allWitchGems.Contains("raging_spirits"),
+                $"Witch stage recommendations missing expected gems: [{string.Join(",", allWitchGems)}]");
+
+            // Verify Staff/Wand/Sceptre accepted vs Bow rejected on Witch
+            foreach (var validWeapon in new[] { "Staff", "Wand", "Sceptre" })
+            {
+                var c = witchChar.Clone();
+                c.EquippedItems[EquipmentSlot.MainHand].ItemType = validWeapon;
+                var stats = StatCalculator.Compute(witch, c);
+                var issues = RequirementChecker.CheckEquippedItems(witch, c, stats);
+                Assert(!issues.Any(i => i.En.Contains("weapon type", StringComparison.OrdinalIgnoreCase)),
+                    $"Witch should accept {validWeapon}, got: {string.Join("; ", issues.Select(i => i.En))}");
+            }
+
+            var wrongBowWitch = witchChar.Clone();
+            wrongBowWitch.EquippedItems[EquipmentSlot.MainHand].ItemType = "Bow";
+            var bowIssues = RequirementChecker.CheckEquippedItems(witch, wrongBowWitch, StatCalculator.Compute(witch, wrongBowWitch));
+            Assert(bowIssues.Any(i => i.En.Contains("Bow", StringComparison.OrdinalIgnoreCase)
+                && i.En.Contains("Staff/Wand/Sceptre", StringComparison.OrdinalIgnoreCase)),
+                $"Witch should reject Bow main hand, got: {string.Join("; ", bowIssues.Select(i => i.En))}");
+
+            // Verify witch_start -> raw_destruction pathing
+            var rawDestPath = PassiveTreeEngine.FindShortestPathToTarget(witch, witchChar, "raw_destruction");
+            string[] expectedWitchPath = ["witch_int_1", "witch_spell_1", "raw_destruction"];
+            Assert(rawDestPath.Verified && rawDestPath.Reachable && rawDestPath.PointCost == 3,
+                $"Expected witch raw_destruction path cost 3, got cost={rawDestPath.PointCost}");
+            Assert(rawDestPath.NodesToAllocate.SequenceEqual(expectedWitchPath),
+                $"Unexpected witch path: [{string.Join(",", rawDestPath.NodesToAllocate)}]");
+
+            // 2) Register brand-new 3rd class JSON profile at runtime and persist to temp dir
+            var warriorJson = BuildWarriorTitanProfileJson("warrior_titan_dynamic");
+            var registered = registry.RegisterFromJson(warriorJson, persistToDisk: true);
+            Assert(registered.Id == "warrior_titan_dynamic", "Failed to register dynamic Warrior profile");
+            Assert(File.Exists(Path.Combine(dir, "warrior_titan_dynamic.json")),
+                "Dynamic profile JSON must be persisted to disk");
+
+            // Reload fresh registry from tempDir -> loads, validates, evaluates, simulates passives, compares Mace swap
+            var reloadedRegistry = new BuildProfileRegistry(dir);
+            var warrior = reloadedRegistry.GetProfile("warrior_titan_dynamic");
+            Assert(warrior is not null, "Fresh BuildProfileRegistry must reload warrior_titan_dynamic from disk");
+            Assert(BuildProfileRegistry.ValidateProfile(warrior!).Count == 0,
+                "Reloaded warrior_titan_dynamic must pass ValidateProfile with 0 errors");
+
+            var warriorChar = SimulatedCharacterFactory.CreateForProfile(warrior!, level: 10, goal: BuildGoal.Clear);
+            var warriorPlan = advisor.Evaluate(warrior!, warriorChar);
+            Assert(warriorPlan.ActiveStageId == "warrior_act1_slam", $"Expected warrior_act1_slam, got {warriorPlan.ActiveStageId}");
+            Assert(warriorPlan.Stats.EstimatedDps > 0, "Warrior DPS should be > 0");
+            Assert(warriorPlan.AvailableNow.Any(g => g.GemId == "rolling_slam"), "rolling_slam should be available for Warrior");
+
+            var warriorPath = PassiveTreeEngine.FindShortestPathToTarget(warrior!, warriorChar, "crushing_blows");
+            Assert(warriorPath.Verified && warriorPath.Reachable
+                && warriorPath.NodesToAllocate.SequenceEqual(["warrior_str_1", "crushing_blows"]),
+                $"Unexpected warrior path: [{string.Join(",", warriorPath.NodesToAllocate)}]");
+
+            var warriorSim = PassiveTreeEngine.Simulate(warrior!, warriorChar, new PassiveSimulationRequest
+            {
+                AddNodeIds = ["warrior_str_1", "crushing_blows"]
+            });
+            Assert(warriorSim.Allowed && warriorSim.AfterStats.EstimatedDps > warriorSim.BeforeStats.EstimatedDps,
+                $"Warrior passive sim should succeed and raise DPS ({warriorSim.BeforeStats.EstimatedDps} -> {warriorSim.AfterStats.EstimatedDps})");
+
+            var upgradeMace = new EquipmentItem
+            {
+                Id = "heavy_titan_mace",
+                Name = "Heavy Titan Mace",
+                NameZh = "重型泰坦战锤",
+                Slot = EquipmentSlot.MainHand,
+                ItemType = "Mace",
+                ItemLevel = 12,
+                RequiredLevel = 8,
+                RequiredAttributes = new AttributeSet(15, 0, 0),
+                Weapon = new WeaponDamageProfile(42, 78, 0, 0, 1.25, 5.5),
+                Stats = new StatBlock { Strength = 12, PhysicalDamagePct = 35, FlatAddedAttackDamage = 14 }
+            };
+            var maceCmp = EquipmentEvaluator.CompareSwap(warrior!, warriorChar, upgradeMace);
+            Assert(maceCmp.Verdict == SwapVerdict.Upgrade && maceCmp.DpsDelta > 0,
+                $"Upgrade Mace swap should yield Upgrade with positive DpsDelta, got {maceCmp.Verdict} (delta={maceCmp.DpsDelta:F1})");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBuildEngineApiServerEndpointsE2E()
+    {
+        var apiDir = CreateTempDir();
+        var buildsDir = Path.Combine(apiDir, "config", "builds");
+        Directory.CreateDirectory(buildsDir);
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var settings = RadarSettings.Load(Path.Combine(apiDir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(apiDir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(apiDir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(apiDir, "rules.json"));
+            var buildRegistry = new BuildProfileRegistry(buildsDir);
+
+            using var api = new ApiServer(() => RadarState.Empty, watched, settings, pathing, rules,
+                scripts: null, port: port, strategy: null, buildRegistry: buildRegistry);
+            api.Start();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            // 1) GET /api/build/profiles
+            var profilesJson = http.GetStringAsync("/api/build/profiles").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(profilesJson))
+            {
+                var ids = doc.RootElement.EnumerateArray()
+                    .Select(e => e.GetProperty("id").GetString() ?? "")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Assert(ids.Contains("deadeye_leveling") && ids.Contains("witch_infernalist_sample"),
+                    $"GET /api/build/profiles missing embedded profiles: {profilesJson}");
+            }
+
+            // 2) GET /api/build/profile?id=deadeye_leveling
+            var profileJson = http.GetStringAsync("/api/build/profile?id=deadeye_leveling").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(profileJson))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("id").GetString() == "deadeye_leveling", "GET /api/build/profile id mismatch");
+                Assert(r.GetProperty("gems").GetArrayLength() == 15,
+                    $"Expected 15 gems in deadeye_leveling, got {r.GetProperty("gems").GetArrayLength()}");
+                Assert(r.GetProperty("stages").GetArrayLength() == 7,
+                    $"Expected 7 stages in deadeye_leveling, got {r.GetProperty("stages").GetArrayLength()}");
+            }
+
+            // 3) GET /api/build/demo-character?profileId=deadeye_leveling&scenario=act1_starter
+            var demoCharJson = http.GetStringAsync("/api/build/demo-character?profileId=deadeye_leveling&scenario=act1_starter")
+                .GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(demoCharJson))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("level").GetInt32() == 5, "Demo act1_starter expected level 5");
+                Assert(r.GetProperty("profileId").GetString() == "deadeye_leveling", "Demo act1_starter profileId mismatch");
+            }
+
+            // 4) POST /api/build/evaluate
+            var evalPayload = "{\"profileId\":\"deadeye_leveling\",\"character\":" + demoCharJson + "}";
+            var evalResp = http.PostAsync("/api/build/evaluate",
+                new StringContent(evalPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(evalResp.IsSuccessStatusCode, $"POST /api/build/evaluate failed: {(int)evalResp.StatusCode}");
+            var evalBody = evalResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(evalBody))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("activeStageId").GetString() == "act1_core",
+                    $"Expected activeStageId=act1_core, got {r.GetProperty("activeStageId").GetString()}");
+                Assert(r.GetProperty("availableNow").GetArrayLength() > 0, "availableNow should be non-empty");
+                Assert(r.TryGetProperty("nextToAcquire", out var nta) && nta.ValueKind == JsonValueKind.Array,
+                    "nextToAcquire array missing");
+                Assert(r.TryGetProperty("diff", out var diffEl) && diffEl.ValueKind == JsonValueKind.Object,
+                    "diff object missing");
+                Assert(r.GetProperty("stats").GetProperty("estimatedDps").GetDouble() > 0,
+                    "stats.estimatedDps should be > 0");
+            }
+
+            // 5) POST /api/build/passive/simulate (safe leaf allowed=true, bridge node allowed=false)
+            var safeSimPayload = "{\"profileId\":\"deadeye_leveling\",\"character\":" + demoCharJson + ",\"request\":{\"removeNodeIds\":[\"early_proj_leaf\"]}}";
+            var safeSimResp = http.PostAsync("/api/build/passive/simulate",
+                new StringContent(safeSimPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(safeSimResp.IsSuccessStatusCode, $"POST /api/build/passive/simulate (safe) failed: {(int)safeSimResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(safeSimResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("allowed").GetBoolean(), "Safe leaf respec via HTTP should return allowed=true");
+                Assert(r.GetProperty("orphanedNodeIds").GetArrayLength() == 0, "Safe leaf respec should have 0 orphans");
+            }
+
+            var bridgeSimPayload = "{\"profileId\":\"deadeye_leveling\",\"character\":" + demoCharJson + ",\"request\":{\"removeNodeIds\":[\"start_proj_1\"]}}";
+            var bridgeSimResp = http.PostAsync("/api/build/passive/simulate",
+                new StringContent(bridgeSimPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(bridgeSimResp.IsSuccessStatusCode, $"POST /api/build/passive/simulate (bridge) failed: {(int)bridgeSimResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(bridgeSimResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(!r.GetProperty("allowed").GetBoolean(), "Bridge node respec via HTTP should return allowed=false");
+                Assert(r.GetProperty("orphanedNodeIds").GetArrayLength() > 0, "Bridge node respec should report orphanedNodeIds");
+            }
+
+            // 6) POST /api/build/equipment/compare (bow upgrade -> verdict="Upgrade", dpsDelta > 0)
+            var candidateBowJson = """
+            {
+              "id": "http_upgrade_bow",
+              "name": "Act 1 Storm Shortbow",
+              "nameZh": "第一章风暴短弓",
+              "slot": "MainHand",
+              "itemType": "Bow",
+              "itemLevel": 6,
+              "requiredLevel": 4,
+              "requiredAttributes": { "strength": 0, "dexterity": 14, "intelligence": 0 },
+              "weapon": { "physMin": 22, "physMax": 42, "elemMin": 10, "elemMax": 20, "attacksPerSecond": 1.4, "critChancePct": 6.0 },
+              "stats": { "dexterity": 8, "flatAddedAttackDamage": 8, "attackSpeedPct": 12, "lightningDamagePct": 20 }
+            }
+            """;
+            var cmpPayload = "{\"profileId\":\"deadeye_leveling\",\"character\":" + demoCharJson + ",\"candidate\":" + candidateBowJson + "}";
+            var cmpResp = http.PostAsync("/api/build/equipment/compare",
+                new StringContent(cmpPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(cmpResp.IsSuccessStatusCode, $"POST /api/build/equipment/compare failed: {(int)cmpResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(cmpResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("verdict").GetString() == "Upgrade",
+                    $"Expected verdict='Upgrade', got '{r.GetProperty("verdict").GetString()}'");
+                Assert(r.GetProperty("dpsDelta").GetDouble() > 0, "Expected dpsDelta > 0");
+            }
+
+            // 7) POST /api/build/import with legacy deadeye-plan.json
+            var legacyImportJson = """
+            {
+              "version": "POE2 1.0",
+              "build": "Ranger Deadeye Lightning Arrow",
+              "state": {
+                "level": 24,
+                "points": 3,
+                "spirit": 1,
+                "goal": "首领",
+                "skills": ["闪电箭矢","引雷针","弹幕","闪电之捷"],
+                "tree": ["Primal Sundering","Harness the Elements"],
+                "asc": ["Projectile Proximity Specialisation · Point Blank"]
+              }
+            }
+            """;
+            var importResp = http.PostAsync("/api/build/import?profileId=deadeye_leveling",
+                new StringContent(legacyImportJson, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(importResp.IsSuccessStatusCode, $"POST /api/build/import failed: {(int)importResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(importResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "POST /api/build/import expected ok=true");
+                Assert(r.GetProperty("character").GetProperty("level").GetInt32() == 24, "Imported character level mismatch");
+                Assert(r.GetProperty("character").GetProperty("goal").GetString() == "Boss", "Imported character goal mismatch");
+                Assert(r.GetProperty("plan").GetProperty("activeStageId").GetString() == "act2_mark", "Imported plan stage mismatch");
+            }
+
+            // 8) POST /api/build/profile?persist=true -> register custom JSON build profile & verify in GET /api/build/profiles
+            var customProfileJson = BuildWarriorTitanProfileJson("warrior_titan_http");
+            var regResp = http.PostAsync("/api/build/profile?persist=true",
+                new StringContent(customProfileJson, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(regResp.IsSuccessStatusCode, $"POST /api/build/profile failed: {(int)regResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(regResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "POST /api/build/profile expected ok=true");
+                Assert(r.GetProperty("id").GetString() == "warrior_titan_http", "POST /api/build/profile id mismatch");
+            }
+            Assert(File.Exists(Path.Combine(buildsDir, "warrior_titan_http.json")),
+                "POST /api/build/profile?persist=true must persist profile JSON to disk");
+
+            var profilesAfterJson = http.GetStringAsync("/api/build/profiles").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(profilesAfterJson))
+            {
+                var idsAfter = doc.RootElement.EnumerateArray()
+                    .Select(e => e.GetProperty("id").GetString() ?? "")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Assert(idsAfter.Contains("warrior_titan_http"),
+                    $"Newly registered warrior_titan_http not returned by GET /api/build/profiles: {profilesAfterJson}");
             }
         }
         finally { Directory.Delete(apiDir, true); }
