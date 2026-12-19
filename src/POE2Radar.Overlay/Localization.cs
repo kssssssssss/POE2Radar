@@ -86,7 +86,7 @@ internal static class L10n
             "npc" or "npcs"                             => "NPC",
             "miscellaneousobjects" or "misc objects"    => zh ? "场景物件" : "Misc Objects",
             "chests" or "chest"                         => zh ? "宝箱" : "Chests",
-            "characters" or "character"                 => zh ? "角色职业" : "Characters",
+            "characters" or "character"                 => zh ? "玩家角色" : "Characters",
             "shrines" or "shrine"                       => zh ? "神龛" : "Shrines",
             "critters" or "critter"                     => zh ? "小动物" : "Critters",
             "questobjects" or "quest objects"           => zh ? "任务物件" : "Quest Objects",
@@ -429,6 +429,14 @@ internal static class L10n
         ["NoticeBoard"]          = ("告示板", "Notice Board"),
         ["MapDevice"]            = ("地图仪", "Map Device"),
         ["WorldItem"]            = ("地面物品", "World Item"),
+        ["character"]            = ("玩家基础实体", "Base Player Entity"),
+        ["character_login"]      = ("登录界面角色", "Login Screen Character"),
+        ["character_mobile"]     = ("移动端角色模型", "Mobile Character Model"),
+        ["demonform"]            = ("恶魔形态 (狱火师)", "Demon Form (Infernalist)"),
+        ["forms"]                = ("变身形态", "Character Forms"),
+        ["microtransactions"]    = ("商城特效", "Microtransactions"),
+        ["microtransations"]     = ("商城特效", "Microtransactions"),
+        ["unqiues"]              = ("传奇特效", "Unique Effects"),
     };
 
     private static readonly Dictionary<string, (string Zh, string En)> ContextSegments = new(StringComparer.OrdinalIgnoreCase)
@@ -762,16 +770,16 @@ internal static class L10n
         Add("dawnofthehunt", "狩猎黎明", "Dawn of the Hunt");
 
         // ── Classes & Attributes ──
-        Add("characters", "角色", "Characters");
-        Add("character", "玩家", "Character");
+        Add("characters", "玩家角色", "Characters");
+        Add("character", "玩家角色", "Character");
         Add("player", "玩家", "Player");
-        Add("dexint", "敏智职业", "Dex/Int");
-        Add("strdexint", "力敏智职业", "Str/Dex/Int");
-        Add("strdex", "力敏职业", "Str/Dex");
-        Add("strint", "力智职业", "Str/Int");
-        Add("dex", "敏捷职业", "Dexterity");
-        Add("int", "智慧职业", "Intelligence");
-        Add("str", "力量职业", "Strength");
+        Add("dexint", "敏智系角色 (武僧/暗影)", "Dex/Int (Monk/Shadow)");
+        Add("strdexint", "全属性角色 (贵族)", "Str/Dex/Int (Scion)");
+        Add("strdex", "力敏系角色 (雇佣兵/决斗者)", "Str/Dex (Mercenary/Duelist)");
+        Add("strint", "力智系角色 (德鲁伊/圣堂武僧)", "Str/Int (Druid/Templar)");
+        Add("dex", "敏捷系角色 (游侠/女猎手)", "Dexterity (Ranger/Huntress)");
+        Add("int", "智慧系角色 (女巫/魔巫)", "Intelligence (Witch/Sorceress)");
+        Add("str", "力量系角色 (战士/野蛮人)", "Strength (Warrior/Marauder)");
         Add("ranger", "游侠", "Ranger");
         Add("huntress", "女猎手", "Huntress");
         Add("monk", "武僧", "Monk");
@@ -1025,7 +1033,7 @@ internal static class L10n
         Add("necromancer", "死灵师", "Necromancer");
         Add("archer", "弓箭手", "Archer");
         Add("archers", "弓箭手", "Archers");
-        Add("crossbow", "弩手", "Crossbow");
+        Add("crossbow", "弩", "Crossbow");
         Add("sniper", "狙击手", "Sniper");
         Add("fighter", "战士", "Fighter");
         Add("soldier", "士兵", "Soldier");
@@ -1220,7 +1228,7 @@ internal static class L10n
         Add("shield", "盾牌", "Shield");
         Add("bow", "弓", "Bow");
         Add("staff", "法杖", "Staff");
-        Add("wand", "法杖", "Wand");
+        Add("wand", "魔杖", "Wand");
         Add("sword", "剑", "Sword");
         Add("axe", "斧", "Axe");
         Add("mace", "锤", "Mace");
@@ -1273,7 +1281,49 @@ internal static class L10n
         Add("hairtsyles", "发型", "Hairstyles");
         Add("attachments", "挂件", "Attachments");
         Add("attachment", "挂件", "Attachment");
-        Add("timelines", "时间线", "Timelines");
+        Add("timelines", "动作时间线", "Action Timelines");
+        Add("microtransactions", "商城特效", "Microtransactions");
+        Add("microtransations", "商城特效", "Microtransactions");
+        Add("unqiues", "传奇特效", "Unique Effects");
+        Add("forms", "变身形态", "Forms");
+        Add("form", "形态", "Form");
+        Add("demonform", "恶魔形态", "Demon Form");
+        Add("login", "登录界面", "Login");
+        Add("mobile", "移动端", "Mobile");
+        Add("base", "基础", "Base");
+        Add("dash", "冲刺", "Dash");
+        Add("ranged", "远程", "Ranged");
+        Add("channelled", "引导", "Channelled");
+        Add("blink", "闪现", "Blink");
+        Add("blade", "利刃", "Blade");
+        Add("dance", "舞", "Dance");
+        Add("maul", "巨锤", "Maul");
+        Add("additive", "叠加", "Additive");
+        Add("movement", "移动", "Movement");
+        Add("mount", "骑乘", "Mount");
+        Add("crouching", "蹲伏", "Crouching");
+        Add("upward", "向上", "Upward");
+        Add("strike", "打击", "Strike");
+        Add("leap", "跃击", "Leap");
+        Add("slam", "猛击", "Slam");
+        Add("spin", "旋风", "Spin");
+        Add("throw", "投掷", "Throw");
+        Add("nova", "新星", "Nova");
+        Add("mortar", "迫击炮", "Mortar");
+        Add("sweep", "横扫", "Sweep");
+        Add("stance", "姿态", "Stance");
+        Add("hexes", "诅咒", "Hexes");
+        Add("gale", "狂风", "Gale");
+        Add("palm", "掌击", "Palm");
+        Add("evasive", "闪避", "Evasive");
+        Add("stealing", "窃取", "Stealing");
+        Add("double", "双重", "Double");
+        Add("power", "蓄力", "Power");
+        Add("charged", "充能", "Charged");
+        Add("martial", "武术", "Martial");
+        Add("artist", "大师", "Artist");
+        Add("primalist", "原始使者", "Primalist");
+        Add("oval", "椭圆", "Oval");
         Add("graphs", "动画图", "Graphs");
         Add("camerazoom", "镜头缩放", "Camera Zoom");
         Add("drawcircleradius", "范围圆环", "Circle Radius");
@@ -1382,11 +1432,13 @@ internal static class L10n
                 }
             }
 
-            // Reject weak accidental 2-3 char fragment matches inside long unknown words (e.g. "nezmordanne")
-            bool acceptPiece = realTermCount > 0 && (
-                maxTermLen >= 4 ||
+            // Reject weak accidental 2-3 char fragment matches (e.g. "ash" inside "dash")
+            // and interior short NPC hits inside longer words (e.g. "ange" inside "ranged").
+            bool hasShortNpcWithUnmatched = matchedChars < n
+                && pieceTokens.Any(t => t.Kind == TermKind.Npc && t.Raw.Length <= 4);
+            bool acceptPiece = realTermCount > 0 && !hasShortNpcWithUnmatched && (
                 matchedChars == n ||
-                (matchedChars * 10 >= n * 6));
+                (maxTermLen >= 4 && matchedChars * 10 >= n * 5));
 
             if (acceptPiece)
             {

@@ -2726,6 +2726,16 @@ internal static class ScriptSelfTest
 
                 Assert(sawHooded && sawBlightChest && sawAtlasBoss,
                     $"Missing key DB samples: hooded={sawHooded} blight={sawBlightChest} atlas={sawAtlasBoss}");
+                Assert(L10n.DbCategoryName("characters", true) == "玩家角色",
+                    $"characters category label mismatch: {L10n.DbCategoryName("characters", true)}");
+                Assert(L10n.DatabaseEntryName("Metadata/characters/dex", true).Contains("游侠"),
+                    $"dex character label mismatch: {L10n.DatabaseEntryName("Metadata/characters/dex", true)}");
+                Assert(L10n.DatabaseEntryName("Metadata/characters/int/forms/demonform", true).Contains("恶魔形态"),
+                    $"demonform label mismatch: {L10n.DatabaseEntryName("Metadata/characters/int/forms/demonform", true)}");
+                var dashTr = L10n.DatabaseEntryName("Metadata/characters/timelines/staff_channelled_dash/unqiues", true);
+                Assert(!dashTr.Contains("灰烬"), $"False substring match 'ash' inside 'dash': {dashTr}");
+                var rangedTr = L10n.DatabaseEntryName("Metadata/characters/timelines/staff_ranged_attack/microtransactions", true);
+                Assert(!rangedTr.Contains("安格"), $"False substring match 'ange' inside 'ranged': {rangedTr}");
                 double cjkPct = nonJunkTotal > 0 ? 100.0 * nonJunkCjk / nonJunkTotal : 0;
                 double directPct = nonJunkTotal > 0 ? 100.0 * nonJunkDirectTranslated / nonJunkTotal : 0;
                 Console.WriteLine($"    [DB i18n] total={arr.GetArrayLength()}, nonJunk={nonJunkTotal}, hasCJK={nonJunkCjk} ({cjkPct:F1}%), directTranslated={nonJunkDirectTranslated} ({directPct:F1}%)");

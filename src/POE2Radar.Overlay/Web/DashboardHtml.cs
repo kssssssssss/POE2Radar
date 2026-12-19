@@ -955,11 +955,11 @@ const I18N={
 const ZH_MAP={
   // Categories & Rarities & Leagues
   'Monster':'怪物','Player':'玩家','Npc':'NPC','Chest':'宝箱','Transition':'出口','Object':'物件','Other':'其他',
-  'Monsters':'怪物','NPC':'NPC','Chests':'宝箱','Characters':'角色职业','MiscellaneousObjects':'场景物件','Misc Objects':'场景物件',
+  'Monsters':'怪物','NPC':'NPC','Chests':'宝箱','Characters':'玩家角色','MiscellaneousObjects':'场景物件','Misc Objects':'场景物件',
   'Items':'物品','Terrain':'地形','Effects':'特效','QuestObjects':'任务物件','Quest Objects':'任务物件','Projectiles':'投射物',
   'Traps':'陷阱','Environment':'环境','Pet':'宠物','Pets':'宠物','Microtransactions':'商城外观','UI':'界面','Audio':'音频','Art':'美术资源','Shaders':'着色器',
   'Shrines':'神龛','Critters':'小动物',
-  'monsters':'怪物','npc':'NPC','miscellaneousobjects':'场景物件','chests':'宝箱','characters':'角色职业','shrines':'神龛','critters':'小动物','questobjects':'任务物件',
+  'monsters':'怪物','npc':'NPC','miscellaneousobjects':'场景物件','chests':'宝箱','characters':'玩家角色','shrines':'神龛','critters':'小动物','questobjects':'任务物件',
   'Idle':'空闲','Survival':'生存保命','HazardDodge':'规避危险','Interrupt':'打断/防卡','Combat':'自动战斗','Objective':'剧情目标','Navigation':'路径导航',
   'Normal':'普通','Magic':'魔法','Rare':'稀有','Unique':'传奇','NonMonster':'-',
   'Expedition':'先祖秘藏','Breach':'裂隙','Ritual':'祭祀','Delirium':'惊悸迷雾','Abyss':'深渊','Incursion':'穿越',
@@ -1226,7 +1226,7 @@ async function importWatched(input){
 }
 
 // ── DATABASE ──
-const JUNK_PATTERNS=['/attachments','monstermods','microtransactions','/timelines/','stashskins','/fx/','/mat/','/ao/','/epk/','/graph/','/audio/','/pet/','/clone/','playersummoned','essencemoddaemons','tormentedspirits','/daemon/','bossroomminimapicon','/environment/','hairstyles','/outfits/','/runemarked'];
+const JUNK_PATTERNS=['/attachments','monstermods','microtransactions','microtransations','/timelines','stashskins','/fx/','/mat/','/ao/','/epk/','/graph/','/audio/','/pet/','/clone/','playersummoned','essencemoddaemons','tormentedspirits','/daemon/','bossroomminimapicon','/environment/','hairstyles','hairtsyles','/outfits/','/runemarked','/unqiues'];
 function isJunk(p){const l=p.toLowerCase();return JUNK_PATTERNS.some(j=>l.includes(j));}
 
 async function loadDb(){$('dbCount').textContent=t('loading');db=await(await fetch('/api/database?rich=1')).json();$('dbCount').textContent=db.length+' '+t('entities_unit');filterDb();}
