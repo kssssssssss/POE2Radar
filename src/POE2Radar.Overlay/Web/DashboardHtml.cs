@@ -583,6 +583,11 @@ const I18N={
 const ZH_MAP={
   // Categories & Rarities & Leagues
   'Monster':'怪物','Player':'玩家','Npc':'NPC','Chest':'宝箱','Transition':'出口','Object':'物件','Other':'其他',
+  'Monsters':'怪物','NPC':'NPC','Chests':'宝箱','Characters':'角色职业','MiscellaneousObjects':'场景物件','Misc Objects':'场景物件',
+  'Items':'物品','Terrain':'地形','Effects':'特效','QuestObjects':'任务物件','Quest Objects':'任务物件','Projectiles':'投射物',
+  'Traps':'陷阱','Environment':'环境','Pet':'宠物','Pets':'宠物','Microtransactions':'商城外观','UI':'界面','Audio':'音频','Art':'美术资源','Shaders':'着色器',
+  'Shrines':'神龛','Critters':'小动物',
+  'monsters':'怪物','npc':'NPC','miscellaneousobjects':'场景物件','chests':'宝箱','characters':'角色职业','shrines':'神龛','critters':'小动物','questobjects':'任务物件',
   'Idle':'空闲','Survival':'生存保命','HazardDodge':'规避危险','Interrupt':'打断/防卡','Combat':'自动战斗','Objective':'剧情目标','Navigation':'路径导航',
   'Normal':'普通','Magic':'魔法','Rare':'稀有','Unique':'传奇','NonMonster':'-',
   'Expedition':'先祖秘藏','Breach':'裂隙','Ritual':'祭祀','Delirium':'惊悸迷雾','Abyss':'深渊','Incursion':'穿越',
@@ -654,6 +659,11 @@ const ZH_MAP={
   'Flag All as Boss':'全部标记为 Boss','Remove Boss Flag':'移除 Boss 标记','Scale Override (0=off)':'缩放覆盖（0=关闭）',
   'Tint R (-1=off)':'染色 R（-1=关闭）','Tint G (-1=off)':'染色 G（-1=关闭）','Tint B (-1=off)':'染色 B（-1=关闭）',
   'Label Distance (0=off)':'标签可视距离（0=关闭）','Apply to NPCs':'同时作用于 NPC','Apply to Chests':'同时作用于宝箱',
+  'Hide Hover':'隐藏悬停高亮','Fade Arrows':'淡化箭头','Disable Lights':'禁用光源','Fixed Selection Size':'固定选中框大小',
+  'BBox Ignore Ground':'包围盒忽略地面','Face Wind':'朝向风向','Dampen Height':'高度阻尼','Height Offset':'高度偏移',
+  'Selection Height':'选中框高度','Lock Orientation':'锁定朝向','Make Flying':'设为飞行状态','Make Static':'设为静态实体',
+  'Face Movement Dir':'朝向移动方向','Disable Avoidance':'禁用避让','Lock Animation':'锁定动画','Corpse Usable':'尸体可交互',
+  'No Corpse Marker':'隐藏尸体标记',
 };
 
 function t(k){return (I18N[lang]&&I18N[lang][k])||I18N.en[k]||k;}
@@ -665,15 +675,16 @@ function applyI18n(){
   document.querySelectorAll('[data-i18n]').forEach(el=>{el.innerHTML=t(el.getAttribute('data-i18n'));});
   document.querySelectorAll('[data-i18n-ph]').forEach(el=>{el.placeholder=t(el.getAttribute('data-i18n-ph'));});
   if($('langToggle'))$('langToggle').textContent=t('lang_btn');
+  if(typeof lastLiveState!=='undefined'&&lastLiveState)renderStatusBar(lastLiveState);
   renderEntities();
+  if(db.length)filterDb();
+  if(landmarks.length)filterLandmarks();
   if(activeTab==='watched')refreshWatched();
-  if(activeTab==='database'&&db.length)filterDb();
   if(activeTab==='settings')renderSettings();
   if(activeTab==='minimap')renderMinimapSettings();
   if(activeTab==='devtest')loadDevTest();
   if(activeTab==='rules')refreshRules();
   if(activeTab==='pathing')refreshPathing();
-  if(activeTab==='landmarks')filterLandmarks();
   if(activeTab==='hidden')refreshHidden();
   if(activeTab==='keybinds')loadKeybinds();
   if($('ideBpCount'))$('ideBpCount').textContent=t('bp_count').replace('{n}',breakpoints.size);
@@ -716,16 +727,22 @@ function showTab(name){
 }
 
 // ── LIVE ENTITIES ──
+function renderStatusBar(s){
+  if(!s){$('status').textContent=t('waiting');return;}
+  const actStr=s.act?` · ${t('lbl_act').replace('{n}',s.act)}`:'';
+  const townStr=s.isTown?` · ${t('lbl_town')}`:'';
+  const wpStr=s.hasWaypoint?(lang==='zh'?' · 传送点':' · WP'):'';
+  const areaLbl=lang==='zh'?(s.areaNameZh||s.areaName||s.areaCode):(s.areaName||s.areaCode);
+  const flaskLbl=lang==='zh'?(s.flaskZh||s.flask||'-'):(s.flask||'-');
+  $('status').innerHTML=s.inGame
+    ?`<span style="color:#fff">${areaLbl}</span> <span style="color:#888">(${s.areaCode}${actStr} · ${t('lbl_lvl')} ${s.areaLevel}${townStr}${wpStr})</span> | ${t('lbl_hp')} ${s.hpPct.toFixed(0)}% · ${t('lbl_mp')} ${(s.manaPct??100).toFixed(0)}% | ${t('lbl_flask')}: ${flaskLbl} | ${t('lbl_entities')}: ${s.entityCount}`
+    :t('waiting');
+}
 async function refresh(){
   try{
     const s=await(await fetch('/state')).json();
     lastLiveState=s;
-    const actStr=s.act?` · ${t('lbl_act').replace('{n}',s.act)}`:'';
-    const townStr=s.isTown?` · ${t('lbl_town')}`:'';
-    const wpStr=s.hasWaypoint?' · WP':'';
-    $('status').innerHTML=s.inGame
-      ?`<span style="color:#fff">${s.areaName||s.areaCode}</span> <span style="color:#888">(${s.areaCode}${actStr} · ${t('lbl_lvl')} ${s.areaLevel}${townStr}${wpStr})</span> | ${t('lbl_hp')} ${s.hpPct.toFixed(0)}% · ${t('lbl_mp')} ${(s.manaPct??100).toFixed(0)}% | ${t('lbl_flask')}: ${s.flask||'-'} | ${t('lbl_entities')}: ${s.entityCount}`
-      :t('waiting');
+    renderStatusBar(s);
     const alive=$('aliveOnly').checked?'&alive=true':'';
     entities=await(await fetch('/entities?limit=1000'+alive)).json();
     renderEntities();
@@ -736,11 +753,21 @@ function renderEntities(){
   const cats=[...new Set(entities.map(e=>e.category))];
   $('catFilters').innerHTML=['All',...cats].map(c=>
     `<button class="filter-btn ${catFilter===(c==='All'?'':c)?'active':''}" onclick="setCat('${c==='All'?'':c}')">${c==='All'?t('all'):tr(c)}</button>`).join('');
-  const f=entities.filter(e=>(!catFilter||e.category===catFilter)&&(!search||e.metadata.toLowerCase().includes(search)));
-  $('entityBody').innerHTML=f.map(e=>`<tr class="${e.watched?'watched':''}">
-    <td><span class="cat cat-${e.category}">${tr(e.category)}</span>${e.boss?'<span style="color:#f44;font-weight:bold" title="Boss"> ★</span>':''}${e.league&&e.league!=='None'?`<span style="color:#0af;font-size:10px"> ${tr(e.league)}</span>`:''}</td>
+  const f=entities.filter(e=>(!catFilter||e.category===catFilter)&&(!search
+    ||(e.metadata||'').toLowerCase().includes(search)
+    ||(e.name||'').toLowerCase().includes(search)
+    ||(e.nameZh||'').toLowerCase().includes(search)));
+  $('entityBody').innerHTML=f.map(e=>{
+    const dname=lang==='zh'?(e.nameZh||e.name||e.metadata):(e.name||e.metadata);
+    const shortMeta=(e.metadata||'').split('/').pop().replace(/@\d+$/,'');
+    const metaHint=shortMeta&&shortMeta!==dname?`<span style="color:#667;font-size:10px;margin-left:6px">${shortMeta}</span>`:'';
+    const bossBadge=e.boss?`<span style="color:#f44;font-weight:bold;margin-left:4px" title="${lang==='zh'?'首领':'Boss'}">${lang==='zh'?'★ 首领':'★ Boss'}</span>`:'';
+    const questBadge=e.hasQuestMarker?`<span style="color:#fc0;font-size:10px;margin-left:4px;border:1px solid #860;border-radius:3px;padding:0 3px">${lang==='zh'?'任务':'Quest'}</span>`:'';
+    const openedBadge=e.opened?`<span style="color:#778;font-size:10px;margin-left:4px">${lang==='zh'?'已开':'Opened'}</span>`:'';
+    return `<tr class="${e.watched?'watched':''}">
+    <td><span class="cat cat-${e.category}">${tr(e.category)}</span>${bossBadge}${e.league&&e.league!=='None'?`<span style="color:#0af;font-size:10px"> ${tr(e.league)}</span>`:''}</td>
     <td><span class="rarity-${e.rarity}">${tr(e.rarity)}</span></td>
-    <td class="meta-short" title="${e.metadata}">${e.name||e.metadata}${e.locked?'<span style="color:#fa0"> 🔒</span>':''}${e.large?'<span style="color:#0af"> L</span>':''}</td>
+    <td class="meta-short" title="${e.metadata}">${dname}${metaHint}${questBadge}${e.locked?'<span style="color:#fa0"> 🔒</span>':''}${openedBadge}${e.large?'<span style="color:#0af"> L</span>':''}</td>
     <td>${e.hpMax>0?e.hpCur+'/'+e.hpMax:'-'}</td><td>${e.dist}</td>
     <td style="white-space:nowrap">
       ${e.watched?`<button class="btn btn-rm" onclick="rmByMeta('${esc(e.metadata)}')">-</button>`
@@ -749,7 +776,8 @@ function renderEntities(){
       ${e.addr?`<button class="btn" style="background:#3a2a4a;color:#c8f" onclick="inspectFromList('${e.addr}')">${t('inspect')}</button>`:''}
       <button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromEntity('${esc(e.metadata)}')">${t('hide')}</button>
     </td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
 }
 function setCat(c){catFilter=c;renderEntities();}
 function filterEntities(){renderEntities();}
@@ -819,24 +847,45 @@ async function importWatched(input){
 const JUNK_PATTERNS=['/attachments','monstermods','microtransactions','/timelines/','stashskins','/fx/','/mat/','/ao/','/epk/','/graph/','/audio/','/pet/','/clone/','playersummoned','essencemoddaemons','tormentedspirits','/daemon/','bossroomminimapicon','/environment/','hairstyles','/outfits/','/runemarked'];
 function isJunk(p){const l=p.toLowerCase();return JUNK_PATTERNS.some(j=>l.includes(j));}
 
-async function loadDb(){$('dbCount').textContent=t('loading');db=await(await fetch('/api/database')).json();$('dbCount').textContent=db.length+' '+t('entities_unit');filterDb();}
+async function loadDb(){$('dbCount').textContent=t('loading');db=await(await fetch('/api/database?rich=1')).json();$('dbCount').textContent=db.length+' '+t('entities_unit');filterDb();}
+function normDbItem(item){
+  if(typeof item==='string'){const c=getCat(item);return{path:item,cat:c,catZh:tr(c),name:item.split('/').pop(),nameZh:item.split('/').pop()};}
+  return item;
+}
 function filterDb(){
-  const s=($('dbSearch')?.value||'').toLowerCase();const cats=new Set();const hj=$('dbHideJunk')?.checked;
-  const f=db.filter(p=>{if(hj&&isJunk(p))return false;if(s&&!p.toLowerCase().includes(s))return false;const c=getCat(p);cats.add(c);return!dbCatFilter||c===dbCatFilter;});
-  $('dbCatFilters').innerHTML=['All',...[...cats].sort()].map(c=>
-    `<button class="filter-btn ${dbCatFilter===(c==='All'?'':c)?'active':''}" onclick="setDbCat('${c==='All'?'':c}')">${c==='All'?t('all'):c}</button>`).join('');
+  const s=($('dbSearch')?.value||'').toLowerCase();const cats=new Map();const hj=$('dbHideJunk')?.checked;
+  const f=[];
+  for(const raw of db){
+    const item=normDbItem(raw);
+    if(hj&&isJunk(item.path))continue;
+    if(s&&!(item.path||'').toLowerCase().includes(s)
+      &&!(item.name||'').toLowerCase().includes(s)
+      &&!(item.nameZh||'').toLowerCase().includes(s)
+      &&!(item.cat||'').toLowerCase().includes(s)
+      &&!(item.catZh||'').toLowerCase().includes(s))continue;
+    cats.set(item.cat,item.catZh||tr(item.cat));
+    if(!dbCatFilter||item.cat===dbCatFilter)f.push(item);
+  }
+  const sortedCats=[...cats.entries()].sort((a,b)=>a[0].localeCompare(b[0]));
+  $('dbCatFilters').innerHTML=`<button class="filter-btn ${dbCatFilter===''?'active':''}" onclick="setDbCat('')">${t('all')}</button>`+
+    sortedCats.map(([c,cz])=>
+      `<button class="filter-btn ${dbCatFilter===c?'active':''}" onclick="setDbCat('${esc(c)}')">${lang==='zh'?(cz||tr(c)):c}</button>`).join('');
   const show=f.slice(0,200);
-  $('dbBody').innerHTML=show.map(p=>{const isW=watched.some(w=>p.includes(w.pattern));
-    return`<tr class="${isW?'watched':''}"><td><span class="db-cat">${getCat(p)}</span></td>
-    <td class="db-path" title="${p}">${p}</td>
+  $('dbBody').innerHTML=show.map(item=>{
+    const p=item.path;
+    const isW=watched.some(w=>p.includes(w.pattern));
+    const catLbl=lang==='zh'?(item.catZh||tr(item.cat)):item.cat;
+    const nameLbl=lang==='zh'?(item.nameZh||item.name||p):(item.name||p);
+    return`<tr class="${isW?'watched':''}"><td><span class="db-cat">${catLbl}</span></td>
+    <td class="db-path" title="${p}"><div style="color:#e6eef8;font-weight:500">${nameLbl}</div><div style="color:#667;font-size:10px">${p}</div></td>
     <td>${isW?`<button class="btn btn-rm" onclick="rmByMeta('${esc(p)}')">-</button>`
-             :`<button class="btn btn-add" onclick="dbWatch('${esc(p)}')">${t('watch')}</button>`}</td></tr>`;
+             :`<button class="btn btn-add" onclick="dbWatch('${esc(p)}','${esc(nameLbl)}')">${t('watch')}</button>`}</td></tr>`;
   }).join('')+(f.length>200?`<tr><td colspan=3 style="color:#666">${t('narrow_search').replace('{n}',f.length)}</td></tr>`:'');
   $('dbCount').textContent=f.length+' '+t('matches_unit');
 }
 function setDbCat(c){dbCatFilter=c;filterDb();}
 function getCat(p){const parts=p.split('/');return parts.length>=2?parts[1]:'?';}
-async function dbWatch(path){const def=path.split('/').pop();const nick=prompt(t('prompt_nick'),def);if(nick===null)return;await doAdd(path,nick||def,'#ff5555');filterDb();}
+async function dbWatch(path,label){const def=label||path.split('/').pop();const nick=prompt(t('prompt_nick'),def);if(nick===null)return;await doAdd(path,nick||def,'#ff5555');filterDb();}
 
 // ── SETTINGS ──
 const settingsDef = [
@@ -1136,9 +1185,15 @@ async function cyclePathTarget(){
 async function refreshLandmarks(){landmarks=await(await fetch('/landmarks')).json();filterLandmarks();}
 function filterLandmarks(){
   const s=($('lmSearch')?.value||'').toLowerCase();
-  $('lmBody').innerHTML=landmarks.filter(l=>!s||l.name.toLowerCase().includes(s)||l.path.toLowerCase().includes(s))
-    .map(l=>`<tr><td>${l.name}</td><td class="meta-short" title="${l.path}">${l.path}</td><td>${l.tiles}</td><td>${l.dist}</td>
-      <td><button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromLandmark('${esc(l.name)}','${esc(l.path)}')">${t('hide')}</button></td></tr>`).join('');
+  $('lmBody').innerHTML=landmarks.filter(l=>!s
+    ||(l.name||'').toLowerCase().includes(s)
+    ||(l.nameZh||'').toLowerCase().includes(s)
+    ||(l.path||'').toLowerCase().includes(s))
+    .map(l=>{
+      const dname=lang==='zh'?(l.nameZh||l.name):l.name;
+      return `<tr><td title="${(l.name||'').replace(/"/g,'&quot;')}">${dname}</td><td class="meta-short" title="${l.path}">${l.path}</td><td>${l.tiles}</td><td>${l.dist}</td>
+      <td><button class="btn" style="background:#4a3a1a;color:#fa0" onclick="hideFromLandmark('${esc(l.name)}','${esc(l.path)}')">${t('hide')}</button></td></tr>`;
+    }).join('');
 }
 
 // ── DevTest ──

@@ -123,9 +123,14 @@ public sealed class ApiServer : IDisposable
                 var counts = s.Entities.GroupBy(e => e.Category).ToDictionary(g => g.Key.ToString(), g => g.Count());
                 WriteJson(ctx, new
                 {
-                    s.InGame, areaCode = s.AreaCode, areaHash = s.AreaHash, areaLevel = s.AreaLevel,
+                    s.InGame, areaCode = s.AreaCode,
+                    areaName = L10n.AreaName(s.AreaCode, zh: false),
+                    areaNameZh = L10n.AreaName(s.AreaCode, zh: true),
+                    areaHash = s.AreaHash, areaLevel = s.AreaLevel,
                     mapVisible = s.MapVisible, zoom = s.Zoom,
-                    hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct, autoFlask = s.AutoFlask, flask = s.FlaskNote,
+                    hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct, autoFlask = s.AutoFlask,
+                    flask = s.FlaskNote,
+                    flaskZh = L10n.FlaskStatus(s.FlaskNote, zh: true),
                     player = new { x = s.Player.X, y = s.Player.Y },
                     entityCount = s.Entities.Count, counts,
                     exploredCount = s.ExploredCount,
@@ -158,7 +163,9 @@ public sealed class ApiServer : IDisposable
             {
                 var list = s.Landmarks.OrderBy(l => Dist(l.Center, s.Player)).Select(l => new
                 {
-                    name = l.Name, path = l.Path, tiles = l.TileCount,
+                    name = l.Name,
+                    nameZh = L10n.LandmarkDisplayName(l.Name, zh: true),
+                    path = l.Path, tiles = l.TileCount,
                     x = l.Center.X, y = l.Center.Y, dist = (int)Dist(l.Center, s.Player),
                 });
                 WriteJson(ctx, list);
@@ -181,8 +188,16 @@ public sealed class ApiServer : IDisposable
 
                 var list = q2.OrderBy(e => Dist(e.Grid, s.Player)).Take(limit).Select(e => new
                 {
-                    id = e.Id, category = e.Category.ToString(), metadata = e.Metadata,
+                    id = e.Id,
+                    addr = $"0x{e.Address:X}",
+                    category = e.Category.ToString(),
+                    metadata = e.Metadata,
+                    name = L10n.EntityDisplayName(e.Metadata, e.Category, zh: false),
+                    nameZh = L10n.EntityDisplayName(e.Metadata, e.Category, zh: true),
                     poi = e.Poi, friendly = e.IsFriendly, rarity = e.Rarity.ToString(),
+                    boss = e.IsBoss, league = e.League.ToString(),
+                    locked = e.IsLocked, large = e.IsLarge, opened = e.Opened,
+                    targetable = e.IsTargetable, hasQuestMarker = e.HasQuestMarker,
                     x = e.Grid.X, y = e.Grid.Y, hpCur = e.HpCur, hpMax = e.HpMax,
                     alive = e.IsAlive, dist = (int)Dist(e.Grid, s.Player),
                     watched = _watched.IsWatched(e.Metadata),
@@ -371,7 +386,12 @@ public sealed class ApiServer : IDisposable
 
             case "/api/database":
             {
-                WriteJson(ctx, LoadEntityDatabase());
+                var richFlag = q["rich"];
+                if (string.Equals(richFlag, "1", StringComparison.Ordinal)
+                    || string.Equals(richFlag, "true", StringComparison.OrdinalIgnoreCase))
+                    TryWrite(ctx, 200, "application/json", LoadRichEntityDatabaseJson());
+                else
+                    WriteJson(ctx, LoadEntityDatabase());
                 break;
             }
 
@@ -700,20 +720,64 @@ public sealed class ApiServer : IDisposable
         });
     }
 
+    private sealed record RichDbEntry(string Path, string Cat, string CatZh, string Name, string NameZh);
+
     private static string[]? _dbCache;
+    private static RichDbEntry[]? _richDbCache;
+    private static string? _richDbJsonCache;
+    private static readonly object _dbLock = new();
+
     private static string[] LoadEntityDatabase()
     {
         if (_dbCache != null) return _dbCache;
-        try
+        lock (_dbLock)
         {
-            var asm = Assembly.GetExecutingAssembly();
-            var name = asm.GetManifestResourceNames().FirstOrDefault(n => n.Contains("entity_database"));
-            if (name == null) return _dbCache = [];
-            using var stream = asm.GetManifestResourceStream(name)!;
-            _dbCache = JsonSerializer.Deserialize<string[]>(stream) ?? [];
+            if (_dbCache != null) return _dbCache;
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                var name = asm.GetManifestResourceNames().FirstOrDefault(n => n.Contains("entity_database"));
+                if (name == null) return _dbCache = [];
+                using var stream = asm.GetManifestResourceStream(name)!;
+                _dbCache = JsonSerializer.Deserialize<string[]>(stream) ?? [];
+            }
+            catch { _dbCache = []; }
+            return _dbCache;
         }
-        catch { _dbCache = []; }
-        return _dbCache;
+    }
+
+    private static RichDbEntry[] LoadRichEntityDatabase()
+    {
+        if (_richDbCache != null) return _richDbCache;
+        lock (_dbLock)
+        {
+            if (_richDbCache != null) return _richDbCache;
+            var raw = LoadEntityDatabase();
+            var list = new RichDbEntry[raw.Length];
+            for (int i = 0; i < raw.Length; i++)
+            {
+                var p = raw[i];
+                var parts = p.Split('/');
+                var rawCat = parts.Length >= 2 ? parts[1] : "?";
+                list[i] = new RichDbEntry(
+                    Path: p,
+                    Cat: L10n.DbCategoryName(rawCat, zh: false),
+                    CatZh: L10n.DbCategoryName(rawCat, zh: true),
+                    Name: L10n.DatabaseEntryName(p, zh: false),
+                    NameZh: L10n.DatabaseEntryName(p, zh: true));
+            }
+            _richDbCache = list;
+            return _richDbCache;
+        }
+    }
+
+    private static string LoadRichEntityDatabaseJson()
+    {
+        if (_richDbJsonCache != null) return _richDbJsonCache;
+        lock (_dbLock)
+        {
+            return _richDbJsonCache ??= JsonSerializer.Serialize(LoadRichEntityDatabase(), Json);
+        }
     }
 
     private static float Dist(System.Numerics.Vector2 a, System.Numerics.Vector2 b) => (a - b).Length();

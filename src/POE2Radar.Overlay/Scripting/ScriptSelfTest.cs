@@ -2558,6 +2558,174 @@ internal static class ScriptSelfTest
             Assert(zhBlock.Contains(key, StringComparison.Ordinal), $"DashboardHtml I18N.zh missing key {key}");
             Assert(enBlock.Contains(key, StringComparison.Ordinal), $"DashboardHtml I18N.en missing key {key}");
         }
+
+        // 6) L10n AreaName, EntityDisplayName, LandmarkDisplayName, DbCategoryName & DatabaseEntryName
+        Assert(L10n.AreaName("G1_town", zh: true) == "皆伐营地", $"AreaName(G1_town, zh) mismatch: {L10n.AreaName("G1_town", true)}");
+        Assert(L10n.AreaName("G1_town", zh: false) == "Clearfell Encampment", $"AreaName(G1_town, en) mismatch: {L10n.AreaName("G1_town", false)}");
+        Assert(L10n.AreaName("G2_town", zh: true) == "阿杜拉商队", $"AreaName(G2_town, zh) mismatch");
+        Assert(L10n.AreaName("G3_town", zh: true) == "神塔营地", $"AreaName(G3_town, zh) mismatch");
+        Assert(L10n.AreaName("G4_town", zh: true) == "金斯马奇港", $"AreaName(G4_town, zh) mismatch");
+        Assert(L10n.AreaName("G_Endgame_Town", zh: true).Contains("终局"), $"AreaName(G_Endgame_Town, zh) mismatch");
+        Assert(L10n.AreaName("HideoutLimestone", zh: true).Contains("藏身处"), $"AreaName(HideoutLimestone, zh) mismatch");
+
+        var unaZh = L10n.EntityDisplayName("Metadata/NPC/Four_Act1/Una", Poe2Live.EntityCategory.Npc, zh: true);
+        Assert(unaZh.Contains("乌娜"), $"Expected 乌娜 for Una, got '{unaZh}'");
+        var unaPhaseZh = L10n.EntityDisplayName("Metadata/NPC/Four_Act1/UnaVisitedAct2", Poe2Live.EntityCategory.Npc, zh: true);
+        Assert(unaPhaseZh.Contains("乌娜") && unaPhaseZh.Contains("第二章后"), $"Expected 乌娜 + 第二章后, got '{unaPhaseZh}'");
+        var wpZh = L10n.EntityDisplayName("Metadata/MiscellaneousObjects/Waypoint", Poe2Live.EntityCategory.Object, zh: true);
+        Assert(wpZh.Contains("传送点"), $"Expected 传送点 for Waypoint, got '{wpZh}'");
+        var trEn = L10n.EntityDisplayName("Metadata/MiscellaneousObjects/AreaTransition_Animate", Poe2Live.EntityCategory.Transition, zh: false);
+        Assert(trEn == "Area Transition", $"Expected 'Area Transition', got '{trEn}'");
+
+        var lmMud = L10n.LandmarkDisplayName("Mud Burrow", zh: true);
+        Assert(lmMud.Contains("泥沼陋居"), $"Expected 泥沼陋居 for Mud Burrow, got '{lmMud}'");
+        var lmBeira = L10n.LandmarkDisplayName("Beira of the Rotten (10% Cold Res)", zh: true);
+        Assert(lmBeira.Contains("腐烂贝拉") && lmBeira.Contains("冰抗"), $"Expected 腐烂贝拉 + 冰抗, got '{lmBeira}'");
+
+        Assert(L10n.DbCategoryName("monsters", zh: true) == "怪物", "DbCategoryName(monsters, zh) mismatch");
+        Assert(L10n.DbCategoryName("chests", zh: true) == "宝箱", "DbCategoryName(chests, zh) mismatch");
+        Assert(L10n.DbCategoryName("miscellaneousobjects", zh: true) == "场景物件", "DbCategoryName(miscellaneousobjects, zh) mismatch");
+        Assert(L10n.DbCategoryName("questobjects", zh: true) == "任务物件", "DbCategoryName(questobjects, zh) mismatch");
+
+        // 7) ApiServer localized /state, /entities, /landmarks, /api/database & /api/database?rich=1
+        var apiDir = CreateTempDir();
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var settings = RadarSettings.Load(Path.Combine(apiDir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(apiDir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(apiDir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(apiDir, "rules.json"));
+
+            var locState = new RadarState(
+                InGame: true,
+                AreaHash: 0x11223344u,
+                AreaLevel: 1,
+                MapVisible: false,
+                Zoom: 1f,
+                Player: new NumVec2(20, 20),
+                Entities:
+                [
+                    new Poe2Live.EntityDot(10, 0x1234, new NumVec2(25, 20), default, Poe2Live.EntityCategory.Npc,
+                        "Metadata/NPC/Four_Act1/Una", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false,
+                        IsTargetable: true, HasQuestMarker: true),
+                    new Poe2Live.EntityDot(11, 0x5678, new NumVec2(30, 20), default, Poe2Live.EntityCategory.Object,
+                        "Metadata/MiscellaneousObjects/Waypoint", 0, 0, true, 0, Poe2Live.Rarity.NonMonster, false),
+                ],
+                Landmarks:
+                [
+                    new Poe2Live.Landmark("Mud Burrow", "Metadata/Terrain/Woods/AreaTransitions/FallenTreeSlash_in.tdt", new NumVec2(50, 50), 4),
+                ],
+                HpPct: 100f,
+                ManaPct: 100f,
+                AutoFlask: true,
+                FlaskNote: "armed",
+                AreaCode: "G1_town",
+                CharName: "BilingualHero",
+                CharLevel: 5);
+
+            using var api = new ApiServer(() => locState, watched, settings, pathing, rules, scripts: null, port: port);
+            api.Start();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            var stateJson = http.GetStringAsync("/state").GetAwaiter().GetResult();
+            using (var stDoc = JsonDocument.Parse(stateJson))
+            {
+                var r = stDoc.RootElement;
+                Assert(r.GetProperty("areaName").GetString() == "Clearfell Encampment", $"GET /state areaName mismatch: {stateJson}");
+                Assert(r.GetProperty("areaNameZh").GetString() == "皆伐营地", $"GET /state areaNameZh mismatch: {stateJson}");
+                Assert(r.GetProperty("flaskZh").GetString() == "就绪", $"GET /state flaskZh mismatch: {stateJson}");
+            }
+
+            var entJson = http.GetStringAsync("/entities").GetAwaiter().GetResult();
+            using (var entDoc = JsonDocument.Parse(entJson))
+            {
+                var arr = entDoc.RootElement;
+                Assert(arr.GetArrayLength() == 2, $"Expected 2 entities, got {arr.GetArrayLength()}");
+                var unaEnt = arr.EnumerateArray().First(e => (e.GetProperty("metadata").GetString() ?? "").EndsWith("/Una"));
+                Assert((unaEnt.GetProperty("nameZh").GetString() ?? "").Contains("乌娜"), $"GET /entities Una nameZh mismatch: {entJson}");
+                Assert(unaEnt.GetProperty("addr").GetString() == "0x1234", "GET /entities addr mismatch");
+                Assert(unaEnt.GetProperty("hasQuestMarker").GetBoolean(), "GET /entities hasQuestMarker mismatch");
+                var wpEnt = arr.EnumerateArray().First(e => (e.GetProperty("metadata").GetString() ?? "").EndsWith("/Waypoint"));
+                Assert((wpEnt.GetProperty("nameZh").GetString() ?? "").Contains("传送点"), $"GET /entities Waypoint nameZh mismatch: {entJson}");
+            }
+
+            var lmJson = http.GetStringAsync("/landmarks").GetAwaiter().GetResult();
+            using (var lmDoc = JsonDocument.Parse(lmJson))
+            {
+                var first = lmDoc.RootElement[0];
+                Assert((first.GetProperty("nameZh").GetString() ?? "").Contains("泥沼陋居"), $"GET /landmarks nameZh mismatch: {lmJson}");
+            }
+
+            // Backward-compatible string[] /api/database
+            var rawDbJson = http.GetStringAsync("/api/database").GetAwaiter().GetResult();
+            using (var rawDbDoc = JsonDocument.Parse(rawDbJson))
+            {
+                Assert(rawDbDoc.RootElement.ValueKind == JsonValueKind.Array && rawDbDoc.RootElement.GetArrayLength() > 6000,
+                    $"GET /api/database expected >6000 string entries, got {rawDbDoc.RootElement.GetArrayLength()}");
+                Assert(rawDbDoc.RootElement[0].ValueKind == JsonValueKind.String,
+                    "GET /api/database without rich must return string[]");
+            }
+
+            // Rich localized /api/database?rich=1
+            var richDbJson = http.GetStringAsync("/api/database?rich=1").GetAwaiter().GetResult();
+            using (var richDbDoc = JsonDocument.Parse(richDbJson))
+            {
+                var arr = richDbDoc.RootElement;
+                Assert(arr.GetArrayLength() > 6000, $"GET /api/database?rich=1 expected >6000 entries, got {arr.GetArrayLength()}");
+
+                string[] junkPatterns = ["/attachments","monstermods","microtransactions","/timelines/","stashskins","/fx/","/mat/","/ao/","/epk/","/graph/","/audio/","/pet/","/clone/","playersummoned","essencemoddaemons","tormentedspirits","/daemon/","bossroomminimapicon","/environment/","hairstyles","/outfits/","/runemarked"];
+                int nonJunkTotal = 0;
+                int nonJunkCjk = 0;
+                int nonJunkDirectTranslated = 0;
+                bool sawHooded = false, sawBlightChest = false, sawAtlasBoss = false;
+
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var p = item.GetProperty("path").GetString() ?? "";
+                    var catZh = item.GetProperty("catZh").GetString() ?? "";
+                    var nameZh = item.GetProperty("nameZh").GetString() ?? "";
+                    var lowerP = p.ToLowerInvariant();
+
+                    if (lowerP == "metadata/npc/four_act1/hoodedmentor")
+                    {
+                        Assert(nameZh.Contains("兜帽人"), $"hoodedmentor nameZh mismatch: '{nameZh}'");
+                        sawHooded = true;
+                    }
+                    else if (lowerP == "metadata/chests/blightchests")
+                    {
+                        Assert(catZh == "宝箱" && nameZh.Contains("枯疫") && nameZh.Contains("宝箱"),
+                            $"blightchests mismatch: catZh='{catZh}' nameZh='{nameZh}'");
+                        sawBlightChest = true;
+                    }
+                    else if (lowerP == "metadata/monsters/atlasbosses")
+                    {
+                        Assert(catZh == "怪物" && nameZh.Contains("异界首领"),
+                            $"atlasbosses mismatch: catZh='{catZh}' nameZh='{nameZh}'");
+                        sawAtlasBoss = true;
+                    }
+
+                    if (!junkPatterns.Any(j => lowerP.Contains(j)))
+                    {
+                        nonJunkTotal++;
+                        if (L10n.ContainsCjk(nameZh)) nonJunkCjk++;
+                        // Direct translation = not merely "<catZh> · <rawLeaf>" fallback
+                        var leaf = p.Split('/').Last();
+                        if (!nameZh.Equals($"{catZh} · {leaf}", StringComparison.Ordinal))
+                            nonJunkDirectTranslated++;
+                    }
+                }
+
+                Assert(sawHooded && sawBlightChest && sawAtlasBoss,
+                    $"Missing key DB samples: hooded={sawHooded} blight={sawBlightChest} atlas={sawAtlasBoss}");
+                double cjkPct = nonJunkTotal > 0 ? 100.0 * nonJunkCjk / nonJunkTotal : 0;
+                double directPct = nonJunkTotal > 0 ? 100.0 * nonJunkDirectTranslated / nonJunkTotal : 0;
+                Console.WriteLine($"    [DB i18n] total={arr.GetArrayLength()}, nonJunk={nonJunkTotal}, hasCJK={nonJunkCjk} ({cjkPct:F1}%), directTranslated={nonJunkDirectTranslated} ({directPct:F1}%)");
+                Assert(cjkPct >= 95.0, $"Expected >=95% non-junk DB entries with CJK, got {cjkPct:F1}%");
+                Assert(directPct >= 85.0, $"Expected >=85% non-junk DB entries directly translated (non-fallback), got {directPct:F1}%");
+            }
+        }
+        finally { Directory.Delete(apiDir, true); }
     }
 
     private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot) : IScriptRuntime
