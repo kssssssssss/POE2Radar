@@ -14,6 +14,12 @@ using POE2Radar.Core.Game;
 Console.WriteLine("POE2Radar.Research");
 Console.WriteLine("==================");
 
+if (args.Length == 0 || HasFlag(args, "--help") || HasFlag(args, "-h"))
+{
+    PrintUsage();
+    return 0;
+}
+
 using var process = ProcessHandle.AttachToPoE();
 if (process is null)
 {
@@ -57,6 +63,15 @@ if (HasFlag(args, "--info"))
 if (HasFlag(args, "--camera"))
     return RunCamera(process, reader);
 
+if (HasFlag(args, "--probe-npc"))
+    return RunProbeNpc(process, reader);
+
+if (HasFlag(args, "--probe-ui"))
+    return RunProbeUi(process, reader, TryGetStringArg(args, "--text"), HasFlag(args, "--all"));
+
+if (HasFlag(args, "--probe-quests"))
+    return RunProbeQuests(process, reader);
+
 if (TryGetHexArg(args, "--find") is { } needle)
     return RunFindPointer(reader, needle, TryGetHexArg(args, "--near"), TryGetIntArg(args, "--window") ?? 0x2000);
 
@@ -69,14 +84,34 @@ if (TryGetHexArg(args, "--entity") is { } entAddr)
 if (TryGetIntArg(args, "--hp") is { } hp)
     return RunValueScan(reader, hp, TryGetIntArg(args, "--mana"));
 
-Console.WriteLine();
-Console.WriteLine("No mode specified. Options:");
-Console.WriteLine("  --hp <N> [--mana <N>]      value-scan for the player Life component");
-Console.WriteLine("  --dump <hexAddr> [--dump-len <N>]   hex-dump a region for inspection");
-Console.WriteLine("  --dump <hexAddr> [--dump-len <N>]   hex-dump a region for inspection");
-Console.WriteLine("  --entity <hexAddr>         walk a PoE2 entity: id, metadata path, component map, Render→grid, Life");
-Console.WriteLine("  --aob                      scan for IngameState via AOB patterns");
+PrintUsage();
 return 0;
+
+static void PrintUsage()
+{
+    Console.WriteLine();
+    Console.WriteLine("No mode specified. Options:");
+    Console.WriteLine("  --verify                        validate full live chain, vitals, entities, terrain, map, camera");
+    Console.WriteLine("  --chain                         resolve GameState -> InGameState -> AreaInstance -> LocalPlayer");
+    Console.WriteLine("  --info                          dump area info, character name/level, camera");
+    Console.WriteLine("  --probe-npc                     list NPCs, Targetable/MinimapIcon, NpcComponent.MarkerEnabled (+0x20) + 64B dump");
+    Console.WriteLine("  --probe-ui [--text <substr>] [--all]");
+    Console.WriteLine("                                  walk UiRoot, scan StdWString/rect/parent offsets (default visible only)");
+    Console.WriteLine("  --probe-quests                  scan ServerData [0x0..0x3000) for QuestStates StdMap / StdVector candidates");
+    Console.WriteLine("  --find-entities [--window <N>]  scan AreaInstance for entity std::maps");
+    Console.WriteLine("  --find-terrain [--window <N>]   scan AreaInstance for terrain StdVectors");
+    Console.WriteLine("  --find-map                      locate LargeMap/MiniMap UI elements");
+    Console.WriteLine("  --tiles                         list terrain tile paths and sample TgtFileStruct");
+    Console.WriteLine("  --rarity                        scan ObjectMagicProperties for monster rarity offset");
+    Console.WriteLine("  --camera                        scan InGameState objects for WorldToScreen 4x4 matrix");
+    Console.WriteLine("  --watch                         poll and dump AreaInstance header on area change");
+    Console.WriteLine("  --find <hexPtr> [--near <hexAddr>] [--window <N>]");
+    Console.WriteLine("                                  pointer back-search");
+    Console.WriteLine("  --hp <N> [--mana <N>]           value-scan for the player Life component");
+    Console.WriteLine("  --dump <hexAddr> [--dump-len <N>]   hex-dump a region for inspection");
+    Console.WriteLine("  --entity <hexAddr>              walk a PoE2 entity: id, metadata, components, Render, Life");
+    Console.WriteLine("  --aob                           scan for IngameState via AOB patterns");
+}
 
 // ── PoE2 entity / component-map probe ──────────────────────────────────────
 // Validates the GameHelper2 PoE2 layout: Entity{Id@0x80, IsValid@0x84, ItemBase{
@@ -875,7 +910,490 @@ static int RunAobScan(ProcessHandle process, MemoryReader reader)
     return 0;
 }
 
+// ── Probe NPC: live-verify NpcComponent.MarkerEnabled (+0x20) across all NPCs in the area ──
+static int RunProbeNpc(ProcessHandle process, MemoryReader reader)
+{
+    var (_, igs, ai, lp) = ResolveChain(process, reader);
+    if (ai == 0) { Console.Error.WriteLine("Could not resolve in-game chain (are you in game?)."); return 1; }
+    Console.WriteLine($"InGameState 0x{igs:X16}  AreaInstance 0x{ai:X16}  LocalPlayer 0x{lp:X16}");
+
+    var head = SafePtr(reader, ai + Poe2.AreaInstance.AwakeEntities);
+    reader.TryReadStruct<int>(ai + Poe2.AreaInstance.AwakeEntities + 8, out var size);
+    if (head == 0 || size <= 0) { Console.Error.WriteLine("No awake entities found."); return 1; }
+
+    var npcs = new List<(uint id, nint addr, string meta, byte? targetable, nint iconAddr, int? iconCompleted, nint npcComp, byte? marker, byte[]? npcDump)>();
+    var queue = new Queue<nint>();
+    queue.Enqueue(SafePtr(reader, head + Poe2.StdMapNode.Parent));
+    var visited = new HashSet<nint>();
+    var nodeBuf = new byte[0x30];
+
+    while (queue.Count > 0 && visited.Count < 200000)
+    {
+        var node = queue.Dequeue();
+        if (node == 0 || node == head || !visited.Add(node)) continue;
+        if (reader.TryReadBytes(node, nodeBuf) < nodeBuf.Length) continue;
+        if (nodeBuf[Poe2.StdMapNode.IsNil] != 0) continue;
+
+        var id = BitConverter.ToUInt32(nodeBuf, Poe2.StdMapNode.KeyId);
+        var entity = (nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.ValueEntityPtr);
+        queue.Enqueue((nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.Left));
+        queue.Enqueue((nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.Right));
+
+        if (entity == 0 || id >= Poe2.EntityList.VisualIdThreshold) continue;
+        var meta = ReadEntityMetadata(reader, entity);
+        var isNpcMeta = meta.Contains("/NPC/", StringComparison.OrdinalIgnoreCase);
+        var npcComp = isNpcMeta || !meta.Contains("/Terrain/", StringComparison.OrdinalIgnoreCase)
+            ? ResolveComponentAddr(reader, entity, "NPC")
+            : 0;
+        if (!isNpcMeta && npcComp == 0) continue;
+
+        byte? targetable = null;
+        var targAddr = ResolveComponentAddr(reader, entity, "Targetable");
+        if (targAddr != 0 && reader.TryReadStruct<byte>(targAddr + Poe2.Targetable.IsTargetable, out var tVal))
+            targetable = tVal;
+
+        int? iconCompleted = null;
+        var iconAddr = ResolveComponentAddr(reader, entity, "MinimapIcon");
+        if (iconAddr != 0 && reader.TryReadStruct<int>(iconAddr + Poe2.MinimapIcon.CompletedState, out var icVal))
+            iconCompleted = icVal;
+
+        byte? marker = null;
+        byte[]? dump = null;
+        if (npcComp != 0)
+        {
+            if (reader.TryReadStruct<byte>(npcComp + Poe2.NpcComponent.MarkerEnabled, out var mVal))
+                marker = mVal;
+            var raw = new byte[0x40];
+            if (reader.TryReadBytes(npcComp, raw) == raw.Length)
+                dump = raw;
+        }
+
+        npcs.Add((id, entity, meta, targetable, iconAddr, iconCompleted, npcComp, marker, dump));
+    }
+
+    Console.WriteLine($"Found {npcs.Count} NPC entity(ies) in AwakeEntities (map size={size}):\n");
+    foreach (var n in npcs.OrderByDescending(x => x.marker ?? 0).ThenBy(x => x.meta, StringComparer.Ordinal))
+    {
+        var targStr = n.targetable.HasValue ? $"{n.targetable.Value} (0x{n.targetable.Value:X2})" : "<none>";
+        var iconStr = n.iconAddr != 0
+            ? $"0x{n.iconAddr:X16} completed@+0x{Poe2.MinimapIcon.CompletedState:X}={(n.iconCompleted.HasValue ? n.iconCompleted.Value.ToString() : "?")}"
+            : "<none>";
+        var npcStr = n.npcComp != 0
+            ? $"0x{n.npcComp:X16} MarkerEnabled@+0x{Poe2.NpcComponent.MarkerEnabled:X}={(n.marker.HasValue ? $"{n.marker.Value} (0x{n.marker.Value:X2})" : "?")}"
+            : "<none>";
+
+        Console.WriteLine($"NPC id={n.id} (0x{n.id:X})  addr=0x{n.addr:X16}  {n.meta}");
+        Console.WriteLine($"  Targetable(+0x{Poe2.Targetable.IsTargetable:X})={targStr}  MinimapIcon={iconStr}");
+        Console.WriteLine($"  NPC={npcStr}");
+        if (n.npcDump is not null)
+            PrintHexDump(n.npcDump, "    ");
+    }
+
+    var withMarker = npcs.Count(x => x.marker is > 0);
+    var withoutMarker = npcs.Count(x => x.marker == 0);
+    Console.WriteLine($"\nSummary: {npcs.Count} NPCs ({withMarker} with MarkerEnabled!=0, {withoutMarker} with MarkerEnabled==0).");
+    return 0;
+}
+
+// ── Probe UI: walk UiRoot and scan for StdWString text, screen-space rect floats, and Parent ptr ──
+static int RunProbeUi(ProcessHandle process, MemoryReader reader, string? textFilter, bool includeAll)
+{
+    var (_, igs, _, _) = ResolveChain(process, reader);
+    if (igs == 0) { Console.Error.WriteLine("Could not resolve in-game chain (are you in game?)."); return 1; }
+
+    var uiRoot = SafePtr(reader, igs + Poe2.InGameState.UiRoot);
+    if (uiRoot == 0) { Console.Error.WriteLine($"UiRoot at InGameState+0x{Poe2.InGameState.UiRoot:X} is null."); return 1; }
+
+    reader.TryReadStruct<uint>(uiRoot + Poe2.UiElement.Flags, out var rootFlags);
+    Console.WriteLine($"InGameState 0x{igs:X16}  UiRoot 0x{uiRoot:X16}  flags=0x{rootFlags:X8}  filter={(textFilter is null ? "<none (top visible grouped by rootChildIndex)>" : $"\"{textFilter}\"")}  all={includeAll}");
+
+    var queue = new Queue<(nint node, nint parent, int depth, int rootChildIndex, bool chainVisible)>();
+    queue.Enqueue((uiRoot, 0, 0, -1, true));
+    var visited = new HashSet<nint>();
+
+    var body = new byte[0x420];
+    var strScratch = new byte[256];
+    var matches = new List<(nint node, nint parent, int depth, int rootChildIndex, bool localVis, bool chainVis, int textOff, string text, List<int> parentOffs, List<(int off, float x, float y)> posCand, List<(int off, float w, float h)> sizeCand)>();
+    var scannedNodes = 0;
+
+    while (queue.Count > 0 && visited.Count < 30000)
+    {
+        var (node, parent, depth, rootChildIndex, parentChainVis) = queue.Dequeue();
+        if (node == 0 || !visited.Add(node)) continue;
+
+        var localVis = reader.TryReadStruct<uint>(node + Poe2.UiElement.Flags, out var flags)
+            && (flags & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+        var chainVis = depth == 0 ? true : (parentChainVis && localVis);
+
+        var first = SafePtr(reader, node + Poe2.UiElement.Children);
+        if (first != 0 && reader.TryReadStruct<nint>(node + Poe2.UiElement.Children + 8, out var last))
+        {
+            var childCount = ((long)last - (long)first) / 8;
+            if (childCount is > 0 and <= 8192)
+            {
+                for (long k = 0; k < childCount; k++)
+                {
+                    var child = SafePtr(reader, first + (nint)(k * 8));
+                    if (child == 0) continue;
+                    var rci = depth == 0 ? (int)k : rootChildIndex;
+                    queue.Enqueue((child, node, depth + 1, rci, chainVis));
+                }
+            }
+        }
+
+        if (!includeAll && !chainVis) continue;
+        scannedNodes++;
+
+        var n = reader.TryReadBytes(node, body);
+        if (n < 0x20) continue;
+
+        var textHits = new List<(int off, string text)>();
+        var maxTextOff = Math.Min(0x400, n - 0x20);
+        for (var off = 0; off <= maxTextOff; off += 8)
+        {
+            if (!TryReadPlausibleStdWString(reader, body, n, off, strScratch, out var txt)) continue;
+            if (textFilter is not null && !txt.Contains(textFilter, StringComparison.OrdinalIgnoreCase)) continue;
+            textHits.Add((off, txt));
+        }
+
+        if (textHits.Count == 0) continue;
+
+        var parentOffs = new List<int>();
+        if (parent != 0)
+        {
+            var maxParOff = Math.Min(0x300, n - 8);
+            for (var off = 0; off <= maxParOff; off += 8)
+                if (BitConverter.ToInt64(body, off) == (long)parent)
+                    parentOffs.Add(off);
+        }
+
+        var posCand = new List<(int off, float x, float y)>();
+        var sizeCand = new List<(int off, float w, float h)>();
+        var maxFloatOff = Math.Min(0x300, n - 8);
+        for (var off = 0; off <= maxFloatOff; off += 4)
+        {
+            var a = BitConverter.ToSingle(body, off);
+            var b = BitConverter.ToSingle(body, off + 4);
+            if (!float.IsFinite(a) || !float.IsFinite(b)) continue;
+
+            if (a >= 0f && a <= 3840f && b >= 0f && b <= 2160f &&
+                (a == 0f || a >= 1f) && (b == 0f || b >= 1f) && (a >= 1f || b >= 1f))
+                posCand.Add((off, a, b));
+
+            if (a >= 10f && a <= 2000f && b >= 10f && b <= 1200f)
+                sizeCand.Add((off, a, b));
+        }
+
+        foreach (var (textOff, txt) in textHits)
+            matches.Add((node, parent, depth, rootChildIndex, localVis, chainVis, textOff, txt, parentOffs, posCand, sizeCand));
+    }
+
+    Console.WriteLine($"Walked {visited.Count} UiElement(s), scanned {scannedNodes}, found {matches.Count} text hit(s).\n");
+
+    static string EscapePreview(string s)
+    {
+        var clean = s.Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+        return clean.Length > 90 ? clean[..90] + "..." : clean;
+    }
+
+    static string FormatOffs(List<int> offs) =>
+        offs.Count == 0 ? "<none>" : string.Join(", ", offs.Select(o => $"+0x{o:X}"));
+
+    static string FormatPairs(List<(int off, float a, float b)> pairs, int max = 6) =>
+        pairs.Count == 0
+            ? "<none>"
+            : string.Join(" ", pairs.Take(max).Select(p => $"+0x{p.off:X}=({p.a:0.#},{p.b:0.#})"))
+              + (pairs.Count > max ? $" (+{pairs.Count - max} more)" : "");
+
+    if (textFilter is not null)
+    {
+        foreach (var m in matches.Take(60))
+        {
+            Console.WriteLine($"[rootChild={m.rootChildIndex} depth={m.depth} vis={(m.chainVis ? "Y" : (m.localVis ? "local" : "N"))}] node=0x{m.node:X16} parent=0x{m.parent:X16}");
+            Console.WriteLine($"  text@+0x{m.textOff:X3} : \"{EscapePreview(m.text)}\"");
+            Console.WriteLine($"  parentOff  : {FormatOffs(m.parentOffs)}");
+            Console.WriteLine($"  pos(x,y)   : {FormatPairs(m.posCand)}");
+            Console.WriteLine($"  size(w,h)  : {FormatPairs(m.sizeCand)}");
+        }
+        if (matches.Count > 60)
+            Console.WriteLine($"... ({matches.Count - 60} more hits omitted; narrow --text to see all)");
+    }
+    else
+    {
+        foreach (var grp in matches.GroupBy(m => m.rootChildIndex).OrderByDescending(g => g.Count()).Take(20))
+        {
+            Console.WriteLine($"=== rootChildIndex={grp.Key} ({grp.Count()} text hits) ===");
+            foreach (var m in grp.Take(6))
+            {
+                Console.WriteLine($"  depth={m.depth} node=0x{m.node:X16} text@+0x{m.textOff:X3}=\"{EscapePreview(m.text)}\"");
+                Console.WriteLine($"    parentOff={FormatOffs(m.parentOffs)}  pos={FormatPairs(m.posCand, 4)}  size={FormatPairs(m.sizeCand, 4)}");
+            }
+        }
+    }
+
+    if (matches.Count > 0)
+    {
+        var textHist = matches.GroupBy(m => m.textOff).OrderByDescending(g => g.Count()).Take(8);
+        var parHist = matches.SelectMany(m => m.parentOffs).GroupBy(o => o).OrderByDescending(g => g.Count()).Take(6);
+        var posHist = matches.SelectMany(m => m.posCand.Select(p => p.off)).GroupBy(o => o).OrderByDescending(g => g.Count()).Take(8);
+        var sizeHist = matches.SelectMany(m => m.sizeCand.Select(p => p.off)).GroupBy(o => o).OrderByDescending(g => g.Count()).Take(8);
+
+        Console.WriteLine("\n--- Offset frequency summary across matched UI elements ---");
+        Console.WriteLine("  TextStdWString : " + string.Join(", ", textHist.Select(g => $"+0x{g.Key:X}({g.Count()})")));
+        Console.WriteLine("  ParentPtr      : " + string.Join(", ", parHist.Select(g => $"+0x{g.Key:X}({g.Count()})")));
+        Console.WriteLine("  Pos(x,y)       : " + string.Join(", ", posHist.Select(g => $"+0x{g.Key:X}({g.Count()})")));
+        Console.WriteLine("  Size(w,h)      : " + string.Join(", ", sizeHist.Select(g => $"+0x{g.Key:X}({g.Count()})")));
+    }
+
+    return 0;
+}
+
+// ── Probe Quests: scan ServerData [0x0000..0x3000) for QuestStates StdMap / StdVector candidates ──
+static int RunProbeQuests(ProcessHandle process, MemoryReader reader)
+{
+    var (_, _, ai, _) = ResolveChain(process, reader);
+    if (ai == 0) { Console.Error.WriteLine("Could not resolve in-game chain (are you in game?)."); return 1; }
+
+    var serverData = SafePtr(reader, ai + Poe2.AreaInstance.ServerDataPtr);
+    if (serverData == 0)
+    {
+        Console.Error.WriteLine($"ServerData at AreaInstance+0x{Poe2.AreaInstance.ServerDataPtr:X} is null.");
+        return 1;
+    }
+
+    const int scanSize = 0x3000;
+    const int chunkSize = 0x200;
+    Console.WriteLine($"AreaInstance 0x{ai:X16}  ServerData(*+0x{Poe2.AreaInstance.ServerDataPtr:X}) 0x{serverData:X16}");
+    Console.WriteLine($"Scanning ServerData [0x0000..0x{scanSize:X}) in 8-byte steps...\n");
+
+    var sdBuf = new byte[scanSize];
+    var chunkOk = new bool[scanSize / chunkSize];
+    var readableBytes = 0;
+    for (var off = 0; off < scanSize; off += chunkSize)
+    {
+        if (reader.TryReadBytes(serverData + off, sdBuf.AsSpan(off, chunkSize)) == chunkSize)
+        {
+            chunkOk[off / chunkSize] = true;
+            readableBytes += chunkSize;
+        }
+    }
+    Console.WriteLine($"Readable ServerData span: 0x{readableBytes:X} / 0x{scanSize:X} bytes.\n");
+
+    bool RangeOk(int off, int len)
+    {
+        var startChunk = off / chunkSize;
+        var endChunk = (off + len - 1) / chunkSize;
+        for (var c = startChunk; c <= endChunk; c++)
+            if (c < 0 || c >= chunkOk.Length || !chunkOk[c]) return false;
+        return true;
+    }
+
+    // Part 1: plausible StdMap {HeadPtr, Size}
+    var mapCandidates = new List<(int off, nint head, long size, nint root)>();
+    var headBuf = new byte[0x20];
+    for (var o = 0; o + 0x10 <= scanSize; o += 8)
+    {
+        if (!RangeOk(o, 0x10)) continue;
+        var head = (nint)BitConverter.ToInt64(sdBuf, o);
+        var size = BitConverter.ToInt64(sdBuf, o + 8);
+        if (!IsUserPtr(head) || ((ulong)head & 7) != 0) continue;
+        if (size is < 1 or > 4000) continue;
+
+        if (reader.TryReadBytes(head, headBuf) != headBuf.Length) continue;
+        var headLeft = (nint)BitConverter.ToInt64(headBuf, Poe2.StdMapNode.Left);
+        var root = (nint)BitConverter.ToInt64(headBuf, Poe2.StdMapNode.Parent);
+        var headRight = (nint)BitConverter.ToInt64(headBuf, Poe2.StdMapNode.Right);
+        var headIsNil = headBuf[Poe2.StdMapNode.IsNil];
+
+        if (headIsNil != 1 || !IsUserPtr(root) || root == head) continue;
+        if (!IsUserPtr(headLeft) || !IsUserPtr(headRight)) continue;
+        if (!reader.TryReadStruct<byte>(root + Poe2.StdMapNode.IsNil, out var rootIsNil) || rootIsNil != 0) continue;
+
+        mapCandidates.Add((o, head, size, root));
+    }
+
+    Console.WriteLine($"=== StdMap candidates ({mapCandidates.Count}) ===");
+    var nodeData = new byte[0x30];
+    foreach (var (o, head, size, root) in mapCandidates.Take(30))
+    {
+        Console.WriteLine($"  +0x{o:X4}: StdMap size={size,-5} head=0x{head:X16} root=0x{root:X16}");
+        var q = new Queue<nint>();
+        q.Enqueue(root);
+        var seen = new HashSet<nint>();
+        var printed = 0;
+        while (q.Count > 0 && seen.Count < 64 && printed < 4)
+        {
+            var node = q.Dequeue();
+            if (node == 0 || node == head || !seen.Add(node)) continue;
+            if (!reader.TryReadStruct<byte>(node + Poe2.StdMapNode.IsNil, out var isNil) || isNil != 0) continue;
+            q.Enqueue(SafePtr(reader, node + Poe2.StdMapNode.Left));
+            q.Enqueue(SafePtr(reader, node + Poe2.StdMapNode.Right));
+
+            var got = reader.TryReadBytes(node + Poe2.StdMapNode.Data, nodeData);
+            if (got < 16) continue;
+            var k32 = BitConverter.ToUInt32(nodeData, 0);
+            var v32 = BitConverter.ToUInt32(nodeData, 4);
+            var q1 = BitConverter.ToUInt64(nodeData, 8);
+            var hexLen = Math.Min(32, got);
+            var hex = string.Join(' ', Enumerable.Range(0, hexLen).Select(j => nodeData[j].ToString("X2")));
+            var hint = FindStringHint(reader, nodeData.AsSpan(0, got));
+            Console.WriteLine($"      node 0x{node:X12} u32=({k32},{v32}) q1=0x{q1:X}  [{hex}]{(hint.Length > 0 ? $"  str=\"{hint}\"" : "")}");
+            printed++;
+        }
+    }
+
+    // Part 2: plausible StdVector {First, Last, End}
+    var vecCandidates = new List<(int off, nint first, long bytes, long capBytes, byte[] sample, string hint)>();
+    for (var o = 0; o + 24 <= scanSize; o += 8)
+    {
+        if (!RangeOk(o, 24)) continue;
+        var first = (nint)BitConverter.ToInt64(sdBuf, o);
+        var last = (nint)BitConverter.ToInt64(sdBuf, o + 8);
+        var end = (nint)BitConverter.ToInt64(sdBuf, o + 16);
+        if (!IsUserPtr(first) || !IsUserPtr(last) || !IsUserPtr(end)) continue;
+        if ((long)last <= (long)first || (long)end < (long)last) continue;
+
+        var bytes = (long)last - (long)first;
+        var capBytes = (long)end - (long)first;
+        if (bytes is < 8 or > 0x40000 || capBytes > 0x100000) continue;
+
+        var sampleLen = (int)Math.Min(64, bytes);
+        var sample = new byte[sampleLen];
+        if (reader.TryReadBytes(first, sample) != sampleLen) continue;
+
+        var hint = FindStringHint(reader, sample);
+        vecCandidates.Add((o, first, bytes, capBytes, sample, hint));
+    }
+
+    Console.WriteLine($"\n=== StdVector candidates ({vecCandidates.Count}, prioritized by string hints) ===");
+    int[] commonStrides = [8, 16, 24, 32, 40, 48];
+    var orderedVecs = vecCandidates
+        .OrderByDescending(v => v.hint.Length > 0)
+        .ThenBy(v => v.off)
+        .Take(40);
+    foreach (var v in orderedVecs)
+    {
+        var counts = string.Join(", ", commonStrides
+            .Where(s => v.bytes % s == 0 && v.bytes / s <= 4000)
+            .Select(s => $"{v.bytes / s}x{s}B"));
+        var hexLen = Math.Min(32, v.sample.Length);
+        var hex = string.Join(' ', Enumerable.Range(0, hexLen).Select(j => v.sample[j].ToString("X2")));
+        Console.WriteLine($"  +0x{v.off:X4}: StdVector first=0x{v.first:X12} bytes={v.bytes} (0x{v.bytes:X}) cap=0x{v.capBytes:X} [{counts}]{(v.hint.Length > 0 ? $"  str=\"{v.hint}\"" : "")}");
+        Console.WriteLine($"      data[0..{hexLen - 1}]: {hex}");
+    }
+    if (vecCandidates.Count > 40)
+        Console.WriteLine($"  ... ({vecCandidates.Count - 40} more StdVector candidates omitted)");
+
+    Console.WriteLine("\nTip: advance a quest step in-game and re-run --probe-quests to diff changed map sizes/values or vector bytes.");
+    return 0;
+}
+
+static bool IsUserPtr(nint p)
+{
+    var u = (ulong)p;
+    return u >= 0x10000 && u <= 0x7FFFFFFFFFFF;
+}
+
+static void PrintHexDump(ReadOnlySpan<byte> buf, string indent = "  ")
+{
+    var sb = new System.Text.StringBuilder(48);
+    for (var i = 0; i < buf.Length; i += 16)
+    {
+        sb.Clear();
+        var n = Math.Min(16, buf.Length - i);
+        for (var j = 0; j < n; j++)
+        {
+            if (j > 0) sb.Append(' ');
+            sb.Append(buf[i + j].ToString("X2"));
+        }
+        Console.WriteLine($"{indent}+0x{i:X2}  {sb}");
+    }
+}
+
+static bool IsPlausibleUiText(ReadOnlySpan<char> chars)
+{
+    var nonSpace = 0;
+    var alphaNum = 0;
+    for (var i = 0; i < chars.Length; i++)
+    {
+        var c = chars[i];
+        if (c == '\0') return false;
+        var ok = c is '\n' or '\r' or '\t'
+            || (c >= 0x20 && c <= 0x7E)
+            || (c >= 0xA0 && !char.IsControl(c) && !char.IsSurrogate(c));
+        if (!ok) return false;
+        if (!char.IsWhiteSpace(c)) nonSpace++;
+        if (char.IsLetterOrDigit(c)) alphaNum++;
+    }
+    return nonSpace >= 2 && alphaNum >= 1;
+}
+
+static bool TryReadPlausibleStdWString(MemoryReader reader, byte[] body, int bodyLen, int off, byte[] scratch, out string text)
+{
+    text = "";
+    if (off + 0x20 > bodyLen) return false;
+
+    var len = BitConverter.ToUInt64(body, off + 0x10);
+    var cap = BitConverter.ToUInt64(body, off + 0x18);
+    if (len is < 2 or > 120 || cap is < 7 or > 4096 || cap < len) return false;
+
+    var charLen = (int)len;
+    if (cap < 8)
+    {
+        var byteLen = charLen * 2;
+        if (off + byteLen + 2 > bodyLen) return false;
+        if (body[off + byteLen] != 0 || body[off + byteLen + 1] != 0) return false;
+        var s = System.Text.Encoding.Unicode.GetString(body, off, byteLen);
+        if (!IsPlausibleUiText(s)) return false;
+        text = s;
+        return true;
+    }
+
+    var ptr = (nint)BitConverter.ToInt64(body, off);
+    if (!IsUserPtr(ptr) || ((ulong)ptr & 1) != 0) return false;
+    var needBytes = (charLen + 1) * 2;
+    if (needBytes > scratch.Length) return false;
+    if (reader.TryReadBytes(ptr, scratch.AsSpan(0, needBytes)) != needBytes) return false;
+    if (scratch[charLen * 2] != 0 || scratch[charLen * 2 + 1] != 0) return false;
+
+    var heapStr = System.Text.Encoding.Unicode.GetString(scratch, 0, charLen * 2);
+    if (!IsPlausibleUiText(heapStr)) return false;
+    text = heapStr;
+    return true;
+}
+
+// Inspect 8-byte aligned qwords in a small struct buffer for direct or 1-hop UTF-16 string hints (e.g. .dat row IDs).
+static string FindStringHint(MemoryReader reader, ReadOnlySpan<byte> buf)
+{
+    for (var i = 0; i + 8 <= buf.Length; i += 8)
+    {
+        var p = (nint)BitConverter.ToInt64(buf.Slice(i, 8));
+        if (!IsUserPtr(p) || ((ulong)p & 1) != 0) continue;
+
+        var direct = reader.ReadStringUtf16(p, 48);
+        if (direct.Length is >= 2 and <= 48 && IsPlausibleUiText(direct))
+            return direct.Replace("\r", "").Replace("\n", " ");
+
+        // 1-hop: dat row pointer -> first or second qword points to UTF-16 ID/name
+        foreach (var innerOff in new[] { 0, 8 })
+        {
+            var p2 = SafePtr(reader, p + innerOff);
+            if (p2 == 0 || ((ulong)p2 & 1) != 0) continue;
+            var indirect = reader.ReadStringUtf16(p2, 48);
+            if (indirect.Length is >= 2 and <= 48 && IsPlausibleUiText(indirect))
+                return indirect.Replace("\r", "").Replace("\n", " ");
+        }
+    }
+    return "";
+}
+
 static bool HasFlag(string[] args, string flag) => Array.IndexOf(args, flag) >= 0;
+
+static string? TryGetStringArg(string[] args, string flag)
+{
+    var idx = Array.IndexOf(args, flag);
+    return idx >= 0 && idx + 1 < args.Length ? args[idx + 1] : null;
+}
 
 static int? TryGetIntArg(string[] args, string flag)
 {

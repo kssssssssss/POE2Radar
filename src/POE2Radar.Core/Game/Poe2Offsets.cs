@@ -354,11 +354,36 @@ public static class Poe2
     {
         public const int Self           = 0x08;  // ✓ self pointer
         public const int Children       = 0x10;  // ✓ StdVector of child UiElement pointers
+        public const int ElementName    = 0x98;  // ✓ StdWString (e.g. "HUD", "quest_display", "label_title")
+        public const int Parent         = 0xB8;  // ✓ parent UiElement pointer (validated 334/334 live 2026-12-18)
         public const int Flags          = 0x168; // ✓ uint; IsVisibleLocal = bit 0x0B (0x502EF1 vs 0x5026F1, xor=0x800)
         public const int FlagVisibleBit = 0x0B;  // ✓ visible bit (set when shown)
-        // Full visibility is hierarchical: an element is shown iff its own bit 0x0B AND every
-        // ancestor's bit are set. Walk Parent up to UiRoot (Parent offset still TBD).
-        // TODO: Position/Size offsets needed for pixel-perfect minimap overlay alignment.
-        // Need to probe a known UiElement with CE to find screen rect floats.
+    }
+
+    /// <summary>
+    /// UiElement text &amp; screen-rect offsets plus UiRoot panel indices for NPC dialog / quest tracker.
+    /// Validated live 2026-12-18 via POE2Radar.Research --probe-ui:
+    /// TextStdWString=+0x358, Pos=(+0x100,+0x104) in screen px, Size=(+0x270,+0x274) in screen px,
+    /// QuestTrackerPanelIndex=7 ("quests_display_pages_root" -> "quest_display").
+    /// NpcDialogPanelIndex remains -1 until probed while an NPC dialog window is open.
+    /// </summary>
+    public static class UiElementTextAndRect
+    {
+        public const int TextStdWString         = 0x358; // ✓ live validated on labels, chat, menu buttons
+        public const int PosX                   = 0x100; // ✓ live validated (screen pixels relative to parent)
+        public const int PosY                   = 0x104; // ✓ live validated
+        public const int Width                  = 0x270; // ✓ live validated (screen pixels)
+        public const int Height                 = 0x274; // ✓ live validated
+        public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
+        public const int NpcDialogPanelIndex    = 24;    // ✓ live validated 2026-12-18 (rootChildIndex=24, NPC "Una" dialog)
+        public const int QuestTrackerPanelIndex = 7;     // ✓ live validated (rootChildIndex=7 quests_display_pages_root)
+    }
+
+    /// <summary>
+    /// Quest state offsets on ServerData. Gated by 0 (= uncalibrated until live-probed in-zone via POE2Radar.Research).
+    /// </summary>
+    public static class QuestStateOffsets
+    {
+        public const int ServerDataQuestStatesMap = 0;
     }
 }

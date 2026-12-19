@@ -24,6 +24,7 @@ public sealed class Poe2Live
     private readonly Dictionary<nint, nint> _monsterAddr = new();  // entity → Monster component (0 = none)
     private readonly Dictionary<nint, nint> _targetableAddr = new(); // entity → Targetable component (0 = none)
     private readonly Dictionary<nint, nint> _pathfindingAddr = new(); // entity → Pathfinding component (0 = none)
+    private readonly Dictionary<nint, nint> _npcAddr = new();         // entity → NPC component (0 = none)
     private readonly Dictionary<nint, EntityCategory> _category = new();
     private readonly Dictionary<nint, string> _meta = new();
     private readonly Dictionary<nint, nint> _iconAddr = new();     // entity → MinimapIcon component (0 = none); game POI
@@ -63,7 +64,7 @@ public sealed class Poe2Live
         int HpCur, int HpMax, bool Poi, byte Reaction, Rarity Rarity, bool Opened,
         bool IsBoss = false, bool IsTargetable = true, bool IsLocked = false, bool IsLarge = false,
         float Scale = 1f, int BaseSpeed = -1, LeagueMechanic League = LeagueMechanic.None,
-        bool IconComplete = false)
+        bool IconComplete = false, bool HasQuestMarker = false)
     {
         public bool IsAlive => HpMax <= 0 || HpCur > 0;
         public bool HasLife => HpMax > 0;
@@ -75,6 +76,20 @@ public sealed class Poe2Live
 
     public readonly record struct MapUi(bool IsVisible, float ShiftX, float ShiftY, float Zoom);
     public readonly record struct MinimapUi(bool Available, float ShiftX, float ShiftY, float Zoom);
+
+    public readonly record struct UiNode(nint Address, string Text, float X, float Y, float Width, float Height, bool Visible, int Depth);
+
+    public sealed record NpcDialogInfo(
+        bool IsOpen,
+        string Title,
+        IReadOnlyList<UiNode> Options,
+        float CanvasWidth = 0f,
+        float CanvasHeight = 0f)
+    {
+        public static readonly NpcDialogInfo Closed = new(false, "", Array.Empty<UiNode>());
+    }
+
+    public sealed record QuestEntry(string Id, string Title, string Detail, int State, bool Completed);
 
     /// <summary>A static tile-based landmark: a notable terrain feature and its grid centroid.</summary>
     public readonly record struct Landmark(string Name, string Path, System.Numerics.Vector2 Center, int TileCount);
@@ -237,7 +252,7 @@ public sealed class Poe2Live
         if (areaInstance != _entCacheKey)
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
-            _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear();
+            _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
             _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
         }
@@ -302,9 +317,10 @@ public sealed class Poe2Live
 
             var league = DetectLeague(_meta.GetValueOrDefault(entity, ""));
             var (poi, iconComplete) = ReadIcon(entity);
+            var hasQuestMarker = cat == EntityCategory.Npc && ReadNpcMarker(entity);
             var dot = new EntityDot(id, entity, g, wv, cat, _meta.GetValueOrDefault(entity, ""), hpCur, hpMax,
                 poi, ReadReaction(entity), rarity, opened,
-                isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete);
+                isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker);
             dots.Add(dot);
             liveIds.Add(id);
 
@@ -337,8 +353,19 @@ public sealed class Poe2Live
     {
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
-        _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity);
+        _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
         _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity);
+    }
+
+    public bool ReadNpcMarker(nint entity)
+    {
+        if (!_npcAddr.TryGetValue(entity, out var npc))
+        {
+            npc = ResolveComponent(entity, "NPC");
+            _npcAddr[entity] = npc;
+        }
+        if (npc == 0) return false;
+        return _reader.TryReadStruct<byte>(npc + Poe2.NpcComponent.MarkerEnabled, out var b) && b != 0;
     }
 
     /// <summary>
@@ -698,6 +725,186 @@ public sealed class Poe2Live
         return (flags & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
     }
 
+    public bool IsNpcDialogReaderCalibrated =>
+        Poe2.UiElementTextAndRect.TextStdWString > 0
+        && Poe2.UiElementTextAndRect.Width > 0
+        && Poe2.UiElementTextAndRect.NpcDialogPanelIndex >= 0;
+
+    public bool IsQuestReaderCalibrated =>
+        Poe2.QuestStateOffsets.ServerDataQuestStatesMap > 0
+        || (Poe2.UiElementTextAndRect.TextStdWString > 0
+            && Poe2.UiElementTextAndRect.QuestTrackerPanelIndex >= 0);
+
+    public NpcDialogInfo ReadNpcDialog(nint inGameState)
+    {
+        if (!IsNpcDialogReaderCalibrated || inGameState == 0) return NpcDialogInfo.Closed;
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return NpcDialogInfo.Closed;
+        var panel = GetUiChild(uiRoot, Poe2.UiElementTextAndRect.NpcDialogPanelIndex);
+        if (panel == 0 || !IsVisible(panel)) return NpcDialogInfo.Closed;
+
+        var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 512, maxDepth: 12);
+        string title = "";
+        var options = new List<UiNode>(nodes.Count);
+        foreach (var node in nodes)
+        {
+            var elName = ReadUiStdWString(node.Address + Poe2.UiElement.ElementName);
+            if (string.Equals(elName, "name_label", StringComparison.OrdinalIgnoreCase) && title.Length == 0)
+            {
+                title = node.Text;
+                continue;
+            }
+            options.Add(node);
+        }
+        if (title.Length == 0 && nodes.Count > 0) title = nodes[0].Text;
+
+        var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
+        return new NpcDialogInfo(true, title, options, canvasW, canvasH);
+    }
+
+    private (float Width, float Height) ReadUiCanvasSize(nint uiRoot)
+    {
+        int wOff = Poe2.UiElementTextAndRect.Width;
+        int hOff = Poe2.UiElementTextAndRect.Height;
+        if (wOff > 0 && hOff > 0
+            && _reader.TryReadStruct<float>(uiRoot + wOff, out var rw)
+            && _reader.TryReadStruct<float>(uiRoot + hOff, out var rh)
+            && rw >= 320f && rw <= 7680f && rh >= 240f && rh <= 4320f)
+        {
+            return (rw, rh);
+        }
+        return (2560f, 1600f);
+    }
+
+    public IReadOnlyList<QuestEntry> ReadQuests(nint inGameState, nint areaInstance)
+    {
+        if (!IsQuestReaderCalibrated) return Array.Empty<QuestEntry>();
+
+        int mapOff = Poe2.QuestStateOffsets.ServerDataQuestStatesMap;
+        if (mapOff > 0 && areaInstance != 0)
+        {
+            var fromServer = ReadQuestsFromServerData(areaInstance, mapOff);
+            if (fromServer.Count > 0) return fromServer;
+        }
+
+        int textOff = Poe2.UiElementTextAndRect.TextStdWString;
+        int trackerIdx = Poe2.UiElementTextAndRect.QuestTrackerPanelIndex;
+        if (textOff > 0 && trackerIdx >= 0 && inGameState != 0)
+        {
+            var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+            if (uiRoot == 0) return Array.Empty<QuestEntry>();
+            var panel = GetUiChild(uiRoot, trackerIdx);
+            if (panel == 0 || !IsVisible(panel)) return Array.Empty<QuestEntry>();
+
+            var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 256, maxDepth: 10);
+            if (nodes.Count == 0) return Array.Empty<QuestEntry>();
+
+            var list = new List<QuestEntry>(nodes.Count);
+            for (int i = 0; i < nodes.Count; i++)
+                list.Add(new QuestEntry($"ui_quest_{i}", nodes[i].Text, "", 1, false));
+            return list;
+        }
+
+        return Array.Empty<QuestEntry>();
+    }
+
+    private nint GetUiChild(nint parent, int index)
+    {
+        if (parent == 0 || index < 0) return 0;
+        var first = Ptr(parent + Poe2.UiElement.Children);
+        if (first == 0 || !_reader.TryReadStruct<nint>(parent + Poe2.UiElement.Children + 8, out var last)) return 0;
+        var count = ((long)last - (long)first) / 8;
+        if (count <= 0 || count > 8192 || index >= count) return 0;
+        return Ptr(first + (nint)(index * 8));
+    }
+
+    private List<UiNode> CollectVisibleUiTextNodes(nint root, int maxNodes, int maxDepth)
+    {
+        var results = new List<UiNode>();
+        int textOff = Poe2.UiElementTextAndRect.TextStdWString;
+        int posXOff = Poe2.UiElementTextAndRect.PosX;
+        int posYOff = Poe2.UiElementTextAndRect.PosY;
+        int widthOff = Poe2.UiElementTextAndRect.Width;
+        int heightOff = Poe2.UiElementTextAndRect.Height;
+        int scaleOff = Poe2.UiElementTextAndRect.Scale;
+
+        var queue = new Queue<(nint Addr, float OriginX, float OriginY, int Depth)>();
+        var visited = new HashSet<nint>();
+        queue.Enqueue((root, 0f, 0f, 0));
+
+        while (queue.Count > 0 && visited.Count < maxNodes)
+        {
+            var (el, ox, oy, depth) = queue.Dequeue();
+            if (el == 0 || !visited.Add(el) || !IsVisible(el)) continue;
+
+            float scale = 1f;
+            if (scaleOff > 0 && _reader.TryReadStruct<float>(el + scaleOff, out var s) && s > 0.01f && s <= 10f)
+                scale = s;
+
+            float lx = 0f, ly = 0f, w = 0f, h = 0f;
+            if (posXOff > 0) _reader.TryReadStruct<float>(el + posXOff, out lx);
+            if (posYOff > 0) _reader.TryReadStruct<float>(el + posYOff, out ly);
+            if (widthOff > 0) _reader.TryReadStruct<float>(el + widthOff, out w);
+            if (heightOff > 0) _reader.TryReadStruct<float>(el + heightOff, out h);
+
+            float absX = ox + lx * scale;
+            float absY = oy + ly * scale;
+            float absW = w * scale;
+            float absH = h * scale;
+
+            var text = textOff > 0 ? ReadUiStdWString(el + textOff).Trim() : "";
+            if (text.Length > 0)
+                results.Add(new UiNode(el, text, absX, absY, absW, absH, true, depth));
+
+            if (depth >= maxDepth) continue;
+            var first = Ptr(el + Poe2.UiElement.Children);
+            if (first == 0 || !_reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var last)) continue;
+            var count = ((long)last - (long)first) / 8;
+            if (count is <= 0 or > 4096) continue;
+            for (long k = 0; k < count; k++)
+            {
+                var child = Ptr(first + (nint)(k * 8));
+                if (child != 0) queue.Enqueue((child, absX, absY, depth + 1));
+            }
+        }
+
+        return results;
+    }
+
+    private List<QuestEntry> ReadQuestsFromServerData(nint areaInstance, int mapOff)
+    {
+        var list = new List<QuestEntry>();
+        var serverData = Ptr(areaInstance + Poe2.AreaInstance.ServerDataPtr);
+        if (serverData == 0) return list;
+
+        var head = Ptr(serverData + mapOff);
+        _reader.TryReadStruct<int>(serverData + mapOff + 8, out var size);
+        if (head == 0 || size <= 0 || size > 4096) return list;
+
+        var root = Ptr(head + Poe2.StdMapNode.Parent);
+        var queue = new Queue<nint>();
+        var visited = new HashSet<nint>();
+        var buf = new byte[0x30];
+        queue.Enqueue(root);
+
+        while (queue.Count > 0 && visited.Count < 8192)
+        {
+            var node = queue.Dequeue();
+            if (node == 0 || node == head || !visited.Add(node)) continue;
+            if (_reader.TryReadBytes(node, buf) < buf.Length) continue;
+            if (buf[Poe2.StdMapNode.IsNil] != 0) continue;
+
+            queue.Enqueue((nint)BitConverter.ToInt64(buf, Poe2.StdMapNode.Left));
+            queue.Enqueue((nint)BitConverter.ToInt64(buf, Poe2.StdMapNode.Right));
+
+            var questId = BitConverter.ToUInt32(buf, Poe2.StdMapNode.KeyId);
+            var state = BitConverter.ToInt32(buf, Poe2.StdMapNode.ValueEntityPtr);
+            list.Add(new QuestEntry($"quest_{questId}", $"Quest {questId}", "", state, state == 0));
+        }
+
+        return list;
+    }
+
     // ── internals ───────────────────────────────────────────────────────────
 
     private Vector3? EntityWorld(nint entity)
@@ -879,6 +1086,30 @@ public sealed class Poe2Live
         var details = Ptr(entity + Poe2.Entity.EntityDetailsPtr);
         if (details == 0) return string.Empty;
         return ReadStdWString(details + Poe2.EntityDetails.Name);
+    }
+
+    private string ReadUiStdWString(nint addr)
+    {
+        if (!_reader.TryReadStruct<long>(addr + 0x10, out var len64) || len64 <= 0 || len64 > 512) return string.Empty;
+        if (!_reader.TryReadStruct<long>(addr + 0x18, out var cap64) || cap64 < len64 || cap64 > 4096) return string.Empty;
+        var len = (int)len64;
+        string s;
+        if (cap64 < 8)
+            s = _reader.ReadStringUtf16(addr, len);
+        else
+        {
+            var ptr = Ptr(addr);
+            if (ptr == 0) return string.Empty;
+            s = _reader.ReadStringUtf16(ptr, len);
+        }
+        if (s.Length == 0) return string.Empty;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c is '\n' or '\r' or '\t') continue;
+            if (char.IsControl(c) || char.IsSurrogate(c)) return string.Empty;
+        }
+        return s;
     }
 
     private string ReadStdWString(nint addr)
