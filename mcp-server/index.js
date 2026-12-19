@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const API = "http://localhost:7777";
+const API = process.env.POE2RADAR_API || "http://localhost:7777";
 
 async function api(path, method = "GET", body = null) {
   const opts = { method, headers: {} };
@@ -386,6 +386,94 @@ server.tool("build_import_character",
     const body = { json };
     if (profileId !== undefined) body.profileId = profileId;
     const res = await api("/api/build/import", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+// ── Offline Passive Skill Tree Simulator ──
+
+server.tool("tree_versions",
+  "List all available offline PoE2 passive skill tree versions and the default version",
+  {},
+  async () => {
+    const res = await api("/api/tree/versions");
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("tree_preset",
+  "Load an offline passive skill tree build preset (default: deadeye_leveling) with its evaluated stat report",
+  {
+    id: z.string().optional().describe("Preset ID (default: deadeye_leveling)"),
+    version: z.string().optional().describe("Optional passive tree version override"),
+  },
+  async ({ id, version }) => {
+    const params = new URLSearchParams();
+    if (id !== undefined) params.set("id", id);
+    if (version !== undefined) params.set("version", version);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    const res = await api(`/api/tree/preset${qs}`);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("tree_evaluate",
+  "Evaluate an offline TreeBuildSnapshot for connectivity, point usage, aggregated stats across Main/WeaponSet1/WeaponSet2, and unimplemented mechanics",
+  {
+    build: z.record(z.any()).describe("TreeBuildSnapshot JSON object to evaluate"),
+    version: z.string().optional().describe("Optional passive tree version override"),
+  },
+  async ({ build, version }) => {
+    const body = { build };
+    if (version !== undefined) body.version = version;
+    const res = await api("/api/tree/evaluate", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("tree_compare",
+  "Compare two offline TreeBuildSnapshot builds (point usage, added/removed nodes per layer, attribute choice diffs, and stat deltas)",
+  {
+    buildA: z.record(z.any()).describe("Baseline TreeBuildSnapshot JSON object"),
+    buildB: z.record(z.any()).describe("Candidate TreeBuildSnapshot JSON object"),
+    version: z.string().optional().describe("Optional passive tree version override"),
+  },
+  async ({ buildA, buildB, version }) => {
+    const body = { buildA, buildB };
+    if (version !== undefined) body.version = version;
+    const res = await api("/api/tree/compare", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("tree_plan_candidates",
+  "Plan shortest paths and combined greedy allocation order for a list of candidate passive node IDs from a TreeBuildSnapshot",
+  {
+    build: z.record(z.any()).describe("Starting TreeBuildSnapshot JSON object"),
+    candidateNodeIds: z.array(z.string()).describe("Candidate passive/ascendancy node IDs to plan paths to"),
+    version: z.string().optional().describe("Optional passive tree version override"),
+  },
+  async ({ build, candidateNodeIds, version }) => {
+    const body = { build, candidateNodeIds };
+    if (version !== undefined) body.version = version;
+    const res = await api("/api/tree/plan", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("tree_simulate_path",
+  "Preview the shortest connected path and point cost to allocate a target passive node on Main, WeaponSet1, or WeaponSet2",
+  {
+    build: z.record(z.any()).describe("Current TreeBuildSnapshot JSON object"),
+    targetNodeId: z.string().describe("Target passive or ascendancy node ID"),
+    layer: z.enum(["Main", "WeaponSet1", "WeaponSet2"]).optional().describe("Allocation layer (default: Main)"),
+    version: z.string().optional().describe("Optional passive tree version override"),
+  },
+  async ({ build, targetNodeId, layer, version }) => {
+    const body = { build, targetNodeId };
+    if (layer !== undefined) body.layer = layer;
+    if (version !== undefined) body.version = version;
+    const res = await api("/api/tree/path", "POST", body);
     return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
   }
 );

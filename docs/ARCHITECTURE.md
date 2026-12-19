@@ -1,6 +1,6 @@
 # POE2Radar 系统架构文档
 
-本文档记录 POE2Radar 的模块边界、脚本运行时、领域模型、策略调度管线、离线仿真与回放架构、离线数据驱动构筑引擎（`BuildEngine`），以及后续演进方向。所有类型名、文件路径、路由和状态定义均对应当前仓库源码。
+本文档记录 POE2Radar 的模块边界、脚本运行时、领域模型、策略调度管线、离线仿真与回放架构、离线数据驱动构筑引擎（`BuildEngine`）、独立离线被动天赋树模拟器（`PassiveTree` / `/passive-tree`），以及后续演进方向。所有类型名、文件路径、路由和状态定义均对应当前仓库源码。
 
 ## 1. 系统概览与三项目边界规则
 
@@ -8,10 +8,10 @@
 
 | 项目 | 路径 | 职责范围 | 禁止依赖 |
 |---|---|---|---|
-| `POE2Radar.Core` | `src/POE2Radar.Core/` | 外部进程内存读取、PoE2 偏移表（`Poe2Offsets.cs`）、AOB 特征码扫描、实时游戏状态读取（`Poe2Live`）、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、探索追踪（`ExplorationTracker`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、内存补丁管理（`CheatManager`）、**离线数据驱动构筑引擎**（`BuildEngine/*`：`BuildProfileRegistry`, `StageResolver`, `StatCalculator`, `RequirementChecker`, `PassiveTreeEngine`, `EquipmentEvaluator`, `BuildAdvisor`, `BuildSerialization`, `SimulatedCharacterFactory`） | 禁止引用 Direct2D、WinForms、`HttpListener`、Jint 或键鼠输入模块 |
-| `POE2Radar.Overlay` | `src/POE2Radar.Overlay/` | 主循环（`RadarApp`，144Hz 渲染与 30Hz 世界刷新）、Direct2D 透明覆盖层、统一输入仲裁器（`InputArbiter`）、自动化规则引擎（`AutoRuleEngine`）、Jint 脚本引擎（`ScriptEngine`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、业务策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP 服务与 Web 控制台（`ApiServer` 含 `/api/build/*`、`DashboardHtml` 含“构筑引擎 / Build Engine”标签页） | 禁止内嵌逆向扫描探针 CLI 逻辑 |
+| `POE2Radar.Core` | `src/POE2Radar.Core/` | 外部进程内存读取、PoE2 偏移表（`Poe2Offsets.cs`）、AOB 特征码扫描、实时游戏状态读取（`Poe2Live`）、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、探索追踪（`ExplorationTracker`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、内存补丁管理（`CheatManager`）、**离线数据驱动构筑引擎**（`BuildEngine/*`：`BuildProfileRegistry`, `StageResolver`, `StatCalculator`, `RequirementChecker`, `PassiveTreeEngine`, `EquipmentEvaluator`, `BuildAdvisor`, `BuildSerialization`, `SimulatedCharacterFactory`）、**离线官方被动天赋树引擎**（`PassiveTree/*`：`PassiveTreeModels`, `PassiveTreeLocalization`, `OfficialTreeParser`, `PassiveTreeRepository`, `PassiveTreeBuildState`, `PassiveTreeStatAggregator`, `PassiveTreeSimulator` + 内嵌 GGG 1.0.0 数据） | 禁止引用 Direct2D、WinForms、`HttpListener`、Jint 或键鼠输入模块 |
+| `POE2Radar.Overlay` | `src/POE2Radar.Overlay/` | 主循环（`RadarApp`，144Hz 渲染与 30Hz 世界刷新）、Direct2D 透明覆盖层、统一输入仲裁器（`InputArbiter`）、自动化规则引擎（`AutoRuleEngine`）、Jint 脚本引擎（`ScriptEngine`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、业务策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP 服务与 Web 控制台（`ApiServer` 含 `/api/build/*` 与 `/api/tree/*`、`DashboardHtml` 含“构筑引擎 / Build Engine”标签页、`PassiveTreeHtml` 提供 `/passive-tree` PixiJS v8 WebGL 天赋树模拟器与本地 `/assets/pixi.min.js`，支持 `--tree-server` 独立离线启动） | 禁止内嵌逆向扫描探针 CLI 逻辑 |
 | `POE2Radar.Research` | `src/POE2Radar.Research/` | 开发期偏移探测、内存转储与版本校验 CLI（`--verify`, `--probe-npc`, `--probe-ui`, `--probe-quests` 等） | 不参与 `Overlay.exe` 发布打包 |
-| `poe2radar-mcp` | `mcp-server/index.js` | Node.js stdio MCP 服务，将 `http://localhost:7777` 封装为 33 个 AI 工具（含 6 个 `BuildEngine` 离线构筑工具） | 不直接读写游戏进程内存 |
+| `poe2radar-mcp` | `mcp-server/index.js` | Node.js stdio MCP 服务，将 `http://localhost:7777` 封装为 39 个 AI 工具（含 6 个 `BuildEngine` 工具与 6 个 `PassiveTree` 工具） | 不直接读写游戏进程内存 |
 
 ### 外部只读与安全约束
 
@@ -19,7 +19,7 @@
 - 键鼠模拟仅在游戏窗口处于前台、角色在局内、满足冷却且用户主动开启时生效，并受 `F6`（脚本启停）与 `F8`（自动规则总开关）控制。
 - 实机运行时，`RadarApp` 将 `AutoRuleEngine`、`ScriptEngine` 与 `StrategyRunner` 全部接入共享的 `InputArbiter`。生存级药剂按键（`InputPriority.Survival`）可抢占普通脚本和导航动作，且脚本退出触发的 `ReleaseAll()` 不会打断在途生存按键。
 - 模拟模式（Dry-Run）与离线回放通过 `DryRunInputGuard` 在对象装配期替换 `IScriptInput`，从结构上阻断真实操作系统输入。
-- 构筑引擎（`BuildEngine`）与 `/api/build/*` 端点严格保持**纯本地离线**，绝不读写 PoE2 游戏进程内存，也绝不发送任何键鼠输入。
+- 构筑引擎（`BuildEngine`）、`/api/build/*` 以及被动天赋树模拟器（`PassiveTree`、`/passive-tree`、`/api/tree/*`、`--tree-server`）严格保持**纯本地离线**，绝不读写 PoE2 游戏进程内存，也绝不发送任何键鼠输入。
 
 ## 2. 系统总体架构与核心决策
 
@@ -44,9 +44,10 @@ flowchart LR
     NativeInput["NativeScriptInput (SendInputNative)"]
     OverlayUI["OverlayRenderer (Direct2D 覆盖层)"]
     BuildEng["BuildEngine (POE2Radar.Core 离线构筑引擎 / config/builds/*.json)"]
-    Api["ApiServer (并发异步 HTTP :7777)"]
-    Web["Web Dashboard (浏览器控制台 / 构筑引擎 Tab)"]
-    MCP["mcp-server (33 个 stdio 工具)"]
+    PassiveTree["PassiveTree (POE2Radar.Core 官方 1.0.0 树 / config/passive-tree/)"]
+    Api["ApiServer (并发异步 HTTP :7777 / --tree-server)"]
+    Web["Web UI (Dashboard + /passive-tree PixiJS v8 离线模拟器)"]
+    MCP["mcp-server (39 个 stdio 工具)"]
 
     PoE2 --> Core
     Core --> RadarApp
@@ -55,6 +56,7 @@ flowchart LR
     RadarApp --> Runtime
     RadarApp --> AutoRules
     BuildEng --> Api
+    PassiveTree --> Api
     Sim --> Runtime
     Replay --> Runtime
     Runtime --> Engine
@@ -85,7 +87,7 @@ flowchart TD
     Nav["NavigatorService (A* 缓存 + SimplifyLos + FrontierExplorer + 4 级卡死恢复)"]
     Arbiter["InputArbiter (7 级优先级 + 60/s 限流)"]
     InputOut["输入后端 (NativeScriptInput / DryRunInputGuard / SimInput)"]
-    AiLoop["AI MCP 闭环 (33 工具: 构筑规划 + 脚本调试 -> /api/sim/run 回归 -> Dry-Run -> 实机)"]
+    AiLoop["AI MCP 闭环 (39 工具: 构筑与天赋树仿真 + 脚本调试 -> /api/sim/run 回归 -> Dry-Run -> 实机)"]
 
     Ingest --> WorldModel
     WorldModel --> Runner
@@ -202,6 +204,7 @@ Overlay 同时运行渲染线程（144Hz）、世界刷新循环（30Hz）、脚
 | `DecisionTraceLog` | `src/POE2Radar.Overlay/Runtime/DecisionTrace.cs` | `lock (_lock)` 保护上限 300 条的环形队列，返回数组切片快照 |
 | `SessionRecorderPlugin` | `src/POE2Radar.Overlay/Runtime/Plugins.cs` | `lock (_lock)` 保护 `SnapshotRecorder` 生命周期与帧写入，`volatile _enabled` 控制启停 |
 | `BuildProfileRegistry` | `src/POE2Radar.Core/BuildEngine/BuildProfileRegistry.cs` | `lock (_sync)` 保护 `_profiles` 字典读取、排序列表快照与运行时热注册 |
+| `PassiveTreeRepository` | `src/POE2Radar.Core/PassiveTree/PassiveTreeRepository.cs` | `ConcurrentDictionary` 配合 `Lazy<PassiveTreeData>`（`ExecutionAndPublication`）保护多版本内嵌与外部 `config/passive-tree/*` 解析缓存 |
 | `ApiServer` | `src/POE2Radar.Overlay/Web/ApiServer.cs` | `Loop()` 接收 `HttpListenerContext` 后通过 `Task.Run(() => HandleSafe(ctx))` 并发分发，长耗时调试、构筑推演或仿真请求不阻塞 `/state` 与 `/health` |
 
 ## 4. 领域模型、寻路升级与策略运行时
@@ -296,7 +299,7 @@ flowchart TD
 - **`AutoFlaskPlugin`**（`Band = DecisionBand.Survival`）。桥接 `AutoRuleEngine`，基于当前快照与 `WorldModel` 构造 `AutoRuleContext`，命中规则后以 `InputPriority.Survival` 触发按键并调用 `MarkFired`。
 - **`SessionRecorderPlugin`**（`Band = DecisionBand.Idle`）。作为被动观察者挂载 `SnapshotRecorder`，提供 `StartRecording(path, sessionName?)`、`StopRecording()` 与 `RecordedFrames`，在不中断决策链的前提下按虚拟耗时录制每一帧快照。
 
-每轮决策生成 `DecisionTrace(Tick, TimestampUtc, AreaCode, Band, Actor, Action, Outcome, DurationMs)` 写入 `DecisionTraceLog`（上限 300 条）。`ApiServer` 暴露 `/api/strategy/status`、`/api/strategy/traces`、`/api/strategy/start`、`/api/strategy/stop`、`/api/sim/run` 与 `/api/build/*` 端点，`mcp-server/index.js` 将上述调试、策略观测、离线仿真与构筑规划能力封装为 33 个标准 MCP 工具。
+每轮决策生成 `DecisionTrace(Tick, TimestampUtc, AreaCode, Band, Actor, Action, Outcome, DurationMs)` 写入 `DecisionTraceLog`（上限 300 条）。`ApiServer` 暴露 `/api/strategy/status`、`/api/strategy/traces`、`/api/strategy/start`、`/api/strategy/stop`、`/api/sim/run`、`/api/build/*` 与 `/api/tree/*` 端点，`mcp-server/index.js` 将上述调试、策略观测、离线仿真、构筑规划与被动天赋树仿真能力封装为 39 个标准 MCP 工具。
 
 ## 5. 离线物理模拟器与快照回放
 
@@ -350,7 +353,22 @@ flowchart TD
 | 换装对比与方案编排 | `EquipmentEvaluator.cs`, `BuildDiffPlanner.cs` (`BuildAdvisor`) | 按 `Clear` / `Boss` / `Survival` 权重对比候选装备给出 `SwapVerdict`；整合 `GearCheckpoints`、`PendingVerification` 与跨版本增量 `BuildDiff` |
 | 序列化与演示工厂 | `BuildSerialization.cs`, `SimulatedCharacterFactory.cs` | 读写 `CharacterState` / `BuildAdjustmentPlan` JSON（兼容旧版 `配点助手.html` 的 `deadeye-plan.json`）；为任意流派生成离线演示角色 |
 
-## 7. 分阶段演进路线图
+## 7. 离线官方被动天赋树模拟器（`PassiveTree` 与 `/passive-tree`）
+
+`src/POE2Radar.Core/PassiveTree/` 与 `src/POE2Radar.Overlay/Web/PassiveTreeHtml.cs` 提供基于 GGG 官方 PoE2 `1.0.0` 导出数据（5,593 节点、2,046 分组、6,585 连线，SHA-256 `765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966`）的 100% 离线被动天赋树仿真引擎与 WebGL 交互式模拟器，完整文档见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)。
+
+| 组件 | 文件 | 职责 |
+|---|---|---|
+| 模型与轨道常数 | `PassiveTreeModels.cs` | 13 类 `TreeNodeKind`、验证通过的 PoE2 1.0.0 轨道半径 `[0,82,164,334,488,657,839,250,1076,1320]` 与槽位 `[1,12,24,24,72,72,72,24,72,144]`、`PassiveTreeData` 索引与中英双语检索 |
+| 双语清理与本地化 | `PassiveTreeLocalization.cs` | 清除 GGG 词缀标记，翻译职业、升华、节点类型、精选大点/基石与常见词缀句式 |
+| 官方树解析器 | `OfficialTreeParser.cs` | 解析原始或 `.gz` 官方 `data.json`、校验坐标误差（实测 `< 0.1px`，`0.095px`）、构建无向图与曲线弧段几何（`connections[].orbitX/orbitY` 与同组同轨道 PoB2 弧线） |
+| 多版本仓库 | `PassiveTreeRepository.cs` | 线程安全 `Lazy<PassiveTreeData>` 缓存；加载内嵌 `1.0.0` 并自动发现 `config/passive-tree/<ver>/` 外部补丁覆盖（零重新编译升级） |
+| 构筑状态与分享码 | `PassiveTreeBuildState.cs` | `TreeAllocationLayer`（`Main`/`WeaponSet1`/`WeaponSet2`）、`TreeBuildSnapshot`、`PassiveTreeSerializer`（JSON 与 `POE2TREE1:` GZip+Base64Url 分享码）及全部报告 DTO |
+| 诚实属性聚合器 | `PassiveTreeStatAggregator.cs` | 分层汇总 Main / Set I / Set II 52 个确定性线性桶与三围；显式输出 `UnimplementedMechanics` 并拒绝生成伪造 DPS |
+| 路径与分配引擎 | `PassiveTreeSimulator.cs` | 多源 BFS 最短路径、武器套规则与无缝提升、防断链/级联撤回、构筑对比、多目标候选规划与官方 1.0.0 锐眼闪电箭开荒预设（53 常规 + 6 升华点） |
+| WebGL 交互界面 | `PassiveTreeHtml.cs`（Overlay） | `/passive-tree` 单页模拟器，使用本地内嵌 PixiJS v8.6.6（`/assets/pixi.min.js`，MIT）、原创程序化 GPU 纹理缓存与空间网格视口裁剪（`CELL = 1600`），支持 `--tree-server` 独立离线启动 |
+
+## 8. 分阶段演进路线图
 
 ### 已完成阶段
 
@@ -360,6 +378,7 @@ flowchart TD
 4. **领域模型、寻路升级与统一输入仲裁**。新增 `WorldModel`（7 类事件、实体速度轨迹、TTL 黑名单与风筝向量）；升级 `AStarPathfinder` 支持 `ArrayPool` 缓冲、危险权重 `dangerCost`、`HasLineOfSight` 与 `SimplifyLos`；新增 `FrontierExplorer` 聚类前沿探索并接入 `NavApi`；落地 `InputArbiter`（7 级优先级、生存级抢占与 60/s 限流）并在 `RadarApp` 中统一接管 `AutoRuleEngine`、`ScriptEngine` 与 `StrategyRunner`。
 5. **策略运行时、插件与 AI 闭环工具**。实现 `NavigatorService`（4 级卡死恢复）、`ICombatRoutine` / `DefaultArpgCombatRoutine`、`IBotMode` / `CampaignProfileMode`、`IPlugin`（`AutoFlaskPlugin`, `SessionRecorderPlugin`）与 `StrategyRunner` / `DecisionTraceLog`；在 `ApiServer` 开放 `/api/strategy/*` 与 `/api/sim/run`；将 `mcp-server/index.js` 扩展至 27 个工具，并将 `--selftest` 扩展至 30 项离线自动化测试。
 6. **离线数据驱动构筑引擎（`BuildEngine`）**。在 `POE2Radar.Core` 落地零职业硬编码的 JSON 流派构筑引擎（内置 `deadeye_leveling` 与 `witch_infernalist_sample`，支持 `config/builds/*.json` 与旧版 `deadeye-plan.json` 导入）；在 `ApiServer` 开放 8 个纯本地 `/api/build/*` 端点，在 Web Dashboard 新增“构筑引擎 / Build Engine”标签页，并将 `mcp-server/index.js` 扩展至 33 个工具（新增 6 个 `build_*` 工具）与对应离线自测。
+7. **独立离线官方被动天赋树模拟器（`PassiveTree` & `/passive-tree`）**。在 `POE2Radar.Core` 落地基于 GGG 官方 PoE2 `1.0.0` 导出数据（5,593 节点、`< 0.1px` 轨道校验、直/弧连线、三层武器套规则、诚实属性核算与 `POE2TREE1:` 分享码）的离线天赋树引擎，支持 `config/passive-tree/<ver>/` 零编译版本升级；在 `Overlay` 新增 PixiJS v8 WebGL `/passive-tree` 模拟器、本地 `/assets/pixi.min.js`、`--tree-server` 独立离线服务与 11 个 `/api/tree/*` 端点，并将 `mcp-server/index.js` 扩展至 39 个工具（新增 6 个 `tree_*` 工具）。
 
 ### 下一阶段计划
 

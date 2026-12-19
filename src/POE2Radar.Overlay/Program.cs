@@ -4,11 +4,27 @@ using System.Text;
 using System.Windows.Forms;
 using POE2Radar.Core;
 using POE2Radar.Overlay;
+using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Web;
 
 Console.OutputEncoding = Encoding.UTF8;
 
 if (args.Contains("--selftest"))
     return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunAll();
+
+var treeServerIdx = Array.FindIndex(args, a => string.Equals(a, "--tree-server", StringComparison.OrdinalIgnoreCase));
+if (treeServerIdx >= 0)
+{
+    var port = 7777;
+    if (treeServerIdx + 1 < args.Length
+        && int.TryParse(args[treeServerIdx + 1], out var parsedPort)
+        && parsedPort is >= 1 and <= 65535)
+    {
+        port = parsedPort;
+    }
+
+    return RunOfflineTreeServer(port);
+}
 
 // ── Self-relaunch with random process name ──
 if (!args.Contains("--launched"))
@@ -101,6 +117,56 @@ try
 catch { }
 
 return 0;
+
+static int RunOfflineTreeServer(int port)
+{
+    var configDir = Path.Combine(AppContext.BaseDirectory, "config");
+    Directory.CreateDirectory(configDir);
+
+    var settings = RadarSettings.Load(Path.Combine(configDir, "radar_settings.json"));
+    var watched = new WatchedEntities(Path.Combine(configDir, "watched_entities.json"));
+    var pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
+    var autoRules = new AutoRuleEngine(Path.Combine(configDir, "auto_rules.json"));
+
+    using var api = new ApiServer(
+        state: () => RadarState.Empty,
+        watched: watched,
+        settings: settings,
+        pathing: pathing,
+        autoRules: autoRules,
+        scripts: null,
+        port: port);
+
+    api.Start();
+    Console.WriteLine($"PassiveTree offline server listening at http://localhost:{port}/passive-tree");
+
+    using var stopEvent = new ManualResetEventSlim(false);
+    void SignalStop()
+    {
+        try { stopEvent.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    ConsoleCancelEventHandler onCancel = (_, e) =>
+    {
+        e.Cancel = true;
+        SignalStop();
+    };
+    EventHandler onProcessExit = (_, _) => SignalStop();
+
+    Console.CancelKeyPress += onCancel;
+    AppDomain.CurrentDomain.ProcessExit += onProcessExit;
+    try
+    {
+        stopEvent.Wait();
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+        AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
+    }
+
+    return 0;
+}
 
 static string GenName()
 {

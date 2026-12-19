@@ -179,6 +179,7 @@ tr.watched{background:#2a3a2a}
   <button class="tab" data-tab="devtest" data-i18n="tab_devtest" onclick="showTab('devtest')" style="color:#f88">实验功能</button>
   <button class="tab" data-tab="inspector" data-i18n="tab_inspector" onclick="showTab('inspector')">实体检查器</button>
   <button class="tab" data-tab="build" data-i18n="tab_build" onclick="showTab('build')" style="color:#ffd966">构筑引擎</button>
+  <a class="tab" href="/passive-tree" target="_blank" style="text-decoration:none;color:#edc58a" data-i18n="tab_passive_tree">🌳 天赋树模拟器 ↗</a>
 </div>
 
 <!-- LIVE ENTITIES -->
@@ -800,7 +801,7 @@ const I18N={
     dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
     ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
-    tab_build:'构筑引擎',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
+    tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
     build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
     build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
     build_btn_eval:'重新评估',build_btn_import:'导入角色或旧助手JSON',build_btn_export_plan:'导出本地方案',build_btn_export_char:'导出角色数据',
@@ -900,7 +901,7 @@ const I18N={
     dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
     ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
-    tab_build:'Build Engine',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
+    tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
     build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
     build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
     build_btn_eval:'Evaluate',build_btn_import:'Import Character / Legacy JSON',build_btn_export_plan:'Export Plan JSON',build_btn_export_char:'Export Character JSON',

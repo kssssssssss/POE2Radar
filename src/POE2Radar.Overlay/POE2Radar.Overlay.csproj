@@ -28,6 +28,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Web\entity_database.json" />
     <EmbeddedResource Include="Web\default_watched.json" />
+    <EmbeddedResource Include="Web\Assets\pixi.min.js" />
+    <EmbeddedResource Include="Scripting\BuiltInScripts\*.js" />
   </ItemGroup>
 
 </Project>

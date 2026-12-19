@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 
 namespace POE2Radar.Overlay.Scripting;
@@ -168,6 +170,28 @@ public sealed class ScriptStorage
             var path = Path.Combine(_scriptsDir, name);
             if (!File.Exists(path))
                 File.WriteAllText(path, code);
+        }
+
+        const string resourceMarker = ".Scripting.BuiltInScripts.";
+        var asm = typeof(ScriptStorage).Assembly;
+        foreach (var resName in asm.GetManifestResourceNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            var markerIdx = resName.IndexOf(resourceMarker, StringComparison.OrdinalIgnoreCase);
+            if (markerIdx < 0 || !resName.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var fileName = resName[(markerIdx + resourceMarker.Length)..];
+            var targetPath = ResolveSafePath(fileName);
+            if (targetPath == null || File.Exists(targetPath))
+                continue;
+
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream == null)
+                continue;
+
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var content = reader.ReadToEnd();
+            File.WriteAllText(targetPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
     }
 }

@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Collections.Specialized;
+using System.Diagnostics.CodeAnalysis;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -6,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.PassiveTree;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Runtime;
@@ -26,6 +30,8 @@ public sealed class ApiServer : IDisposable
     private readonly RadarSettings _settings;
     private readonly BuildProfileRegistry _buildRegistry;
     private readonly BuildAdvisor _buildAdvisor = new();
+    private readonly PassiveTreeRepository _treeRepo;
+    private readonly ConcurrentDictionary<string, CachedCompressedPayload> _treeDataCache = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _running;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -34,7 +40,7 @@ public sealed class ApiServer : IDisposable
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = false,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter(), new NullableStringTupleConverter() }
     };
 
     public WatchedEntities Watched => _watched;
@@ -48,7 +54,8 @@ public sealed class ApiServer : IDisposable
         ScriptEngine? scripts = null,
         int port = 7777,
         StrategyRunner? strategy = null,
-        BuildProfileRegistry? buildRegistry = null)
+        BuildProfileRegistry? buildRegistry = null,
+        PassiveTreeRepository? treeRepository = null)
     {
         _state = state;
         _watched = watched;
@@ -58,6 +65,7 @@ public sealed class ApiServer : IDisposable
         _strategy = strategy;
         _settings = settings;
         _buildRegistry = buildRegistry ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
+        _treeRepo = treeRepository ?? new PassiveTreeRepository(Path.Combine(AppContext.BaseDirectory, "config", "passive-tree"));
         _listener.Prefixes.Add($"http://localhost:{port}/");
     }
 
@@ -123,6 +131,36 @@ public sealed class ApiServer : IDisposable
 
         if (path.StartsWith("/api/build/", StringComparison.Ordinal)
             && TryHandleBuildEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
+        if (string.Equals(path, "/passive-tree", StringComparison.Ordinal))
+        {
+            if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                return;
+            }
+
+            WriteHtml(ctx, PassiveTreeHtml.Page);
+            return;
+        }
+
+        if (string.Equals(path, "/assets/pixi.min.js", StringComparison.Ordinal))
+        {
+            if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                return;
+            }
+
+            ServePixiJs(ctx);
+            return;
+        }
+
+        if (path.StartsWith("/api/tree/", StringComparison.Ordinal)
+            && TryHandleTreeEndpoint(ctx, path, method, q))
         {
             return;
         }
@@ -1129,6 +1167,654 @@ public sealed class ApiServer : IDisposable
         public EquipmentItem? Candidate { get; set; }
     }
 
+    private sealed record CachedCompressedPayload(byte[] Raw, byte[] Gzip);
+
+    private static CachedCompressedPayload? _pixiJsCache;
+    private static readonly object _pixiLock = new();
+
+    private bool TryHandleTreeEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        switch (path)
+        {
+            case "/api/tree/versions":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    defaultVersion = _treeRepo.GetDefaultVersion(),
+                    versions = _treeRepo.ListVersions()
+                });
+                return true;
+            }
+
+            case "/api/tree/data":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                if (!TryGetTree(ctx, q["version"], out var tree))
+                    return true;
+
+                var cacheKey = $"{tree.VersionInfo.Version}|{tree.VersionInfo.DataSha256}";
+                var payload = _treeDataCache.GetOrAdd(cacheKey, _ => BuildTreeDataPayload(tree));
+                var useGzip = ClientAcceptsGzip(ctx);
+                TryWriteBytes(
+                    ctx,
+                    200,
+                    "application/json; charset=utf-8",
+                    useGzip ? payload.Gzip : payload.Raw,
+                    gzipEncoded: useGzip,
+                    cacheControl: "public, max-age=300");
+                return true;
+            }
+
+            case "/api/tree/preset":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                var id = q["id"]?.Trim();
+                if (!string.IsNullOrEmpty(id)
+                    && !string.Equals(id, "deadeye_leveling", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = $"Unknown preset '{id}'." }, 404);
+                    return true;
+                }
+
+                if (!TryGetTree(ctx, q["version"], out var tree))
+                    return true;
+
+                var build = PassiveTreeSimulator.CreateDeadeyeLevelingPreset(tree);
+                var report = PassiveTreeStatAggregator.Evaluate(tree, build);
+                WriteBuildJson(ctx, new { ok = true, build, report });
+                return true;
+            }
+
+            case "/api/tree/path":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreePathRequest>(ctx, out var req))
+                    return true;
+
+                if (req.Build is null || string.IsNullOrWhiteSpace(req.TargetNodeId))
+                {
+                    WriteBuildJson(ctx, new { error = "build and targetNodeId are required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.Build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var preview = PassiveTreeSimulator.FindShortestPath(tree, req.Build, req.TargetNodeId, req.Layer);
+                WriteBuildJson(ctx, preview);
+                return true;
+            }
+
+            case "/api/tree/allocate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreeAllocateRequest>(ctx, out var req))
+                    return true;
+
+                if (req.Build is null || string.IsNullOrWhiteSpace(req.TargetNodeId))
+                {
+                    WriteBuildJson(ctx, new { error = "build and targetNodeId are required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.Build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var result = PassiveTreeSimulator.Allocate(tree, req.Build, req.TargetNodeId, req.Layer, req.DefaultAttribute);
+                var report = PassiveTreeStatAggregator.Evaluate(tree, result.Build);
+                WriteBuildJson(ctx, new { result, report });
+                return true;
+            }
+
+            case "/api/tree/deallocate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreeDeallocateRequest>(ctx, out var req))
+                    return true;
+
+                if (req.Build is null || string.IsNullOrWhiteSpace(req.NodeId))
+                {
+                    WriteBuildJson(ctx, new { error = "build and nodeId are required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.Build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var result = PassiveTreeSimulator.Deallocate(tree, req.Build, req.NodeId, req.Cascade);
+                var report = PassiveTreeStatAggregator.Evaluate(tree, result.Build);
+                WriteBuildJson(ctx, new { result, report });
+                return true;
+            }
+
+            case "/api/tree/evaluate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreeEvaluateRequest>(ctx, out var req))
+                    return true;
+
+                if (req.Build is null)
+                {
+                    WriteBuildJson(ctx, new { error = "build is required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.Build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var report = PassiveTreeStatAggregator.Evaluate(tree, req.Build);
+                WriteBuildJson(ctx, report);
+                return true;
+            }
+
+            case "/api/tree/compare":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreeCompareRequest>(ctx, out var req))
+                    return true;
+
+                if (req.BuildA is null || req.BuildB is null)
+                {
+                    WriteBuildJson(ctx, new { error = "buildA and buildB are required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.BuildA.TreeVersion, req.BuildB.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var comparison = PassiveTreeSimulator.CompareBuilds(tree, req.BuildA, req.BuildB);
+                WriteBuildJson(ctx, comparison);
+                return true;
+            }
+
+            case "/api/tree/plan":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeTreeRequest<TreePlanRequest>(ctx, out var req))
+                    return true;
+
+                if (req.Build is null)
+                {
+                    WriteBuildJson(ctx, new { error = "build is required" }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", req.Version, q["version"], req.Build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var plan = PassiveTreeSimulator.PlanCandidateNodes(tree, req.Build, req.CandidateNodeIds ?? []);
+                WriteBuildJson(ctx, plan);
+                return true;
+            }
+
+            case "/api/tree/import":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                var trimmed = body.Trim();
+                string? wrapperVersion = null;
+                string rawData;
+
+                if (trimmed.StartsWith(PassiveTreeSerializer.ShareCodePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    rawData = trimmed;
+                }
+                else
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(trimmed, new JsonDocumentOptions
+                        {
+                            AllowTrailingCommas = true,
+                            CommentHandling = JsonCommentHandling.Skip
+                        });
+
+                        var root = doc.RootElement;
+                        if (root.ValueKind == JsonValueKind.String)
+                        {
+                            rawData = root.GetString() ?? "";
+                        }
+                        else if (root.ValueKind == JsonValueKind.Object)
+                        {
+                            if (TryGetJsonPropertyIgnoreCase(root, "version", out var verEl) && verEl.ValueKind == JsonValueKind.String)
+                                wrapperVersion = verEl.GetString();
+
+                            if (TryGetJsonPropertyIgnoreCase(root, "data", out var dataEl))
+                            {
+                                if (dataEl.ValueKind == JsonValueKind.String)
+                                {
+                                    rawData = dataEl.GetString() ?? "";
+                                }
+                                else if (dataEl.ValueKind == JsonValueKind.Object)
+                                {
+                                    rawData = dataEl.GetRawText();
+                                }
+                                else
+                                {
+                                    WriteBuildJson(ctx, new { ok = false, error = "Field 'data' must be a share code string or JSON object." }, 400);
+                                    return true;
+                                }
+                            }
+                            else
+                            {
+                                rawData = trimmed;
+                            }
+                        }
+                        else
+                        {
+                            WriteBuildJson(ctx, new { ok = false, error = "Import payload must be a share code or JSON object." }, 400);
+                            return true;
+                        }
+                    }
+                    catch (JsonException ex)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, error = $"Invalid JSON: {ex.Message}" }, 400);
+                        return true;
+                    }
+                }
+
+                TreeBuildSnapshot build;
+                try
+                {
+                    build = PassiveTreeSerializer.ImportShareCode(rawData);
+                }
+                catch (Exception ex) when (ex is FormatException or JsonException or ArgumentException)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = ex.Message }, 400);
+                    return true;
+                }
+
+                var version = FirstNonEmptyOrDefault("", wrapperVersion, q["version"], build.TreeVersion);
+                if (!TryGetTree(ctx, version, out var tree))
+                    return true;
+
+                var report = PassiveTreeStatAggregator.Evaluate(tree, build);
+                WriteBuildJson(ctx, new { ok = true, build, report });
+                return true;
+            }
+
+            case "/api/tree/export":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                TreeBuildSnapshot? build;
+                try
+                {
+                    var wrapped = JsonSerializer.Deserialize<TreeExportRequest>(body, BuildJson);
+                    build = wrapped?.Build;
+                    if (build is null)
+                    {
+                        using var doc = JsonDocument.Parse(body);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object
+                            && (TryGetJsonPropertyIgnoreCase(doc.RootElement, "allocatedNodeIds", out _)
+                                || TryGetJsonPropertyIgnoreCase(doc.RootElement, "classIndex", out _)))
+                        {
+                            build = JsonSerializer.Deserialize<TreeBuildSnapshot>(body, BuildJson);
+                        }
+                    }
+                }
+                catch (JsonException ex)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = $"Invalid JSON: {ex.Message}" }, 400);
+                    return true;
+                }
+
+                if (build is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "build is required" }, 400);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    shareCode = PassiveTreeSerializer.ExportShareCode(build),
+                    json = PassiveTreeSerializer.ExportJson(build)
+                });
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private bool TryGetTree(HttpListenerContext ctx, string? version, [NotNullWhen(true)] out PassiveTreeData? tree)
+    {
+        try
+        {
+            tree = _treeRepo.GetTree(string.IsNullOrWhiteSpace(version) ? null : version);
+            return true;
+        }
+        catch (KeyNotFoundException ex)
+        {
+            tree = null;
+            WriteBuildJson(ctx, new { ok = false, error = ex.Message }, 404);
+            return false;
+        }
+    }
+
+    private static bool TryDeserializeTreeRequest<T>(HttpListenerContext ctx, [NotNullWhen(true)] out T? request) where T : class
+    {
+        var body = ReadBody(ctx);
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            request = null;
+            WriteBuildJson(ctx, new { error = "Request body is empty." }, 400);
+            return false;
+        }
+
+        try
+        {
+            request = JsonSerializer.Deserialize<T>(body, BuildJson);
+        }
+        catch (JsonException ex)
+        {
+            request = null;
+            WriteBuildJson(ctx, new { error = $"Invalid JSON: {ex.Message}" }, 400);
+            return false;
+        }
+
+        if (request is null)
+        {
+            WriteBuildJson(ctx, new { error = "Request JSON deserialized to null." }, 400);
+            return false;
+        }
+
+        return true;
+    }
+
+    private static CachedCompressedPayload BuildTreeDataPayload(PassiveTreeData tree)
+    {
+        var payload = new
+        {
+            version = tree.VersionInfo,
+            minX = tree.Constants.MinX,
+            maxX = tree.Constants.MaxX,
+            minY = tree.Constants.MinY,
+            maxY = tree.Constants.MaxY,
+            classes = tree.Classes,
+            ascendancies = tree.Ascendancies,
+            nodes = tree.Nodes.Values.Where(n => n.Kind != TreeNodeKind.Root).Select(n => new
+            {
+                id = n.Id,
+                name = n.Name,
+                nameZh = n.NameZh,
+                kind = n.Kind,
+                x = Math.Round(n.X, 2),
+                y = Math.Round(n.Y, 2),
+                groupId = n.GroupId,
+                orbit = n.Orbit,
+                orbitIndex = n.OrbitIndex,
+                ascendancyId = n.AscendancyId,
+                classStartIndices = n.ClassStartIndices,
+                isNotable = n.IsNotable,
+                isKeystone = n.IsKeystone,
+                isJewelSocket = n.IsJewelSocket,
+                isGenericAttribute = n.IsGenericAttribute,
+                isAscendancyStart = n.IsAscendancyStart,
+                isFree = n.IsFree,
+                isMultipleChoiceVariant = n.IsMultipleChoiceVariant,
+                variantEffects = n.VariantEffects,
+                statsClean = n.Stats,
+                statsZh = n.StatsZh,
+                neighbors = n.NeighborIds
+            }),
+            connections = tree.Connections.Select(c => new
+            {
+                fromId = c.FromId,
+                toId = c.ToId,
+                isCurved = c.IsCurved,
+                arcCenterX = Math.Round(c.ArcCenterX, 2),
+                arcCenterY = Math.Round(c.ArcCenterY, 2),
+                arcRadius = Math.Round(c.ArcRadius, 2),
+                startAngle = Math.Round(c.StartAngle, 5),
+                endAngle = Math.Round(c.EndAngle, 5),
+                anticlockwise = c.Anticlockwise,
+                isAscendancy = c.IsAscendancyConnection,
+                isBridge = c.IsClassToAscendancyBridge
+            })
+        };
+
+        var raw = JsonSerializer.SerializeToUtf8Bytes(payload, BuildJson);
+        return new CachedCompressedPayload(raw, GzipCompress(raw));
+    }
+
+    private static void ServePixiJs(HttpListenerContext ctx)
+    {
+        var payload = LoadPixiJsPayload();
+        if (payload is null)
+        {
+            WriteBuildJson(ctx, new { error = "pixi.min.js asset not found" }, 404);
+            return;
+        }
+
+        var useGzip = ClientAcceptsGzip(ctx);
+        TryWriteBytes(
+            ctx,
+            200,
+            "application/javascript; charset=utf-8",
+            useGzip ? payload.Gzip : payload.Raw,
+            gzipEncoded: useGzip,
+            cacheControl: "public, max-age=86400");
+    }
+
+    private static CachedCompressedPayload? LoadPixiJsPayload()
+    {
+        if (_pixiJsCache is not null)
+            return _pixiJsCache;
+
+        lock (_pixiLock)
+        {
+            if (_pixiJsCache is not null)
+                return _pixiJsCache;
+
+            var asm = Assembly.GetExecutingAssembly();
+            var resName = asm.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("pixi.min.js", StringComparison.OrdinalIgnoreCase));
+            if (resName is null)
+                return null;
+
+            using var stream = asm.GetManifestResourceStream(resName);
+            if (stream is null)
+                return null;
+
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            var raw = ms.ToArray();
+            _pixiJsCache = new CachedCompressedPayload(raw, GzipCompress(raw));
+            return _pixiJsCache;
+        }
+    }
+
+    private static bool ClientAcceptsGzip(HttpListenerContext ctx)
+    {
+        var accept = ctx.Request.Headers["Accept-Encoding"];
+        return !string.IsNullOrEmpty(accept)
+            && accept.Contains("gzip", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static byte[] GzipCompress(byte[] raw)
+    {
+        using var ms = new MemoryStream();
+        using (var gzip = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            gzip.Write(raw, 0, raw.Length);
+        }
+        return ms.ToArray();
+    }
+
+    private sealed class TreePathRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? Build { get; set; }
+        public string? TargetNodeId { get; set; }
+        public TreeAllocationLayer Layer { get; set; } = TreeAllocationLayer.Main;
+    }
+
+    private sealed class TreeAllocateRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? Build { get; set; }
+        public string? TargetNodeId { get; set; }
+        public TreeAllocationLayer Layer { get; set; } = TreeAllocationLayer.Main;
+        public string? DefaultAttribute { get; set; }
+    }
+
+    private sealed class TreeDeallocateRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? Build { get; set; }
+        public string? NodeId { get; set; }
+        public bool Cascade { get; set; }
+    }
+
+    private sealed class TreeEvaluateRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? Build { get; set; }
+    }
+
+    private sealed class TreeCompareRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? BuildA { get; set; }
+        public TreeBuildSnapshot? BuildB { get; set; }
+    }
+
+    private sealed class TreePlanRequest
+    {
+        public string? Version { get; set; }
+        public TreeBuildSnapshot? Build { get; set; }
+        public List<string>? CandidateNodeIds { get; set; }
+    }
+
+    private sealed class TreeExportRequest
+    {
+        public TreeBuildSnapshot? Build { get; set; }
+    }
+
+    private sealed class NullableStringTupleConverter : JsonConverter<(string? Before, string? After)>
+    {
+        public override (string? Before, string? After) Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+                throw new JsonException("Expected object for attribute change diff.");
+
+            string? before = null;
+            string? after = null;
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                    return (before, after);
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    throw new JsonException("Expected property name.");
+
+                var propName = reader.GetString();
+                reader.Read();
+                if (string.Equals(propName, "before", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(propName, "item1", StringComparison.OrdinalIgnoreCase))
+                {
+                    before = reader.TokenType == JsonTokenType.Null ? null : reader.GetString();
+                }
+                else if (string.Equals(propName, "after", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(propName, "item2", StringComparison.OrdinalIgnoreCase))
+                {
+                    after = reader.TokenType == JsonTokenType.Null ? null : reader.GetString();
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+
+            throw new JsonException("Unexpected end of JSON object.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, (string? Before, string? After) value, JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("before", value.Before);
+            writer.WriteString("after", value.After);
+            writer.WriteEndObject();
+        }
+    }
+
     private static string FirstNonEmptyOrDefault(string fallback, params string?[] values)
     {
         foreach (var v in values)
@@ -1282,13 +1968,28 @@ public sealed class ApiServer : IDisposable
         => TryWrite(ctx, 200, "text/html; charset=utf-8", html);
 
     private static void TryWrite(HttpListenerContext ctx, int status, string contentType, string body)
+        => TryWriteBytes(ctx, status, contentType, Encoding.UTF8.GetBytes(body));
+
+    private static void TryWriteBytes(
+        HttpListenerContext ctx,
+        int status,
+        string contentType,
+        byte[] bytes,
+        bool gzipEncoded = false,
+        string? cacheControl = null)
     {
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(body);
             ctx.Response.StatusCode = status;
             ctx.Response.ContentType = contentType;
             ctx.Response.AddHeader("Access-Control-Allow-Origin", "*");
+            if (!string.IsNullOrEmpty(cacheControl))
+                ctx.Response.AddHeader("Cache-Control", cacheControl);
+            if (gzipEncoded)
+            {
+                ctx.Response.AddHeader("Content-Encoding", "gzip");
+                ctx.Response.AddHeader("Vary", "Accept-Encoding");
+            }
             ctx.Response.ContentLength64 = bytes.Length;
             ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
             ctx.Response.OutputStream.Close();

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -10,6 +12,7 @@ using POE2Radar.Core;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.PassiveTree;
 using POE2Radar.Core.Pathfinding;
 using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
@@ -93,6 +96,12 @@ internal static class ScriptSelfTest
         RunTest("36. BuildEngine: Current-vs-Target Build Diff, Legacy 配点助手.html Import & Plan Export Roundtrip", TestBuildEngineDiffLegacyImportAndRoundtrip);
         RunTest("37. BuildEngine: Class-Agnostic Multi-Class Extensibility (Witch JSON + Dynamic Custom Class JSON)", TestBuildEngineMultiClassExtensibility);
         RunTest("38. BuildEngine: ApiServer /api/build/* Local HTTP Endpoints E2E", TestBuildEngineApiServerEndpointsE2E);
+        RunTest("39. PassiveTree: Official 1.0.0 data.json Parse, Orbit Coordinate Accuracy (< 0.15px) & Versioned Cache", TestPassiveTreeParseCoordsAndVersionCache);
+        RunTest("40. PassiveTree: Connectivity, Shortest Path, Allocate/Deallocate, Attribute Choice, Weapon Sets I/II & Undo/Redo", TestPassiveTreeSimulatorWeaponSetsAndUndoRedo);
+        RunTest("41. PassiveTree: Stat Aggregation, Deadeye Preset, Build Comparison, Candidate Planner & No-Fake-DPS Policy", TestPassiveTreeStatsDeadeyePresetCompareAndPlan);
+        RunTest("42. PassiveTree: Performance Benchmark & ApiServer /passive-tree + /api/tree/* HTTP E2E", TestPassiveTreeBenchmarkAndApiServerE2E);
+        RunTest("43. Campaign Scripts: All 8 Built-in Campaign Scripts Deployment, Jint Syntax Validation & Bilingual Coverage", TestCampaignScriptsDeploymentSyntaxAndBilingual);
+        RunTest("44. Campaign Scripts: Offline Simulator Dry-Run E2E across Acts 1-6, Interludes & Full Runner", TestCampaignScriptsOfflineSimulatorDryRunE2E);
 
         Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
@@ -3832,6 +3841,749 @@ internal static class ScriptSelfTest
             }
         }
         finally { Directory.Delete(apiDir, true); }
+    }
+
+    private static void TestPassiveTreeParseCoordsAndVersionCache()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var repo = new PassiveTreeRepository(dir);
+            var versions = repo.ListVersions();
+            Assert(versions.Any(v => v.Version == "1.0.0"), "Embedded PassiveTree version 1.0.0 missing");
+
+            var tree = repo.GetTree("1.0.0");
+            Assert(tree.VersionInfo.Version == "1.0.0", $"Expected version 1.0.0, got {tree.VersionInfo.Version}");
+            Assert(tree.Nodes.Count == 5593, $"Expected 5593 nodes in 1.0.0 tree, got {tree.Nodes.Count}");
+            Assert(tree.Groups.Count == 2046, $"Expected 2046 groups in 1.0.0 tree, got {tree.Groups.Count}");
+            Assert(tree.Connections.Count == 6585, $"Expected 6585 connections in 1.0.0 tree, got {tree.Connections.Count}");
+            Assert(tree.MaxCoordDeltaPx < 0.15, $"MaxCoordDeltaPx must be < 0.15px, got {tree.MaxCoordDeltaPx:F4}px");
+
+            var curvedConnections = tree.Connections.Where(c => c.IsCurved).ToList();
+            Assert(curvedConnections.Count > 0, "Expected curved orbit connections > 0");
+            Assert(curvedConnections.All(c => c.ArcRadius > 0 && double.IsFinite(c.ArcCenterX) && double.IsFinite(c.ArcCenterY)),
+                "Curved connections must have valid finite arc geometry");
+
+            // Verify all 12 Deadeye leveling notables (9 normal + 3 ascendancy)
+            string[] deadeyeNotableIds =
+            [
+                "50884", "12611", "31433", "43082", "28044", "60764", "35987", "44566", "9020",
+                "42416", "12033", "30"
+            ];
+            foreach (var id in deadeyeNotableIds)
+            {
+                var node = tree.GetNode(id);
+                Assert(node is not null, $"Deadeye notable '{id}' missing from 1.0.0 tree");
+                Assert(double.IsFinite(node!.X) && double.IsFinite(node.Y), $"Node '{id}' has non-finite coordinates");
+            }
+
+            // Bilingual search (English & Chinese)
+            Assert(tree.FindNodesByName("Feathered Fletching").Any(n => n.Id == "60764"), "EN search 'Feathered Fletching' failed");
+            Assert(tree.FindNodesByName("羽箭制羽").Any(n => n.Id == "60764"), "ZH search '羽箭制羽' failed");
+            Assert(tree.FindNodesByName("Lightning Rod").Any(n => n.Id == "44566"), "EN search 'Lightning Rod' failed");
+            Assert(tree.FindNodesByName("引雷针").Any(n => n.Id == "44566"), "ZH search '引雷针' failed");
+            Assert(tree.FindNodesByName("聚风").Any(n => n.Id == "30"), "ZH search '聚风' failed");
+
+            // External versioned cache registration + disk persistence + fresh repository reload
+            const string minimalExternalJson = """
+            {
+              "tree": "TestCustom",
+              "min_x": -500,
+              "max_x": 500,
+              "min_y": -500,
+              "max_y": 500,
+              "classes": [
+                {
+                  "name": "Ranger",
+                  "base_str": 7,
+                  "base_dex": 15,
+                  "base_int": 7,
+                  "ascendancies": []
+                }
+              ],
+              "groups": {
+                "1": { "x": 0, "y": 0, "orbits": [0, 1], "nodes": ["10", "11"] }
+              },
+              "nodes": {
+                "root": { "name": "Root", "out": ["10"], "in": [] },
+                "10": { "skill": 10, "name": "RANGER", "classStartIndex": 0, "group": 1, "orbit": 0, "orbitIndex": 0, "out": ["11"], "in": ["root"] },
+                "11": { "skill": 11, "name": "Test Notable", "isNotable": true, "stats": ["+15 to Dexterity"], "group": 1, "orbit": 1, "orbitIndex": 0, "out": [], "in": ["10"] }
+              }
+            }
+            """;
+            var extTree = repo.RegisterExternalVersion("1.0.1-test", minimalExternalJson, persistToDisk: true);
+            Assert(extTree.VersionInfo.Version == "1.0.1-test" && extTree.VersionInfo.IsExternal,
+                "External version metadata mismatch");
+            Assert(File.Exists(Path.Combine(dir, "1.0.1-test", "data.json.gz")), "External data.json.gz not persisted");
+            Assert(File.Exists(Path.Combine(dir, "1.0.1-test", "manifest.json")), "External manifest.json not persisted");
+
+            var reloadedRepo = new PassiveTreeRepository(dir);
+            var reloadedVersions = reloadedRepo.ListVersions();
+            Assert(reloadedVersions.Any(v => v.Version == "1.0.0" && !v.IsExternal), "Reloaded repo missing embedded 1.0.0");
+            Assert(reloadedVersions.Any(v => v.Version == "1.0.1-test" && v.IsExternal), "Reloaded repo missing external 1.0.1-test");
+            var reloadedExt = reloadedRepo.GetTree("1.0.1-test");
+            Assert(reloadedExt.GetNode("11")?.Name == "Test Notable", "Reloaded external tree node lookup failed");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestPassiveTreeSimulatorWeaponSetsAndUndoRedo()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var repo = new PassiveTreeRepository(dir);
+            var tree = repo.GetTree("1.0.0");
+
+            // 1. Default Ranger build + BFS shortest path + Allocate
+            var baseBuild = PassiveTreeSimulator.CreateDefaultBuild(tree, classIndex: 2, ascendancyId: "Ranger1");
+            Assert(PassiveTreeSimulator.ValidateConnectivity(tree, baseBuild).Valid, "Default build must be valid");
+
+            var pathPreview = PassiveTreeSimulator.FindShortestPath(tree, baseBuild, "60764", TreeAllocationLayer.Main);
+            Assert(pathPreview.Reachable && pathPreview.NodesToAllocate.Count >= 3 && pathPreview.PointCost >= 3,
+                $"Expected reachable path >= 3 nodes to Feathered Fletching (60764), got count={pathPreview.NodesToAllocate.Count}");
+            Assert(pathPreview.NodesToAllocate[^1] == "60764", "Shortest path must end at target node 60764");
+
+            var allocRes = PassiveTreeSimulator.Allocate(tree, baseBuild, "60764", TreeAllocationLayer.Main, "Dexterity");
+            Assert(allocRes.Success && allocRes.AddedNodeIds.Count == pathPreview.NodesToAllocate.Count,
+                $"Allocate 60764 failed: {allocRes.Error}");
+            var allocatedBuild = allocRes.Build;
+            Assert(PassiveTreeSimulator.ValidateConnectivity(tree, allocatedBuild).Valid, "Allocated build must be valid");
+
+            // 2. Articulation-point refuse (cascade=false) vs cascade refund (cascade=true)
+            var midNodeId = pathPreview.NodesToAllocate[pathPreview.NodesToAllocate.Count / 2];
+            var refuseRes = PassiveTreeSimulator.Deallocate(tree, allocatedBuild, midNodeId, cascade: false);
+            Assert(!refuseRes.Success && refuseRes.DependentOrphanIds.Count > 0,
+                $"Removing articulation point '{midNodeId}' without cascade must be refused with orphans");
+
+            var cascadeRes = PassiveTreeSimulator.Deallocate(tree, allocatedBuild, midNodeId, cascade: true);
+            Assert(cascadeRes.Success && cascadeRes.RemovedNodeIds.Contains(midNodeId) && cascadeRes.DependentOrphanIds.Count > 0,
+                $"Cascade deallocate of '{midNodeId}' failed: {cascadeRes.Error}");
+            Assert(PassiveTreeSimulator.ValidateConnectivity(tree, cascadeRes.Build).Valid,
+                "Build after cascade deallocate must remain connected and valid");
+
+            // 3. Attribute choice switching
+            var attrNodeId = allocatedBuild.AllocatedNodeIds.FirstOrDefault(id => tree.GetNode(id)?.IsGenericAttribute == true);
+            Assert(attrNodeId is not null, "Expected at least one generic attribute node along path to 60764");
+            var attrInt = PassiveTreeSimulator.SetAttributeChoice(tree, allocatedBuild, attrNodeId!, "Intelligence");
+            Assert(attrInt.Success && attrInt.Build.AttributeChoices[attrNodeId!] == "Intelligence", "SetAttributeChoice Intelligence failed");
+            var attrStrZh = PassiveTreeSimulator.SetAttributeChoice(tree, attrInt.Build, attrNodeId!, "力量");
+            Assert(attrStrZh.Success && attrStrZh.Build.AttributeChoices[attrNodeId!] == "Strength", "SetAttributeChoice 力量 failed");
+            var attrBad = PassiveTreeSimulator.SetAttributeChoice(tree, attrStrZh.Build, attrNodeId!, "Luck");
+            Assert(!attrBad.Success, "Invalid attribute name must fail");
+
+            // 4. Weapon Sets I & II disjoint rules, promotion to Main, and Keystone/JewelSocket rejection
+            var mainSet = new HashSet<string>(allocatedBuild.AllocatedNodeIds, StringComparer.Ordinal);
+            var eligibleAdjacent = allocatedBuild.AllocatedNodeIds
+                .SelectMany(id => tree.GetNode(id)?.NeighborIds ?? [])
+                .Distinct(StringComparer.Ordinal)
+                .Where(nid =>
+                {
+                    if (mainSet.Contains(nid)) return false;
+                    var n = tree.GetNode(nid);
+                    return n is not null && !n.IsAscendancyNode && !n.IsKeystone && !n.IsJewelSocket && !n.IsClassStart && n.Kind != TreeNodeKind.Root;
+                })
+                .ToList();
+            Assert(eligibleAdjacent.Count >= 2, $"Need >= 2 eligible adjacent normal nodes for Weapon Set test, found {eligibleAdjacent.Count}");
+
+            var ws1NodeA = eligibleAdjacent[0];
+            var ws2NodeB = eligibleAdjacent[1];
+
+            var ws1Res = PassiveTreeSimulator.Allocate(tree, allocatedBuild, ws1NodeA, TreeAllocationLayer.WeaponSet1);
+            Assert(ws1Res.Success && ws1Res.Build.WeaponSet1NodeIds.Contains(ws1NodeA), $"WeaponSet1 allocate failed: {ws1Res.Error}");
+
+            // Allocate a second hop in WeaponSet1 (not adjacent to Main) to test disjoint rejection when targeting Set2
+            var ws1Hop2 = tree.GetNode(ws1NodeA)!.NeighborIds
+                .FirstOrDefault(nid =>
+                {
+                    if (mainSet.Contains(nid) || nid == ws1NodeA || nid == ws2NodeB) return false;
+                    var n = tree.GetNode(nid);
+                    if (n is null || n.IsAscendancyNode || n.IsKeystone || n.IsJewelSocket || n.IsClassStart || n.Kind == TreeNodeKind.Root)
+                        return false;
+                    return !n.NeighborIds.Any(nb => mainSet.Contains(nb));
+                });
+
+            var wsBuild = ws1Res.Build;
+            if (ws1Hop2 is not null)
+            {
+                var ws1Hop2Res = PassiveTreeSimulator.Allocate(tree, wsBuild, ws1Hop2, TreeAllocationLayer.WeaponSet1);
+                Assert(ws1Hop2Res.Success && ws1Hop2Res.Build.WeaponSet1NodeIds.Contains(ws1Hop2), "WS1 hop2 allocate failed");
+                wsBuild = ws1Hop2Res.Build;
+
+                // Non-adjacent WS1 node cannot be directly allocated in WS2
+                var disjointReject = PassiveTreeSimulator.Allocate(tree, wsBuild, ws1Hop2, TreeAllocationLayer.WeaponSet2);
+                Assert(!disjointReject.Success, "Non-adjacent WS1 node must be rejected when allocated directly in WS2");
+            }
+
+            var ws2Res = PassiveTreeSimulator.Allocate(tree, wsBuild, ws2NodeB, TreeAllocationLayer.WeaponSet2);
+            Assert(ws2Res.Success && ws2Res.Build.WeaponSet2NodeIds.Contains(ws2NodeB), $"WeaponSet2 allocate failed: {ws2Res.Error}");
+            wsBuild = ws2Res.Build;
+
+            var wsPts = PassiveTreeSimulator.ComputePointUsage(tree, wsBuild);
+            Assert(wsPts.WeaponSet1Used >= 1 && wsPts.WeaponSet2Used >= 1, "Both Weapon Sets should show used points");
+            Assert(wsPts.TotalNormalBudgetUsed == wsPts.NormalMainUsed + Math.Max(wsPts.WeaponSet1Used, wsPts.WeaponSet2Used),
+                "Normal budget must count Main + max(Set1, Set2)");
+            Assert(PassiveTreeSimulator.ValidateConnectivity(tree, wsBuild).Valid, "Weapon set build must pass connectivity validation");
+
+            // Promotion: ws1NodeA is in WeaponSet1 AND adjacent to Main -> allocating it in WeaponSet2 promotes it to Main
+            var promoRes = PassiveTreeSimulator.Allocate(tree, wsBuild, ws1NodeA, TreeAllocationLayer.WeaponSet2);
+            Assert(promoRes.Success, $"WeaponSet promotion failed: {promoRes.Error}");
+            Assert(promoRes.Build.AllocatedNodeIds.Contains(ws1NodeA)
+                && !promoRes.Build.WeaponSet1NodeIds.Contains(ws1NodeA)
+                && !promoRes.Build.WeaponSet2NodeIds.Contains(ws1NodeA),
+                "Promoted node must move cleanly from WeaponSet1 to Main");
+            Assert(PassiveTreeSimulator.ValidateConnectivity(tree, promoRes.Build).Valid, "Promoted build must remain valid");
+
+            // Keystone & JewelSocket rejection in Weapon Sets
+            var keystone = tree.Nodes.Values.First(n => n.IsKeystone);
+            var jewel = tree.Nodes.Values.First(n => n.IsJewelSocket);
+            Assert(!PassiveTreeSimulator.Allocate(tree, wsBuild, keystone.Id, TreeAllocationLayer.WeaponSet1).Success,
+                "Keystone must be rejected in WeaponSet1");
+            Assert(!PassiveTreeSimulator.Allocate(tree, wsBuild, jewel.Id, TreeAllocationLayer.WeaponSet2).Success,
+                "JewelSocket must be rejected in WeaponSet2");
+
+            // 5. PassiveTreeHistorySession Undo / Redo
+            var session = new PassiveTreeHistorySession(tree, baseBuild);
+            Assert(!session.CanUndo && !session.CanRedo, "Fresh history session must have empty undo/redo");
+            Assert(session.Allocate("60764", TreeAllocationLayer.Main, "Dexterity").Success, "Session allocate 60764 failed");
+            Assert(session.SetAttributeChoice(attrNodeId!, "Intelligence").Success, "Session set attribute failed");
+            Assert(session.CanUndo && session.UndoCount == 2 && !session.CanRedo, "Expected 2 undo entries");
+
+            var afterUndo1 = session.Undo();
+            Assert(afterUndo1 is not null && afterUndo1.AttributeChoices[attrNodeId!] == "Dexterity", "First undo should revert attribute choice");
+            var afterUndo2 = session.Undo();
+            Assert(afterUndo2 is not null && afterUndo2.AllocatedNodeIds.Count == baseBuild.AllocatedNodeIds.Count,
+                "Second undo should restore base build");
+            Assert(!session.CanUndo && session.CanRedo && session.RedoCount == 2, "Expected 2 redo entries after full undo");
+
+            var afterRedo1 = session.Redo();
+            Assert(afterRedo1 is not null && afterRedo1.AllocatedNodeIds.Contains("60764"), "First redo should restore 60764");
+            Assert(session.SetAttributeChoice(attrNodeId!, "Strength").Success, "New mutation should succeed");
+            Assert(!session.CanRedo, "New mutation must clear redo stack");
+
+            // 6. POE2TREE1: Share Code + JSON roundtrip
+            var shareCode = PassiveTreeSerializer.ExportShareCode(wsBuild);
+            Assert(shareCode.StartsWith(PassiveTreeSerializer.ShareCodePrefix, StringComparison.Ordinal),
+                "Share code must start with POE2TREE1:");
+            var fromCode = PassiveTreeSerializer.ImportShareCode(shareCode);
+            Assert(fromCode.ClassIndex == wsBuild.ClassIndex
+                && fromCode.AscendancyId == wsBuild.AscendancyId
+                && fromCode.AllocatedNodeIds.SequenceEqual(wsBuild.AllocatedNodeIds)
+                && fromCode.WeaponSet1NodeIds.SequenceEqual(wsBuild.WeaponSet1NodeIds)
+                && fromCode.WeaponSet2NodeIds.SequenceEqual(wsBuild.WeaponSet2NodeIds)
+                && fromCode.AttributeChoices.Count == wsBuild.AttributeChoices.Count,
+                "Share code roundtrip mismatch");
+
+            var json = PassiveTreeSerializer.ExportJson(wsBuild);
+            var fromJson = PassiveTreeSerializer.ImportJson(json);
+            Assert(fromJson.AllocatedNodeIds.SequenceEqual(wsBuild.AllocatedNodeIds)
+                && fromJson.WeaponSet1NodeIds.SequenceEqual(wsBuild.WeaponSet1NodeIds)
+                && fromJson.WeaponSet2NodeIds.SequenceEqual(wsBuild.WeaponSet2NodeIds),
+                "JSON roundtrip mismatch");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestPassiveTreeStatsDeadeyePresetCompareAndPlan()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var repo = new PassiveTreeRepository(dir);
+            var tree = repo.GetTree("1.0.0");
+
+            var preset = PassiveTreeSimulator.CreateDeadeyeLevelingPreset(tree);
+            var validation = PassiveTreeSimulator.ValidateConnectivity(tree, preset);
+            Assert(validation.Valid, $"Deadeye preset validation failed: {string.Join("; ", validation.Errors)}");
+
+            string[] deadeyeNotableIds =
+            [
+                "50884", "12611", "31433", "43082", "28044", "60764", "35987", "44566", "9020",
+                "42416", "12033", "30"
+            ];
+            foreach (var id in deadeyeNotableIds)
+                Assert(preset.AllocatedNodeIds.Contains(id, StringComparer.Ordinal), $"Deadeye preset missing notable '{id}'");
+
+            Assert(preset.VariantChoices.TryGetValue("42416", out var variant) && variant == 1,
+                "Deadeye preset must select VariantChoices['42416'] == 1 (Point Blank)");
+
+            var report = PassiveTreeStatAggregator.Evaluate(tree, preset);
+            Assert(report.Validation.Valid, "Preset stat report validation must be true");
+            Assert(report.Points.NormalMainUsed > 0 && report.Points.AscendancyUsed == 6,
+                $"Expected Deadeye preset ascendancyUsed=6 and normalMainUsed>0, got normal={report.Points.NormalMainUsed}, asc={report.Points.AscendancyUsed}");
+            Assert(report.Main.AggregatedStats.Count >= 5 && report.Main.TotalDexterity > 0,
+                "Deadeye preset should aggregate multiple stats and positive Dexterity");
+            Assert(report.UnimplementedMechanics.Count > 0,
+                "Deadeye preset must report non-empty UnimplementedMechanics for conditional/distance/Tailwind effects");
+            Assert(!string.IsNullOrWhiteSpace(report.DpsPolicyEn)
+                && report.DpsPolicyEn.Contains("DPS", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(report.DpsPolicyZh)
+                && report.DpsPolicyZh.Contains("DPS", StringComparison.OrdinalIgnoreCase),
+                "Explicit No-Fake-DPS policy (EN & ZH) must be present");
+
+            // CompareBuilds: base Ranger vs Deadeye preset
+            var baseBuild = PassiveTreeSimulator.CreateDefaultBuild(tree, classIndex: 2, ascendancyId: "Ranger1");
+            var comparison = PassiveTreeSimulator.CompareBuilds(tree, baseBuild, preset);
+            Assert(comparison.AddedMainNodeIds.Count >= 40 && comparison.RemovedMainNodeIds.Count == 0,
+                $"Unexpected CompareBuilds diff: +{comparison.AddedMainNodeIds.Count}/-{comparison.RemovedMainNodeIds.Count}");
+            Assert(comparison.MainStatDeltas.Count >= 5,
+                $"Expected >= 5 stat deltas in CompareBuilds, got {comparison.MainStatDeltas.Count}");
+
+            // PlanCandidateNodes: greedy multi-target planner
+            string[] candidates = ["50884", "60764", "44566", "42416"];
+            var plan = PassiveTreeSimulator.PlanCandidateNodes(tree, baseBuild, candidates);
+            Assert(plan.IndividualCandidates.Count == 4, "Expected 4 individual candidate plans");
+            Assert(plan.IndividualCandidates.All(c => c.Reachable), "All 4 Deadeye candidates must be reachable");
+            Assert(plan.UnreachableCandidateIds.Count == 0, "Expected 0 unreachable candidates");
+            Assert(plan.CombinedOrderedNodesToAllocate.Count > 0 && plan.CombinedTotalPointCost > 0,
+                "Combined plan must allocate nodes with positive cost");
+            var sumIndividual = plan.IndividualCandidates.Sum(c => c.PointCost);
+            Assert(plan.CombinedTotalPointCost <= sumIndividual,
+                $"Greedy combined cost ({plan.CombinedTotalPointCost}) should be <= sum of individual costs ({sumIndividual})");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestPassiveTreeBenchmarkAndApiServerE2E()
+    {
+        var apiDir = CreateTempDir();
+        var treeDir = Path.Combine(apiDir, "config", "passive-tree");
+        Directory.CreateDirectory(treeDir);
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            // 1. Performance benchmarks: cold parse, warm cache hit, 100x BFS
+            var coldRepo = new PassiveTreeRepository(treeDir);
+            var coldSw = Stopwatch.StartNew();
+            var tree = coldRepo.GetTree("1.0.0");
+            coldSw.Stop();
+
+            var warmSw = Stopwatch.StartNew();
+            var warmTree = coldRepo.GetTree("1.0.0");
+            warmSw.Stop();
+            Assert(ReferenceEquals(tree, warmTree), "Warm GetTree should return cached instance");
+
+            var baseBuild = PassiveTreeSimulator.CreateDefaultBuild(tree, classIndex: 2, ascendancyId: "Ranger1");
+            var bfsTargets = tree.Nodes.Values
+                .Where(n => n.IsNotable && !n.IsAscendancyNode && !n.IsBlighted && n.NeighborIds.Count > 0)
+                .Take(100)
+                .Select(n => n.Id)
+                .ToList();
+            Assert(bfsTargets.Count == 100, $"Expected 100 notable targets for BFS benchmark, got {bfsTargets.Count}");
+
+            var bfsSw = Stopwatch.StartNew();
+            int reachableCount = 0;
+            foreach (var targetId in bfsTargets)
+            {
+                if (PassiveTreeSimulator.FindShortestPath(tree, baseBuild, targetId).Reachable)
+                    reachableCount++;
+            }
+            bfsSw.Stop();
+            Assert(reachableCount == 100, $"All 100 normal notables should be reachable, got {reachableCount}");
+            Assert(coldSw.ElapsedMilliseconds < 5000, $"Cold parse too slow: {coldSw.ElapsedMilliseconds}ms");
+            Assert(warmSw.ElapsedMilliseconds < 50, $"Warm cache lookup too slow: {warmSw.ElapsedMilliseconds}ms");
+            Assert(bfsSw.ElapsedMilliseconds < 3000, $"100x BFS too slow: {bfsSw.ElapsedMilliseconds}ms");
+            Console.WriteLine($"    [Bench] PassiveTree cold={coldSw.ElapsedMilliseconds}ms, warm={warmSw.ElapsedMilliseconds}ms, 100xBFS={bfsSw.ElapsedMilliseconds}ms ({bfsSw.Elapsed.TotalMilliseconds / 100.0:F2}ms/op)");
+
+            // 2. ApiServer /passive-tree + /assets/pixi.min.js + /api/tree/* HTTP E2E
+            var settings = RadarSettings.Load(Path.Combine(apiDir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(apiDir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(apiDir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(apiDir, "rules.json"));
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(apiDir, "config", "builds"));
+
+            using var api = new ApiServer(() => RadarState.Empty, watched, settings, pathing, rules,
+                scripts: null, port: port, strategy: null, buildRegistry: buildRegistry, treeRepository: coldRepo);
+            api.Start();
+
+            using var rawHandler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None };
+            using var http = new HttpClient(rawHandler) { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            // GET /passive-tree
+            var htmlResp = http.GetAsync("/passive-tree").GetAwaiter().GetResult();
+            Assert(htmlResp.IsSuccessStatusCode, $"GET /passive-tree failed: {(int)htmlResp.StatusCode}");
+            var html = htmlResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(html.Contains("/assets/pixi.min.js", StringComparison.OrdinalIgnoreCase)
+                && html.Contains("/api/tree/data", StringComparison.OrdinalIgnoreCase),
+                "GET /passive-tree HTML missing expected PixiJS or API hooks");
+
+            // GET /assets/pixi.min.js
+            var pixiResp = http.GetAsync("/assets/pixi.min.js").GetAwaiter().GetResult();
+            Assert(pixiResp.IsSuccessStatusCode, $"GET /assets/pixi.min.js failed: {(int)pixiResp.StatusCode}");
+            var pixiBytes = pixiResp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            Assert(pixiBytes.Length > 50_000, $"pixi.min.js unexpectedly small: {pixiBytes.Length} bytes");
+
+            // GET /api/tree/versions
+            var verJson = http.GetStringAsync("/api/tree/versions").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(verJson))
+            {
+                Assert(doc.RootElement.GetProperty("defaultVersion").GetString() == "1.0.0", "defaultVersion mismatch");
+                Assert(doc.RootElement.GetProperty("versions").GetArrayLength() >= 1, "versions array empty");
+            }
+
+            // GET /api/tree/data with gzip
+            using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/tree/data?version=1.0.0"))
+            {
+                req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
+                var dataResp = http.SendAsync(req).GetAwaiter().GetResult();
+                Assert(dataResp.IsSuccessStatusCode, $"GET /api/tree/data failed: {(int)dataResp.StatusCode}");
+                Assert(dataResp.Content.Headers.ContentEncoding.Contains("gzip", StringComparer.OrdinalIgnoreCase),
+                    "GET /api/tree/data must honor Accept-Encoding: gzip");
+                var gzBytes = dataResp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                using var ms = new MemoryStream(gzBytes);
+                using var gz = new GZipStream(ms, CompressionMode.Decompress);
+                using var doc = JsonDocument.Parse(gz);
+                Assert(doc.RootElement.GetProperty("nodes").GetArrayLength() == 5592,
+                    $"Expected 5592 non-root nodes from /api/tree/data, got {doc.RootElement.GetProperty("nodes").GetArrayLength()}");
+                Assert(doc.RootElement.GetProperty("connections").GetArrayLength() == 6585,
+                    $"Expected 6585 connections from /api/tree/data, got {doc.RootElement.GetProperty("connections").GetArrayLength()}");
+            }
+
+            // GET /api/tree/preset
+            var presetJson = http.GetStringAsync("/api/tree/preset?id=deadeye_leveling").GetAwaiter().GetResult();
+            string presetBuildJson;
+            int presetAllocCount;
+            using (var doc = JsonDocument.Parse(presetJson))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "GET /api/tree/preset ok must be true");
+                Assert(r.GetProperty("report").GetProperty("validation").GetProperty("valid").GetBoolean(),
+                    "GET /api/tree/preset validation must be true");
+                presetBuildJson = r.GetProperty("build").GetRawText();
+                presetAllocCount = r.GetProperty("build").GetProperty("allocatedNodeIds").GetArrayLength();
+            }
+
+            var baseBuildJson = PassiveTreeSerializer.ExportJson(baseBuild, indented: false);
+
+            // POST /api/tree/path
+            var pathResp = http.PostAsync("/api/tree/path",
+                new StringContent($"{{\"version\":\"1.0.0\",\"build\":{baseBuildJson},\"targetNodeId\":\"60764\",\"layer\":\"Main\"}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(pathResp.IsSuccessStatusCode, $"POST /api/tree/path failed: {(int)pathResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(pathResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("reachable").GetBoolean(), "POST /api/tree/path reachable must be true");
+                Assert(doc.RootElement.GetProperty("pointCost").GetInt32() > 0, "POST /api/tree/path pointCost must be > 0");
+            }
+
+            // POST /api/tree/allocate
+            var allocResp = http.PostAsync("/api/tree/allocate",
+                new StringContent($"{{\"version\":\"1.0.0\",\"build\":{baseBuildJson},\"targetNodeId\":\"60764\",\"layer\":\"Main\",\"defaultAttribute\":\"Dexterity\"}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(allocResp.IsSuccessStatusCode, $"POST /api/tree/allocate failed: {(int)allocResp.StatusCode}");
+            string allocatedBuildJson;
+            using (var doc = JsonDocument.Parse(allocResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("result").GetProperty("success").GetBoolean(), "POST /api/tree/allocate failed");
+                allocatedBuildJson = doc.RootElement.GetProperty("result").GetProperty("build").GetRawText();
+            }
+
+            // POST /api/tree/deallocate
+            var deallocResp = http.PostAsync("/api/tree/deallocate",
+                new StringContent($"{{\"version\":\"1.0.0\",\"build\":{allocatedBuildJson},\"nodeId\":\"60764\",\"cascade\":true}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(deallocResp.IsSuccessStatusCode, $"POST /api/tree/deallocate failed: {(int)deallocResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(deallocResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("result").GetProperty("success").GetBoolean(), "POST /api/tree/deallocate failed");
+            }
+
+            // POST /api/tree/evaluate
+            var evalResp = http.PostAsync("/api/tree/evaluate",
+                new StringContent($"{{\"version\":\"1.0.0\",\"build\":{presetBuildJson}}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(evalResp.IsSuccessStatusCode, $"POST /api/tree/evaluate failed: {(int)evalResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(evalResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("validation").GetProperty("valid").GetBoolean(), "POST /api/tree/evaluate valid must be true");
+                Assert(doc.RootElement.GetProperty("unimplementedMechanics").GetArrayLength() > 0, "unimplementedMechanics must be non-empty");
+                Assert(!string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("dpsPolicyEn").GetString()), "dpsPolicyEn missing");
+            }
+
+            // POST /api/tree/compare
+            var cmpResp = http.PostAsync("/api/tree/compare",
+                new StringContent($"{{\"version\":\"1.0.0\",\"buildA\":{baseBuildJson},\"buildB\":{presetBuildJson}}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(cmpResp.IsSuccessStatusCode, $"POST /api/tree/compare failed: {(int)cmpResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(cmpResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("addedMainNodeIds").GetArrayLength() > 0, "compare addedMainNodeIds empty");
+                Assert(doc.RootElement.GetProperty("mainStatDeltas").GetArrayLength() > 0, "compare mainStatDeltas empty");
+            }
+
+            // POST /api/tree/plan
+            var planResp = http.PostAsync("/api/tree/plan",
+                new StringContent($"{{\"version\":\"1.0.0\",\"build\":{baseBuildJson},\"candidateNodeIds\":[\"50884\",\"60764\",\"44566\"]}}",
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(planResp.IsSuccessStatusCode, $"POST /api/tree/plan failed: {(int)planResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(planResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("combinedTotalPointCost").GetInt32() > 0, "plan combinedTotalPointCost must be > 0");
+                Assert(doc.RootElement.GetProperty("combinedOrderedNodesToAllocate").GetArrayLength() > 0, "plan nodes empty");
+            }
+
+            // POST /api/tree/export -> POST /api/tree/import
+            var exportResp = http.PostAsync("/api/tree/export",
+                new StringContent($"{{\"build\":{presetBuildJson}}}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(exportResp.IsSuccessStatusCode, $"POST /api/tree/export failed: {(int)exportResp.StatusCode}");
+            string shareCode;
+            using (var doc = JsonDocument.Parse(exportResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean(), "export ok must be true");
+                shareCode = doc.RootElement.GetProperty("shareCode").GetString() ?? "";
+                Assert(shareCode.StartsWith("POE2TREE1:", StringComparison.Ordinal), "export shareCode prefix invalid");
+            }
+
+            var importResp = http.PostAsync("/api/tree/import",
+                new StringContent(JsonSerializer.Serialize(new { version = "1.0.0", data = shareCode }),
+                    Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(importResp.IsSuccessStatusCode, $"POST /api/tree/import failed: {(int)importResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(importResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean(), "import ok must be true");
+                var importedCount = doc.RootElement.GetProperty("build").GetProperty("allocatedNodeIds").GetArrayLength();
+                Assert(importedCount == presetAllocCount, $"import allocatedNodeIds count mismatch: {importedCount} vs {presetAllocCount}");
+            }
+        }
+        finally { Directory.Delete(apiDir, true); }
+    }
+
+    private static readonly string[] ExpectedCampaignScripts =
+    [
+        "campaign_act1.js",
+        "campaign_act2.js",
+        "campaign_act3.js",
+        "campaign_act4.js",
+        "campaign_act5.js",
+        "campaign_act6.js",
+        "campaign_interludes.js",
+        "campaign_full_runner.js",
+    ];
+
+    private static void TestCampaignScriptsDeploymentSyntaxAndBilingual()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var listed = storage.List();
+            var byName = listed.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+
+            // 1. Existing 01_..04_ scripts preserved
+            foreach (var legacy in new[] { "01_campaign_auto.js", "02_combat_farm.js", "03_self_test.js", "04_verify_underlying_apis.js" })
+                Assert(byName.ContainsKey(legacy), $"Legacy built-in script '{legacy}' missing after deployment");
+
+            // 2. All 8 campaign scripts deployed with non-empty bilingual descriptions, valid Jint syntax, and valid APIs
+            var bilingualPipeRegex = new System.Text.RegularExpressions.Regex(
+                "[\"'][^\"']*[A-Za-z][^\"']*\\|[^\"']*[\\u4e00-\\u9fff][^\"']*[\"']",
+                System.Text.RegularExpressions.RegexOptions.Compiled);
+            var invalidStateApiRegex = new System.Text.RegularExpressions.Regex(
+                @"(?<![A-Za-z0-9_$.])state\.(get|set)\s*\(",
+                System.Text.RegularExpressions.RegexOptions.Compiled);
+
+            foreach (var scriptName in ExpectedCampaignScripts)
+            {
+                Assert(byName.TryGetValue(scriptName, out var info), $"Embedded campaign script '{scriptName}' not deployed");
+                Assert(info!.Size > 5_000, $"Campaign script '{scriptName}' unexpectedly small: {info.Size} bytes");
+                Assert(!string.IsNullOrWhiteSpace(info.Description), $"Campaign script '{scriptName}' missing Line 1 description");
+                Assert(info.Description.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF),
+                    $"Campaign script '{scriptName}' Line 1 description should include Chinese: '{info.Description}'");
+
+                var code = storage.Read(scriptName);
+                Assert(!string.IsNullOrWhiteSpace(code), $"Failed to read deployed '{scriptName}'");
+
+                var syntax = ScriptEngine.ValidateSyntax(code!);
+                Assert(syntax.Ok, $"Jint syntax check failed for '{scriptName}' at {syntax.Line}:{syntax.Column}: {syntax.Error}");
+
+                Assert(bilingualPipeRegex.IsMatch(code!),
+                    $"Campaign script '{scriptName}' missing pipe-separated bilingual \"EN|中文\" patterns");
+                Assert(!code!.Contains("Array.isArray(", StringComparison.Ordinal),
+                    $"Campaign script '{scriptName}' must not use Array.isArray() (unsafe on Jint 4 CLR arrays)");
+                Assert(!invalidStateApiRegex.IsMatch(code),
+                    $"Campaign script '{scriptName}' calls invalid global state.get/set() instead of script.get/set()");
+            }
+
+            // 3. Do not overwrite user-modified built-in script on re-initialization
+            const string userCustomMarker = "// USER_CUSTOM_MODIFIED_ACT1\nlog('custom');\n";
+            storage.Save("campaign_act1.js", userCustomMarker);
+            var reloaded = new ScriptStorage(dir);
+            Assert(reloaded.Read("campaign_act1.js") == userCustomMarker,
+                "EnsureBuiltInScripts must NOT overwrite user-modified campaign scripts");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static SimScenario BuildSyntheticCampaignScenario(
+        string name,
+        string startZoneCode,
+        string fieldZoneCode,
+        string npcMeta,
+        string dialogOption,
+        string bossMeta,
+        string exitMeta,
+        string questId,
+        string questTitle)
+    {
+        var townGrid = SimScenarios.CreateOpenRoom(120, 120, border: 2);
+        var fieldGrid = SimScenarios.CreateOpenRoom(160, 160, border: 2);
+
+        var npcDialog = new SimDialogSpec(
+            Title: ScriptHostContext.ShortName(npcMeta),
+            Options:
+            [
+                new SimDialogOptionSpec(dialogOption, 1020f, 620f, 520f, 56f, ClosesDialog: true, AdvancesQuestId: questId),
+                new SimDialogOptionSpec("Goodbye", 1020f, 700f, 520f, 56f, ClosesDialog: true),
+            ]);
+
+        var townZone = new SimZoneSpec(
+            AreaCode: startZoneCode,
+            AreaLevel: 10,
+            AreaHash: (uint)(startZoneCode.GetHashCode(StringComparison.Ordinal) & 0x7FFFFFFF) + 100u,
+            Width: 120,
+            Height: 120,
+            Walkable: townGrid,
+            SpawnX: 30f,
+            SpawnY: 30f,
+            Entities:
+            [
+                new SimEntitySpec(101, Poe2Live.EntityCategory.Npc, npcMeta, 46f, 32f,
+                    IsFriendly: true, IsTargetable: true, Poi: true, HasQuestMarker: true, Dialog: npcDialog),
+                new SimEntitySpec(102, Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/Waypoint", 56f, 28f,
+                    IsTargetable: true, Poi: true),
+                new SimEntitySpec(103, Poe2Live.EntityCategory.Transition, exitMeta, 76f, 36f,
+                    IsTargetable: true, Poi: true, TargetZoneCode: fieldZoneCode),
+            ],
+            Landmarks:
+            [
+                new SimLandmarkSpec(ScriptHostContext.ShortName(exitMeta), "Art/Models/Terrain/Transition.tdt", 76f, 36f, 4),
+            ]);
+
+        var fieldZone = new SimZoneSpec(
+            AreaCode: fieldZoneCode,
+            AreaLevel: 12,
+            AreaHash: (uint)(fieldZoneCode.GetHashCode(StringComparison.Ordinal) & 0x7FFFFFFF) + 200u,
+            Width: 160,
+            Height: 160,
+            Walkable: fieldGrid,
+            SpawnX: 24f,
+            SpawnY: 80f,
+            Entities:
+            [
+                new SimEntitySpec(201, Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Cultist/CultistSoldier", 48f, 80f,
+                    HpMax: 120, Rarity: Poe2Live.Rarity.Normal),
+                new SimEntitySpec(202, Poe2Live.EntityCategory.Monster, bossMeta, 96f, 80f,
+                    HpMax: 300, Rarity: Poe2Live.Rarity.Unique, IsBoss: true, IsTargetable: false, Poi: true,
+                    WakeupDistance: 35f, WakeupDelayMs: 300, CompletesQuestId: questId),
+                new SimEntitySpec(203, Poe2Live.EntityCategory.Transition, exitMeta, 134f, 80f,
+                    IsTargetable: true, Poi: true, TargetZoneCode: startZoneCode),
+            ],
+            Landmarks:
+            [
+                new SimLandmarkSpec(ScriptHostContext.ShortName(bossMeta), "Art/Models/Terrain/BossArena.tdt", 96f, 80f, 8),
+            ]);
+
+        return new SimScenario(
+            Name: name,
+            Seed: 5000 + Math.Abs(name.GetHashCode(StringComparison.Ordinal) % 1000),
+            StartZoneCode: startZoneCode,
+            WindowX: 0,
+            WindowY: 0,
+            WindowWidth: 1920,
+            WindowHeight: 1080,
+            UiCanvasWidth: 2560f,
+            UiCanvasHeight: 1600f,
+            Zones: [townZone, fieldZone],
+            InitialQuests: [new SimQuestSpec(questId, questTitle, "Advance campaign objective", State: 1, Completed: false)]);
+    }
+
+    private static void TestCampaignScriptsOfflineSimulatorDryRunE2E()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+
+            void RunCampaignDryRun(string scriptName, SimScenario scenario, int maxTicks = 2, bool dryRun = true)
+            {
+                var subDir = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(scriptName)}_{scenario.Name}_{(dryRun ? "dry" : "sim")}");
+                var storage = new ScriptStorage(subDir);
+                storage.SetState("max_ticks", maxTicks);
+                var sim = new OfflineSimulatorRuntime(scenario, fixedUtc);
+                using var engine = new ScriptEngine(sim, storage);
+
+                Assert(engine.RunFile(scriptName, dryRun: dryRun), $"Failed to start {scriptName} on {scenario.Name}");
+                Assert(engine.WaitForExit(12000), $"{scriptName} on {scenario.Name} timed out (>12s)");
+
+                var st = engine.GetStatus();
+                Assert(st.LastError == null, $"{scriptName} on {scenario.Name} failed with JS error: {st.LastError}");
+                Assert(st.Logs.Count >= 2, $"{scriptName} on {scenario.Name} produced insufficient progress logs ({st.Logs.Count})");
+            }
+
+            // 1. Act 1 (DryRun + bounded live-clock offline simulation)
+            RunCampaignDryRun("campaign_act1.js", SimScenarios.ClearfellCampaign(), maxTicks: 2, dryRun: true);
+            RunCampaignDryRun("campaign_act1.js", SimScenarios.ClearfellCampaign(), maxTicks: 2, dryRun: false);
+
+            // 2. Act 2
+            RunCampaignDryRun("campaign_act2.js", BuildSyntheticCampaignScenario(
+                "Act2", "G2_town", "G2_10_1", "Metadata/NPC/Act2/Asala", "Mawdun Quarry",
+                "Metadata/Monsters/Bosses/RudjaTheDreadEngineer",
+                "Metadata/MiscellaneousObjects/AreaTransition/MawdunQuarry",
+                "a2q1_mawdun", "Trail of Corruption"));
+
+            // 3. Act 3
+            RunCampaignDryRun("campaign_act3.js", BuildSyntheticCampaignScenario(
+                "Act3", "G3_town", "G3_2_1", "Metadata/NPC/Act3/Alva", "Jungle Ruins",
+                "Metadata/Monsters/Bosses/MightySilverfist",
+                "Metadata/MiscellaneousObjects/AreaTransition/JungleRuins",
+                "a3q1_jungle", "Legacy of the Vaal"));
+
+            // 4. Act 4
+            RunCampaignDryRun("campaign_act4.js", BuildSyntheticCampaignScenario(
+                "Act4", "G4_town", "G4_1_1", "Metadata/NPC/Act4/Tujen", "Isle of Kin",
+                "Metadata/Monsters/Bosses/TheBlindBeast",
+                "Metadata/MiscellaneousObjects/AreaTransition/IsleOfKin",
+                "a4q1_kin", "The Search"));
+
+            // 5. Act 5
+            RunCampaignDryRun("campaign_act5.js", BuildSyntheticCampaignScenario(
+                "Act5", "G5_town", "G5_1", "Metadata/NPC/Act5/Sin", "Oriath Harbour",
+                "Metadata/Monsters/Bosses/Lumerius",
+                "Metadata/MiscellaneousObjects/AreaTransition/OriathHarbour",
+                "a5q1_oriath", "Shadows of Oriath"));
+
+            // 6. Act 6
+            RunCampaignDryRun("campaign_act6.js", BuildSyntheticCampaignScenario(
+                "Act6", "G6_town", "G6_1", "Metadata/NPC/Act6/Doryani", "Corrupted Expanse",
+                "Metadata/Monsters/Bosses/TheBeast",
+                "Metadata/MiscellaneousObjects/AreaTransition/CorruptedExpanse",
+                "a6q1_beast", "Heart of the Beast"));
+
+            // 7. Interludes 1-3
+            RunCampaignDryRun("campaign_interludes.js", BuildSyntheticCampaignScenario(
+                "Interlude1", "P1_town", "P1_1", "Metadata/NPC/Interlude/Renly", "Scorched Farmlands",
+                "Metadata/Monsters/Bosses/Isolde",
+                "Metadata/MiscellaneousObjects/AreaTransition/ScorchedFarmlands",
+                "p1q1_farmlands", "The Curse of Holten"));
+
+            // 8. Full Runner across Act 1, Cruel Act 5, Interlude 2 & Endgame Town
+            RunCampaignDryRun("campaign_full_runner.js", SimScenarios.ClearfellCampaign(), maxTicks: 2, dryRun: true);
+            RunCampaignDryRun("campaign_full_runner.js", BuildSyntheticCampaignScenario(
+                "FullRunner_CruelA5", "C_G5_1", "C_G5_town", "Metadata/NPC/Act5/Sin", "Oriath",
+                "Metadata/Monsters/Bosses/Lumerius",
+                "Metadata/MiscellaneousObjects/AreaTransition/Hideaway",
+                "a5q1_cruel", "Cruel Oriath"), maxTicks: 2, dryRun: true);
+            RunCampaignDryRun("campaign_full_runner.js", BuildSyntheticCampaignScenario(
+                "FullRunner_Interlude2", "P2_1", "P2_town", "Metadata/NPC/Interlude/Risu", "Khari Crossing",
+                "Metadata/Monsters/Bosses/Akthi",
+                "Metadata/MiscellaneousObjects/AreaTransition/KhariBazaar",
+                "p2q1_khari", "The Stolen Barya"), maxTicks: 2, dryRun: true);
+            RunCampaignDryRun("campaign_full_runner.js", BuildSyntheticCampaignScenario(
+                "FullRunner_Endgame", "G_Endgame_Town", "G6_town", "Metadata/NPC/Endgame/Doryani", "Atlas",
+                "Metadata/Monsters/Bosses/Arbiter",
+                "Metadata/MiscellaneousObjects/AreaTransition/MapDevice",
+                "endgame_atlas", "The Atlas of Worlds"), maxTicks: 2, dryRun: true);
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot) : IScriptRuntime

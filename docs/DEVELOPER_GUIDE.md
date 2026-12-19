@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎）、33 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`--tree-server`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎与 `/passive-tree` / `/api/tree/*` 离线官方被动天赋树模拟器）、39 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)，离线被动天赋树模拟器完整设计见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)。
 
 ---
 
@@ -12,20 +12,20 @@
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎、**离线构筑引擎**（`BuildEngine/*`） |
-| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API（含 `/api/build/*`）与 Web 控制台（含“构筑引擎 / Build Engine”标签页） |
+| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎、**离线构筑引擎**（`BuildEngine/*`）、**离线官方被动天赋树引擎**（`PassiveTree/*` + GGG 1.0.0 树） |
+| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API（含 `/api/build/*` 与 `/api/tree/*`）、Web 控制台与独立 PixiJS v8 `/passive-tree` 天赋树模拟器（支持 `--tree-server` 离线启动） |
 | **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期偏移发现、UI/NPC/任务探针与版本更新校验 CLI 工具（不参与 Overlay 打包） |
-| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 33 个工具（含 6 个 `build_*` 离线构筑工具） |
+| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 39 个工具（含 6 个 `build_*` 与 6 个 `tree_*` 离线工具） |
 
 ```mermaid
 flowchart LR
     PoE2["PathOfExile.exe (游戏进程)"]
-    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager / BuildEngine)"]
+    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager / BuildEngine / PassiveTree)"]
     Overlay["POE2Radar.Overlay (RadarApp / InputArbiter / ScriptEngine / StrategyRunner)"]
     Sim["Simulation (OfflineSimulatorRuntime / SessionReplayRuntime)"]
-    API["ApiServer (http://localhost:7777 并发异步)"]
-    Web["Web Dashboard (浏览器控制台 / 构筑引擎 Tab)"]
-    MCP["mcp-server (Node.js stdio 33 工具)"]
+    API["ApiServer (http://localhost:7777 并发异步 / --tree-server)"]
+    Web["Web UI (Dashboard + /passive-tree PixiJS v8)"]
+    MCP["mcp-server (Node.js stdio 39 工具)"]
     AI["AI 客户端 (Claude / Antigravity)"]
     Res["POE2Radar.Research (CLI 探针)"]
 
@@ -50,6 +50,10 @@ dotnet build POE2Radar.slnx
 # 直接运行 Overlay（需管理员权限，且 PoE2 已进入地图或主城）
 dotnet run --project src/POE2Radar.Overlay -- --launched
 
+# 仅启动独立离线被动天赋树模拟器服务（无需管理员权限、无需运行 PoE2）
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --tree-server 7779
+# 随后浏览器打开 http://localhost:7779/passive-tree
+
 # 打包单文件自包含 Release 版并生成 zip（输出到 publish/Overlay.exe 与 POE2Radar-<Version>-win-x64.zip）
 powershell -ExecutionPolicy Bypass -File .\publish.ps1
 powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
@@ -66,7 +70,8 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 #### 启动机制
 - 默认双击或无参启动 `Overlay.exe` 时，程序在同目录创建一个随机英文名称的硬链接（如 `Tocufe.exe`），并以 `--launched` 参数拉起该进程后退出原进程；退出时自动清理历史硬链接。
 - 开发调试时直接传入 `--launched` 跳过随机名称重拉起。
-- 需要**管理员权限**以通过 `OpenProcess` 读取或修补游戏进程内存；进入游戏场景（非登录或选人界面）后 `Bootstrap.ResolveGameStateSlot` 才会解析成功。
+- 实机运行需要**管理员权限**以通过 `OpenProcess` 读取或修补游戏进程内存；进入游戏场景（非登录或选人界面）后 `Bootstrap.ResolveGameStateSlot` 才会解析成功。
+- **独立离线天赋树服务模式（`--tree-server [port]`）**：传入 `--tree-server 7779` 可在不启动 PoE2、不请求管理员权限的情况下单独拉起本地 HTTP 服务，打开 `http://localhost:7779/passive-tree` 使用 100% 离线的 PixiJS v8 被动天赋树模拟器与 `/api/tree/*` 接口（零内存读取、零键鼠输入）。
 
 #### 快捷键与鼠标交互
 
@@ -102,6 +107,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `config/auto_rules.json` | 自动化按键规则列表（默认含 Life Flask、Mana Flask、Guard Skill） |
 | `config/scripts/*.js` | JavaScript 自动过剧情/战斗脚本及持久化状态 `_state.json` |
 | `config/builds/*.json` | 外部自定义构筑流派 JSON 配置（启动自动加载，同 `Id` 覆盖内置流派；亦可通过 `POST /api/build/profile?persist=true` 写入） |
+| `config/passive-tree/<ver>/` | 外部官方被动天赋树版本覆盖目录（放入 `data.json` 或 `data.json.gz` 及可选 `manifest.json`，零重新编译升级未来游戏版本） |
 
 ---
 
@@ -171,7 +177,7 @@ npm install
 
 > 使用前确保 `POE2Radar.Overlay` 已启动并在 `http://localhost:7777` 监听。
 
-#### MCP 工具列表（共 33 个）
+#### MCP 工具列表（共 39 个）
 
 | 工具名 | 参数 | 对应 HTTP 接口 | 功能说明 |
 |---|---|---|---|
@@ -208,6 +214,12 @@ npm install
 | `build_simulate_passive` | `profileId?`, `character` (必填), `request` (必填：`addNodeIds?`, `removeNodeIds?`, `attributeChoiceOverrides?`, `ignoreGoldCost?`) | `POST /api/build/passive/simulate` | 离线模拟天赋加点/洗点与属性节点改选，校验断链、点数、金币与装备/宝石需求 |
 | `build_compare_equipment` | `profileId?`, `character` (必填), `candidate` (必填) | `POST /api/build/equipment/compare` | 对比候选装备与当前槽位装备，按 `Clear`/`Boss`/`Survival` 权重返回 `Upgrade`/`Sidegrade`/`Downgrade`/`BlockedByRequirements` 结论 |
 | `build_import_character` | `json` 或对象载荷 (必填), `profileId?` | `POST /api/build/import` | 导入标准 `CharacterState` JSON 或旧版 `配点助手.html` 的 `deadeye-plan.json`，返回规范化 `CharacterState` |
+| `tree_versions` | 无 | `GET /api/tree/versions` | 列出所有可用的内嵌及外部（`config/passive-tree/*`）官方被动天赋树版本与 SHA-256 元信息 |
+| `tree_preset` | `name?`（默认 `deadeye_leveling`）, `version?`（默认 `1.0.0`） | `GET /api/tree/preset` | 获取官方 1.0.0 天赋树上的内置构筑预设快照（锐眼闪电箭：53 常规 + 6 升华点） |
+| `tree_evaluate` | `build` (必填), `version?` | `POST /api/tree/evaluate` | 校验连通性与预算，返回 Main / Set I / Set II 三层确定性属性、`unimplementedMechanics` 与诚实 DPS 政策 |
+| `tree_compare` | `buildA` (必填), `buildB` (必填), `version?` | `POST /api/tree/compare` | 对比两套被动天赋构筑的点数、三层节点增删、属性选择变化与三层属性差值 |
+| `tree_plan_candidates` | `build` (必填), `candidateNodeIds` (`string[]`, 必填), `version?` | `POST /api/tree/plan` | 规划多个候选目标节点：输出单目标最短路径与贪心联合加点顺序及总点数开销 |
+| `tree_simulate_path` | `build` (必填), `targetNodeId` (必填), `layer?` (`Main`/`WeaponSet1`/`WeaponSet2`), `allocate?`, `defaultAttribute?`, `version?` | `POST /api/tree/path` / `POST /api/tree/allocate` | 离线预览或模拟沿最短 BFS 路径分配目标节点，返回路径节点列表、点数开销与校验结果 |
 
 ---
 
@@ -226,6 +238,8 @@ npm install
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/` | 返回内置单页 Web Dashboard HTML |
+| `GET` | `/passive-tree` | 返回独立离线 PixiJS v8 被动天赋树模拟器单页 HTML（`PassiveTreeHtml`） |
+| `GET` | `/assets/pixi.min.js` | 返回本地打包的 MIT 许可 PixiJS v8.6.6 脚本（100% 离线，零 CDN 依赖） |
 | `GET` | `/health` | 健康检查与在局状态 |
 | `GET` | `/state` | 当前游戏快照（区域、HP/Mana/ES、探索计数、NPC 对话框、任务列表、实体统计） |
 | `GET` | `/entities` | 当前区域实体列表（支持过滤与排序） |
@@ -264,6 +278,17 @@ npm install
 | `POST` | `/api/build/evaluate` | 对角色执行完整构筑评估并返回 `BuildAdjustmentPlan`（支持传入 `previousPlan` 计算增量 Diff） |
 | `POST` | `/api/build/passive/simulate` | 离线推演天赋加点、洗点与属性选择覆盖，返回连通性、金币与需求冲突报告 `PassiveSimulationResult` |
 | `POST` | `/api/build/equipment/compare` | 对比当前槽位装备与候选装备，返回目标加权 `EquipmentSwapComparison` 结论 |
+| `GET` | `/api/tree/versions` | 列出所有内嵌及 `config/passive-tree/*` 外部官方天赋树版本（纯本地离线） |
+| `GET` | `/api/tree/data` | 按 `?version=1.0.0` 返回完整解析后的官方树数据（节点、分组、直/弧连线、职业、升华、轨道常数） |
+| `GET` | `/api/tree/preset` | 按 `?name=deadeye_leveling&version=1.0.0` 返回官方树内置预设构筑快照 |
+| `POST` | `/api/tree/path` | 计算从当前已分配前沿到 `targetNodeId` 在指定图层（`Main`/`WeaponSet1`/`WeaponSet2`）的最短 BFS 路径预览 |
+| `POST` | `/api/tree/allocate` | 沿最短路径分配 `targetNodeId` 并校验点数与武器套规则，返回 `TreeMutationResult` |
+| `POST` | `/api/tree/deallocate` | 撤回指定 `nodeId`（`cascade=false` 保护断链并返回孤立节点；`cascade=true` 级联撤回下游分支） |
+| `POST` | `/api/tree/evaluate` | 校验连通性并输出 Main / Set I / Set II 三层确定性属性、`unimplementedMechanics` 与诚实 DPS 声明 |
+| `POST` | `/api/tree/compare` | 对比两套 `TreeBuildSnapshot` 的点数、三层节点增删、属性选择与属性差值 |
+| `POST` | `/api/tree/plan` | 多目标候选节点规划（单目标最短路径 + 贪心联合分配顺序与总开销） |
+| `POST` | `/api/tree/import` | 解析 `POE2TREE1:...` 分享码或原始 `TreeBuildSnapshot` JSON 并返回规范化快照 |
+| `POST` | `/api/tree/export` | 将 `TreeBuildSnapshot` 序列化为格式化 JSON 与紧凑 `POE2TREE1:...` 分享码 |
 
 ### 3.3 核心接口详情
 
@@ -528,6 +553,15 @@ Query 参数：
   }
   ```
 
+#### `/passive-tree` 与 `/api/tree/*`（离线官方被动天赋树模拟器，零内存/零键鼠交互）
+基于 GGG 官方 PoE2 `1.0.0` 导出数据（5,593 节点、2,046 分组、6,585 连线，SHA-256 `765bcfa6f95d7361d8f0dbd820a38b32fe0a02ecf616bfbac75eba4b8e0f5966`）提供 100% 本地离线交互式模拟与 REST 接口，同时支持 `--tree-server <port>` 独立运行。完整交互特性、坐标/弧线数学、武器套规则与诚实属性核算政策见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)。
+
+- **`GET /passive-tree`** & **`GET /assets/pixi.min.js`**：返回单页 PixiJS v8 WebGL 天赋树模拟器及本地内嵌 PixiJS v8.6.6 脚本（零外网/零 GGG 美术资源再分发）。
+- **`GET /api/tree/versions`** / **`GET /api/tree/data?version=1.0.0`** / **`GET /api/tree/preset?name=deadeye_leveling&version=1.0.0`**：查询已注册版本（内嵌 + `config/passive-tree/*`）、拉取完整解析树几何数据或获取锐眼闪电箭官方 1.0.0 预设（53 常规 + 6 升华点）。
+- **`POST /api/tree/path`** / **`POST /api/tree/allocate`** / **`POST /api/tree/deallocate`**：在 `Main` / `WeaponSet1` / `WeaponSet2` 图层上预览最短 BFS 路径、分配目标节点（含武器套限制与无缝提升）或单点/级联撤回（`cascade: true`）。
+- **`POST /api/tree/evaluate`** / **`POST /api/tree/compare`** / **`POST /api/tree/plan`**：输出三层确定性属性汇总、`unimplementedMechanics` 与诚实 DPS 政策声明（拒绝伪造 DPS），对比两套构筑差异，或规划多候选大点的贪心联合最短路线。
+- **`POST /api/tree/import`** / **`POST /api/tree/export`**：双向转换 `TreeBuildSnapshot` JSON 与 `POE2TREE1:`（GZip + Base64Url）紧凑分享码。
+
 ---
 
 ## 4. `POE2Radar.Core` C# 核心库接口
@@ -625,7 +659,16 @@ Query 参数：
 - **`BuildAdvisor.Evaluate(profile, character, previousPlan?)`**：汇总生成带版本与增量 `BuildDiff` 的 `BuildAdjustmentPlan`。
 - **`BuildSerialization` & `SimulatedCharacterFactory`**：负责 `CharacterState` / `BuildAdjustmentPlan` / 旧版 `deadeye-plan.json` 序列化，以及任意流派演示角色生成。
 
-### 4.7 Core 二次开发最小示例
+### 4.7 离线官方被动天赋树引擎（`POE2Radar.Core.PassiveTree`）
+
+`POE2Radar.Core.PassiveTree` 封装官方 GGG PoE2 `1.0.0` 天赋树解析、多版本管理、BFS 路径模拟与诚实属性核算，完全离线无游戏进程依赖（详见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)）：
+
+- **`PassiveTreeRepository`**：线程安全多版本仓库，自动加载程序集内嵌 `1.0.0`（`data.json.gz` + `manifest.json`）及外部 `config/passive-tree/<ver>/` 补丁覆盖；提供 `ListVersions()`、`GetTree(version?)` 与 `RegisterExternalVersion(version, dataJson, manifest?, persistToDisk)`。
+- **`OfficialTreeParser` & `PassiveTreeLocalization`**：解析原始/GZip JSON，构建排序无向邻接表、`< 0.1px` 精度轨道坐标校验与曲线弧段几何，并完成中英双语词缀清理与翻译。
+- **`PassiveTreeSimulator`**：提供 `CreateDefaultBuild`、`CreateDeadeyeLevelingPreset`、`ComputePointUsage`、`FindShortestPath`、`Allocate`、`Deallocate`（含 `cascade`）、`SetAscendancy`、`SetAttributeChoice`、`SetVariantChoice`、`ValidateConnectivity`、`CompareBuilds` 与 `PlanCandidateNodes`。
+- **`PassiveTreeStatAggregator` & `PassiveTreeSerializer`**：输出 Main / WeaponSet1 / WeaponSet2 三层 52 桶确定性属性与 `UnimplementedMechanics` 透明报告（附 `DefaultDpsPolicyEn`/`Zh`）；支持标准 JSON 与 `POE2TREE1:`（GZip + Base64Url）分享码双向序列化。
+
+### 4.8 Core 二次开发最小示例
 
 ```csharp
 using POE2Radar.Core;
