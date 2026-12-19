@@ -55,7 +55,7 @@ public sealed class NavApi
         if (res is not { } pr)
             return new { found = false, distance = 0.0, points = Array.Empty<object>() };
 
-        var simple = AStarPathfinder.Simplify(pr.Points, every: 4);
+        var simple = SimplifyPath(t, pr.Points);
         return new
         {
             found = true,
@@ -71,7 +71,7 @@ public sealed class NavApi
         var res = AStarPathfinder.FindPath(t.Walkable, t.Width, t.Height,
             (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y, (int)destX, (int)destY, 400_000);
         _ctx.Runtime.SetScriptPathHighlight(
-            res is { } pr ? AStarPathfinder.Simplify(pr.Points, 4) : null,
+            res is { } pr ? SimplifyPath(t, pr.Points) : null,
             label);
     }
 
@@ -100,7 +100,7 @@ public sealed class NavApi
                 var remaining = startIdx > 0 && startIdx < points.Count - 1
                     ? points.GetRange(startIdx, points.Count - startIdx)
                     : points;
-                _ctx.Runtime.SetScriptPathHighlight(AStarPathfinder.Simplify(remaining, 4), label);
+                _ctx.Runtime.SetScriptPathHighlight(SimplifyPath(t, remaining), label);
 
                 var chosen = points[^1];
                 for (int i = startIdx; i < points.Count; i++)
@@ -247,6 +247,15 @@ public sealed class NavApi
         var s = _ctx.Snap();
         if (s.Terrain is not { } t) return null;
 
+        var frontier = FrontierExplorer.FindBestFrontier(
+            t.Walkable, t.Width, t.Height,
+            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
+            s.IsCellExplored,
+            minDist: (int)Math.Round(minDist),
+            maxDist: (int)Math.Round(maxDist));
+        if (frontier is { } ft)
+            return new ScriptGridPoint(ft.X, ft.Y, Math.Round(ft.Distance, 1));
+
         const int stride = 12;
         int bestX = -1, bestY = -1;
         double bestDist = double.MaxValue;
@@ -384,6 +393,11 @@ public sealed class NavApi
         InvalidateCache();
         return null;
     }
+
+    private static List<(int X, int Y)> SimplifyPath(Poe2Live.TerrainData t, List<(int X, int Y)> points)
+        => points.Count <= 2
+            ? points
+            : AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 24);
 
     private void InvalidateCache()
     {
