@@ -4,7 +4,10 @@ using System.Text;
 using System.Text.Json;
 using POE2Radar.Core.Game;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Modules;
+using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
+using POE2Radar.Overlay.Simulation;
 
 namespace POE2Radar.Overlay.Web;
 
@@ -16,6 +19,7 @@ public sealed class ApiServer : IDisposable
     private readonly PathingTargets _pathing;
     private readonly AutoRuleEngine _autoRules;
     private readonly ScriptEngine? _scripts;
+    private readonly StrategyRunner? _strategy;
     private readonly RadarSettings _settings;
     private volatile bool _running;
 
@@ -30,13 +34,15 @@ public sealed class ApiServer : IDisposable
         PathingTargets pathing,
         AutoRuleEngine autoRules,
         ScriptEngine? scripts = null,
-        int port = 7777)
+        int port = 7777,
+        StrategyRunner? strategy = null)
     {
         _state = state;
         _watched = watched;
         _pathing = pathing;
         _autoRules = autoRules;
         _scripts = scripts;
+        _strategy = strategy;
         _settings = settings;
         _listener.Prefixes.Add($"http://localhost:{port}/");
     }
@@ -536,6 +542,129 @@ public sealed class ApiServer : IDisposable
                 if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
                 _scripts.ClearLogs();
                 WriteJson(ctx, new { ok = true });
+                break;
+            }
+
+            case "/api/strategy/status":
+            {
+                if (_strategy == null) { WriteJson(ctx, new { error = "strategy unavailable" }, 503); break; }
+                WriteJson(ctx, _strategy.GetStatus());
+                break;
+            }
+
+            case "/api/strategy/traces":
+            {
+                if (_strategy == null) { WriteJson(ctx, new { error = "strategy unavailable" }, 503); break; }
+                var limit = int.TryParse(q["limit"], out var parsedLimit) ? Math.Clamp(parsedLimit, 1, 300) : 100;
+                WriteJson(ctx, new { traces = _strategy.Traces.GetRecent(limit) });
+                break;
+            }
+
+            case "/api/strategy/start":
+            {
+                if (_strategy == null) { WriteJson(ctx, new { error = "strategy unavailable" }, 503); break; }
+                if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var tickIntervalMs = doc != null && doc.TryGetValue("tickIntervalMs", out var tiEl) && tiEl.ValueKind == JsonValueKind.Number
+                    ? Math.Clamp(tiEl.GetInt32(), 10, 5000)
+                    : 100;
+                _strategy.Start(tickIntervalMs);
+                WriteJson(ctx, new { ok = true, status = _strategy.GetStatus() });
+                break;
+            }
+
+            case "/api/strategy/stop":
+            {
+                if (_strategy == null) { WriteJson(ctx, new { error = "strategy unavailable" }, 503); break; }
+                if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
+                _strategy.Stop();
+                WriteJson(ctx, new { ok = true, status = _strategy.GetStatus() });
+                break;
+            }
+
+            case "/api/sim/run":
+            {
+                if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var scenarioName = doc != null && doc.TryGetValue("scenario", out var scEl) && scEl.ValueKind == JsonValueKind.String
+                    ? scEl.GetString()
+                    : null;
+                var scriptName = doc != null && doc.TryGetValue("scriptName", out var snEl) && snEl.ValueKind == JsonValueKind.String
+                    ? snEl.GetString()
+                    : null;
+                var code = doc != null && doc.TryGetValue("code", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                    ? cEl.GetString()
+                    : null;
+                var maxTicks = doc != null && doc.TryGetValue("maxTicks", out var mtEl) && mtEl.ValueKind == JsonValueKind.Number
+                    ? Math.Clamp(mtEl.GetInt32(), 1, 500)
+                    : 120;
+
+                var spec = (scenarioName ?? "").Trim().ToLowerInvariant() switch
+                {
+                    "multiphaseboss" => SimScenarios.MultiPhaseBoss(),
+                    "narrowcorridormaze" => SimScenarios.NarrowCorridorMaze(),
+                    "highdpitowndialog" => SimScenarios.HighDpiTownDialog(),
+                    _ => SimScenarios.ClearfellCampaign(),
+                };
+
+                var tempDir = Path.Combine(Path.GetTempPath(), "poe2radar_sim_" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    var storage = new ScriptStorage(tempDir);
+                    var sim = new OfflineSimulatorRuntime(spec);
+                    if (!string.IsNullOrWhiteSpace(code) || !string.IsNullOrWhiteSpace(scriptName))
+                    {
+                        var scriptCode = !string.IsNullOrWhiteSpace(code)
+                            ? code
+                            : _scripts?.Storage.Read(scriptName!) ?? storage.Read(scriptName!);
+                        if (scriptCode == null)
+                        {
+                            WriteJson(ctx, new { ok = false, error = $"script not found: {scriptName}" }, 404);
+                            break;
+                        }
+
+                        using var tempEngine = new ScriptEngine(sim, storage);
+                        var label = !string.IsNullOrWhiteSpace(scriptName) ? scriptName! : "<sim-inline>";
+                        var started = tempEngine.RunCode(scriptCode, label, dryRun: false);
+                        var finished = started && tempEngine.WaitForExit(5000);
+                        if (!finished) tempEngine.Stop();
+                        var status = tempEngine.GetStatus();
+                        var ok = started && finished && status.LastError == null;
+                        WriteJson(ctx, new
+                        {
+                            ok,
+                            mode = "script",
+                            scenario = spec.Name,
+                            metrics = sim.GetMetrics(),
+                            status,
+                        });
+                    }
+                    else
+                    {
+                        using var simRunner = new StrategyRunner(
+                            sim,
+                            storage,
+                            new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+                            new DefaultArpgCombatRoutine());
+                        simRunner.RunTicks(maxTicks);
+                        WriteJson(ctx, new
+                        {
+                            ok = true,
+                            mode = "strategy",
+                            scenario = spec.Name,
+                            metrics = sim.GetMetrics(),
+                            status = simRunner.GetStatus(),
+                            traces = simRunner.Traces.GetRecent(50),
+                        });
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(tempDir, true); } catch { }
+                }
                 break;
             }
 

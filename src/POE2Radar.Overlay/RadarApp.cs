@@ -8,8 +8,10 @@ using POE2Radar.Core.Geometry;
 using POE2Radar.Core.Pathfinding;
 using static POE2Radar.Core.Pathfinding.ExplorationTracker;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Native;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Web;
 
@@ -31,7 +33,9 @@ public sealed class RadarApp : IDisposable
     private readonly WatchedEntities _watched;
     private readonly PathingTargets _pathing;
     private readonly AutoRuleEngine _autoRules;
+    private readonly InputArbiter _inputArbiter;
     private readonly ScriptEngine _scripts;
+    private readonly StrategyRunner _strategy;
     private readonly ApiServer _api;
     private readonly RadarSettings _radarSettings;
     private SettingsForm? _settingsForm;
@@ -114,8 +118,17 @@ public sealed class RadarApp : IDisposable
         _pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
         _autoRules = new AutoRuleEngine(Path.Combine(configDir, "auto_rules.json"));
         var scriptStorage = new ScriptStorage(Path.Combine(configDir, "scripts"));
-        _scripts = new ScriptEngine(new RadarScriptRuntime(this), scriptStorage);
-        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts);
+        _inputArbiter = new InputArbiter(NativeScriptInput.Instance);
+        var scriptRuntime = new RadarScriptRuntime(this);
+        _scripts = new ScriptEngine(scriptRuntime, scriptStorage);
+        _strategy = new StrategyRunner(
+            scriptRuntime,
+            scriptStorage,
+            new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+            new DefaultArpgCombatRoutine(),
+            new IPlugin[] { new AutoFlaskPlugin(_autoRules), new SessionRecorderPlugin() },
+            _inputArbiter);
+        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts, strategy: _strategy);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
     }
@@ -394,7 +407,12 @@ public sealed class RadarApp : IDisposable
         foreach (var rule in _autoRules.Rules)
         {
             if (!_autoRules.Evaluate(rule, in ruleCtx, now)) continue;
-            SendInputNative.TapAsync((ushort)rule.Key, holdMs: 35);
+            var ruleKey = (ushort)rule.Key;
+            _ = Task.Run(() =>
+            {
+                try { _inputArbiter.TapWithPriority(ruleKey, 35, InputPriority.Survival); }
+                catch (ObjectDisposedException) { }
+            });
             _autoRules.MarkFired(rule, now);
             _lastAutoKeyAt = now;
             _flaskNote = rule.Name;
@@ -654,7 +672,7 @@ public sealed class RadarApp : IDisposable
     private sealed class RadarScriptRuntime(RadarApp app) : IScriptRuntime
     {
         public ScriptGameSnapshot GetSnapshot() => app._scriptSnapshot;
-        public IScriptInput Input => NativeScriptInput.Instance;
+        public IScriptInput Input => app._inputArbiter;
         public bool AutoRulesEnabled
         {
             get => app._autoRules.Enabled;
@@ -669,11 +687,13 @@ public sealed class RadarApp : IDisposable
 
     public void Dispose()
     {
+        _api.Dispose();
+        _strategy.Dispose();
         _scripts.Dispose();
+        _inputArbiter.Dispose();
         SendInputNative.ReleaseAll();
         _cheats.RestoreAll();
         _settingsForm?.Dispose();
-        _api.Dispose();
         _renderer.Dispose();
         _window.Dispose();
     }

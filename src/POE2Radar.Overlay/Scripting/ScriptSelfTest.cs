@@ -10,8 +10,11 @@ using POE2Radar.Core;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Pathfinding;
+using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Modules;
+using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Simulation;
 using POE2Radar.Overlay.Web;
 
@@ -75,6 +78,12 @@ internal static class ScriptSelfTest
         RunTest("22. OfflineSimulator: High-DPI Dialog Hit-Testing & MultiPhaseBoss", TestOfflineSimulatorHighDpiAndMultiPhaseBoss);
         RunTest("23. SnapshotReplay: JSONL + RLE Recording & Offline Replay E2E", TestSnapshotReplayE2E);
         RunTest("24. ApiServer: Concurrent Non-Blocking Dispatch, /api/settings/reset & /api/scripts/sessions", TestApiServerConcurrencyResetAndSessions);
+        RunTest("25. WorldModel: Velocity, Lifecycle Events, Boss Wakeup & TTL Blacklist", TestWorldModelLifecycleVelocityAndBlacklist);
+        RunTest("26. Navigation: Flat-Array A*, Danger-Cost Avoidance, LOS Corner Guard & FrontierExplorer", TestNavigationAStarDangerLosAndFrontier);
+        RunTest("27. InputArbiter: Priority Serialization, Survival Preemption & Rate Limiting", TestInputArbiterPriorityAndRateLimit);
+        RunTest("28. StrategyRunner: 6-Band Preemption (AutoFlask Survival > Combat > CampaignProfileMode)", TestStrategyRunnerPreemptionAndCampaign);
+        RunTest("29. StrategyRunner + SessionRecorderPlugin -> SessionReplayRuntime E2E", TestStrategyRunnerRecorderReplayE2E);
+        RunTest("30. ApiServer: /api/strategy/status, /api/strategy/traces & /api/sim/run E2E", TestApiServerStrategyAndSimEndpointsE2E);
 
         Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
@@ -1853,5 +1862,605 @@ internal static class ScriptSelfTest
             }
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWorldModelLifecycleVelocityAndBlacklist()
+    {
+        var clock = new VirtualClock(new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc));
+        var world = new WorldModel(clock);
+        var area1 = new AreaIdentity("G1_1", 0x1001u);
+
+        static Poe2Live.EntityDot MakeEnt(
+            uint id,
+            float x,
+            float y,
+            Poe2Live.EntityCategory cat,
+            string meta,
+            int hpCur = 0,
+            int hpMax = 0,
+            bool isBoss = false,
+            bool isTargetable = true,
+            Poe2Live.Rarity rarity = Poe2Live.Rarity.NonMonster,
+            bool hasQuestMarker = false)
+            => new(
+                Id: id,
+                Address: (nint)(0x10000 + id * 0x100),
+                Grid: new NumVec2(x, y),
+                World: new Vector3 { X = x * Poe2.WorldToGridRatio, Y = y * Poe2.WorldToGridRatio },
+                Category: cat,
+                Metadata: meta,
+                HpCur: hpCur,
+                HpMax: hpMax,
+                Poi: isBoss || hasQuestMarker,
+                Reaction: cat == Poe2Live.EntityCategory.Npc ? (byte)1 : (byte)0,
+                Rarity: rarity,
+                Opened: false,
+                IsBoss: isBoss,
+                IsTargetable: isTargetable,
+                HasQuestMarker: hasQuestMarker);
+
+        var npc = MakeEnt(10, 24, 50, Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una", hasQuestMarker: true);
+        var portal = MakeEnt(11, 80, 50, Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition/Clearfell");
+        var zombie1 = MakeEnt(20, 30, 50, Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Undead/Zombie", 100, 100, rarity: Poe2Live.Rarity.Normal);
+        var dormantBoss = MakeEnt(30, 50, 50, Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/Beira", 300, 300, isBoss: true, isTargetable: false, rarity: Poe2Live.Rarity.Unique);
+        var questActive = new Poe2Live.QuestEntry("a1q1", "Secrets in the Dark", "Defeat Beira", 1, false);
+
+        var ev1 = world.Update(new WorldFrameInput(
+            InGame: true,
+            Area: area1,
+            AreaLevel: 2,
+            PlayerGrid: new NumVec2(20, 50),
+            Vitals: new Poe2Live.Vitals(400, 400, 200, 200, 0, 0),
+            Entities: [npc, portal, zombie1, dormantBoss],
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: null,
+            NpcDialog: Poe2Live.NpcDialogInfo.Closed,
+            Quests: [questActive]));
+
+        Assert(ev1.Any(e => e.Kind == WorldEventKind.ZoneChanged && e.Subject == "G1_1"), "Expected ZoneChanged for G1_1");
+        Assert(ev1.Any(e => e.Kind == WorldEventKind.EntitySpawned && e.EntityId == 10), "Expected EntitySpawned for NPC");
+        Assert(ev1.Any(e => e.Kind == WorldEventKind.EntitySpawned && e.EntityId == 11), "Expected EntitySpawned for Transition");
+        Assert(ev1.Any(e => e.Kind == WorldEventKind.EntitySpawned && e.EntityId == 30), "Expected EntitySpawned for Boss");
+        Assert(world.FindBosses(250, includeDormant: true).Count == 1, "Expected 1 boss including dormant");
+        Assert(world.FindBosses(250, includeDormant: false).Count == 0, "Expected 0 targetable bosses while dormant");
+        Assert(world.FindHostileMonsters(80).Count == 1, "Expected 1 hostile monster (skipping dormant boss)");
+        Assert(world.FindQuestNpcs().Count == 1, "Expected 1 quest NPC");
+
+        // Frame 2 (+500ms): zombie moves +5 in X (velocity 10/s), boss wakes up, dialog opens
+        clock.AdvanceMs(500);
+        var zombie2 = zombie1 with { Grid = new NumVec2(35, 50) };
+        var awakeBoss = dormantBoss with { IsTargetable = true };
+        var openDialog = new Poe2Live.NpcDialogInfo(
+            IsOpen: true,
+            Title: "Una",
+            Options: [new Poe2Live.UiNode(0x5001, "Secrets in the Dark", 100, 200, 300, 40, true, 1)],
+            CanvasWidth: 1920,
+            CanvasHeight: 1080);
+
+        var ev2 = world.Update(new WorldFrameInput(
+            InGame: true,
+            Area: area1,
+            AreaLevel: 2,
+            PlayerGrid: new NumVec2(20, 50),
+            Vitals: new Poe2Live.Vitals(400, 400, 200, 200, 0, 0),
+            Entities: [npc, portal, zombie2, awakeBoss],
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: null,
+            NpcDialog: openDialog,
+            Quests: [questActive]));
+
+        Assert(ev2.Any(e => e.Kind == WorldEventKind.BossWokeUp && e.EntityId == 30), "Expected BossWokeUp event for id 30");
+        Assert(ev2.Any(e => e.Kind == WorldEventKind.DialogOpened && e.Subject == "Una"), "Expected DialogOpened for Una");
+        var zTrack = world.GetTrack(20);
+        Assert(zTrack != null && MathF.Abs(zTrack.Velocity.X - 10f) < 0.1f && MathF.Abs(zTrack.Velocity.Y) < 0.1f,
+            $"Expected zombie velocity (10,0), got {zTrack?.Velocity}");
+
+        var centroid = world.ComputeMonsterCentroid(100f);
+        Assert(centroid is { } c && MathF.Abs(c.X - 42.5f) < 0.1f, $"Expected centroid X~42.5, got {centroid}");
+        var kite = world.ComputeKiteDirection(60f);
+        Assert(kite is { } k && k.X < -0.9f, $"Expected kite direction away from east monsters (X < -0.9), got {kite}");
+
+        // Frame 3 (+500ms): zombie dies, dialog closes, quest completes
+        clock.AdvanceMs(500);
+        var deadZombie = zombie2 with { HpCur = 0 };
+        var questDone = questActive with { Completed = true };
+        var ev3 = world.Update(new WorldFrameInput(
+            InGame: true,
+            Area: area1,
+            AreaLevel: 2,
+            PlayerGrid: new NumVec2(20, 50),
+            Vitals: new Poe2Live.Vitals(400, 400, 200, 200, 0, 0),
+            Entities: [npc, portal, deadZombie, awakeBoss],
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: null,
+            NpcDialog: Poe2Live.NpcDialogInfo.Closed,
+            Quests: [questDone]));
+
+        Assert(ev3.Any(e => e.Kind == WorldEventKind.EntityDied && e.EntityId == 20), "Expected EntityDied for zombie");
+        Assert(ev3.Any(e => e.Kind == WorldEventKind.DialogClosed && e.Subject == "Una"), "Expected DialogClosed for Una");
+        Assert(ev3.Any(e => e.Kind == WorldEventKind.QuestCompleted && e.Subject == "Secrets in the Dark"), "Expected QuestCompleted");
+
+        // TTL Blacklist expiry
+        world.Blacklist(30, TimeSpan.FromSeconds(5), "nav_stuck");
+        Assert(world.IsBlacklisted(30), "Boss 30 should be blacklisted");
+        Assert(world.FindHostileMonsters(100, excludeBlacklisted: true).Count == 0, "Blacklisted boss should be excluded");
+        Assert(world.FindHostileMonsters(100, excludeBlacklisted: false).Count == 1, "Blacklisted boss should appear when excludeBlacklisted=false");
+
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Assert(world.IsBlacklisted(30), "Boss 30 should still be blacklisted at 3s");
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Assert(!world.IsBlacklisted(30), "Boss 30 blacklist should expire after 6s (> 5s TTL)");
+        Assert(world.FindHostileMonsters(100, excludeBlacklisted: true).Count == 1, "Expired boss should reappear in hostile query");
+
+        // Zone change clears tracks & blacklist
+        world.Blacklist(30, TimeSpan.FromSeconds(30), "temp");
+        var ev4 = world.Update(new WorldFrameInput(
+            InGame: true,
+            Area: new AreaIdentity("G1_2", 0x1002u),
+            AreaLevel: 3,
+            PlayerGrid: new NumVec2(10, 10),
+            Vitals: new Poe2Live.Vitals(400, 400, 200, 200, 0, 0),
+            Entities: Array.Empty<Poe2Live.EntityDot>(),
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: null,
+            NpcDialog: Poe2Live.NpcDialogInfo.Closed,
+            Quests: [questDone]));
+
+        Assert(ev4.Any(e => e.Kind == WorldEventKind.ZoneChanged && e.Subject == "G1_2"), "Expected ZoneChanged to G1_2");
+        Assert(!world.IsBlacklisted(30), "Zone change must clear blacklist");
+        Assert(world.GetTrack(30) == null, "Zone change must clear entity tracks");
+    }
+
+    private static void TestNavigationAStarDangerLosAndFrontier()
+    {
+        // 1) Flat-array A* danger-cost avoidance
+        const int w = 60, h = 40;
+        var walk = new byte[w * h];
+        Array.Fill(walk, (byte)1);
+        var danger = new byte[w * h];
+        for (int y = 15; y <= 25; y++)
+            for (int x = 20; x <= 40; x++)
+                danger[y * w + x] = 250;
+
+        var directPath = AStarPathfinder.FindPath(walk, w, h, 5, 20, 55, 20);
+        Assert(directPath is { } dp && dp.Points.Any(p => p.X >= 22 && p.X <= 38 && p.Y >= 17 && p.Y <= 23),
+            "Direct A* without danger cost should cut through center");
+
+        var safePath = AStarPathfinder.FindPath(walk, w, h, 5, 20, 55, 20, danger, dangerWeight: 2.0f);
+        Assert(safePath.HasValue && safePath.Value.Points.Count > 10, "Danger-weighted A* failed to find safe path");
+        var sp = safePath!.Value;
+        var enteredCoreHazard = sp.Points.Any(p => p.X >= 21 && p.X <= 39 && p.Y >= 16 && p.Y <= 24);
+        Assert(!enteredCoreHazard, "Danger-weighted A* entered high-danger zone instead of routing around it");
+
+        // 2) Strict LOS corner guard (no diagonal squeezing through pinched corners)
+        var pinch = new byte[20 * 20];
+        Array.Fill(pinch, (byte)1);
+        pinch[9 * 20 + 10] = 0;
+        pinch[10 * 20 + 9] = 0;
+        Assert(!AStarPathfinder.HasLineOfSight(pinch, 20, 20, 9, 9, 10, 10),
+            "HasLineOfSight must reject diagonal squeeze between touching wall corners");
+        Assert(AStarPathfinder.HasLineOfSight(pinch, 20, 20, 2, 2, 7, 7),
+            "HasLineOfSight should pass across open diagonal");
+
+        // SimplifyLos on L-shaped wall corridor preserves corner and keeps every segment wall-free
+        var wallGrid = new byte[w * h];
+        Array.Fill(wallGrid, (byte)1);
+        for (int y = 12; y < h; y++)
+            for (int x = 25; x <= 32; x++)
+                wallGrid[y * w + x] = 0;
+        var raw = AStarPathfinder.FindPath(wallGrid, w, h, 10, 30, 48, 30);
+        Assert(raw.HasValue && raw.Value.Points.Count > 20, "Wall corridor A* failed");
+        var rawRes = raw!.Value;
+        var simp = AStarPathfinder.SimplifyLos(wallGrid, w, h, rawRes.Points, maxSegmentGrid: 28);
+        Assert(simp.Count >= 3 && simp.Count < rawRes.Points.Count,
+            $"Expected SimplifyLos to compress path while preserving corners (raw={rawRes.Points.Count}, simp={simp.Count})");
+        for (int i = 0; i < simp.Count - 1; i++)
+        {
+            Assert(AStarPathfinder.HasLineOfSight(wallGrid, w, h, simp[i].X, simp[i].Y, simp[i + 1].X, simp[i + 1].Y),
+                $"SimplifyLos segment {simp[i]} -> {simp[i + 1]} lost line of sight");
+        }
+
+        // 3) FrontierExplorer across doorway
+        const int fw = 80, fh = 80;
+        var fWalk = new byte[fw * fh];
+        Array.Fill(fWalk, (byte)1);
+        for (int y = 0; y < fh; y++)
+            if (y < 35 || y > 45) fWalk[y * fw + 40] = 0;
+
+        bool IsExplored(int x, int y) => x < 38;
+        var frontier = FrontierExplorer.FindBestFrontier(fWalk, fw, fh, 20, 40, IsExplored);
+        Assert(frontier.HasValue, "FrontierExplorer should find unexplored frontier beyond doorway");
+        var ft = frontier!.Value;
+        Assert(fWalk[ft.Y * fw + ft.X] != 0, "Frontier target must be walkable");
+        Assert(!IsExplored(ft.X, ft.Y) && ft.X >= 38, $"Expected unexplored frontier with X >= 38, got ({ft.X},{ft.Y})");
+        Assert(ft.ClusterSize > 0, $"Expected positive ClusterSize, got {ft.ClusterSize}");
+        Assert(FrontierExplorer.FindBestFrontier(fWalk, fw, fh, 20, 40, (_, _) => true) == null,
+            "Fully explored map should yield null frontier");
+
+        // 4) NavigatorService 4-tier stuck escalation -> blacklist
+        var clock = new VirtualClock(new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc));
+        var world = new WorldModel(clock);
+        var rec = new RecordingScriptInput();
+        using var arbiter = new InputArbiter(rec, clock);
+        var nav = new NavigatorService(clock, stuckThresholdMs: 500.0);
+        var terrain = new Poe2Live.TerrainData(walk, w, h);
+        var snap = new ScriptGameSnapshot(
+            InGame: true, IsFocused: true, AreaCode: "G1_nav", AreaLevel: 1, AreaHash: 0x9001u,
+            MapVisible: false, PlayerGrid: new NumVec2(10, 20), PlayerWorld: default,
+            PlayerName: "NavTest", PlayerLevel: 1, Vitals: null,
+            Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: terrain, ExploredCount: 1, IsCellExplored: (_, _) => false,
+            CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+        var r0 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r0.Status == NavStepStatus.Moving, $"Expected initial Moving, got {r0.Status}");
+
+        clock.AdvanceMs(600);
+        var r1 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r1.Status == NavStepStatus.StuckRecovering && r1.Note == "stuck_tier1_sidestep",
+            $"Expected tier1 sidestep, got {r1.Status}/{r1.Note}");
+
+        clock.AdvanceMs(600);
+        var r2 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r2.Status == NavStepStatus.StuckRecovering && r2.Note == "stuck_tier2_replan",
+            $"Expected tier2 replan, got {r2.Status}/{r2.Note}");
+
+        clock.AdvanceMs(600);
+        var r3 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r3.Status == NavStepStatus.StuckRecovering && r3.Note == "stuck_tier3_dodge_roll",
+            $"Expected tier3 dodge roll, got {r3.Status}/{r3.Note}");
+
+        clock.AdvanceMs(600);
+        var r4 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r4.Status == NavStepStatus.Unreachable && r4.Note == "stuck_tier4_blacklisted",
+            $"Expected tier4 blacklist, got {r4.Status}/{r4.Note}");
+        Assert(world.IsBlacklisted(99), "Entity 99 must be blacklisted after tier4 stuck escalation");
+    }
+
+    private static void TestInputArbiterPriorityAndRateLimit()
+    {
+        var clock = new VirtualClock(new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc));
+        var rec = new RecordingScriptInput();
+        using var arbiter = new InputArbiter(rec, clock, maxActionsPerSecond: 3);
+
+        // 1) Non-survival rate limit (3/sec) + survival bypass
+        Assert(arbiter.TapWithPriority(0x51, 20, InputPriority.Combat), "1st combat action should pass");
+        Assert(arbiter.TapWithPriority(0x51, 20, InputPriority.Combat), "2nd combat action should pass");
+        Assert(arbiter.TapWithPriority(0x51, 20, InputPriority.Combat), "3rd combat action should pass");
+        Assert(!arbiter.TapWithPriority(0x51, 20, InputPriority.Combat), "4th combat action in 1s must be rate-limited");
+        Assert(arbiter.GetStats().RejectedByRateLimit == 1, "RejectedByRateLimit should be 1");
+
+        Assert(arbiter.TapWithPriority(0x31, 20, InputPriority.Survival), "Survival must bypass rate limit");
+        Assert(arbiter.GetStats().SurvivalDispatched == 1, "SurvivalDispatched should be 1");
+
+        clock.AdvanceMs(1100);
+        Assert(arbiter.TapWithPriority(0x51, 20, InputPriority.Navigation), "Navigation should pass after rate window rolls");
+
+        // 2) Survival preemption & ReleaseAll isolation
+        using var survivalEntered = new ManualResetEventSlim(false);
+        using var releaseSurvival = new ManualResetEventSlim(false);
+        var survivalTask = Task.Run(() =>
+            arbiter.Execute(InputPriority.Survival, inp =>
+            {
+                survivalEntered.Set();
+                releaseSurvival.Wait(3000);
+                inp.Tap(0x31, 20, CancellationToken.None);
+            }));
+
+        Assert(survivalEntered.Wait(2000), "Survival task did not enter gate");
+        Assert(arbiter.IsSurvivalActive, "IsSurvivalActive must be true while survival executes");
+        Assert(!arbiter.TapWithPriority(0x57, 20, InputPriority.Combat), "Combat must be preempted while survival is active");
+        Assert(arbiter.GetStats().RejectedByPriority >= 1, "RejectedByPriority should increment");
+
+        arbiter.ReleaseAll();
+        Assert(rec.ReleaseAllCalls == 0, "Non-survival ReleaseAll must not interrupt active survival action");
+
+        releaseSurvival.Set();
+        Assert(survivalTask.Wait(2000), "Survival task did not complete");
+        Assert(!arbiter.IsSurvivalActive, "IsSurvivalActive must clear after survival completes");
+
+        arbiter.ReleaseAll();
+        Assert(rec.ReleaseAllCalls == 1, "ReleaseAll should reach backend when no survival is active");
+
+        // 3) Strict concurrency serialization across threads (same-priority + mixed survival/combat)
+        var serialProbe = new ConcurrencyProbingInput();
+        using var serialArbiter = new InputArbiter(serialProbe, clock, maxActionsPerSecond: 100);
+        var scopedCombat = serialArbiter.CreateScopedInput(InputPriority.Combat);
+        var combatWorkers = new Task[8];
+        for (int i = 0; i < combatWorkers.Length; i++)
+            combatWorkers[i] = Task.Run(() => scopedCombat.Tap(0x51, 10, CancellationToken.None));
+        Task.WaitAll(combatWorkers);
+        Assert(serialProbe.MaxConcurrent == 1, $"InputArbiter allowed {serialProbe.MaxConcurrent} concurrent backend calls");
+        Assert(serialProbe.TotalCalls == 8, $"Expected all 8 combat calls serialized, got {serialProbe.TotalCalls}");
+
+        var mixedWorkers = new Task[12];
+        for (int i = 0; i < mixedWorkers.Length; i++)
+        {
+            var isSurv = (i % 4) == 0;
+            mixedWorkers[i] = Task.Run(() =>
+            {
+                if (isSurv) serialArbiter.TapWithPriority(0x31, 10, InputPriority.Survival);
+                else scopedCombat.Tap(0x51, 10, CancellationToken.None);
+            });
+        }
+        Task.WaitAll(mixedWorkers);
+        var serialStats = serialArbiter.GetStats();
+        Assert(serialProbe.MaxConcurrent == 1, $"InputArbiter allowed {serialProbe.MaxConcurrent} concurrent calls under mixed priority");
+        Assert(serialStats.SurvivalDispatched == 3, $"Expected 3 survival calls dispatched, got {serialStats.SurvivalDispatched}");
+        Assert(serialStats.TotalDispatched + serialStats.RejectedByPriority == 20,
+            $"Expected 20 accounted calls (dispatched={serialStats.TotalDispatched}, rejectedByPriority={serialStats.RejectedByPriority})");
+    }
+
+    private static void TestStrategyRunnerPreemptionAndCampaign()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc);
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            using var arbiter = new InputArbiter(sim.Input, sim.Clock);
+            var runtime = new LowHpTriggerRuntime(sim, () => sim.CurrentZoneCode == "G1_2" && arbiter.GetStats().SurvivalDispatched == 0);
+            var autoFlask = new AutoFlaskPlugin(rules, clock: sim.Clock, isKeyHeld: _ => false);
+
+            using var runner = new StrategyRunner(
+                runtime,
+                storage,
+                new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+                new DefaultArpgCombatRoutine(),
+                plugins: [autoFlask],
+                arbiter: arbiter);
+
+            var sw = Stopwatch.StartNew();
+            runner.RunTicks(
+                maxTicks: 220,
+                tickIntervalMs: 100,
+                stopWhen: _ => sim.GetMetrics().QuestsCompleted >= 1 && sim.CurrentZoneCode == "G1_2");
+            sw.Stop();
+
+            var metrics = sim.GetMetrics();
+            var status = runner.GetStatus();
+            var traces = runner.Traces.GetRecent(300);
+
+            Assert(metrics.ZonesVisited.Contains("G1_town") && metrics.ZonesVisited.Contains("G1_2"),
+                $"Expected G1_town -> G1_2, got [{string.Join(",", metrics.ZonesVisited)}]");
+            Assert(metrics.DialogOptionsSelected >= 1, $"Expected Una dialog selected, got {metrics.DialogOptionsSelected}");
+            Assert(metrics.Kills >= 1, $"Expected boss/monsters killed, got {metrics.Kills}");
+            Assert(metrics.QuestsCompleted >= 1, $"Expected Clearfell quest completed, got {metrics.QuestsCompleted}");
+            Assert(status.InputStats.SurvivalDispatched >= 1,
+                $"Expected SurvivalDispatched >= 1, got {status.InputStats.SurvivalDispatched}");
+
+            Assert(traces.Any(t => t.Band == DecisionBand.Survival && t.Actor == "AutoFlask" && t.AreaCode == "G1_2"),
+                "Expected Survival trace from AutoFlask preempting Combat in G1_2");
+            Assert(traces.Any(t => t.Band == DecisionBand.Combat), "Expected Combat trace entries");
+            Assert(traces.Any(t => t.Band == DecisionBand.Objective), "Expected Objective trace entries");
+            Assert(traces.Any(t => t.Band == DecisionBand.Navigation), "Expected Navigation trace entries");
+            Assert(sw.ElapsedMilliseconds < 2500, $"StrategyRunner VirtualClock run took too long: {sw.ElapsedMilliseconds}ms");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestStrategyRunnerRecorderReplayE2E()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc);
+            var jsonlPath = Path.Combine(dir, "strategy_recording.jsonl");
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+
+            int recordedFrames;
+            IReadOnlyList<string> expectedZones;
+            using (var recorder = new SessionRecorderPlugin(clock: sim.Clock))
+            using (var runner = new StrategyRunner(
+                sim,
+                storage,
+                new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+                new DefaultArpgCombatRoutine(),
+                plugins: [recorder]))
+            {
+                recorder.StartRecording(jsonlPath, "strategy_e2e");
+                Assert(recorder.IsRecording, "SessionRecorderPlugin should report IsRecording=true");
+
+                runner.RunTicks(
+                    maxTicks: 220,
+                    tickIntervalMs: 100,
+                    stopWhen: _ => sim.GetMetrics().QuestsCompleted >= 1);
+
+                recordedFrames = recorder.RecordedFrames;
+                expectedZones = sim.GetMetrics().ZonesVisited;
+                recorder.StopRecording();
+                Assert(!recorder.IsRecording, "SessionRecorderPlugin should stop cleanly");
+            }
+
+            Assert(recordedFrames >= 10, $"Expected >= 10 recorded strategy frames, got {recordedFrames}");
+            Assert(File.Exists(jsonlPath), "Recorded JSONL file missing");
+
+            var replay = SessionReplayRuntime.LoadFromFile(jsonlPath, initialUtc: fixedUtc);
+            Assert(replay.FrameCount == recordedFrames,
+                $"Replay FrameCount ({replay.FrameCount}) mismatch with RecordedFrames ({recordedFrames})");
+
+            while (replay.AdvanceFrame()) { }
+            var summary = replay.GetSummary();
+            Assert(summary.TotalFrames == recordedFrames && summary.FramesPlayed == recordedFrames,
+                $"Replay summary frame count mismatch: total={summary.TotalFrames} played={summary.FramesPlayed} expected={recordedFrames}");
+            foreach (var z in expectedZones)
+            {
+                Assert(summary.AreasSeen.Contains(z),
+                    $"Replay AreasSeen [{string.Join(",", summary.AreasSeen)}] missing zone {z}");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestApiServerStrategyAndSimEndpointsE2E()
+    {
+        var dir = CreateTempDir();
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign());
+            using var scriptEngine = new ScriptEngine(sim, storage);
+            using var strategy = new StrategyRunner(
+                sim,
+                storage,
+                new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+                new DefaultArpgCombatRoutine(),
+                plugins: [new AutoFlaskPlugin(rules, clock: sim.Clock, isKeyHeld: _ => false)]);
+
+            strategy.RunTicks(5, tickIntervalMs: 100);
+
+            using var api = new ApiServer(() => RadarState.Empty, watched, settings, pathing, rules, scriptEngine, port, strategy);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            // 1) GET /api/strategy/status
+            var statusJson = http.GetStringAsync("/api/strategy/status").GetAwaiter().GetResult();
+            using (var stDoc = JsonDocument.Parse(statusJson))
+            {
+                var root = stDoc.RootElement;
+                Assert(root.GetProperty("modeName").GetString() == "Act1-Clearfell", $"Unexpected modeName: {statusJson}");
+                Assert(root.GetProperty("combatName").GetString() == "DefaultArpgCombat", $"Unexpected combatName: {statusJson}");
+                Assert(root.GetProperty("ticks").GetInt64() >= 5, $"Expected ticks >= 5: {statusJson}");
+                Assert(root.GetProperty("traceCount").GetInt32() >= 5, $"Expected traceCount >= 5: {statusJson}");
+            }
+
+            // 2) GET /api/strategy/traces?limit=3
+            var tracesJson = http.GetStringAsync("/api/strategy/traces?limit=3").GetAwaiter().GetResult();
+            using (var trDoc = JsonDocument.Parse(tracesJson))
+            {
+                var arr = trDoc.RootElement.GetProperty("traces");
+                Assert(arr.GetArrayLength() == 3, $"Expected 3 traces, got {arr.GetArrayLength()}");
+            }
+
+            // 3) POST /api/strategy/start & /api/strategy/stop
+            var startRes = http.PostAsync("/api/strategy/start",
+                new StringContent(JsonSerializer.Serialize(new { tickIntervalMs = 50 }), Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(startRes.IsSuccessStatusCode, "POST /api/strategy/start failed");
+            Thread.Sleep(60);
+            var stopRes = http.PostAsync("/api/strategy/stop",
+                new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(stopRes.IsSuccessStatusCode, "POST /api/strategy/stop failed");
+            var stopJson = stopRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var spDoc = JsonDocument.Parse(stopJson))
+            {
+                Assert(spDoc.RootElement.GetProperty("ok").GetBoolean(), $"stop ok=false: {stopJson}");
+                Assert(!spDoc.RootElement.GetProperty("status").GetProperty("running").GetBoolean(), $"expected running=false after stop: {stopJson}");
+            }
+
+            // 4) POST /api/sim/run (strategy mode)
+            var simStratBody = JsonSerializer.Serialize(new { scenario = "ClearfellCampaign", maxTicks = 220 });
+            var simStratRes = http.PostAsync("/api/sim/run",
+                new StringContent(simStratBody, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(simStratRes.IsSuccessStatusCode, "POST /api/sim/run (strategy) failed");
+            var simStratJson = simStratRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var ssDoc = JsonDocument.Parse(simStratJson))
+            {
+                var root = ssDoc.RootElement;
+                Assert(root.GetProperty("ok").GetBoolean(), $"sim strategy ok=false: {simStratJson}");
+                Assert(root.GetProperty("mode").GetString() == "strategy", $"expected mode=strategy: {simStratJson}");
+                Assert(root.GetProperty("scenario").GetString() == "ClearfellCampaign", $"unexpected scenario: {simStratJson}");
+                var m = root.GetProperty("metrics");
+                Assert(m.GetProperty("kills").GetInt32() >= 1, $"expected kills >= 1: {simStratJson}");
+                Assert(m.GetProperty("questsCompleted").GetInt32() >= 1, $"expected questsCompleted >= 1: {simStratJson}");
+                Assert(root.GetProperty("traces").GetArrayLength() > 0, "expected non-empty traces from sim strategy run");
+            }
+
+            // 5) POST /api/sim/run (script mode)
+            var simScriptBody = JsonSerializer.Serialize(new
+            {
+                scenario = "MultiPhaseBoss",
+                code = "const b = world.findBosses(250); if (b.length !== 1) throw new Error('boss missing'); log('SIM_API_SCRIPT_OK');"
+            });
+            var simScriptRes = http.PostAsync("/api/sim/run",
+                new StringContent(simScriptBody, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(simScriptRes.IsSuccessStatusCode, "POST /api/sim/run (script) failed");
+            var simScriptJson = simScriptRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var scDoc = JsonDocument.Parse(simScriptJson))
+            {
+                var root = scDoc.RootElement;
+                Assert(root.GetProperty("ok").GetBoolean(), $"sim script ok=false: {simScriptJson}");
+                Assert(root.GetProperty("mode").GetString() == "script", $"expected mode=script: {simScriptJson}");
+                Assert(root.GetProperty("scenario").GetString() == "MultiPhaseBoss", $"unexpected scenario: {simScriptJson}");
+                var logs = root.GetProperty("status").GetProperty("logs").EnumerateArray();
+                Assert(logs.Any(l => (l.GetProperty("message").GetString() ?? "").Contains("SIM_API_SCRIPT_OK")),
+                    $"expected SIM_API_SCRIPT_OK in logs: {simScriptJson}");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class ConcurrencyProbingInput : IScriptInput
+    {
+        private int _inFlight;
+        private int _maxConcurrent;
+        private int _totalCalls;
+
+        public int MaxConcurrent => Volatile.Read(ref _maxConcurrent);
+        public int TotalCalls => Volatile.Read(ref _totalCalls);
+
+        private void Probe()
+        {
+            Interlocked.Increment(ref _totalCalls);
+            var cur = Interlocked.Increment(ref _inFlight);
+            while (true)
+            {
+                var prev = Volatile.Read(ref _maxConcurrent);
+                if (cur <= prev || Interlocked.CompareExchange(ref _maxConcurrent, cur, prev) == prev)
+                    break;
+            }
+            Thread.Sleep(2);
+            Interlocked.Decrement(ref _inFlight);
+        }
+
+        public void KeyDown(ushort vk) => Probe();
+        public void KeyUp(ushort vk) => Probe();
+        public void Tap(ushort vk, int holdMs, CancellationToken ct) => Probe();
+        public void MouseMove(int screenX, int screenY) => Probe();
+        public void MouseDown(MouseButton button) => Probe();
+        public void MouseUp(MouseButton button) => Probe();
+        public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct) => Probe();
+        public void ReleaseAll() => Probe();
+    }
+
+    private sealed class LowHpTriggerRuntime(OfflineSimulatorRuntime inner, Func<bool> injectLowHp) : IScriptRuntime
+    {
+        public IClock Clock => inner.Clock;
+        public IScriptInput Input => inner.Input;
+        public bool AutoRulesEnabled
+        {
+            get => inner.AutoRulesEnabled;
+            set => inner.AutoRulesEnabled = value;
+        }
+
+        public ScriptGameSnapshot GetSnapshot()
+        {
+            var snap = inner.GetSnapshot();
+            if (injectLowHp() && snap.Vitals is { } v)
+            {
+                return snap with
+                {
+                    Vitals = new Poe2Live.Vitals(
+                        HpCur: Math.Max(1, v.HpUnreserved / 4),
+                        HpUnreserved: v.HpUnreserved,
+                        ManaCur: v.ManaCur,
+                        ManaUnreserved: v.ManaUnreserved,
+                        EsCur: v.EsCur,
+                        EsUnreserved: v.EsUnreserved),
+                };
+            }
+            return snap;
+        }
+
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label)
+            => inner.SetScriptPathHighlight(path, label);
     }
 }

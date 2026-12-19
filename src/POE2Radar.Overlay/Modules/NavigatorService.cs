@@ -1,0 +1,634 @@
+using NumVec2 = System.Numerics.Vector2;
+using GameVec2 = POE2Radar.Core.Game.Vector2;
+using POE2Radar.Core.Domain;
+using POE2Radar.Core.Game;
+using POE2Radar.Core.Geometry;
+using POE2Radar.Core.Pathfinding;
+using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Scripting;
+
+namespace POE2Radar.Overlay.Modules;
+
+public enum NavStepStatus
+{
+    Arrived,
+    Moving,
+    StuckRecovering,
+    Unreachable,
+    NoTerrain,
+}
+
+public sealed record NavStepResult(
+    NavStepStatus Status,
+    float Distance,
+    int NextX,
+    int NextY,
+    int ScreenX,
+    int ScreenY,
+    string Note);
+
+public sealed class NavigatorService
+{
+    private const float CacheDestTolerance = 6f;
+    private const float CachePlayerDeviationTolerance = 15f;
+    private const double CacheMaxAgeMs = 1500.0;
+    private const float StuckMoveThreshold = 2.0f;
+    private const float StepLookaheadGrid = 18f;
+    private const int DefaultMoveHoldMs = 140;
+    private const int AStarMaxNodes = 300_000;
+    private const ushort DodgeRollVk = 0x20;
+
+    private readonly object _lock = new();
+    private readonly IClock _clock;
+    private readonly Action<List<(int X, int Y)>?, string?>? _setPathHighlight;
+    private readonly double _stuckThresholdMs;
+    private readonly HashSet<(int X, int Y)> _blockedCells = new();
+
+    private uint _areaHash;
+    private NumVec2 _cachedDest;
+    private DateTime _cachedAtUtc = DateTime.MinValue;
+    private List<(int X, int Y)>? _cachedPath;
+
+    private bool _hasProgressSample;
+    private NumVec2 _lastProgressPos;
+    private DateTime _lastProgressAtUtc = DateTime.MinValue;
+    private int _stuckTier;
+    private uint _lastTargetEntityId;
+
+    public NavigatorService(
+        IClock? clock = null,
+        Action<List<(int X, int Y)>?, string?>? setPathHighlight = null,
+        double stuckThresholdMs = 2000.0)
+    {
+        _clock = clock ?? SystemClock.Instance;
+        _setPathHighlight = setPathHighlight;
+        _stuckThresholdMs = Math.Max(100.0, stuckThresholdMs);
+    }
+
+    public NavStepResult StepToward(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        float destX,
+        float destY,
+        float arriveDist = 14f,
+        string moveKey = "LMB",
+        uint targetEntityId = 0,
+        string? label = null,
+        CancellationToken ct = default)
+    {
+        return StepTowardCore(
+            snap, world, arbiter, destX, destY, arriveDist, moveKey, targetEntityId, label, InputPriority.Navigation, ct);
+    }
+
+    public NavStepResult ExploreFrontier(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        string moveKey = "LMB",
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(arbiter);
+        ct.ThrowIfCancellationRequested();
+
+        lock (_lock)
+        {
+            EnsureZoneLocked(snap.AreaHash);
+        }
+
+        if (!HasValidTerrain(snap.Terrain))
+        {
+            return new NavStepResult(
+                NavStepStatus.NoTerrain,
+                0f,
+                (int)MathF.Round(snap.PlayerGrid.X),
+                (int)MathF.Round(snap.PlayerGrid.Y),
+                0,
+                0,
+                "no_terrain");
+        }
+
+        var terrain = snap.Terrain!;
+        HashSet<(int X, int Y)>? blockedSnapshot;
+        lock (_lock)
+        {
+            blockedSnapshot = _blockedCells.Count > 0 ? new HashSet<(int X, int Y)>(_blockedCells) : null;
+        }
+
+        var frontier = FrontierExplorer.FindBestFrontier(
+            terrain.Walkable,
+            terrain.Width,
+            terrain.Height,
+            (int)MathF.Round(snap.PlayerGrid.X),
+            (int)MathF.Round(snap.PlayerGrid.Y),
+            snap.IsCellExplored,
+            isBlocked: blockedSnapshot is not null ? (x, y) => blockedSnapshot.Contains((x, y)) : null);
+
+        if (frontier is not { } target)
+        {
+            _setPathHighlight?.Invoke(null, null);
+            return new NavStepResult(
+                NavStepStatus.Unreachable,
+                0f,
+                (int)MathF.Round(snap.PlayerGrid.X),
+                (int)MathF.Round(snap.PlayerGrid.Y),
+                0,
+                0,
+                "fully_explored");
+        }
+
+        return StepTowardCore(
+            snap,
+            world,
+            arbiter,
+            target.X,
+            target.Y,
+            arriveDist: 14f,
+            moveKey: moveKey,
+            targetEntityId: 0,
+            label: $"Explore ({target.X},{target.Y})",
+            priority: InputPriority.Explore,
+            ct: ct);
+    }
+
+    public void ClearCache()
+    {
+        lock (_lock)
+        {
+            _cachedPath = null;
+            _cachedAtUtc = DateTime.MinValue;
+            _blockedCells.Clear();
+            _hasProgressSample = false;
+            _stuckTier = 0;
+            _lastTargetEntityId = 0;
+        }
+
+        _setPathHighlight?.Invoke(null, null);
+    }
+
+    private NavStepResult StepTowardCore(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        float destX,
+        float destY,
+        float arriveDist,
+        string moveKey,
+        uint targetEntityId,
+        string? label,
+        InputPriority priority,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(arbiter);
+        ct.ThrowIfCancellationRequested();
+
+        var now = _clock.UtcNow;
+        var destVec = new NumVec2(destX, destY);
+        var dist = (destVec - snap.PlayerGrid).Length();
+        var destIx = (int)MathF.Round(destX);
+        var destIy = (int)MathF.Round(destY);
+
+        lock (_lock)
+        {
+            EnsureZoneLocked(snap.AreaHash);
+
+            if (targetEntityId != 0 && targetEntityId != _lastTargetEntityId)
+            {
+                _lastTargetEntityId = targetEntityId;
+                _stuckTier = 0;
+                _lastProgressPos = snap.PlayerGrid;
+                _lastProgressAtUtc = now;
+                _hasProgressSample = true;
+            }
+        }
+
+        if (dist <= arriveDist)
+        {
+            lock (_lock)
+            {
+                _stuckTier = 0;
+                _hasProgressSample = false;
+            }
+
+            _setPathHighlight?.Invoke(null, null);
+            return new NavStepResult(NavStepStatus.Arrived, dist, destIx, destIy, 0, 0, "arrived");
+        }
+
+        if (!HasValidTerrain(snap.Terrain))
+        {
+            return new NavStepResult(NavStepStatus.NoTerrain, dist, destIx, destIy, 0, 0, "no_terrain");
+        }
+
+        var terrain = snap.Terrain!;
+        var triggeredTier = EvaluateStuckTier(snap.PlayerGrid, now);
+
+        if (triggeredTier > 0)
+        {
+            return ExecuteStuckRecovery(
+                triggeredTier, snap, world, arbiter, terrain, destVec, dist, moveKey, targetEntityId, label, priority, now, ct);
+        }
+
+        var path = GetOrComputePath(snap, terrain, destVec, now, forceReplan: false, out var startIdx);
+        if (path is null || path.Count == 0)
+        {
+            _setPathHighlight?.Invoke(null, null);
+            return new NavStepResult(NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "no_path");
+        }
+
+        var remaining = startIdx > 0 && startIdx < path.Count - 1
+            ? path.GetRange(startIdx, path.Count - startIdx)
+            : path;
+        _setPathHighlight?.Invoke(remaining, label ?? $"Nav ({destIx},{destIy})");
+
+        var nextPt = SelectLookaheadPoint(path, startIdx, snap.PlayerGrid);
+        var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
+        DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
+
+        return new NavStepResult(NavStepStatus.Moving, dist, nextPt.X, nextPt.Y, sx, sy, label ?? "moving");
+    }
+
+    private int EvaluateStuckTier(NumVec2 playerGrid, DateTime now)
+    {
+        lock (_lock)
+        {
+            if (!_hasProgressSample)
+            {
+                _hasProgressSample = true;
+                _lastProgressPos = playerGrid;
+                _lastProgressAtUtc = now;
+                _stuckTier = 0;
+                return 0;
+            }
+
+            if ((playerGrid - _lastProgressPos).Length() >= StuckMoveThreshold)
+            {
+                _lastProgressPos = playerGrid;
+                _lastProgressAtUtc = now;
+                _stuckTier = 0;
+                return 0;
+            }
+
+            if ((now - _lastProgressAtUtc).TotalMilliseconds < _stuckThresholdMs)
+            {
+                return 0;
+            }
+
+            _lastProgressAtUtc = now;
+            _stuckTier++;
+            return _stuckTier;
+        }
+    }
+
+    private NavStepResult ExecuteStuckRecovery(
+        int tier,
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        Poe2Live.TerrainData terrain,
+        NumVec2 destVec,
+        float dist,
+        string moveKey,
+        uint targetEntityId,
+        string? label,
+        InputPriority priority,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var destIx = (int)MathF.Round(destVec.X);
+        var destIy = (int)MathF.Round(destVec.Y);
+
+        switch (tier)
+        {
+            case 1:
+            {
+                var side = FindPerpendicularSidestep(terrain, snap.PlayerGrid, destVec);
+                var (sx, sy) = ComputeSafeScreenPoint(snap, side.X, side.Y);
+                DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
+                return new NavStepResult(
+                    NavStepStatus.StuckRecovering, dist, side.X, side.Y, sx, sy, "stuck_tier1_sidestep");
+            }
+            case 2:
+            {
+                MarkStalledCellBlocked(terrain, snap.PlayerGrid, destVec);
+                var path = GetOrComputePath(snap, terrain, destVec, now, forceReplan: true, out var startIdx);
+                if (path is null || path.Count == 0)
+                {
+                    return new NavStepResult(
+                        NavStepStatus.StuckRecovering, dist, destIx, destIy, 0, 0, "stuck_tier2_no_alt_path");
+                }
+
+                var remaining = startIdx > 0 && startIdx < path.Count - 1
+                    ? path.GetRange(startIdx, path.Count - startIdx)
+                    : path;
+                _setPathHighlight?.Invoke(remaining, label ?? $"Replan ({destIx},{destIy})");
+
+                var nextPt = SelectLookaheadPoint(path, startIdx, snap.PlayerGrid);
+                var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
+                DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
+                return new NavStepResult(
+                    NavStepStatus.StuckRecovering, dist, nextPt.X, nextPt.Y, sx, sy, "stuck_tier2_replan");
+            }
+            case 3:
+            {
+                lock (_lock)
+                {
+                    _cachedPath = null;
+                    _cachedAtUtc = DateTime.MinValue;
+                }
+
+                var (sx, sy) = ComputeSafeScreenPoint(snap, destVec.X, destVec.Y);
+                arbiter.Execute(priority, inp =>
+                {
+                    inp.MouseMove(sx, sy);
+                    inp.Tap(DodgeRollVk, 40, ct);
+                }, ct);
+
+                return new NavStepResult(
+                    NavStepStatus.StuckRecovering, dist, destIx, destIy, sx, sy, "stuck_tier3_dodge_roll");
+            }
+            default:
+            {
+                lock (_lock)
+                {
+                    _cachedPath = null;
+                    _cachedAtUtc = DateTime.MinValue;
+                    _stuckTier = 0;
+                    _hasProgressSample = false;
+                }
+
+                _setPathHighlight?.Invoke(null, null);
+
+                if (targetEntityId != 0)
+                {
+                    world.Blacklist(targetEntityId, TimeSpan.FromSeconds(30), "nav_stuck");
+                    return new NavStepResult(
+                        NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier4_blacklisted");
+                }
+
+                return new NavStepResult(
+                    NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier4_unreachable");
+            }
+        }
+    }
+
+    private void MarkStalledCellBlocked(Poe2Live.TerrainData terrain, NumVec2 playerGrid, NumVec2 destVec)
+    {
+        var dir = destVec - playerGrid;
+        var len = dir.Length();
+        var step = len > 0.01f ? dir / len : NumVec2.UnitX;
+
+        var blockX = Math.Clamp((int)MathF.Round(playerGrid.X + step.X * 2f), 0, terrain.Width - 1);
+        var blockY = Math.Clamp((int)MathF.Round(playerGrid.Y + step.Y * 2f), 0, terrain.Height - 1);
+        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+
+        lock (_lock)
+        {
+            _blockedCells.Add((px, py));
+            _blockedCells.Add((blockX, blockY));
+            _cachedPath = null;
+            _cachedAtUtc = DateTime.MinValue;
+        }
+    }
+
+    private List<(int X, int Y)>? GetOrComputePath(
+        ScriptGameSnapshot snap,
+        Poe2Live.TerrainData terrain,
+        NumVec2 destVec,
+        DateTime now,
+        bool forceReplan,
+        out int startIdx)
+    {
+        HashSet<(int X, int Y)>? blockedSnapshot = null;
+
+        lock (_lock)
+        {
+            if (!forceReplan && _cachedPath is { Count: > 0 } cached
+                && _areaHash == snap.AreaHash
+                && (destVec - _cachedDest).Length() <= CacheDestTolerance
+                && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs)
+            {
+                var nearestIdx = 0;
+                var nearestDist = float.MaxValue;
+                for (var i = 0; i < cached.Count; i++)
+                {
+                    var pt = cached[i];
+                    var d = (new NumVec2(pt.X, pt.Y) - snap.PlayerGrid).Length();
+                    if (d < nearestDist)
+                    {
+                        nearestDist = d;
+                        nearestIdx = i;
+                    }
+                }
+
+                if (nearestDist <= CachePlayerDeviationTolerance)
+                {
+                    startIdx = nearestIdx;
+                    return cached;
+                }
+            }
+
+            if (_blockedCells.Count > 0)
+            {
+                blockedSnapshot = new HashSet<(int X, int Y)>(_blockedCells);
+            }
+        }
+
+        var startX = Math.Clamp((int)MathF.Round(snap.PlayerGrid.X), 0, terrain.Width - 1);
+        var startY = Math.Clamp((int)MathF.Round(snap.PlayerGrid.Y), 0, terrain.Height - 1);
+        var goalX = Math.Clamp((int)MathF.Round(destVec.X), 0, terrain.Width - 1);
+        var goalY = Math.Clamp((int)MathF.Round(destVec.Y), 0, terrain.Height - 1);
+
+        var walkable = BuildEffectiveWalkable(terrain, blockedSnapshot, startX, startY, goalX, goalY);
+        var pathResult = AStarPathfinder.FindPath(
+            walkable, terrain.Width, terrain.Height, startX, startY, goalX, goalY, AStarMaxNodes);
+
+        startIdx = 0;
+        if (pathResult is not { } pr || pr.Points.Count == 0)
+        {
+            lock (_lock)
+            {
+                _cachedPath = null;
+                _cachedAtUtc = DateTime.MinValue;
+            }
+            return null;
+        }
+
+        var simplified = AStarPathfinder.SimplifyLos(walkable, terrain.Width, terrain.Height, pr.Points);
+        if (simplified.Count == 0)
+        {
+            simplified = pr.Points;
+        }
+
+        lock (_lock)
+        {
+            _cachedPath = simplified;
+            _cachedDest = destVec;
+            _cachedAtUtc = now;
+        }
+
+        return simplified;
+    }
+
+    private static byte[] BuildEffectiveWalkable(
+        Poe2Live.TerrainData terrain,
+        HashSet<(int X, int Y)>? blocked,
+        int startX,
+        int startY,
+        int goalX,
+        int goalY)
+    {
+        if (blocked is null || blocked.Count == 0)
+            return terrain.Walkable;
+
+        var copy = new byte[terrain.Walkable.Length];
+        Buffer.BlockCopy(terrain.Walkable, 0, copy, 0, copy.Length);
+
+        foreach (var (bx, by) in blocked)
+        {
+            if ((uint)bx >= (uint)terrain.Width || (uint)by >= (uint)terrain.Height)
+                continue;
+            if ((bx == startX && by == startY) || (bx == goalX && by == goalY))
+                continue;
+            copy[by * terrain.Width + bx] = 0;
+        }
+
+        return copy;
+    }
+
+    private static (int X, int Y) SelectLookaheadPoint(List<(int X, int Y)> path, int startIdx, NumVec2 playerGrid)
+    {
+        var chosen = path[^1];
+        for (var i = Math.Max(0, startIdx); i < path.Count; i++)
+        {
+            var pt = path[i];
+            if ((new NumVec2(pt.X, pt.Y) - playerGrid).Length() >= StepLookaheadGrid)
+            {
+                chosen = pt;
+                break;
+            }
+        }
+        return chosen;
+    }
+
+    private static (int X, int Y) FindPerpendicularSidestep(Poe2Live.TerrainData terrain, NumVec2 playerGrid, NumVec2 destVec)
+    {
+        var dir = destVec - playerGrid;
+        var len = dir.Length();
+        var forward = len > 0.01f ? dir / len : NumVec2.UnitX;
+
+        ReadOnlySpan<NumVec2> candidates =
+        [
+            new NumVec2(-forward.Y, forward.X),
+            new NumVec2(forward.Y, -forward.X),
+            -forward,
+        ];
+
+        ReadOnlySpan<float> distances = [14f, 10f, 6f];
+
+        foreach (var d in distances)
+        {
+            foreach (var cand in candidates)
+            {
+                var cx = (int)MathF.Round(playerGrid.X + cand.X * d);
+                var cy = (int)MathF.Round(playerGrid.Y + cand.Y * d);
+                if ((uint)cx < (uint)terrain.Width && (uint)cy < (uint)terrain.Height
+                    && terrain.Walkable[cy * terrain.Width + cx] != 0)
+                {
+                    return (cx, cy);
+                }
+            }
+        }
+
+        var fallbackX = Math.Clamp((int)MathF.Round(playerGrid.X - forward.Y * 10f), 0, terrain.Width - 1);
+        var fallbackY = Math.Clamp((int)MathF.Round(playerGrid.Y + forward.X * 10f), 0, terrain.Height - 1);
+        return (fallbackX, fallbackY);
+    }
+
+    private void EnsureZoneLocked(uint areaHash)
+    {
+        if (areaHash == _areaHash)
+            return;
+
+        _areaHash = areaHash;
+        _cachedPath = null;
+        _cachedAtUtc = DateTime.MinValue;
+        _blockedCells.Clear();
+        _hasProgressSample = false;
+        _stuckTier = 0;
+        _lastTargetEntityId = 0;
+    }
+
+    private static bool HasValidTerrain(Poe2Live.TerrainData? terrain)
+        => terrain is { Walkable: not null, Width: > 0, Height: > 0 }
+           && (long)terrain.Width * terrain.Height <= terrain.Walkable.Length;
+
+    internal static (int ScreenX, int ScreenY) ComputeSafeScreenPoint(ScriptGameSnapshot snap, double targetGx, double targetGy)
+    {
+        var w = Math.Max(800, snap.WindowWidth);
+        var h = Math.Max(600, snap.WindowHeight);
+        var projected = CameraProjection.GridToScreen(
+            targetGx,
+            targetGy,
+            snap.PlayerWorld.Z,
+            snap.CameraMatrix,
+            snap.WindowX,
+            snap.WindowY,
+            snap.WindowWidth,
+            snap.WindowHeight);
+
+        int cx, cy;
+        if (projected.OnScreen && projected.ClientX > 0 && projected.ClientY > 0)
+        {
+            cx = projected.ClientX;
+            cy = projected.ClientY;
+        }
+        else
+        {
+            var delta = new GameVec2 { X = (float)(targetGx - snap.PlayerGrid.X), Y = (float)(targetGy - snap.PlayerGrid.Y) };
+            var md = MapProjection.GridDeltaToMapDelta(delta, 1f);
+            var len = MathF.Sqrt(md.X * md.X + md.Y * md.Y);
+            var dirX = len > 0.001f ? md.X / len : 0f;
+            var dirY = len > 0.001f ? md.Y / len : -1f;
+            cx = (int)(w * 0.5f + dirX * w * 0.28f);
+            cy = (int)(h * 0.46f + dirY * h * 0.25f);
+        }
+
+        cx = Math.Clamp(cx, (int)(w * 0.14f), (int)(w * 0.86f));
+        cy = Math.Clamp(cy, (int)(h * 0.14f), (int)(h * 0.78f));
+        return (snap.WindowX + cx, snap.WindowY + cy);
+    }
+
+    private static void DispatchMove(
+        InputArbiter arbiter,
+        string moveKey,
+        int screenX,
+        int screenY,
+        InputPriority priority,
+        CancellationToken ct)
+    {
+        if (!SendInputNative.TryParseKey(moveKey, out var vk, out var mb))
+        {
+            arbiter.MouseClickWithPriority(screenX, screenY, MouseButton.Left, DefaultMoveHoldMs, priority, ct);
+            return;
+        }
+
+        if (mb is { } btn)
+        {
+            arbiter.MouseClickWithPriority(screenX, screenY, btn, DefaultMoveHoldMs, priority, ct);
+        }
+        else
+        {
+            arbiter.Execute(priority, inp =>
+            {
+                inp.MouseMove(screenX, screenY);
+                inp.Tap(vk, DefaultMoveHoldMs, ct);
+            }, ct);
+        }
+    }
+}

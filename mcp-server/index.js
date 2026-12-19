@@ -215,5 +215,94 @@ server.tool("script_status", "Get live status, current step, elapsed time, error
   return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
 });
 
+server.tool("validate_script",
+  "Validate JavaScript script syntax before saving or running",
+  {
+    code: z.string().describe("JavaScript source code to syntax-check"),
+  },
+  async ({ code }) => {
+    const res = await api("/api/scripts/validate", "POST", { code });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("eval_expression",
+  "Evaluate a JavaScript expression in the live script runtime REPL",
+  {
+    expression: z.string().describe("JavaScript expression to evaluate"),
+    allowInput: z.boolean().optional().describe("Allow real OS input during evaluation (default false)"),
+  },
+  async ({ expression, allowInput }) => {
+    const res = await api("/api/scripts/eval", "POST", { expression, allowInput: !!allowInput });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("set_breakpoints",
+  "Set 1-based line breakpoints for the script debugger (pass [] to clear)",
+  {
+    breakpoints: z.array(z.number().int().positive()).describe("1-based line numbers to pause execution on"),
+  },
+  async ({ breakpoints }) => {
+    const res = await api("/api/scripts/debug/breakpoints", "POST", { breakpoints });
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("debug_control",
+  "Control the script debugger: pause, continue, step-over, step-into, or step-out",
+  {
+    action: z.enum(["pause", "continue", "step-over", "step-into", "step-out"]).describe("Debugger control command"),
+  },
+  async ({ action }) => {
+    const res = await api(`/api/scripts/debug/${action}`, "POST");
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+server.tool("script_sessions", "Get recent script execution session history and last dry-run actions", {}, async () => {
+  const res = await api("/api/scripts/sessions");
+  return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+});
+
+// ── Strategy Runner ──
+
+server.tool("strategy_status", "Get current strategy runner status, active state, and execution metrics", {}, async () => {
+  const res = await api("/api/strategy/status");
+  return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+});
+
+server.tool("strategy_traces",
+  "Get recent strategy runner decision traces",
+  {
+    limit: z.number().int().positive().optional().describe("Maximum number of trace entries to return"),
+  },
+  async ({ limit }) => {
+    const q = limit !== undefined ? `?limit=${encodeURIComponent(limit)}` : "";
+    const res = await api(`/api/strategy/traces${q}`);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
+// ── Offline Simulation ──
+
+server.tool("run_offline_simulation",
+  "Run an offline simulation scenario against a saved script or inline JavaScript code",
+  {
+    scenario: z.string().describe("Simulation scenario name or identifier"),
+    scriptName: z.string().optional().describe("Saved script name to run in the simulation"),
+    code: z.string().optional().describe("Inline JavaScript code to run in the simulation"),
+    maxTicks: z.number().int().positive().optional().describe("Maximum simulation ticks to execute"),
+  },
+  async ({ scenario, scriptName, code, maxTicks }) => {
+    const body = { scenario };
+    if (scriptName !== undefined) body.scriptName = scriptName;
+    if (code !== undefined) body.code = code;
+    if (maxTicks !== undefined) body.maxTicks = maxTicks;
+    const res = await api("/api/sim/run", "POST", body);
+    return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

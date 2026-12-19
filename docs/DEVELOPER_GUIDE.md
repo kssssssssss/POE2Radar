@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API、MCP 工具集、`POE2Radar.Core` C# 核心库接口、脚本模式、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API、27 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -12,20 +12,20 @@
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、A* 寻路、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、域标识（`AreaIdentity`）、作弊补丁引擎 |
-| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染 / 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API 与 Web 控制台 |
+| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎 |
+| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API 与 Web 控制台 |
 | **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期偏移发现、UI/NPC/任务探针与版本更新校验 CLI 工具（不参与 Overlay 打包） |
-| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 19 个工具 |
+| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 27 个工具 |
 
 ```mermaid
 flowchart LR
     PoE2["PathOfExile.exe (游戏进程)"]
-    Core["POE2Radar.Core (ProcessHandle / MemoryReader / Poe2Live / CheatManager)"]
-    Overlay["POE2Radar.Overlay (RadarApp / Direct2D / AutoRuleEngine / ScriptEngine)"]
+    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager)"]
+    Overlay["POE2Radar.Overlay (RadarApp / InputArbiter / ScriptEngine / StrategyRunner)"]
     Sim["Simulation (OfflineSimulatorRuntime / SessionReplayRuntime)"]
     API["ApiServer (http://localhost:7777 并发异步)"]
     Web["Web Dashboard (浏览器控制台)"]
-    MCP["mcp-server (Node.js stdio 19 工具)"]
+    MCP["mcp-server (Node.js stdio 27 工具)"]
     AI["AI 客户端 (Claude / Antigravity)"]
     Res["POE2Radar.Research (CLI 探针)"]
 
@@ -170,7 +170,7 @@ npm install
 
 > 使用前确保 `POE2Radar.Overlay` 已启动并在 `http://localhost:7777` 监听。
 
-#### MCP 工具列表（共 19 个）
+#### MCP 工具列表（共 27 个）
 
 | 工具名 | 参数 | 对应 HTTP 接口 | 功能说明 |
 |---|---|---|---|
@@ -184,7 +184,7 @@ npm install
 | `update_settings` | `settings` (`Record<string, any>`) | `POST /api/settings` | 局部更新任意雷达配置字段并立即持久化 |
 | `get_pathing` | 无 | `GET /api/pathing` | 获取自动寻路目标列表及当前选中索引 |
 | `set_path_target` | `pattern` (必填), `label?` | `POST /api/pathing` | 新增寻路目标规则 |
-| `get_rules` | 无 | `GET /api/rules` | 获取自动药剂/自动技能规则引擎开关与规则列表 |
+| `get_rules` | 无 | `GET /api/rules` | 获取自动药剂与自动技能规则引擎开关与规则列表 |
 | `add_rule` | `name` (必填), `key` (必填，如 `"Q"`, `"1"`), `cooldown?` (`2`), `hpBelow?`, `manaBelow?`, `enemiesNearby?` | `POST /api/rules` | 新增自动化按键规则（单字符自动转为大写 ASCII/VK 码） |
 | `search_database` | `query` (必填) | `GET /api/database` | 在内置 6,692 条 GGPK 实体路径数据库中模糊检索（最多返回 50 条） |
 | `list_scripts` | 无 | `GET /api/scripts` | 列出所有已保存脚本与当前脚本引擎运行状态 |
@@ -193,6 +193,14 @@ npm install
 | `run_script` | `name?`, `code?`, `dryRun?` | `POST /api/scripts/run` | 运行已保存脚本或内联代码（`dryRun=true` 经 `DryRunInputGuard` 拦截不发键鼠） |
 | `stop_script` | 无 | `POST /api/scripts/stop` | 立即中止运行中脚本并释放所有按住的键鼠 |
 | `script_status` | 无 | `GET /api/scripts/status` | 获取脚本会话状态、当前步骤、耗时、错误与实时日志 |
+| `validate_script` | `code` (必填) | `POST /api/scripts/validate` | 保存或运行前校验 JavaScript 语法并返回行列错误定位 |
+| `eval_expression` | `expression` (必填), `allowInput?` (默认 `false`) | `POST /api/scripts/eval` | 在暂停的栈帧或实时沙箱 REPL 中求值任意 JS 表达式 |
+| `set_breakpoints` | `breakpoints` (`int[]`, 必填) | `POST /api/scripts/debug/breakpoints` | 设置 1 基行号断点列表（传 `[]` 清空） |
+| `debug_control` | `action` (`"pause"`, `"continue"`, `"step-over"`, `"step-into"`, `"step-out"`) | `POST /api/scripts/debug/{action}` | 控制脚本调试器暂停、继续与单步步进 |
+| `script_sessions` | 无 | `GET /api/scripts/sessions` | 获取最近 20 次脚本会话摘要与最近一次 Dry-Run 操作明细 |
+| `strategy_status` | 无 | `GET /api/strategy/status` | 获取 `StrategyRunner` 运行状态、当前模式与战斗例程、tick 计数与 `InputArbiterStats` |
+| `strategy_traces` | `limit?` (`int`) | `GET /api/strategy/traces` | 获取最近策略决策追踪日志（默认 100 条，最多 300 条） |
+| `run_offline_simulation` | `scenario` (必填), `scriptName?`, `code?`, `maxTicks?` | `POST /api/sim/run` | 在离线 2D 物理模拟器中运行脚本或策略并获取指标与追踪结果 |
 
 ---
 
@@ -236,6 +244,11 @@ npm install
 | `GET` | `/api/scripts/status` | 获取 `ScriptStatus`（含 `sessionId`、`state`、`dryRunActionCount`、当前行、断点、变量、调用栈与最近 250 条日志） |
 | `GET` | `/api/scripts/sessions` | 获取最近 20 条已完成脚本会话摘要（`sessions`）与最近一次 Dry-Run 操作明细（`dryRunActions`） |
 | `POST` | `/api/scripts/logs/clear` | 清空脚本运行日志 |
+| `GET` | `/api/strategy/status` | 获取 `StrategyRunner` 当前状态、`ModeName`/`CombatName`、tick 数、活跃插件数与 `InputArbiterStats`（未装配返回 `503`） |
+| `GET` | `/api/strategy/traces` | 获取最近决策追踪记录，支持 `?limit=N`（裁剪 `1..300`，默认 `100`） |
+| `POST` | `/api/strategy/start` | 启动后台 `StrategyRunner` 循环 `{ tickIntervalMs? }`（裁剪 `10..5000`，默认 `100`；非 POST 返回 `405`） |
+| `POST` | `/api/strategy/stop` | 停止后台 `StrategyRunner` 循环并释放非生存按键（非 POST 返回 `405`） |
+| `POST` | `/api/sim/run` | 在隔离临时目录运行离线 2D 仿真场景 `{ scenario?, scriptName?, code?, maxTicks? }`，支持 `script` 与 `strategy` 双模式（非 POST 返回 `405`） |
 
 ### 3.3 核心接口详情
 
@@ -410,6 +423,47 @@ Query 参数：
 - `DELETE /api/rules?index=0`：按索引删除规则。
 - `GET /api/rules/toggle`：翻转规则引擎总开关，返回 `{ "enabled": true|false }`。
 
+#### `/api/strategy/*`（策略运行时控制与追踪）
+- `GET /api/strategy/status`：返回 `StrategyStatus` JSON：
+```json
+{
+  "running": true,
+  "modeName": "Act1-Clearfell",
+  "combatName": "DefaultArpgCombat",
+  "ticks": 42,
+  "lastBand": "Combat",
+  "lastAction": "evaluate_combat",
+  "areaCode": "G1_2",
+  "activePlugins": 1,
+  "traceCount": 42,
+  "inputStats": {
+    "totalDispatched": 28,
+    "survivalDispatched": 2,
+    "rejectedByPriority": 0,
+    "rejectedByRateLimit": 0,
+    "lastPriority": 40
+  }
+}
+```
+- `GET /api/strategy/traces?limit=100`：返回 `{ "traces": DecisionTrace[] }`，每条记录包含 `tick`、`timestampUtc`、`areaCode`、`band`、`actor`、`action`、`outcome`、`durationMs`。`limit` 裁剪范围 `1..300`。
+- `POST /api/strategy/start`：可选 Body `{ "tickIntervalMs": 100 }`（裁剪 `10..5000`），启动后台策略循环并返回 `{ "ok": true, "status": StrategyStatus }`。
+- `POST /api/strategy/stop`：停止后台策略循环并返回 `{ "ok": true, "status": StrategyStatus }`。
+
+#### `POST /api/sim/run`（离线场景一键仿真）
+请求 Body：
+```json
+{
+  "scenario": "ClearfellCampaign",
+  "scriptName": "01_campaign_auto.js",
+  "code": null,
+  "maxTicks": 120
+}
+```
+- `scenario` 支持 `"ClearfellCampaign"`（默认）、`"MultiPhaseBoss"`、`"NarrowCorridorMaze"`、`"HighDpiTownDialog"`（不区分大小写）。
+- `maxTicks` 裁剪范围 `1..500`，默认 `120`。
+- 传入 `code` 或 `scriptName` 时进入 `mode: "script"`，在临时目录实例化 `OfflineSimulatorRuntime` 与 `ScriptEngine` 执行脚本（超时 5000ms），返回 `{ "ok", "mode": "script", "scenario", "metrics", "status" }`；找不到 `scriptName` 返回 `404`。
+- 均未传入时进入 `mode: "strategy"`，运行 `StrategyRunner`（`CampaignProfileMode(CampaignProfile.CreateDefaultClearfell())` 配合 `DefaultArpgCombatRoutine`）执行 `maxTicks` 步，返回 `{ "ok": true, "mode": "strategy", "scenario", "metrics", "status", "traces" }`（附带最近最多 50 条决策追踪）。
+
 ---
 
 ## 4. `POE2Radar.Core` C# 核心库接口
@@ -468,10 +522,11 @@ Query 参数：
 | `ReadQuests(nint inGameState, nint areaInstance)` | `IReadOnlyList<QuestEntry>` | 读取右侧任务追踪栏（`QuestTrackerPanelIndex = 7`）中的任务条目 |
 | `ResolveComponentAddress(nint entity, string name)` | `nint` | 按组件名解析任意实体组件地址 |
 
-### 4.4 寻路、投影、时间与域类型
+### 4.4 寻路、探索、投影、时间与领域模型
 
 - **`POE2Radar.Core.Pathfinding`**：
-  - `AStarPathfinder.FindPath(byte[] walkable, int width, int height, int startX, int startY, int endX, int endY, int maxNodes = 100_000)`：8 方向防穿角寻路，起终点不可走时自动吸附最近可通行格；`Simplify(points, every = 4)` 抽稀路径。
+  - `AStarPathfinder`：使用 `ArrayPool<T>.Shared` 复用搜索缓冲区的 8 方向防穿角 A* 寻路，起终点不可通行时按 `NearestWalkable`（半径 20）自动吸附。提供两个重载：`FindPath(walkable, width, height, startX, startY, endX, endY, maxNodes = 100_000)` 与带危险权重重载 `FindPath(walkable, width, height, startX, startY, goalX, goalY, byte[]? dangerCost, float dangerWeight = 2.0f, int maxNodes = 300_000)`（每步代价为 `cost + dangerCost[ni] * dangerWeight`）。同时提供 `HasLineOfSight(...)`、`SimplifyLos(walkable, width, height, points, int maxSegmentGrid = 28)` 视线拉直简化，以及 `Simplify(path, every = 4)` 固定步长抽稀。
+  - `FrontierExplorer.FindBestFrontier(walkable, width, height, startX, startY, Func<int, int, bool> isExplored, int minDist = 18, int maxDist = 260, int maxVisited = 60_000, Func<int, int, bool>? isBlocked = null)`：步长 2 粗网格 4 方向 BFS 配合二维前缀和集群密度评分 `(cluster + 4f) / (dist + 12f)`，返回 `FrontierTarget(X, Y, Distance, ClusterSize)`。
   - `MapProjection.GridDeltaToMapDelta` / `GridToMapPoint`：基于 38.7 度等距视角将网格坐标投影到覆盖层屏幕像素。
   - `ExplorationTracker`：线程安全探索网格记录器（半径 12 格），支持 `Update(x, y, nint)`、`Update(x, y, AreaIdentity)`、`IsExplored(x, y)`、`SnapshotVisited()` 与 `Reset()`。
 - **`POE2Radar.Core.Geometry.CameraProjection`**：
@@ -479,8 +534,9 @@ Query 参数：
   - `ScreenToGridApprox(...)` 将屏幕坐标反投影至玩家高度平面网格坐标（解析 2x2 线性求逆 + Jacobian 数值回退）。
 - **`POE2Radar.Core.Time`**：
   - `IClock`（`UtcNow`, `Sleep(ms, ct)`）、`SystemClock.Instance` 与确定性 `VirtualClock`（`Advance`, `AdvanceMs`, `TotalSleepMs`, `SleepCalls`, `OnSleep`）。
-- **`POE2Radar.Core.Domain.AreaIdentity`**：
-  - 不可变值类型 `AreaIdentity(string Code, uint Hash)`，用于非指针场景下的区域切换判定。
+- **`POE2Radar.Core.Domain`**：
+  - `AreaIdentity(string Code, uint Hash)`：不可变值类型区域标识，用于非指针场景下的区域切换判定。
+  - `WorldModel(IClock? clock = null)`：线程安全领域状态模型。调用 `Update(WorldFrameInput)` 追踪实体速度（`EntityTrack`）并发出 7 类 `WorldEventKind` 事件（`ZoneChanged`, `EntitySpawned`, `EntityDied`, `BossWokeUp`, `DialogOpened`, `DialogClosed`, `QuestCompleted`，队列上限 `MaxEvents = 200`）；内置基于 `IClock` 的 TTL 黑名单（`Blacklist`, `IsBlacklisted`, `ClearBlacklist`, `GetBlacklist`）与空间查询（`GetTrack`, `FindHostileMonsters`, `FindBosses`, `FindQuestNpcs`, `ComputeMonsterCentroid`, `ComputeKiteDirection`）。
 
 ### 4.5 内存补丁与视觉微调（`POE2Radar.Core.Cheats`）
 
@@ -542,7 +598,7 @@ if (live.TryResolve(out var igs, out var ai, out var lp))
 | **`game`** | `inGame()`, `isFocused()`, `areaCode()`, `areaLevel()`, `areaHash()`, `isMapOpen()`, `windowRect()`, `waitInGame(timeoutMs=30000)`, `waitForZoneChange(fromAreaHash, timeoutMs=20000)`, `waitForArea(areaPattern, timeoutMs=20000)` | 区域与窗口信息、等待进图与切图 |
 | **`player`** | `grid()`, `world()`, `hpPct()`, `manaPct()`, `esPct()`, `vitals()`, `name()`, `level()`, `distanceTo(x, y)` | 角色坐标、生命/法力/能量护盾三围、网格距离计算 |
 | **`world`** | `entities(filter?)`, `findNearest(patternOrFilter?)`, `findMonsters(maxDist=80)`, `findTransitions(pattern?)`, `findNpcs(pattern?)`, `findQuestNpcs(pattern?)`, `findBosses(maxDist=250)`, `findChests(onlyClosed=true)`, `landmarks(pattern?)`, `nearestLandmark(pattern?)`, `terrainInfo()`, `worldToScreen(wx, wy, wz=0)`, `gridToScreen(gx, gy, wz?)`, `entityToScreen(entity)` | 实体、任务 NPC、Boss（含休眠无敌态）、传送门、宝箱与地标检索，以及基于 `CameraProjection` 的坐标投影 |
-| **`nav`** | `findPath(destX, destY, maxNodes=400000)`, `setHighlight(destX, destY, label?)`, `clearHighlight()`, `stepToward(destX, destY, opts?)`, `moveTo(destX, destY, opts?)`, `moveToEntity(patternOrFilter, opts?)`, `moveToLandmark(pattern, opts?)`, `findUnexploredPoint(minDist=25, maxDist=280)`, `exploreNext(opts?)`, `interact(patternOrFilter, opts?)` | 带路径缓存的 A* 寻路、卡位翻滚脱困、沿途清怪、未知区域探索与目标交互过图 |
+| **`nav`** | `findPath(destX, destY, maxNodes=400000)`, `setHighlight(destX, destY, label?)`, `clearHighlight()`, `stepToward(destX, destY, opts?)`, `moveTo(destX, destY, opts?)`, `moveToEntity(patternOrFilter, opts?)`, `moveToLandmark(pattern, opts?)`, `findUnexploredPoint(minDist=25, maxDist=280)`, `exploreNext(opts?)`, `interact(patternOrFilter, opts?)` | 带路径缓存与 `SimplifyLos` 视线拉直的 A* 寻路、基于 `FrontierExplorer` 的前沿探索、卡位翻滚脱困、沿途清怪与目标交互过图 |
 | **`combat`** | `aimAt(entity)`, `attack(entity, skillKey="RMB", holdMs=80)`, `clearNearby(opts?)`, `setAutoRules(enabled)`, `isAutoRulesEnabled()` | 瞄准攻击、按 Boss > Unique > Rare > 距离优先清怪与低血翻滚、联动 `AutoRuleEngine` |
 | **`input`** | `tap(key, holdMs=35)`, `keyDown(key)`, `keyUp(key)`, `moveMouse(screenX, screenY)`, `moveMouseClient(clientX, clientY)`, `click(screenX, screenY, button="LMB", holdMs=40)`, `clickClient(clientX, clientY, button="LMB", holdMs=40)`, `releaseAll()` | 前台门控的键鼠操作；`dryRun=true` 时全部写入 `DryRunInputGuard` 而不触发真实 OS 输入 |
 | **`ui`** | `isDialogOpen()`, `dialogTitle()`, `dialogOptions()`, `selectDialog(patternOrIndex, waitAfterMs=250)`, `closeDialog(force=false, waitAfterMs=200)` | 读取 NPC 对话框标题与选项（自动按 `Window / Canvas` 缩放高 DPI 坐标），按索引或通配符点击选项或按 `Escape` 关闭 |
@@ -553,7 +609,7 @@ if (live.TryResolve(out var igs, out var ai, out var lp))
 - `filter` 支持字符串通配符（匹配 `metadata` 或 `shortName`）或过滤对象，支持字段：`category`, `pattern`, `alive`, `hostile`, `targetable`, `isBoss`, `opened`, `hasQuestMarker`, `poi`, `iconComplete`, `rarity`, `maxDist`。
 - `world.findQuestNpcs(pattern?)` 仅返回 `category == Npc` 且 `targetable == true` 且满足 `hasQuestMarker || (poi && !iconComplete)` 的 NPC，并按 `hasQuestMarker` 降序、距离升序排序。
 - `world.findBosses(maxDist = 250)` 返回敌对存活的 `isBoss || rarity == "Unique"` 怪物（不要求 `targetable == true`，便于脚本先接近休眠 Boss 触发唤醒）。
-- `nav.stepToward` 内置路径缓存：当 `AreaHash` 未变、目标点偏移 `<= 6` 格、缓存时间 `< 1500ms` 且玩家距缓存路径最近点 `<= 15` 格时直接复用现有 A* 路径，卡位或换图时自动失效重算。
+- `nav.stepToward` 内置路径缓存：当 `AreaHash` 未变、目标点偏移 `<= 6` 格、缓存时间 `< 1500ms` 且玩家距缓存路径最近点 `<= 15` 格时直接复用现有 A* 路径，卡位或换图时自动失效重算；路径简化使用 `AStarPathfinder.SimplifyLos(..., maxSegmentGrid: 24)`，`nav.findUnexploredPoint` 优先调用 `FrontierExplorer.FindBestFrontier` 并在无前沿时回退至步长 12 扫描。
 
 ### 5.3 会话状态与交互式调试器
 
@@ -628,9 +684,51 @@ var summary = replay.GetSummary();
 Console.WriteLine($"Frames={summary.FramesPlayed}/{summary.TotalFrames}, Areas={string.Join(",", summary.AreasSeen)}, Actions={summary.AttemptedActions.Count}");
 ```
 
-### 5.5 自动化测试套件（`--selftest`）
+### 5.5 策略运行时、输入仲裁与扩展模块
 
-`Overlay.dll --selftest` 内置 24 项自动化测试，无需启动 UI 窗口，且不发送真实操作系统键鼠输入：
+除 Jint JS 脚本外，Overlay 提供强类型 C# 策略运行时，与脚本引擎共享 `IScriptRuntime`、`IClock` 和 `InputArbiter`，可直接接入实机 `RadarApp` 或离线 `OfflineSimulatorRuntime`。
+
+| 组件 | 命名空间与路径 | 核心接口与行为 |
+|---|---|---|
+| `InputArbiter` | `POE2Radar.Overlay.Input` (`Input/InputArbiter.cs`) | 实现 `IScriptInput`，按 7 级 `InputPriority`（`Low=0`, `Explore=10`, `Navigation=20`, `Objective=30`, `Combat=40`, `Dialog=50`, `Survival=100`）串行分发输入；`Survival` 抢占低优先级请求且绕过 1 秒滑动窗口限流（默认 `60/s`）；`ReleaseAll()` 默认不打断生存按键；提供 `CreateScopedInput` 与 `GetStats()` |
+| `NavigatorService` | `POE2Radar.Overlay.Modules` (`Modules/NavigatorService.cs`) | 提供 `StepToward`、`ExploreFrontier`、`ClearCache`；结合 `AStarPathfinder.FindPath`（`300_000` 节点）、`SimplifyLos` 与 `FrontierExplorer`；内置 4 级卡死恢复（Tier 1 侧移 -> Tier 2 标记阻塞格重算 -> Tier 3 翻滚 -> Tier 4 30 秒 `WorldModel.Blacklist` 并返回 `NavStepStatus.Unreachable`） |
+| `ICombatRoutine` / `DefaultArpgCombatRoutine` | `POE2Radar.Overlay.Modules` (`Modules/CombatRoutine.cs`) | 由 `CombatConfig` 配置技能（默认 `["Q", "RMB"]`）、索敌半径（`48`）、射程（`10..36`）与低血风筝阈值（`35%`）；优先按 `Boss > Unique > Rare > 距离` 攻击，低血沿 `WorldModel.ComputeKiteDirection(25f)` 翻滚，休眠 Boss 自动靠近唤醒 |
+| `IBotMode` / `CampaignProfileMode` | `POE2Radar.Overlay.Modules` (`Modules/BotModesAndProfiles.cs`) | 消费声明式 `CampaignProfile` / `ZoneProfile` / `ProfileGoal`（支持 `talkNpc`, `killBoss`, `landmark`, `interact`, `portal`），内置 `CampaignProfile.CreateDefaultClearfell()`；一次性目标持久化到 `ScriptStorage`（`profile:{areaHash}:{goalId}`） |
+| `IPlugin` / `AutoFlaskPlugin` / `SessionRecorderPlugin` | `POE2Radar.Overlay.Runtime` (`Runtime/Plugins.cs`) | `AutoFlaskPlugin`（`Band = Survival`）将 `AutoRuleEngine` 接入策略周期并以 `InputPriority.Survival` 发键；`SessionRecorderPlugin`（`Band = Idle`）以被动观察者模式录制 JSONL+RLE 快照 |
+| `StrategyRunner` / `DecisionTraceLog` | `POE2Radar.Overlay.Runtime` (`Runtime/StrategyRunner.cs`, `DecisionTrace.cs`) | 固定周期抢占式调度（`Survival` -> `HazardDodge` -> `Interrupt` -> `Combat` -> `Objective` -> `Navigation`），支持 `StepOnce`、`RunTicks`、`Start`/`Stop` 与 `GetStatus()`；最近 300 条决策写入 `DecisionTraceLog` |
+
+#### 使用 `StrategyRunner` 运行离线策略与录制示例
+
+```csharp
+using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Modules;
+using POE2Radar.Overlay.Runtime;
+using POE2Radar.Overlay.Scripting;
+using POE2Radar.Overlay.Simulation;
+
+var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign());
+var storage = new ScriptStorage(Path.Combine(Path.GetTempPath(), "poe2_strategy_demo"));
+var rules = new AutoRuleEngine(Path.Combine(Path.GetTempPath(), "poe2_strategy_rules.json"));
+using var recorder = new SessionRecorderPlugin(sim.Clock);
+recorder.StartRecording(Path.Combine(Path.GetTempPath(), "strategy_trace.jsonl"), "clearfell_strategy");
+
+using var runner = new StrategyRunner(
+    sim,
+    storage,
+    new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
+    new DefaultArpgCombatRoutine(),
+    plugins: [new AutoFlaskPlugin(rules, sim.Clock), recorder]);
+
+runner.RunTicks(maxTicks: 200, tickIntervalMs: 100, stopWhen: _ => sim.GetMetrics().QuestsCompleted > 0);
+recorder.StopRecording();
+
+var status = runner.GetStatus();
+Console.WriteLine($"Ticks={status.Ticks}, Area={status.AreaCode}, Kills={sim.GetMetrics().Kills}, Traces={status.TraceCount}");
+```
+
+### 5.6 自动化测试套件（`--selftest`）
+
+`Overlay.dll --selftest` 内置 30 项自动化测试，无需启动 UI 窗口，且不发送真实操作系统键鼠输入：
 
 ```powershell
 dotnet build POE2Radar.slnx
@@ -640,5 +738,12 @@ dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selfte
 测试覆盖范围：
 - **Tests 01-16（核心规则、脚本引擎、API 与实机 Dry-Run）**：`AutoRuleEngine` 条件/冷却/WaitSec、`ScriptStorage` 路径穿越防护、活动剧情闭环、Dry-Run 零输入安全、死循环强制中止、JS 异常行号捕获、`waitUntil`/`sleep`、`ApiServer` 端到端 HTTP 接口、`SendInputNative` 键码解析、多区域探索与 Boss 战、交互式单步调试器、语法校验与 REPL、实机 PoE2 内存 Dry-Run（游戏未运行时跳过或自动处理）、任务 NPC/休眠 Boss/对话与任务 API、高 DPI 画布缩放与 `04_verify_underlying_apis.js`。
 - **Tests 17-24（重构回归、离线物理仿真与快照回放）**：`ScriptSession` 状态机与循环断点/暂停求值防死锁、`DryRunInputGuard` 动作记录与计数、`VirtualClock` 确定性推进与 `CameraProjection` 正反投影精度、`OfflineSimulatorRuntime` 全部 4 个场景（`ClearfellCampaign`, `MultiPhaseBoss`, `NarrowCorridorMaze`, `HighDpiTownDialog`）、`SnapshotRecorder` / `SessionReplayRuntime` JSONL+RLE 往返压缩与回放、异步 `ApiServer` 并发请求及线程安全配置存储。
+- **Tests 25-30（领域模型、寻路升级、输入仲裁与策略运行时）**：
+  - Test 25：`WorldModel` 速度追踪、生命周期事件、休眠 Boss 唤醒与 TTL 黑名单。
+  - Test 26：扁平池化 `AStarPathfinder`、危险代价避障、`HasLineOfSight` / `SimplifyLos` 防穿角与 `FrontierExplorer`。
+  - Test 27：`InputArbiter` 优先级串行化、生存级抢占与滑动窗口限流。
+  - Test 28：`StrategyRunner` 六段抢占调度（`AutoFlaskPlugin` 生存 > `Combat` > `CampaignProfileMode`）。
+  - Test 29：`StrategyRunner` 搭配 `SessionRecorderPlugin` 录制并经 `SessionReplayRuntime` 离线回放端到端校验。
+  - Test 30：`ApiServer` 端点 `/api/strategy/status`、`/api/strategy/traces` 与 `/api/sim/run` 端到端校验。
 
 仅能在真实 PoE2 客户端内完成的核验项见仓库根目录 [MANUAL_TEST_REQUIRED.md](../MANUAL_TEST_REQUIRED.md)。
