@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，系统介绍 **POE2Radar** 的整体架构、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的使用方法、本地 HTTP REST API、MCP 工具集以及 `POE2Radar.Core` C# 核心库接口。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API、MCP 工具集、`POE2Radar.Core` C# 核心库接口、脚本模式、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -8,29 +8,31 @@
 
 ### 1.1 模块划分
 
-项目采用「三层 .NET 10（Windows x64）+ Node.js MCP Server」结构：
+项目采用三层 .NET 10（Windows x64）加独立 Node.js MCP Server 结构：
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、A* 寻路、坐标投影、作弊补丁引擎 |
-| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染 / 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、自动化规则引擎、本地 HTTP API 与 Web 控制台 |
-| **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期逆向/偏移发现与版本更新校验 CLI 工具（不参与 Overlay 打包） |
-| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `localhost:7777` 的 HTTP API 暴露为 AI 可调用的 13 个工具 |
+| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、A* 寻路、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、域标识（`AreaIdentity`）、作弊补丁引擎 |
+| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染 / 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API 与 Web 控制台 |
+| **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期偏移发现、UI/NPC/任务探针与版本更新校验 CLI 工具（不参与 Overlay 打包） |
+| **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 19 个工具 |
 
 ```mermaid
 flowchart LR
     PoE2["PathOfExile.exe (游戏进程)"]
-    Core["POE2Radar.Core<br/>ProcessHandle / MemoryReader / Poe2Live / CheatManager"]
-    Overlay["POE2Radar.Overlay<br/>RadarApp + Direct2D + AutoRuleEngine"]
-    API["ApiServer<br/>http://localhost:7777"]
-    Web["Web Dashboard (浏览器)"]
-    MCP["mcp-server (Node.js stdio)"]
+    Core["POE2Radar.Core (ProcessHandle / MemoryReader / Poe2Live / CheatManager)"]
+    Overlay["POE2Radar.Overlay (RadarApp / Direct2D / AutoRuleEngine / ScriptEngine)"]
+    Sim["Simulation (OfflineSimulatorRuntime / SessionReplayRuntime)"]
+    API["ApiServer (http://localhost:7777 并发异步)"]
+    Web["Web Dashboard (浏览器控制台)"]
+    MCP["mcp-server (Node.js stdio 19 工具)"]
     AI["AI 客户端 (Claude / Antigravity)"]
     Res["POE2Radar.Research (CLI 探针)"]
 
     PoE2 -->|"NtReadVirtualMemory / WriteProcessMemory"| Core
     Core --> Overlay
     Core --> Res
+    Sim --> Overlay
     Overlay --> API
     API --> Web
     API --> MCP
@@ -45,7 +47,7 @@ flowchart LR
 # 编译整个解决方案（Core + Overlay + Research）
 dotnet build POE2Radar.slnx
 
-# 直接运行 Overlay（需管理员权限，且 PoE2 已进入地图/主城）
+# 直接运行 Overlay（需管理员权限，且 PoE2 已进入地图或主城）
 dotnet run --project src/POE2Radar.Overlay -- --launched
 
 # 打包单文件自包含 Release 版并生成 zip（输出到 publish/Overlay.exe 与 POE2Radar-<Version>-win-x64.zip）
@@ -62,9 +64,9 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 ### 2.1 `POE2Radar.Overlay`（主程序）
 
 #### 启动机制
-- 默认双击或无参启动 `Overlay.exe` 时，程序会自动在同目录创建一个随机英文名称的硬链接（如 `Tocufe.exe`），并以 `--launched` 参数拉起该进程后退出原进程；退出时自动清理历史硬链接。
-- 开发调试时可直接传入 `--launched` 跳过随机名称重拉起。
-- 需要**管理员权限**以通过 `OpenProcess` 读取/修补游戏进程内存；且进入游戏场景（非登录/选人界面）后 `Bootstrap.ResolveGameStateSlot` 才会解析成功。
+- 默认双击或无参启动 `Overlay.exe` 时，程序在同目录创建一个随机英文名称的硬链接（如 `Tocufe.exe`），并以 `--launched` 参数拉起该进程后退出原进程；退出时自动清理历史硬链接。
+- 开发调试时直接传入 `--launched` 跳过随机名称重拉起。
+- 需要**管理员权限**以通过 `OpenProcess` 读取或修补游戏进程内存；进入游戏场景（非登录或选人界面）后 `Bootstrap.ResolveGameStateSlot` 才会解析成功。
 
 #### 快捷键与鼠标交互
 
@@ -78,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `F6` | 启动 / 停止当前选中的脚本（默认 `01_campaign_auto.js`） |
 | `F7` | 循环切换手动寻路目标（来源 `config/pathing_targets.json` 中已启用项） |
 | `Esc` | 清除手动寻路目标，恢复自动寻找最近目标 |
-| `F8` | 开关自动药剂 / 自动技能总开关（与 Web 控制台完全同步，仅游戏窗口前台聚焦时触发） |
+| `F8` | 开关自动药剂 / 自动技能总开关（与 Web 控制台同步，仅游戏窗口前台聚焦时触发） |
 | `F9` | 打开 / 隐藏 WinForms 设置窗口（作弊开关与光照滑动条） |
 | `F10` | 显示 / 隐藏整个雷达覆盖层 |
 | `F11` | 在默认浏览器打开 Web 控制台（`http://localhost:7777`） |
@@ -94,9 +96,9 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 
 | 文件 | 作用 |
 |---|---|
-| `config/radar_settings.json` | 雷达外观、分类显隐、圆点/字体大小、颜色、小地图、探索迷雾、地形配色、校准参数、药剂阈值等全部设置 |
+| `config/radar_settings.json` | 雷达外观、分类显隐、圆点与字体大小、颜色、小地图、探索迷雾、地形配色、校准参数、药剂阈值等全部设置 |
 | `config/watched_entities.json` | 关注实体规则表（`pattern`, `label`, `color`, `enabled`, `size`），为空时加载内置 `default_watched.json` |
-| `config/pathing_targets.json` | 自动寻路优先级目标列表（默认含 `AreaTransition`, `Waypoint`, `Checkpoint`, `QuestChest`, `QuestObject` 等） |
+| `config/pathing_targets.json` | 自动寻路优先级目标列表（默认含 `AreaTransition`, `Waypoint`, `Checkpoint`, `QuestChest`, `QuestObject`） |
 | `config/auto_rules.json` | 自动化按键规则列表（默认含 Life Flask、Mana Flask、Guard Skill） |
 | `config/scripts/*.js` | JavaScript 自动过剧情/战斗脚本及持久化状态 `_state.json` |
 
@@ -114,10 +116,13 @@ dotnet run --project src/POE2Radar.Research -- <参数>
 
 | 参数 | 说明 | 使用示例 |
 |---|---|---|
-| `--verify` | **一键端到端校验**：验证 GameState AOB、主链、区域信息、角色信息、三围、实体列表、地形网格、地标、大小地图 UI、相机矩阵以及全部 5 个作弊 AOB | `... -- --verify` |
-| `--chain` | 验证顶层指针链 `GameState → InGameState → AreaInstance → LocalPlayer` | `... -- --chain` |
-| `--info` | 输出 `AreaInfo` 代码/名称、`Player` 名称/等级、`Camera` 指针及 Zoom 值与头部浮点转储 | `... -- --info` |
-| `--aob` | 扫描 `AobPatterns.IngameStateRefs` 特征码并打印解析的全局槽位 | `... -- --aob` |
+| `--verify` | 端到端校验：验证 GameState AOB、主链、区域信息、角色信息、三围、实体列表、地形网格、地标、大小地图 UI、相机矩阵以及全部 5 个作弊 AOB | `... -- --verify` |
+| `--chain` | 验证顶层指针链 `GameState -> InGameState -> AreaInstance -> LocalPlayer` | `... -- --chain` |
+| `--info` | 输出 `AreaInfo` 代码与名称、`Player` 名称与等级、`Camera` 指针及 Zoom 值与头部浮点转储 | `... -- --info` |
+| `--probe-npc` | 列出当前区域全部 NPC、`Targetable` 与 `MinimapIcon` 状态、`NpcComponent.MarkerEnabled (+0x20)` 以及 `NPC +0x00..+0x3F` 64 字节内存转储 | `... -- --probe-npc` |
+| `--probe-ui [--text <substr>] [--all]` | 遍历 `UiRoot` 树，扫描 `StdWString` 文本、屏幕矩形坐标与父节点偏移（默认仅输出可见节点，加 `--all` 包含隐藏节点） | `... -- --probe-ui --text "Goodbye"` |
+| `--probe-quests` | 扫描 `ServerData [0x0..0x3000)`，搜索 `QuestStates` 相关的 `StdMap` 与 `StdVector` 候选地址 | `... -- --probe-quests` |
+| `--aob` | 扫描 `AobPatterns.GameStateRefs` 特征码并打印解析的全局槽位 | `... -- --aob` |
 | `--entity <hexAddr>` | 解析指定地址的实体：ID、IsValid、Metadata、全部命名组件及坐标/血量 | `... -- --entity 0x3D23A705200` |
 | `--hp <N> [--mana <N>]` | 按当前生命值（可选法力值）全局数值扫描，定位 `Life` 组件及其所属实体 | `... -- --hp 1257 --mana 2220` |
 | `--find <hexAddr> [--near <hexAddr>] [--window <N>]` | 指针反查：无 `--near` 时扫描全部私有内存区；有 `--near` 时仅扫描 `[near, near+window)` 并输出相对偏移 | `... -- --find 0x3D23A705200 --near 0x3D21F737000 --window 0x2000` |
@@ -126,22 +131,22 @@ dotnet run --project src/POE2Radar.Research -- <参数>
 | `--find-terrain [--window <N>]` | 扫描 `AreaInstance` 中大尺寸 `StdVector`（用于重新定位 `TerrainMetadata`、`GridWalkableData`、`BytesPerRow`） | `... -- --find-terrain --window 0x2000` |
 | `--find-map` | 自动搜索 `InGameState` 下的 `UiRoot`（自引用节点），BFS 遍历 UI 树定位 `DefaultShift=(0,-20)` 的地图元素与可见标志位 | `... -- --find-map` |
 | `--tiles` | 统计当前区域所有地形瓦片 `.tdt` 路径，列出匹配 Boss/Arena/Waypoint 等关键词的候选地标 | `... -- --tiles` |
-| `--rarity` | 采样当前活着的怪物 `ObjectMagicProperties`（`0x00..0x180`），找出取值在 `0..3` 且随怪物变化的稀有度偏移（建议在混合怪群中执行） | `... -- --rarity` |
-| `--camera` | 扫描 `InGameState` 指向的对象，寻找能将玩家世界坐标投影到屏幕中心且正确展开周围怪物的 4×4 矩阵 | `... -- --camera` |
+| `--rarity` | 采样当前活着的怪物 `ObjectMagicProperties`（`0x00..0x180`），找出取值在 `0..3` 且随怪物变化的稀有度偏移 | `... -- --rarity` |
+| `--camera` | 扫描 `InGameState` 指向的对象，寻找能将玩家世界坐标投影到屏幕中心且展开周围怪物的 4x4 矩阵 | `... -- --camera` |
 | `--watch` | 后台持续监听换图事件，每次切换区域打印 `AreaInstance` 前 `0x200` 字节转储，便于对比定位 `CurrentAreaHash` 与 `CurrentAreaLevel` | `... -- --watch` |
 
 #### 版本更新（Patch）标准适配流程
-1. **先跑验证**：执行 `dotnet run --project src/POE2Radar.Research -- --verify` 快速定位哪些环节失效。
-2. **修复顶层链**：若 `GameState` AOB 失效，检查 `AobPatterns.GameStateRefs`（通常为 `jnz` 目标距离或 `GameState` 内部偏移变动）；再通过 `--hp` + `--find` 定位新的 `AreaInstance.LocalPlayer` 偏移。
-3. **修复二级偏移**：分别运行 `--find-entities`、`--find-terrain`、`--find-map`、`--camera`、`--info`、`--rarity`、`--watch` 重新确认 `Poe2Offsets.cs` 内偏移值。
-4. **更新作弊特征码**：若 `--verify` 中某项作弊提示 `pattern not found`，在 `CheatDefinition.cs` 中通配漂移的结构体偏移或寄存器编码并确认全 `.text` 唯一命中。
-5. **复核并打包**：再次运行 `--verify` 确认全部通过，最后运行 `.\publish.ps1` 重新打包。
+1. 执行 `dotnet run --project src/POE2Radar.Research -- --verify` 快速定位失效环节。
+2. 若 `GameState` AOB 失效，检查 `AobPatterns.GameStateRefs`；再通过 `--hp` 与 `--find` 定位新的 `AreaInstance.LocalPlayer` 偏移。
+3. 分别运行 `--find-entities`、`--find-terrain`、`--find-map`、`--camera`、`--info`、`--rarity`、`--probe-npc`、`--probe-ui`、`--probe-quests` 与 `--watch` 确认 `Poe2Offsets.cs` 中的偏移值。
+4. 若 `--verify` 中某项作弊提示 `pattern not found`，在 `CheatDefinition.cs` 中通配漂移的结构体偏移或寄存器编码并确认全 `.text` 唯一命中。
+5. 再次运行 `--verify` 确认全部通过，最后运行 `.\publish.ps1` 重新打包。
 
 ---
 
 ### 2.3 `mcp-server`（AI / MCP 集成工具）
 
-`mcp-server/index.js` 是一个基于 `@modelcontextprotocol/sdk` 的 stdio MCP 服务，将运行中的 `Overlay` HTTP API（`http://localhost:7777`）包装为标准 MCP 工具供 AI 助手实时读写游戏数据与雷达配置。
+`mcp-server/index.js` 是基于 `@modelcontextprotocol/sdk` 的 stdio MCP 服务，将运行中的 `Overlay` HTTP API（`http://localhost:7777`）包装为标准 MCP 工具，供 AI 客户端实时读写游戏数据、雷达配置与脚本引擎。
 
 #### 安装与配置
 
@@ -150,7 +155,7 @@ cd mcp-server
 npm install
 ```
 
-在支持 MCP 的客户端（如 Claude Code、Antigravity 等）配置中添加：
+在支持 MCP 的客户端（如 Claude Code、Antigravity）配置中添加：
 
 ```json
 {
@@ -163,13 +168,13 @@ npm install
 }
 ```
 
-> 使用前请确保 `POE2Radar.Overlay` 已启动并在 `http://localhost:7777` 监听。
+> 使用前确保 `POE2Radar.Overlay` 已启动并在 `http://localhost:7777` 监听。
 
-#### MCP 工具列表（共 13 个）
+#### MCP 工具列表（共 19 个）
 
 | 工具名 | 参数 | 对应 HTTP 接口 | 功能说明 |
 |---|---|---|---|
-| `game_state` | 无 | `GET /state` | 获取当前区域、玩家坐标、HP/Mana 百分比、自动药剂状态、实体分类统计 |
+| `game_state` | 无 | `GET /state` | 获取当前区域、玩家坐标、HP/Mana/ES 百分比、探索计数、对话 UI、任务列表、实体分类统计 |
 | `get_entities` | `category?`, `alive?`, `search?`, `radius?`, `limit?` (默认 100) | `GET /entities` | 查询当前区域实体，支持按分类、存活状态、关键词（本地二次过滤）、距离半径筛选 |
 | `get_landmarks` | 无 | `GET /landmarks` | 列出当前区域地形特征地标及距玩家距离 |
 | `get_watched` | 无 | `GET /api/watched` | 获取当前关注实体规则列表 |
@@ -185,20 +190,21 @@ npm install
 | `list_scripts` | 无 | `GET /api/scripts` | 列出所有已保存脚本与当前脚本引擎运行状态 |
 | `get_script` | `name` (必填) | `GET /api/scripts/file` | 读取指定脚本源代码 |
 | `save_script` | `name` (必填), `code` (必填) | `POST /api/scripts/file` | 创建或更新 JavaScript 脚本文件 |
-| `run_script` | `name?`, `code?`, `dryRun?` | `POST /api/scripts/run` | 运行已保存脚本或内联代码（`dryRun=true` 仅模拟日志不发键鼠） |
+| `run_script` | `name?`, `code?`, `dryRun?` | `POST /api/scripts/run` | 运行已保存脚本或内联代码（`dryRun=true` 经 `DryRunInputGuard` 拦截不发键鼠） |
 | `stop_script` | 无 | `POST /api/scripts/stop` | 立即中止运行中脚本并释放所有按住的键鼠 |
-| `script_status` | 无 | `GET /api/scripts/status` | 获取脚本引擎状态、当前步骤、耗时、错误与实时日志 |
+| `script_status` | 无 | `GET /api/scripts/status` | 获取脚本会话状态、当前步骤、耗时、错误与实时日志 |
 
 ---
 
 ## 3. 本地 HTTP REST API 参考
 
-服务由 `POE2Radar.Overlay.Web.ApiServer` 提供，默认监听 **`http://localhost:7777`**。
+服务由 `POE2Radar.Overlay.Web.ApiServer` 提供，默认监听 `http://localhost:7777`。
 
-### 3.1 通用约定
+### 3.1 通用约定与并发模型
+- **异步并发处理**：`ApiServer.Loop()` 接收 `HttpListenerContext` 后通过 `Task.Run(() => HandleSafe(ctx))` 并发派发，不会因脚本调试求值或文件读写阻塞 `/state`、`/health` 等轮询接口。
 - **编码与命名**：UTF-8 JSON，属性名采用 `camelCase`。
 - **跨域**：所有响应均携带 `Access-Control-Allow-Origin: *`。
-- **错误响应**：状态码 `400` / `404` / `500`，返回 `{ "error": "<原因>" }`。
+- **错误响应**：状态码 `400` / `404` / `405` / `500` / `503`，返回 `{ "error": "<原因>" }`。
 
 ### 3.2 端点总览
 
@@ -206,13 +212,14 @@ npm install
 |---|---|---|
 | `GET` | `/` | 返回内置单页 Web Dashboard HTML |
 | `GET` | `/health` | 健康检查与在局状态 |
-| `GET` | `/state` | 当前游戏快照（区域、三围、玩家坐标、实体统计） |
+| `GET` | `/state` | 当前游戏快照（区域、HP/Mana/ES、探索计数、NPC 对话框、任务列表、实体统计） |
 | `GET` | `/entities` | 当前区域实体列表（支持过滤与排序） |
 | `GET` | `/landmarks` | 当前区域地形地标列表（按距离升序） |
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/watched` | 关注实体增删改查 |
 | `GET` | `/api/watched/export` | 导出 `watched_entities.json` 下载文件 |
 | `POST` | `/api/watched/import` | 批量导入合并关注实体 JSON 数组 |
 | `GET` / `POST` | `/api/settings` | 读取 / 局部热更新 `RadarSettings` |
+| `POST` | `/api/settings/reset` | 将全部 `RadarSettings` 重置为默认值、落盘并返回完整 JSON 快照（非 POST 返回 `405`） |
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/pathing` | 寻路目标增删改查 |
 | `GET` / `POST` | `/api/pathing/cycle` | 切换到下一个已启用的寻路目标 |
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/rules` | 自动化规则增删改查 |
@@ -220,9 +227,14 @@ npm install
 | `GET` | `/api/database` | 获取完整 GGPK 实体元数据路径数组（6,692 条） |
 | `GET` | `/api/scripts` | 列出 `config/scripts/*.js` 脚本文件与当前脚本引擎状态 |
 | `GET` / `POST` / `DELETE` | `/api/scripts/file` | 读取 / 创建更新 / 删除脚本文件 |
-| `POST` | `/api/scripts/run` | 启动指定脚本或内联 JS 代码（支持 `dryRun` 模拟模式） |
+| `POST` | `/api/scripts/run` | 启动指定脚本或内联 JS 代码（支持 `dryRun`、`debugMode`、`breakpoints`、`pauseOnEntry`） |
 | `POST` | `/api/scripts/stop` | 强制中止当前运行中的脚本并释放所有按键 |
-| `GET` | `/api/scripts/status` | 获取脚本运行状态、步骤、耗时、错误信息与最近 250 条日志 |
+| `POST` | `/api/scripts/debug/breakpoints` | 实时更新行号断点列表 `{ breakpoints: [4, 12] }` |
+| `POST` | `/api/scripts/debug/pause` / `continue` / `step-over` / `step-into` / `step-out` | 交互式调试步进控制 |
+| `POST` | `/api/scripts/validate` | 仅校验 JS 语法 `{ code }`，返回 `{ ok, line, column, error }` |
+| `POST` | `/api/scripts/eval` | 在暂停的栈帧内或实时游戏沙箱中求值任意 JS 表达式 `{ expression, allowInput? }` |
+| `GET` | `/api/scripts/status` | 获取 `ScriptStatus`（含 `sessionId`、`state`、`dryRunActionCount`、当前行、断点、变量、调用栈与最近 250 条日志） |
+| `GET` | `/api/scripts/sessions` | 获取最近 20 条已完成脚本会话摘要（`sessions`）与最近一次 Dry-Run 操作明细（`dryRunActions`） |
 | `POST` | `/api/scripts/logs/clear` | 清空脚本运行日志 |
 
 ### 3.3 核心接口详情
@@ -233,22 +245,36 @@ npm install
 ```
 
 #### `GET /state`
-返回当前帧实时状态（注：为隐私保护，`charName` 不会在接口中输出）：
+返回当前帧实时状态（出于隐私保护，`charName` 不在接口中输出）：
 ```json
 {
   "inGame": true,
-  "areaCode": "G_Endgame_Town",
+  "areaCode": "G1_town",
   "areaHash": 2604652517,
-  "areaLevel": 65,
+  "areaLevel": 15,
   "mapVisible": false,
   "zoom": 0.55,
   "hpPct": 100.0,
   "manaPct": 100.0,
+  "esPct": 0.0,
   "autoFlask": true,
   "flask": "armed",
   "player": { "x": 737.5, "y": 613.5 },
   "entityCount": 22,
-  "counts": { "Npc": 9, "Other": 6, "Object": 6, "Player": 1 }
+  "counts": { "Npc": 9, "Other": 6, "Object": 6, "Player": 1 },
+  "exploredCount": 512,
+  "npcDialog": {
+    "isOpen": true,
+    "title": "Una",
+    "options": [
+      { "address": 24577, "text": "Buy or Sell items", "x": 1965.8, "y": 871.0, "width": 214.0, "height": 33.0, "visible": true, "depth": 4 }
+    ],
+    "canvasWidth": 2560.0,
+    "canvasHeight": 1600.0
+  },
+  "quests": [
+    { "id": "ui_quest_0", "title": "Treacherous Ground", "detail": "", "state": 1, "completed": false }
+  ]
 }
 ```
 
@@ -295,6 +321,37 @@ Query 参数：
 ]
 ```
 
+#### `GET /api/scripts/status` 与 `GET /api/scripts/sessions`
+`GET /api/scripts/status` 返回 `ScriptStatus`，新增三个会话观测字段：
+- `sessionId`（`long`）：自增会话编号（空闲且未运行过时为 `0`）。
+- `state`（`string`）：`ScriptSessionState` 枚举名，取值为 `Idle`、`Starting`、`Running`、`Paused`、`Stopping`、`Completed`、`Cancelled`、`Faulted`。
+- `dryRunActionCount`（`int`）：当前或最近会话通过 `DryRunInputGuard` 拦截记录的动作总数。
+
+`GET /api/scripts/sessions` 返回历史记录与 Dry-Run 动作明细：
+```json
+{
+  "sessions": [
+    {
+      "sessionId": 3,
+      "scriptName": "04_verify_underlying_apis.js",
+      "dryRun": true,
+      "debugMode": false,
+      "finalState": 5,
+      "startedAtUtc": "2026-12-18T15:50:00Z",
+      "endedAtUtc": "2026-12-18T15:50:00.21Z",
+      "durationSec": 0.21,
+      "lastStep": "已完成",
+      "lastError": null,
+      "errorLine": 0,
+      "dryRunActionCount": 2
+    }
+  ],
+  "dryRunActions": [
+    { "timestampUtc": "2026-12-18T15:50:00.12Z", "kind": "MouseClick", "detail": "Left (1381, 521) holdMs=40" }
+  ]
+}
+```
+
 #### `/api/watched`（关注实体）
 数据模型 `WatchedEntry`：
 ```json
@@ -307,20 +364,21 @@ Query 参数：
 - `GET /api/watched/export`：返回 `Content-Disposition: attachment; filename=watched_entities.json`。
 - `POST /api/watched/import`：Body 传 `WatchedEntry[]`，合并导入并返回 `{ "ok": true, "imported": N, "total": M }`。
 
-#### `/api/settings`（雷达配置）
-- `GET /api/settings`：返回完整 `RadarSettings` JSON 对象。
-- `POST /api/settings`：Body 传任意键值的局部补丁对象（属性名不区分大小写，支持 `bool` / `int` / `float` / `string`），立即应用并写入 `config/radar_settings.json`，返回更新后的完整 `RadarSettings`。
-  - 常用分组字段：
-    - 语言：`language`（`"zh"` 中文 / `"en"` English，默认 `"zh"`，同步生效于 Web 控制台、覆盖层 HUD 与 F9 设置窗口）
-    - 显示开关：`showMonsters`, `showRareMonsters`, `showUniqueMonsters`, `showNpcs`, `showChests`, `showTransitions`, `showPlayers`, `showLandmarks`, `showNameplates`, `showTerrain`, `showStatusBar`, `showWatchedLabels`, `persistEntities`
-    - 分类标签开关：`showMonsterLabels`, `showChestLabels`, `showTransitionLabels`, `showNpcLabels`, `showLandmarkLabels`, `showPoiLabels`
-    - 圆点与字体：`monsterDotSize`, `rareDotSize`, `uniqueDotSize`, `fontFamily`, `landmarkFontSize`, `statusFontSize` 等
-    - 颜色（Hex）：`monsterColor`, `magicColor`, `rareColor`, `uniqueColor`, `npcColor`, `chestColor`, `transitionColor`, `terrainEdgeColor` 等
-    - 小地图与迷雾：`showMinimap`, `minimapSize`, `minimapScale`, `minimapPosition`, `showExplorationFog`, `fogOpacity`
-    - 寻路与校准：`showPath`, `pathColor`, `pathWidth`, `offsetX`, `offsetY`, `scaleMul`
-    - 自动药剂：`hpThreshold`, `manaThreshold`, `flaskLifeKey`, `flaskManaKey`, `flaskLifeCooldownMs`, `flaskManaCooldownMs`
+#### `/api/settings` 与 `/api/settings/reset`（雷达配置）
+- `GET /api/settings`：返回完整 `RadarSettings` JSON 快照（线程安全 `ToJsonSnapshot()`）。
+- `POST /api/settings`：Body 传任意键值的局部补丁对象（属性名不区分大小写，支持 `bool` / `int` / `float` / `string`），在 `WithLock` 锁内原子应用并写入 `config/radar_settings.json`，返回更新后的完整 `RadarSettings`。
+- `POST /api/settings/reset`：调用 `ResetToDefaults()` 恢复所有默认配置、写盘并返回完整 `RadarSettings` JSON。
+- 常用分组字段：
+  - 语言：`language`（`"zh"` 中文 / `"en"` English，默认 `"zh"`，同步生效于 Web 控制台、覆盖层 HUD 与 F9 设置窗口）
+  - 显示开关：`showMonsters`, `showRareMonsters`, `showUniqueMonsters`, `showNpcs`, `showChests`, `showTransitions`, `showPlayers`, `showLandmarks`, `showNameplates`, `showTerrain`, `showStatusBar`, `showWatchedLabels`, `persistEntities`
+  - 分类标签开关：`showMonsterLabels`, `showChestLabels`, `showTransitionLabels`, `showNpcLabels`, `showLandmarkLabels`, `showPoiLabels`
+  - 圆点与字体：`monsterDotSize`, `rareDotSize`, `uniqueDotSize`, `fontFamily`, `landmarkFontSize`, `statusFontSize`
+  - 颜色（Hex）：`monsterColor`, `magicColor`, `rareColor`, `uniqueColor`, `npcColor`, `chestColor`, `transitionColor`, `terrainEdgeColor`
+  - 小地图与迷雾：`showMinimap`, `minimapSize`, `minimapScale`, `minimapPosition`, `showExplorationFog`, `fogOpacity`
+  - 寻路与校准：`showPath`, `pathColor`, `pathWidth`, `offsetX`, `offsetY`, `scaleMul`
+  - 自动药剂：`hpThreshold`, `manaThreshold`, `flaskLifeKey`, `flaskManaKey`, `flaskLifeCooldownMs`, `flaskManaCooldownMs`
 
-#### `/api/pathing` & `/api/pathing/cycle`
+#### `/api/pathing` 与 `/api/pathing/cycle`
 数据模型 `PathingEntry`：`{ "pattern": "AreaTransition", "label": "Area Exit", "enabled": true }`
 - `GET /api/pathing`：返回 `{ "targets": PathingEntry[], "current": 0 }`。
 - `POST /api/pathing`：新增目标（Body 为 `PathingEntry`）。
@@ -328,7 +386,7 @@ Query 参数：
 - `DELETE /api/pathing?pattern=<pattern>`：删除目标。
 - `GET /api/pathing/cycle`：切换到下一个启用的目标，返回 `{ "ok": true, "current": "...", "label": "..." }`。
 
-#### `/api/rules` & `/api/rules/toggle`
+#### `/api/rules` 与 `/api/rules/toggle`
 数据模型 `AutoRule`：
 ```json
 {
@@ -369,7 +427,7 @@ Query 参数：
 | 属性 | `ProcessId`, `ProcessName`, `ModulePath`, `MainModuleBase`, `MainModuleSize` | 进程与主模块元信息（实现 `IDisposable`） |
 
 #### `MemoryReader`（`POE2Radar.Core`）
-底层通过 `NtReadVirtualMemory` 执行无异常/抛异常两套读取接口：
+底层通过 `NtReadVirtualMemory` 提供读取接口：
 - `T ReadStruct<T>(nint address)` / `bool TryReadStruct<T>(nint address, out T value)`（`where T : unmanaged`）
 - `nint ReadPointer(nint address)` / `nint ReadPointerChain(nint baseAddress, params int[] offsets)`
 - `int ReadBytes(nint address, Span<byte> destination)` / `int TryReadBytes(nint address, Span<byte> destination)`
@@ -382,10 +440,10 @@ Query 参数：
 - **`AobPatterns`**（`POE2Radar.Core.Game`）：存放 `GameStateRefs`（用于定位全局 `GameState` 指针槽位）与 `FieldPatterns`。
 - **`AobScanner`**（`POE2Radar.Core.Game`）：
   - `ScanForResolvedAddresses(ProcessHandle, MemoryReader, AobPatterns.Pattern)`：扫描 `.text` 并解析 RIP 相对寻址目标地址。
-  - `ReadExecutableSections` / `ReadDataSections`：读取主模块代码段 / 数据段字节。
+  - `ReadExecutableSections` / `ReadDataSections`：读取主模块代码段与数据段字节。
   - `FindPattern(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte?> pattern)`：支持 `null` 通配符的字节模式匹配。
   - `FindGlobalPointerTo` / `FindReferencesTo` / `FindFieldAccessHits`：逆向辅助方法。
-- **`Poe2`**（`src/POE2Radar.Core/Game/Poe2Offsets.cs`）：所有 PoE2 结构体偏移量的唯一事实来源（`GameState`、`InGameState`、`AreaInstance`、`Entity`、`EntityDetails`、`ComponentLookUp`、`Life`、`Render`、`PlayerComponent`、`Camera`、`MinimapIcon`、`ObjectMagicProperties`、`ChestComponent`、`Positioned`、`MonsterComponent`、`Targetable`、`PathfindingComponent`、`Terrain`、`MapUiElement`、`UiElement`）。
+- **`Poe2`**（`src/POE2Radar.Core/Game/Poe2Offsets.cs`）：所有 PoE2 结构体偏移量的唯一定义（含 `GameState`、`InGameState`、`AreaInstance`、`Entity`、`Life`、`Render`、`PlayerComponent`、`Camera`、`MinimapIcon`、`ObjectMagicProperties`、`ChestComponent`、`Positioned`、`MonsterComponent`、`Targetable`、`NpcComponent`、`Terrain`、`MapUiElement`、`UiElement`、`UiElementTextAndRect`、`QuestStateOffsets`）。
 
 ### 4.3 实时游戏状态读取：`Poe2Live`
 
@@ -393,30 +451,36 @@ Query 参数：
 
 | 方法 | 返回值 | 说明 |
 |---|---|---|
-| `TryResolve(out nint inGameState, out nint areaInstance, out nint localPlayer)` | `bool` | 每帧解析顶层链；切图/加载/选人界面时返回 `false` |
+| `TryResolve(out nint inGameState, out nint areaInstance, out nint localPlayer)` | `bool` | 每帧解析顶层链；切图、加载或选人界面时返回 `false` |
 | `AreaCode(nint areaInstance)` | `string` | 区域内部代码（如 `G_Endgame_Town`，按区域缓存） |
 | `AreaLevel(nint areaInstance)` | `int` | 当前区域怪物等级 |
 | `AreaHash(nint areaInstance)` | `uint` | 当前区域实例随机哈希 |
 | `PlayerName(nint localPlayer)` / `PlayerLevel(nint localPlayer)` | `string` / `int` | 本地角色名称与等级 |
-| `PlayerGrid(nint localPlayer)` | `Vector2?` | 玩家当前网格坐标（`World / 10.8696`） |
-| `PlayerVitals(nint localPlayer)` | `Vitals?` | 生命/法力/能量护盾当前值与未保留上限（内置 `Health` 偏移自愈扫描） |
+| `PlayerGrid(nint localPlayer)` | `Vector2?` | 玩家当前网格坐标（`World / (250/23)`） |
+| `PlayerVitals(nint localPlayer)` | `Vitals?` | 生命、法力、能量护盾当前值与未保留上限（内置 `Health` 偏移自愈扫描） |
 | `Entities(nint areaInstance)` | `List<EntityDot>` | 遍历 `AwakeEntities` 红黑树，按区域缓存组件地址并支持 NPC/传送门/宝箱离屏持久化 |
 | `Terrain(nint areaInstance)` | `TerrainData?` | 解包半字节压缩的可通行地形网格（`Walkable` 为 0/1 扁平数组） |
-| `Landmarks(nint areaInstance)` | `IReadOnlyList<Landmark>` | 按瓦片 `.tdt` 路径聚合并结合 `CustomLandmarkData` 匹配地标 |
+| `Landmarks(nint areaInstance)` | `IReadOnlyList<Landmark>` | 按瓦片 `.tdt` 路径聚合并结合线程安全的 `CustomLandmarkData` 匹配地标 |
 | `TilePaths(nint areaInstance)` | `IReadOnlyList<TilePathEntry>` | 未过滤的全部唯一瓦片路径及质心坐标 |
 | `ReadMap(nint inGameState, nint areaInstance)` | `MapUi` | 读取大地图可见状态、偏移与缩放（同时更新 `GameMinimap` 属性） |
 | `CameraMatrix(nint inGameState)` | `float[]?` | 读取 16 浮点行主序 `WorldToScreen` 矩阵 |
+| `ReadNpcDialog(nint inGameState)` | `NpcDialogInfo` | 读取 NPC 对话框开关状态、标题、选项矩形列表与 UI 画布尺寸 |
+| `ReadQuests(nint inGameState, nint areaInstance)` | `IReadOnlyList<QuestEntry>` | 读取右侧任务追踪栏（`QuestTrackerPanelIndex = 7`）中的任务条目 |
 | `ResolveComponentAddress(nint entity, string name)` | `nint` | 按组件名解析任意实体组件地址 |
 
-### 4.4 寻路、投影与探索追踪（`POE2Radar.Core.Pathfinding`）
+### 4.4 寻路、投影、时间与域类型
 
-- **`AStarPathfinder`**：
-  - `FindPath(byte[] walkable, int width, int height, int startX, int startY, int endX, int endY, int maxNodes = 100_000)` → `PathResult?(Points, GridDistance, NodesVisited)`（8 方向带防穿角校验，起终点不可走时自动吸附最近可通行格）
-  - `Simplify(List<(int X, int Y)> path, int every = 4)`：路径抽稀
-- **`MapProjection`**：
-  - `GridDeltaToMapDelta(Vector2 delta, float mapScale, float deltaWorldZ = 0f)` / `GridToMapPoint(...)`：基于 38.7° 等距视角将网格坐标投影到覆盖层屏幕像素坐标。
-- **`ExplorationTracker`**：
-  - `Update(float playerGridX, float playerGridY, nint areaInstance)` / `IsExplored(int x, int y)`：记录已探索区域（半径 12 格，切换区域自动重置）。
+- **`POE2Radar.Core.Pathfinding`**：
+  - `AStarPathfinder.FindPath(byte[] walkable, int width, int height, int startX, int startY, int endX, int endY, int maxNodes = 100_000)`：8 方向防穿角寻路，起终点不可走时自动吸附最近可通行格；`Simplify(points, every = 4)` 抽稀路径。
+  - `MapProjection.GridDeltaToMapDelta` / `GridToMapPoint`：基于 38.7 度等距视角将网格坐标投影到覆盖层屏幕像素。
+  - `ExplorationTracker`：线程安全探索网格记录器（半径 12 格），支持 `Update(x, y, nint)`、`Update(x, y, AreaIdentity)`、`IsExplored(x, y)`、`SnapshotVisited()` 与 `Reset()`。
+- **`POE2Radar.Core.Geometry.CameraProjection`**：
+  - `WorldToScreen(...)` / `GridToScreen(...)` 返回 `ProjectedPoint(ClientX, ClientY, ScreenX, ScreenY, OnScreen)`。
+  - `ScreenToGridApprox(...)` 将屏幕坐标反投影至玩家高度平面网格坐标（解析 2x2 线性求逆 + Jacobian 数值回退）。
+- **`POE2Radar.Core.Time`**：
+  - `IClock`（`UtcNow`, `Sleep(ms, ct)`）、`SystemClock.Instance` 与确定性 `VirtualClock`（`Advance`, `AdvanceMs`, `TotalSleepMs`, `SleepCalls`, `OnSleep`）。
+- **`POE2Radar.Core.Domain.AreaIdentity`**：
+  - 不可变值类型 `AreaIdentity(string Code, uint Hash)`，用于非指针场景下的区域切换判定。
 
 ### 4.5 内存补丁与视觉微调（`POE2Radar.Core.Cheats`）
 
@@ -424,9 +488,9 @@ Query 参数：
   - `ScanAndResolve()`：扫描 `CheatDefinition.All()` 中 5 项补丁特征码并解析常量地址。
   - `Toggle(string name)`：开关指定补丁（`"NoAtlasFog"`, `"RevealMap"`, `"InfiniteZoom"`, `"EnemyHealthBars"`, `"PlayerLightRadius"`）。
   - `SetConstantValue(string name, float value)`：修改浮点常量型补丁（如光照半径 `100..50000`）。
-  - `GetStatus()` → `IReadOnlyDictionary<string, CheatInfo>`。
+  - `GetStatus()` 返回 `IReadOnlyDictionary<string, CheatInfo>`。
   - `RestoreAll()`：恢复所有已修改的原始字节（程序退出时务必调用）。
-- **`GameVisualTweaks`**：按实体组件写入客户端渲染/物理/目标属性开关（如隐藏普通怪血条、缩放实体等），由 `Tick(areaInstance, entities)` 驱动。
+- **`GameVisualTweaks`**：按实体组件写入客户端渲染/物理/目标属性开关，由 `Tick(areaInstance, entities)` 驱动。
 
 ### 4.6 Core 二次开发最小示例
 
@@ -458,34 +522,123 @@ if (live.TryResolve(out var igs, out var ai, out var lp))
 
 ---
 
-## 5. 脚本模式（JavaScript 自动过剧情引擎）
+## 5. 脚本模式、离线仿真与自动化测试
 
-脚本模式内置纯托管 **Jint (ES2023)** JavaScript 引擎，在独立可取消后台线程执行，支持在 Web 控制台「脚本模式」标签页直接编辑、模拟测试（Dry-Run）与实时查看日志，也可通过游戏内 `F6` 键或 HTTP/MCP 接口控制。
+脚本模式内置纯托管 **Jint 4 (ES2023)** JavaScript 引擎，每次运行绑定独立 `ScriptSession` 并在可取消后台线程执行。用户可在 Web 控制台「脚本模式」标签页编辑、模拟测试（Dry-Run）、断点调试与查看会话历史，也可通过游戏内 `F6` 键或 HTTP/MCP 接口控制。
 
 ### 5.1 内置模板脚本（自动生成于 `config/scripts/`）
-- **`01_campaign_auto.js`**：自动过剧情主流程模板，按 `areaCode` 映射剧情目标表，自动清怪 → 寻路至地标/任务点/传送门 → 交互过图 → 遇未知区域自动探索。
+- **`01_campaign_auto.js`**：自动过剧情主流程模板，按 `areaCode` 映射剧情目标表，依次清怪、前往地标、交互任务目标或传送门，未匹配区域自动探索。
 - **`02_combat_farm.js`**：自动清图战斗示例，持续索敌、走位贴近、轮换技能与探索全图。
-- **`03_self_test.js`**：安全诊断脚本，校验 `game`/`player`/`world`/`nav`/`script` 全部 API 与坐标投影。
+- **`03_self_test.js`**：安全诊断脚本，校验 `game`/`player`/`world`/`nav`/`script` 基础 API 与坐标投影。
+- **`04_verify_underlying_apis.js`**：实机与离线底层接口综合校验脚本（7 阶段覆盖 `game`、`player`、`world.findQuestNpcs/findBosses`、`quest`、`ui` 高 DPI 坐标、`nav` A* 寻路与 `script` 状态持久化）。默认 `RUN_LIVE_DIALOG_CLICK = false` 不发送实机点击。
 
-### 5.2 脚本 API 速查
+### 5.2 脚本 Host API 完整参考
 
-| 命名空间 | 方法 | 说明 |
+底层由 `src/POE2Radar.Overlay/Scripting/Api/` 下的 7 个模块实现，所有时间与休眠操作均走 `IScriptRuntime.Clock`，所有键鼠操作均走 `ScriptHostContext.EffectiveInput`（Dry-Run 下结构替换为 `DryRunInputGuard`）。
+
+| 命名空间 | 方法与签名 | 说明 |
 |---|---|---|
-| **全局** | `log(msg)`, `sleep(ms)`, `waitUntil(fn, timeoutMs=15000, pollMs=100)`, `isRunning()` | 日志输出、可取消休眠、条件轮询、运行态检测 |
-| **`game`** | `inGame()`, `isFocused()`, `areaCode()`, `areaLevel()`, `areaHash()`, `isMapOpen()`, `windowRect()`, `waitInGame(ms)`, `waitForZoneChange(fromHash, ms)`, `waitForArea(pattern, ms)` | 区域与窗口信息、等待进图与切图 |
-| **`player`** | `grid()`, `world()`, `hpPct()`, `manaPct()`, `esPct()`, `vitals()`, `name()`, `level()`, `distanceTo(x, y)` | 角色坐标、血蓝护盾三围、距离计算 |
-| **`world`** | `entities(filter?)`, `findNearest(patOrFilter)`, `findMonsters(maxDist=80)`, `findTransitions(pat?)`, `findNpcs(pat?)`, `findChests(onlyClosed=true)`, `landmarks(pat?)`, `nearestLandmark(pat?)`, `terrainInfo()`, `worldToScreen(wx, wy, wz)`, `gridToScreen(gx, gy)`, `entityToScreen(ent)` | 实体/怪物/出口/NPC/宝箱/地标检索与 3D→屏幕坐标投影 |
-| **`nav`** | `findPath(x, y)`, `setHighlight(x, y, label?)`, `clearHighlight()`, `stepToward(x, y, opts?)`, `moveTo(x, y, opts?)`, `moveToEntity(pat, opts?)`, `moveToLandmark(pat, opts?)`, `findUnexploredPoint(minD, maxD)`, `exploreNext(opts?)`, `interact(pat, opts?)` | A* 寻路、带卡位脱困与沿途清怪的移动、未知区域探索、点击交互与过图 |
-| **`combat`** | `aimAt(ent)`, `attack(ent, skillKey="RMB", holdMs=80)`, `clearNearby(opts?)`, `setAutoRules(bool)`, `isAutoRulesEnabled()` | 瞄准攻击、按 Boss/传奇/稀有优先清怪与低血翻滚走位、联动自动药剂引擎 |
-| **`input`** | `tap(key, holdMs=35)`, `keyDown(key)`, `keyUp(key)`, `moveMouse(sx, sy)`, `moveMouseClient(cx, cy)`, `click(sx, sy, btn="LMB", holdMs=40)`, `clickClient(cx, cy, btn, holdMs)`, `releaseAll()` | 前台门控的键鼠操作（`dryRun=true` 时仅记录日志不发送真实输入） |
-| **`script`** | `setStep(text)`, `get(key, def?)`, `set(key, val)`, `clearState()`, `isDryRun()` | 在覆盖层与控制台更新当前步骤、持久化跨图剧情进度（`_state.json`） |
+| **全局** | `log(msg)`, `sleep(ms)`, `waitUntil(predicate, timeoutMs=15000, pollMs=100)`, `isRunning()` | 日志输出、可取消虚拟/真实休眠、条件轮询（`pollMs` 裁剪在 `20..1000ms`）、运行态检测 |
+| **`game`** | `inGame()`, `isFocused()`, `areaCode()`, `areaLevel()`, `areaHash()`, `isMapOpen()`, `windowRect()`, `waitInGame(timeoutMs=30000)`, `waitForZoneChange(fromAreaHash, timeoutMs=20000)`, `waitForArea(areaPattern, timeoutMs=20000)` | 区域与窗口信息、等待进图与切图 |
+| **`player`** | `grid()`, `world()`, `hpPct()`, `manaPct()`, `esPct()`, `vitals()`, `name()`, `level()`, `distanceTo(x, y)` | 角色坐标、生命/法力/能量护盾三围、网格距离计算 |
+| **`world`** | `entities(filter?)`, `findNearest(patternOrFilter?)`, `findMonsters(maxDist=80)`, `findTransitions(pattern?)`, `findNpcs(pattern?)`, `findQuestNpcs(pattern?)`, `findBosses(maxDist=250)`, `findChests(onlyClosed=true)`, `landmarks(pattern?)`, `nearestLandmark(pattern?)`, `terrainInfo()`, `worldToScreen(wx, wy, wz=0)`, `gridToScreen(gx, gy, wz?)`, `entityToScreen(entity)` | 实体、任务 NPC、Boss（含休眠无敌态）、传送门、宝箱与地标检索，以及基于 `CameraProjection` 的坐标投影 |
+| **`nav`** | `findPath(destX, destY, maxNodes=400000)`, `setHighlight(destX, destY, label?)`, `clearHighlight()`, `stepToward(destX, destY, opts?)`, `moveTo(destX, destY, opts?)`, `moveToEntity(patternOrFilter, opts?)`, `moveToLandmark(pattern, opts?)`, `findUnexploredPoint(minDist=25, maxDist=280)`, `exploreNext(opts?)`, `interact(patternOrFilter, opts?)` | 带路径缓存的 A* 寻路、卡位翻滚脱困、沿途清怪、未知区域探索与目标交互过图 |
+| **`combat`** | `aimAt(entity)`, `attack(entity, skillKey="RMB", holdMs=80)`, `clearNearby(opts?)`, `setAutoRules(enabled)`, `isAutoRulesEnabled()` | 瞄准攻击、按 Boss > Unique > Rare > 距离优先清怪与低血翻滚、联动 `AutoRuleEngine` |
+| **`input`** | `tap(key, holdMs=35)`, `keyDown(key)`, `keyUp(key)`, `moveMouse(screenX, screenY)`, `moveMouseClient(clientX, clientY)`, `click(screenX, screenY, button="LMB", holdMs=40)`, `clickClient(clientX, clientY, button="LMB", holdMs=40)`, `releaseAll()` | 前台门控的键鼠操作；`dryRun=true` 时全部写入 `DryRunInputGuard` 而不触发真实 OS 输入 |
+| **`ui`** | `isDialogOpen()`, `dialogTitle()`, `dialogOptions()`, `selectDialog(patternOrIndex, waitAfterMs=250)`, `closeDialog(force=false, waitAfterMs=200)` | 读取 NPC 对话框标题与选项（自动按 `Window / Canvas` 缩放高 DPI 坐标），按索引或通配符点击选项或按 `Escape` 关闭 |
+| **`quest`** | `isAvailable()`, `list()`, `active()`, `find(pattern)`, `has(pattern)`, `isCompleted(pattern)` | 查询右侧任务追踪栏任务列表、活跃任务、按 ID/标题/详情匹配与完成状态判定 |
+| **`script`** | `setStep(step)`, `get(key, defaultValue?)`, `set(key, value)`, `clearState()`, `isDryRun()` | 更新 HUD/控制台步骤文本、读写跨图持久化状态（`_state.json`）、判断当前是否处于 Dry-Run 模式 |
 
-### 5.3 自动化测试套件
+#### `world.entities(filter)` 与新增查询要点
+- `filter` 支持字符串通配符（匹配 `metadata` 或 `shortName`）或过滤对象，支持字段：`category`, `pattern`, `alive`, `hostile`, `targetable`, `isBoss`, `opened`, `hasQuestMarker`, `poi`, `iconComplete`, `rarity`, `maxDist`。
+- `world.findQuestNpcs(pattern?)` 仅返回 `category == Npc` 且 `targetable == true` 且满足 `hasQuestMarker || (poi && !iconComplete)` 的 NPC，并按 `hasQuestMarker` 降序、距离升序排序。
+- `world.findBosses(maxDist = 250)` 返回敌对存活的 `isBoss || rarity == "Unique"` 怪物（不要求 `targetable == true`，便于脚本先接近休眠 Boss 触发唤醒）。
+- `nav.stepToward` 内置路径缓存：当 `AreaHash` 未变、目标点偏移 `<= 6` 格、缓存时间 `< 1500ms` 且玩家距缓存路径最近点 `<= 15` 格时直接复用现有 A* 路径，卡位或换图时自动失效重算。
 
-执行内置自检套件验证自动战斗引擎、脚本引擎、HTTP API 与实时游戏内存（无需启动 UI 窗口，不发送真实键鼠输入）：
+### 5.3 会话状态与交互式调试器
+
+Web 控制台（`http://localhost:7777`）的「脚本模式」标签页内置代码编辑器与 Jint 4 交互式调试器：
+- **会话状态机**：每次运行分配独立 `sessionId`，`ScriptStatus.state` 严格在 `Idle` -> `Starting` -> `Running` / `Paused` -> `Stopping` -> `Completed` / `Cancelled` / `Faulted` 间流转；Dry-Run 模式下实时累计 `dryRunActionCount`，结束后可经 `GET /api/scripts/sessions` 回溯最近 20 次会话摘要与动作明细。
+- **循环断点与步进调试**：点击左侧行号设置断点（或在代码中写 `debugger;`）。调试器按 `(LastPausedLine, LastPausedColumn)` 去重并在 `Continue()` 时复位，确保 `for` / `while` 循环体内的行断点在每一轮迭代都能再次命中；支持继续（`F5`）、单步跳过（`F10`）、单步进入与步出。
+- **防死锁暂停态 REPL**：断点暂停时，`POST /api/scripts/eval` 将表达式投递至暂停中的 Jint 线程执行 `engine.Debugger.Evaluate`，可读取当前栈帧局部变量与闭包；若在求值期间调用 `Stop()`，引擎先取消令牌并唤醒挂起求值，避免线程死锁。未运行脚本时，`eval` 在默认 `dryRun=true` 的短生命周期沙箱中直接执行查询表达式。
+- **语法检查与拾取**：支持 `POST /api/scripts/validate` 纯语法校验（返回精确行号和列号），左侧栏实时显示当前 `areaCode`、玩家坐标及附近出口/NPC。
+
+### 5.4 离线物理仿真与快照回放
+
+不依赖实机 PoE2 客户端即可运行完整脚本闭环验证。
+
+#### 运行内置离线仿真场景（`SimScenarios` + `OfflineSimulatorRuntime`）
+
+内置四个确定性场景：`SimScenarios.ClearfellCampaign()`、`SimScenarios.MultiPhaseBoss()`、`SimScenarios.NarrowCorridorMaze()`、`SimScenarios.HighDpiTownDialog()`。
+
+```csharp
+using POE2Radar.Overlay.Scripting;
+using POE2Radar.Overlay.Simulation;
+
+var scenario = SimScenarios.ClearfellCampaign();
+var sim = new OfflineSimulatorRuntime(scenario);
+var storage = new ScriptStorage(Path.Combine(Path.GetTempPath(), "poe2_sim_scripts"));
+using var engine = new ScriptEngine(sim, storage);
+
+var js = """
+    nav.interact("Una");
+    ui.selectDialog("Secrets in the Dark");
+    nav.interact("Clearfell", { expectZoneChange: true });
+    const boss = world.findBosses(250)[0];
+    nav.moveTo(boss.x, boss.y, { arriveDist: 20, combatRadius: 45 });
+    waitUntil(() => world.findMonsters(50).length > 0, 2000, 100);
+    combat.clearNearby({ radius: 60, skills: ["Q", "RMB"] });
+    """;
+
+engine.RunCode(js, "sim_clearfell.js", dryRun: false);
+engine.WaitForExit(10_000);
+
+var metrics = sim.GetMetrics();
+Console.WriteLine($"Area={metrics.FinalAreaCode}, Kills={metrics.Kills}, QuestsCompleted={metrics.QuestsCompleted}, VirtualMs={metrics.VirtualElapsedMs}");
+```
+
+#### 录制与离线回放快照（`SnapshotRecorder` + `SessionReplayRuntime`）
+
+`SnapshotRecorder` 将任意 `ScriptGameSnapshot` 序列按 JSONL 格式落盘，并对相同 `AreaHash` 的地形网格执行 `TerrainRle` 游程编码去重。`SessionReplayRuntime` 加载该文件并在内部绑定 `VirtualClock` 与 `DryRunInputGuard`，确保回放绝不触发真实输入。
+
+```csharp
+using POE2Radar.Overlay.Scripting;
+using POE2Radar.Overlay.Simulation;
+
+// 1. 录制会话快照（数据可来自实机 RadarApp 或 OfflineSimulatorRuntime）
+var tracePath = Path.Combine(Path.GetTempPath(), "session_trace.jsonl");
+using (var recorder = new SnapshotRecorder(tracePath, sessionName: "clearfell_run"))
+{
+    recorder.Record(sim.GetSnapshot(), virtualTimeMs: 0);
+    sim.StepTime(500);
+    recorder.Record(sim.GetSnapshot(), virtualTimeMs: 500);
+}
+
+// 2. 离线加载并驱动脚本回放（纯 Dry-Run 安全隔离）
+var replay = SessionReplayRuntime.LoadFromFile(tracePath);
+using var replayEngine = new ScriptEngine(replay, storage);
+replayEngine.RunCode("""
+    const startArea = game.areaCode();
+    sleep(500);
+    log("Replayed from " + startArea + " to " + game.areaCode());
+    """, "replay_check.js", dryRun: true);
+replayEngine.WaitForExit(5000);
+
+var summary = replay.GetSummary();
+Console.WriteLine($"Frames={summary.FramesPlayed}/{summary.TotalFrames}, Areas={string.Join(",", summary.AreasSeen)}, Actions={summary.AttemptedActions.Count}");
+```
+
+### 5.5 自动化测试套件（`--selftest`）
+
+`Overlay.dll --selftest` 内置 24 项自动化测试，无需启动 UI 窗口，且不发送真实操作系统键鼠输入：
 
 ```powershell
 dotnet build POE2Radar.slnx
 dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selftest
 ```
 
+测试覆盖范围：
+- **Tests 01-16（核心规则、脚本引擎、API 与实机 Dry-Run）**：`AutoRuleEngine` 条件/冷却/WaitSec、`ScriptStorage` 路径穿越防护、活动剧情闭环、Dry-Run 零输入安全、死循环强制中止、JS 异常行号捕获、`waitUntil`/`sleep`、`ApiServer` 端到端 HTTP 接口、`SendInputNative` 键码解析、多区域探索与 Boss 战、交互式单步调试器、语法校验与 REPL、实机 PoE2 内存 Dry-Run（游戏未运行时跳过或自动处理）、任务 NPC/休眠 Boss/对话与任务 API、高 DPI 画布缩放与 `04_verify_underlying_apis.js`。
+- **Tests 17-24（重构回归、离线物理仿真与快照回放）**：`ScriptSession` 状态机与循环断点/暂停求值防死锁、`DryRunInputGuard` 动作记录与计数、`VirtualClock` 确定性推进与 `CameraProjection` 正反投影精度、`OfflineSimulatorRuntime` 全部 4 个场景（`ClearfellCampaign`, `MultiPhaseBoss`, `NarrowCorridorMaze`, `HighDpiTownDialog`）、`SnapshotRecorder` / `SessionReplayRuntime` JSONL+RLE 往返压缩与回放、异步 `ApiServer` 并发请求及线程安全配置存储。
+
+仅能在真实 PoE2 客户端内完成的核验项见仓库根目录 [MANUAL_TEST_REQUIRED.md](../MANUAL_TEST_REQUIRED.md)。

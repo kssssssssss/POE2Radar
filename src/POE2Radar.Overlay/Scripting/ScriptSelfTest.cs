@@ -1,13 +1,18 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core;
+using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Pathfinding;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Simulation;
 using POE2Radar.Overlay.Web;
 
 namespace POE2Radar.Overlay.Scripting;
@@ -57,7 +62,19 @@ internal static class ScriptSelfTest
         RunTest("09. ApiServer: Script & Rules HTTP Endpoints E2E", TestApiServerE2E);
         RunTest("10. SendInputNative: Key Parsing (Keyboard + Mouse + VK)", TestKeyParsing);
         RunTest("11. ScriptEngine: Multi-Zone Explore -> Boss -> Quest Campaign", TestMultiZoneCampaignWithExplore);
-        RunTest("12. Live PoE2 Process: Real Memory + Self-Test + Campaign Dry-Run", TestLivePoE2Process);
+        RunTest("12. ScriptEngine: Step Debugger (Breakpoints, StepOver, Vars, Paused REPL)", TestStepDebugger);
+        RunTest("13. ScriptEngine: Syntax Validation & Live REPL Eval", TestSyntaxAndLiveRepl);
+        RunTest("14. Live PoE2 Process: Real Memory + Self-Test + Campaign Dry-Run", TestLivePoE2Process);
+        RunTest("15. ScriptEngine: Quest NPC Marker, Dormant Boss, UI Dialog & Quest API E2E", TestQuestNpcBossDialogQuestApi);
+        RunTest("16. ScriptEngine: High-DPI UI Canvas Scaling, Targetable NPC Filter & Verify Script", TestHighDpiUiScalingAndVerifyScript);
+        RunTest("17. ScriptSession: Lifecycle, Monotonic IDs & Rapid Restart Isolation", TestScriptSessionLifecycleAndRapidRestart);
+        RunTest("18. Debugger: Loop Breakpoints & Paused-Eval Stop Deadlock Guard", TestDebuggerLoopBreakpointsAndEvalStopGuard);
+        RunTest("19. DryRun: Structural DryRunInputGuard Isolation", TestDryRunInputGuardIsolation);
+        RunTest("20. Thread-Safety: Concurrent Stress on Config, Exploration & Landmarks", TestConcurrentStressConfigExplorationLandmarks);
+        RunTest("21. OfflineSimulator: Deterministic 2D Physics, Maze Wall Avoidance & VirtualClock", TestOfflineSimulatorMazeAndDeterminism);
+        RunTest("22. OfflineSimulator: High-DPI Dialog Hit-Testing & MultiPhaseBoss", TestOfflineSimulatorHighDpiAndMultiPhaseBoss);
+        RunTest("23. SnapshotReplay: JSONL + RLE Recording & Offline Replay E2E", TestSnapshotReplayE2E);
+        RunTest("24. ApiServer: Concurrent Non-Blocking Dispatch, /api/settings/reset & /api/scripts/sessions", TestApiServerConcurrencyResetAndSessions);
 
         Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
@@ -439,6 +456,76 @@ internal static class ScriptSelfTest
         finally { Directory.Delete(dir, true); }
     }
 
+    private static void TestStepDebugger()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new MockScriptRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            var js =
+                "function compute() {\n" +           // line 1
+                "  let x = 10;\n" +                  // line 2
+                "  let y = 5;\n" +                   // line 3
+                "  let total = x + y;\n" +           // line 4 (breakpoint)
+                "  log('DBG_TOTAL=' + total);\n" +   // line 5
+                "}\n" +                              // line 6
+                "compute();\n";                      // line 7
+
+            Assert(engine.RunCode(js, "dbg_test.js", dryRun: true, debugMode: true, breakpoints: [4]), "RunCode debug failed");
+            Assert(engine.WaitUntilPaused(4000), "Debugger did not pause at breakpoint line 4");
+
+            var st1 = engine.GetStatus();
+            Assert(st1.Paused && st1.CurrentLine == 4, $"Expected pause at line 4, got paused={st1.Paused} line={st1.CurrentLine}");
+            Assert(st1.Variables.Any(v => v.Name == "x" && v.Value == "10"), "Missing local var x=10");
+            Assert(st1.Variables.Any(v => v.Name == "y" && v.Value == "5"), "Missing local var y=5");
+            Assert(st1.CallStack.Any(f => f.FunctionName == "compute"), "CallStack missing compute()");
+
+            // Evaluate expression inside paused frame!
+            var evalRes = engine.Evaluate("x * 10 + y");
+            Assert(evalRes.Ok && evalRes.Value == "105", $"Paused REPL expected 105, got ok={evalRes.Ok} val={evalRes.Value} err={evalRes.Error}");
+
+            // Step over line 4 -> should pause on line 5 with total=15
+            engine.StepOver();
+            Thread.Sleep(50);
+            Assert(engine.WaitUntilPaused(4000), "StepOver did not pause at line 5");
+            var st2 = engine.GetStatus();
+            Assert(st2.CurrentLine == 5, $"Expected line 5 after StepOver, got {st2.CurrentLine}");
+            Assert(st2.Variables.Any(v => v.Name == "total" && v.Value == "15"), "Missing total=15 after StepOver");
+
+            // Continue to completion
+            engine.Continue();
+            Assert(engine.WaitForExit(4000), "Script did not finish after Continue");
+            var st3 = engine.GetStatus();
+            Assert(st3.LastError == null, $"Unexpected error: {st3.LastError}");
+            Assert(st3.Logs.Any(l => l.Message.Contains("DBG_TOTAL=15")), "Missing DBG_TOTAL=15 log");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSyntaxAndLiveRepl()
+    {
+        var ok = ScriptEngine.ValidateSyntax("const a = 1; log(a);");
+        Assert(ok.Ok, "Valid JS should pass syntax check");
+
+        var bad = ScriptEngine.ValidateSyntax("const a = 1;\nconst b = ;");
+        Assert(!bad.Ok && bad.Line == 2, $"Invalid JS should fail on line 2, got ok={bad.Ok} line={bad.Line}");
+
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new MockScriptRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            var res = engine.Evaluate("game.areaCode() + ':' + world.findMonsters(80).length");
+            Assert(res.Ok && res.Value == "\"G1_1:2\"", $"Live REPL expected \"G1_1:2\", got ok={res.Ok} val={res.Value} err={res.Error}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private static void TestLivePoE2Process()
     {
         using var proc = ProcessHandle.AttachToPoE();
@@ -481,6 +568,104 @@ internal static class ScriptSelfTest
             var st2 = engine.GetStatus();
             foreach (var l in st2.Logs) Console.WriteLine($"    [live-campaign] {l.Message}");
             Assert(st2.LastError == null, $"01_campaign_auto.js error: {st2.LastError}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestQuestNpcBossDialogQuestApi()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new CampaignAutomationMockRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            var js = """
+                // 1) Quest NPC marker & POI filters
+                const questNpcs = world.findQuestNpcs();
+                if (questNpcs.length !== 2) throw new Error("expected 2 quest NPCs, got " + questNpcs.length);
+                if (questNpcs[0].shortName !== "Una" || !questNpcs[0].hasQuestMarker)
+                  throw new Error("expected Una (hasQuestMarker=true) ordered first, got " + JSON.stringify(questNpcs[0]));
+                if (questNpcs[1].shortName !== "Renly" || questNpcs[1].hasQuestMarker)
+                  throw new Error("expected Renly (poi=true, iconComplete=false) second, got " + JSON.stringify(questNpcs[1]));
+
+                const markedOnly = world.entities({ hasQuestMarker: true });
+                if (markedOnly.length !== 1 || markedOnly[0].shortName !== "Una")
+                  throw new Error("hasQuestMarker filter failed: " + JSON.stringify(markedOnly));
+
+                const activePois = world.entities({ poi: true, iconComplete: false });
+                if (activePois.length !== 2)
+                  throw new Error("poi+iconComplete filter expected 2, got " + activePois.length);
+
+                // 2) UI Dialog detection, option click coordinates, and Escape close
+                if (!ui.isDialogOpen() || ui.dialogTitle() !== "Una")
+                  throw new Error("expected open dialog titled Una");
+                const opts = ui.dialogOptions();
+                if (opts.length !== 3) throw new Error("expected 3 dialog options, got " + opts.length);
+                const sel = ui.selectDialog("Accept", 10);
+                if (!sel.ok || sel.option.text !== "Accept Quest")
+                  throw new Error("selectDialog('Accept') failed: " + JSON.stringify(sel));
+                if (sel.option.screenX !== 390 || sel.option.screenY !== 225)
+                  throw new Error("wrong screen coords: " + sel.option.screenX + "," + sel.option.screenY);
+
+                const selIdx = ui.selectDialog(0, 10);
+                if (!selIdx.ok || selIdx.option.text !== "Introduce")
+                  throw new Error("selectDialog(0) failed: " + JSON.stringify(selIdx));
+
+                const closed = ui.closeDialog(false, 10);
+                if (!closed || ui.isDialogOpen())
+                  throw new Error("closeDialog did not close dialog");
+                if (ui.closeDialog(false, 10))
+                  throw new Error("closeDialog should return false when already closed");
+
+                // 3) Quest API before boss kill
+                if (!quest.isAvailable()) throw new Error("quest.isAvailable() should be true");
+                if (quest.list().length !== 2) throw new Error("expected 2 quests");
+                if (quest.active().length !== 1) throw new Error("expected 1 active quest");
+                const q1 = quest.find("Treacherous");
+                if (!q1 || q1.completed) throw new Error("expected incomplete Treacherous quest");
+                if (!quest.has("Clearfell") || !quest.isCompleted("Clearfell"))
+                  throw new Error("expected Clearfell quest completed");
+                if (quest.isCompleted("Treacherous"))
+                  throw new Error("Treacherous should not be completed yet");
+
+                // 4) Dormant boss visibility -> approach -> wake transition -> kill -> quest completion
+                const bossesBefore = world.findBosses(250);
+                if (bossesBefore.length !== 1 || bossesBefore[0].targetable)
+                  throw new Error("findBosses should see dormant boss (targetable=false): " + JSON.stringify(bossesBefore));
+                if (world.findMonsters(250).length !== 0)
+                  throw new Error("findMonsters should skip untargetable dormant boss");
+
+                nav.stepToward(bossesBefore[0].x, bossesBefore[0].y, { arriveDist: 5, holdMs: 20 });
+                const woke = waitUntil(() => {
+                  const b = world.findBosses(250);
+                  return b.length > 0 && b[0].targetable;
+                }, 2000, 25);
+                if (!woke) throw new Error("dormant boss never became targetable");
+
+                const cRes = combat.clearNearby({ radius: 100, skills: ["Q", "RMB"], timeoutMs: 3000 });
+                if (!cRes.cleared) throw new Error("failed to kill awakened boss: " + JSON.stringify(cRes));
+                if (world.findBosses(250).length !== 0) throw new Error("dead boss should not remain in findBosses");
+
+                if (!quest.isCompleted("Treacherous") || quest.active().length !== 0)
+                  throw new Error("Treacherous quest should be completed after boss kill");
+
+                log("QUEST_BOSS_DIALOG_E2E_OK");
+                """;
+
+            Assert(engine.RunCode(js, "quest_boss_dialog_e2e.js", dryRun: false), "RunCode failed");
+            Assert(engine.WaitForExit(8000), "Test 15 script timed out");
+
+            var st = engine.GetStatus();
+            Assert(st.LastError == null, $"Test 15 error: {st.LastError}");
+            Assert(st.Logs.Any(l => l.Message.Contains("QUEST_BOSS_DIALOG_E2E_OK")), "Missing QUEST_BOSS_DIALOG_E2E_OK log");
+            Assert(mock.MockInput.Actions.Contains("Click:Left@390,225"),
+                $"Expected exact dialog click Click:Left@390,225, got: {string.Join(", ", mock.MockInput.Actions)}");
+            Assert(mock.MockInput.Actions.Contains("Click:Left@390,185"),
+                $"Expected index-0 dialog click Click:Left@390,185, got: {string.Join(", ", mock.MockInput.Actions)}");
+            Assert(mock.MockInput.Actions.Contains("Tap:0x1B"),
+                $"Expected Escape tap Tap:0x1B from closeDialog, got: {string.Join(", ", mock.MockInput.Actions)}");
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -739,7 +924,934 @@ internal static class ScriptSelfTest
                 CameraMatrix: _live.CameraMatrix(_igs),
                 WindowX: wx, WindowY: wy,
                 WindowWidth: ww > 0 ? ww : 1920,
-                WindowHeight: wh > 0 ? wh : 1080);
+                WindowHeight: wh > 0 ? wh : 1080,
+                NpcDialog: _live.ReadNpcDialog(_igs),
+                Quests: _live.ReadQuests(_igs, _ai));
         }
+    }
+
+    private sealed class CampaignAutomationMockRuntime : IScriptRuntime
+    {
+        public RecordingScriptInput MockInput { get; } = new();
+        public IScriptInput Input => MockInput;
+        public bool AutoRulesEnabled { get; set; } = true;
+
+        private const int WinX = 100;
+        private const int WinY = 50;
+        private readonly NumVec2 _player = new(20, 50);
+        private readonly Poe2Live.TerrainData _terrain;
+        private readonly float[] _camMatrix;
+        private bool _dialogOpen = true;
+        private bool _bossApproached;
+        private bool _bossTargetable;
+        private int _bossPollCount;
+        private int _bossHp = 300;
+
+        public CampaignAutomationMockRuntime()
+        {
+            const int W = 120, H = 100;
+            var walk = new byte[W * H];
+            Array.Fill(walk, (byte)1);
+            _terrain = new Poe2Live.TerrainData(walk, W, H);
+
+            _camMatrix = new float[16];
+            _camMatrix[0] = 0.0005f;
+            _camMatrix[5] = 0.0005f;
+            _camMatrix[15] = 1f;
+
+            MockInput.OnAction = action =>
+            {
+                if (action == "Tap:0x1B")
+                    _dialogOpen = false;
+                else if (!_dialogOpen && action.StartsWith("Click:Left"))
+                    _bossApproached = true;
+                else if (_bossTargetable && (action.StartsWith("Tap:0x51") || action.StartsWith("Click:Right")))
+                    _bossHp = 0;
+            };
+        }
+
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+
+        public ScriptGameSnapshot GetSnapshot()
+        {
+            if (_bossApproached && !_bossTargetable && ++_bossPollCount >= 2)
+                _bossTargetable = true;
+
+            var ratio = Poe2.WorldToGridRatio;
+            var ents = new List<Poe2Live.EntityDot>
+            {
+                // Farther NPC with active quest marker (must sort first in findQuestNpcs)
+                new(101, 0x3001, new NumVec2(60, 50), new Vector3 { X = 60 * ratio, Y = 50 * ratio },
+                    Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false,
+                    IconComplete: false, HasQuestMarker: true),
+                // Closer NPC without marker, but with incomplete POI
+                new(102, 0x3002, new NumVec2(35, 50), new Vector3 { X = 35 * ratio, Y = 50 * ratio },
+                    Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Renly",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false,
+                    IconComplete: false, HasQuestMarker: false),
+                // Completed POI NPC (must be excluded from findQuestNpcs and iconComplete=false filter)
+                new(103, 0x3003, new NumVec2(30, 50), new Vector3 { X = 30 * ratio, Y = 50 * ratio },
+                    Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/DoneNpc",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false,
+                    IconComplete: true, HasQuestMarker: false),
+                // Dormant boss that transitions to targetable=true
+                new(104, 0x3004, new NumVec2(40, 50), new Vector3 { X = 40 * ratio, Y = 50 * ratio },
+                    Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Boss/DormantBoss",
+                    _bossHp, 300, Poi: false, Reaction: 0, Poe2Live.Rarity.Unique, Opened: false,
+                    IsBoss: true, IsTargetable: _bossTargetable),
+            };
+
+            var dialog = _dialogOpen
+                ? new Poe2Live.NpcDialogInfo(true, "Una",
+                [
+                    new Poe2Live.UiNode(0x5001, "Introduce", 200f, 120f, 180f, 30f, true, 2),
+                    new Poe2Live.UiNode(0x5002, "Accept Quest", 200f, 160f, 180f, 30f, true, 2),
+                    new Poe2Live.UiNode(0x5003, "Goodbye", 200f, 200f, 180f, 30f, true, 2),
+                ])
+                : Poe2Live.NpcDialogInfo.Closed;
+
+            var quests = new Poe2Live.QuestEntry[]
+            {
+                new("a1q1", "Treacherous Ground", "Slay the Dormant Boss", _bossHp <= 0 ? 0 : 1, _bossHp <= 0),
+                new("a1q0", "Reaching Clearfell", "Speak to Una", 0, true),
+            };
+
+            return new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_1", AreaLevel: 5, AreaHash: 0x33333333,
+                MapVisible: false, PlayerGrid: _player,
+                PlayerWorld: new Vector3 { X = _player.X * ratio, Y = _player.Y * ratio },
+                PlayerName: "QuestTester", PlayerLevel: 10,
+                Vitals: new Poe2Live.Vitals(500, 500, 200, 200, 50, 50),
+                Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: _terrain,
+                ExploredCount: 25, IsCellExplored: static (_, _) => false,
+                CameraMatrix: _camMatrix, WindowX: WinX, WindowY: WinY, WindowWidth: 1920, WindowHeight: 1080,
+                NpcDialog: dialog, Quests: quests);
+        }
+    }
+
+    private static void TestHighDpiUiScalingAndVerifyScript()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var rt = new HighDpiDialogAndTownMockRuntime();
+            var storage = new ScriptStorage(dir);
+            using var engine = new ScriptEngine(rt, storage);
+
+            // 1) Verify built-in 04_verify_underlying_apis.js runs cleanly in Dry-Run with zero failures
+            Assert(storage.Read("04_verify_underlying_apis.js") != null, "04_verify_underlying_apis.js should be seeded");
+            Assert(engine.RunFile("04_verify_underlying_apis.js", dryRun: true), "RunFile failed");
+            Assert(engine.WaitForExit(5000), "04_verify_underlying_apis.js timed out");
+            var st = engine.GetStatus();
+            Assert(st.LastError == null, $"Unexpected script error: {st.LastError}");
+            Assert(st.Logs.Any(l => l.Message.Contains("UNDERLYING_API_VERIFY_PASS")),
+                "04_verify_underlying_apis.js did not report UNDERLYING_API_VERIFY_PASS");
+            Assert(rt.MockInput.Actions.Count == 0, "Dry-run must send zero real OS inputs");
+
+            // 2) Verify High-DPI scaling (2560x1600 canvas -> 1706x897@(0,23) window) & targetable NPC filtering
+            const string js = """
+                const npcs = world.findQuestNpcs();
+                if (npcs.length !== 1 || npcs[0].shortName !== "Una") {
+                  throw new Error("Expected only targetable Una, got: " + npcs.map(n => n.shortName).join(","));
+                }
+                const opts = ui.dialogOptions();
+                if (opts.length !== 2) throw new Error("Expected 2 dialog options, got " + opts.length);
+                const buy = opts[0];
+                // Raw (1965.8, 871, 214x33) on 2560x1600 -> scaled to 1706x897@(0,23):
+                // centerX = (1965.8 + 107) * (1706 / 2560) = 1381.3 -> 1381
+                // centerY = 23 + (871 + 16.5) * (897 / 1600) = 23 + 497.6 = 520.6 -> 521
+                if (buy.screenX < 1378 || buy.screenX > 1384 || buy.screenY < 518 || buy.screenY > 524) {
+                  throw new Error(`Unexpected scaled click point (${buy.screenX},${buy.screenY})`);
+                }
+                const res = ui.selectDialog("Buy or Sell");
+                if (!res.ok) throw new Error("selectDialog failed: " + res.reason);
+                log("HIGHDPI_VERIFY_OK");
+                """;
+            Assert(engine.RunCode(js, "highdpi_check.js", dryRun: false), "RunCode failed");
+            Assert(engine.WaitForExit(5000), "highdpi_check.js timed out");
+            var st2 = engine.GetStatus();
+            Assert(st2.LastError == null, $"highdpi_check error: {st2.LastError}");
+            Assert(st2.Logs.Any(l => l.Message.Contains("HIGHDPI_VERIFY_OK")), "Missing HIGHDPI_VERIFY_OK");
+            Assert(rt.MockInput.Actions.Any(a => a is "Click:Left@1381,520" or "Click:Left@1381,521"),
+                "Expected scaled click near (1381,521), got: " + string.Join(", ", rt.MockInput.Actions));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class HighDpiDialogAndTownMockRuntime : IScriptRuntime
+    {
+        public RecordingScriptInput MockInput { get; } = new();
+        public IScriptInput Input => MockInput;
+        public bool AutoRulesEnabled { get; set; }
+        private readonly Poe2Live.TerrainData _terrain;
+        private readonly float[] _camMatrix;
+
+        public HighDpiDialogAndTownMockRuntime()
+        {
+            const int W = 100, H = 100;
+            var walk = new byte[W * H];
+            Array.Fill(walk, (byte)1);
+            _terrain = new Poe2Live.TerrainData(walk, W, H);
+            _camMatrix = new float[16];
+            _camMatrix[0] = 0.0005f;
+            _camMatrix[5] = 0.0005f;
+            _camMatrix[15] = 1f;
+        }
+
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+
+        public ScriptGameSnapshot GetSnapshot()
+        {
+            var ratio = Poe2.WorldToGridRatio;
+            var ents = new List<Poe2Live.EntityDot>
+            {
+                // Active targetable town NPC
+                new(201, 0x4001, new NumVec2(40, 40), new Vector3 { X = 40 * ratio, Y = 40 * ratio },
+                    Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false,
+                    IsTargetable: true, IconComplete: false, HasQuestMarker: true),
+                // Hidden quest-phase copy (must be excluded by findQuestNpcs)
+                new(202, 0x4002, new NumVec2(40, 40), new Vector3 { X = 40 * ratio, Y = 40 * ratio },
+                    Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/UnaVisitedAct2",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false,
+                    IsTargetable: false, IconComplete: false, HasQuestMarker: true),
+                // Area transition for nav.findPath check
+                new(203, 0x4003, new NumVec2(70, 40), new Vector3 { X = 70 * ratio, Y = 40 * ratio },
+                    Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition",
+                    0, 0, Poi: true, Reaction: 1, Poe2Live.Rarity.NonMonster, Opened: false),
+            };
+
+            var dialog = new Poe2Live.NpcDialogInfo(
+                IsOpen: true,
+                Title: "Una",
+                Options:
+                [
+                    new Poe2Live.UiNode(0x6001, "Buy or Sell items", 1965.8f, 871f, 214f, 33f, true, 4),
+                    new Poe2Live.UiNode(0x6002, "Goodbye", 2067.8f, 971f, 111f, 33f, true, 4),
+                ],
+                CanvasWidth: 2560f,
+                CanvasHeight: 1600f);
+
+            var quests = new Poe2Live.QuestEntry[]
+            {
+                new("ui_quest_0", "Treacherous Ground", "", 1, false),
+                new("ui_quest_1", "Search Clearfell to find the Mud Burrow entrance", "", 1, false),
+            };
+
+            return new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 15, AreaHash: 0x44444444,
+                MapVisible: false, PlayerGrid: new NumVec2(30, 40),
+                PlayerWorld: new Vector3 { X = 30 * ratio, Y = 40 * ratio },
+                PlayerName: "COARROW", PlayerLevel: 3,
+                Vitals: new Poe2Live.Vitals(56, 66, 56, 56, 0, 0),
+                Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: _terrain,
+                ExploredCount: 50, IsCellExplored: static (_, _) => false,
+                CameraMatrix: _camMatrix, WindowX: 0, WindowY: 23, WindowWidth: 1706, WindowHeight: 897,
+                NpcDialog: dialog, Quests: quests);
+        }
+    }
+
+    private static int GetFreeLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static bool WaitForCondition(Func<bool> predicate, int timeoutMs = 4000, int pollMs = 15)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds <= timeoutMs)
+        {
+            if (predicate()) return true;
+            Thread.Sleep(pollMs);
+        }
+        return predicate();
+    }
+
+    private static void TestScriptSessionLifecycleAndRapidRestart()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new MockScriptRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            Assert(engine.RunCode("while (isRunning()) { sleep(20); }", "session1_long.js", dryRun: true),
+                "Failed to start session1");
+            Assert(WaitForCondition(() => engine.IsRunning && engine.GetStatus().SessionId > 0, 2000),
+                "session1 did not become active");
+            var s1 = engine.GetStatus().SessionId;
+
+            Assert(engine.RunCode("script.setStep('done_s2'); log('SESSION2_OK');", "session2_short.js", dryRun: true),
+                "Failed to rapidly restart with session2");
+            Assert(engine.WaitForExit(5000), "session2 timed out");
+
+            var finalStatus = engine.GetStatus();
+            var s2 = finalStatus.SessionId;
+            Assert(s1 > 0 && s2 > s1, $"Expected monotonic SessionId s2 > s1, got s1={s1}, s2={s2}");
+            Assert(finalStatus.ScriptName == "session2_short.js",
+                $"Expected final ScriptName=session2_short.js, got {finalStatus.ScriptName}");
+            Assert(finalStatus.State == "Completed",
+                $"Expected final State=Completed, got {finalStatus.State}");
+            Assert(!finalStatus.Running, "Expected final Running=false");
+            Assert(finalStatus.LastError == null, $"Unexpected session2 error: {finalStatus.LastError}");
+            Assert(finalStatus.Logs.Any(l => l.Message.Contains("SESSION2_OK")), "Missing SESSION2_OK log");
+
+            var recent = engine.GetRecentSessions();
+            var rec1 = recent.FirstOrDefault(r => r.SessionId == s1 && r.ScriptName == "session1_long.js");
+            var rec2 = recent.FirstOrDefault(r => r.SessionId == s2 && r.ScriptName == "session2_short.js");
+            Assert(rec1 != null, "GetRecentSessions() missing replaced session1");
+            Assert(rec2 != null, "GetRecentSessions() missing completed session2");
+            Assert(rec1!.FinalState == ScriptSessionState.Cancelled,
+                $"Expected session1 FinalState=Cancelled, got {rec1.FinalState}");
+            Assert(rec2!.FinalState == ScriptSessionState.Completed,
+                $"Expected session2 FinalState=Completed, got {rec2.FinalState}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestDebuggerLoopBreakpointsAndEvalStopGuard()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new MockScriptRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            var loopJs =
+                "let sum = 0;\n" +                     // line 1
+                "for (let i = 0; i < 3; i++) {\n" +    // line 2
+                "  sum += i;\n" +                      // line 3 (breakpoint)
+                "  log('ITER_DONE=' + i);\n" +         // line 4
+                "}\n" +                                // line 5
+                "log('LOOP_SUM=' + sum);\n";           // line 6
+
+            Assert(engine.RunCode(loopJs, "loop_bp.js", dryRun: true, debugMode: true, breakpoints: [3]),
+                "Failed to start loop breakpoint script");
+
+            var seenIterations = new List<string>();
+            for (int iter = 0; iter < 3; iter++)
+            {
+                Assert(engine.WaitUntilPaused(4000), $"Debugger did not pause on loop iteration {iter}");
+                var st = engine.GetStatus();
+                Assert(st.Paused && st.CurrentLine == 3,
+                    $"Iteration {iter}: expected pause on line 3, got paused={st.Paused} line={st.CurrentLine}");
+
+                var iVar = st.Variables.FirstOrDefault(v => v.Name == "i");
+                Assert(iVar != null && iVar.Value == iter.ToString(),
+                    $"Iteration {iter}: expected local var i={iter}, got {iVar?.Value ?? "<missing>"}");
+
+                var evalI = engine.Evaluate("i");
+                Assert(evalI.Ok && evalI.Value == iter.ToString(),
+                    $"Iteration {iter}: paused Evaluate('i') expected {iter}, got ok={evalI.Ok} val={evalI.Value} err={evalI.Error}");
+
+                seenIterations.Add(iVar!.Value);
+                engine.Continue();
+
+                var expectedLog = $"ITER_DONE={iter}";
+                Assert(WaitForCondition(() => engine.GetStatus().Logs.Any(l => l.Message.Contains(expectedLog)), 4000),
+                    $"Loop iteration {iter} did not resume and log {expectedLog}");
+            }
+
+            Assert(engine.WaitForExit(4000), "Loop breakpoint script did not finish after 3 iterations");
+            var loopFinal = engine.GetStatus();
+            Assert(loopFinal.LastError == null, $"Unexpected loop error: {loopFinal.LastError}");
+            Assert(seenIterations.SequenceEqual(["0", "1", "2"]),
+                $"Expected loop pauses [0,1,2], got [{string.Join(",", seenIterations)}]");
+            Assert(loopFinal.Logs.Any(l => l.Message.Contains("LOOP_SUM=3")), "Missing LOOP_SUM=3 log");
+
+            var pauseJs =
+                "const baseVal = 10;\n" +              // line 1
+                "let res = baseVal + 5;\n" +           // line 2 (breakpoint)
+                "while (isRunning()) { sleep(20); }\n";// line 3
+
+            Assert(engine.RunCode(pauseJs, "eval_stop_guard.js", dryRun: true, debugMode: true, breakpoints: [2]),
+                "Failed to start paused-eval guard script");
+            Assert(engine.WaitUntilPaused(4000), "Did not pause at line 2 for eval-stop guard");
+
+            var quickEval = engine.Evaluate("1 + 2");
+            Assert(quickEval.Ok && quickEval.Value == "3",
+                $"Paused Evaluate('1 + 2') expected 3, got ok={quickEval.Ok} val={quickEval.Value} err={quickEval.Error}");
+
+            var bgEvalTask = Task.Run(() => engine.Evaluate("sleep(2000); 1 + 2"));
+            Thread.Sleep(40);
+
+            var stopSw = Stopwatch.StartNew();
+            engine.Stop();
+            stopSw.Stop();
+
+            Assert(stopSw.ElapsedMilliseconds < 1500,
+                $"Stop() while paused eval was active took too long ({stopSw.ElapsedMilliseconds}ms)");
+            Assert(bgEvalTask.Wait(2000), "Background paused Evaluate() did not unblock after Stop()");
+            Assert(!engine.IsRunning && !engine.IsPaused, "Engine should be fully stopped and unpaused");
+            Assert(engine.GetStatus().State == "Cancelled",
+                $"Expected State=Cancelled after Stop(), got {engine.GetStatus().State}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestDryRunInputGuardIsolation()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var mock = new CampaignAutomationMockRuntime();
+            using var engine = new ScriptEngine(mock, storage);
+
+            const string js = """
+                input.tap("Q");
+                input.keyDown("W");
+                input.keyUp("W");
+                input.moveMouse(320, 240);
+                input.click(500, 400, "LMB");
+                nav.stepToward(80, 50);
+                const bosses = world.findBosses(250);
+                if (bosses.length === 0) throw new Error("boss missing");
+                if (!combat.attack(bosses[0], "RMB")) throw new Error("combat.attack returned false");
+                const sel = ui.selectDialog("Accept");
+                if (!sel.ok) throw new Error("ui.selectDialog failed: " + sel.reason);
+                log("DRY_GUARD_ISO_OK");
+                """;
+
+            Assert(engine.RunCode(js, "dry_guard_iso.js", dryRun: true), "RunCode failed");
+            Assert(engine.WaitForExit(5000), "Dry-run isolation script timed out");
+
+            var status = engine.GetStatus();
+            var actions = engine.GetLastDryRunActions();
+
+            Assert(status.LastError == null, $"Unexpected dry-run error: {status.LastError}");
+            Assert(status.Logs.Any(l => l.Message.Contains("DRY_GUARD_ISO_OK")), "Missing DRY_GUARD_ISO_OK log");
+            Assert(mock.MockInput.Actions.Count == 0,
+                $"Real RecordingScriptInput leaked {mock.MockInput.Actions.Count} actions: {string.Join(", ", mock.MockInput.Actions)}");
+            Assert(mock.MockInput.ReleaseAllCalls == 0,
+                $"Dry-run must not call ReleaseAll on real input, got {mock.MockInput.ReleaseAllCalls}");
+            Assert(actions.Count >= 6, $"Expected >= 6 recorded DryRunActions, got {actions.Count}");
+            Assert(status.DryRunActionCount == actions.Count,
+                $"status.DryRunActionCount ({status.DryRunActionCount}) != GetLastDryRunActions().Count ({actions.Count})");
+            Assert(actions.All(a => !string.IsNullOrWhiteSpace(a.Kind) && !string.IsNullOrWhiteSpace(a.Detail)),
+                "Every DryRunAction must have non-empty Kind and Detail");
+            Assert(actions.Any(a => a.Kind == "Tap"), "Expected Tap DryRunAction");
+            Assert(actions.Any(a => a.Kind == "KeyDown"), "Expected KeyDown DryRunAction");
+            Assert(actions.Any(a => a.Kind == "KeyUp"), "Expected KeyUp DryRunAction");
+            Assert(actions.Any(a => a.Kind == "MouseMove"), "Expected MouseMove DryRunAction");
+            Assert(actions.Count(a => a.Kind == "MouseClick") >= 4,
+                $"Expected >= 4 MouseClick DryRunActions (click, stepToward, attack, selectDialog), got {actions.Count(a => a.Kind == "MouseClick")}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestConcurrentStressConfigExplorationLandmarks()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var settings = RadarSettings.Load(Path.Combine(dir, "settings.json"));
+            var exploration = new ExplorationTracker();
+            var exceptions = new ConcurrentBag<Exception>();
+
+            const int workers = 8;
+            const int iterations = 160;
+            var tasks = new Task[workers];
+
+            for (int w = 0; w < workers; w++)
+            {
+                int workerId = w;
+                tasks[w] = Task.Run(() =>
+                {
+                    try
+                    {
+                        var area = new AreaIdentity("G1_stress", 0x9999u);
+                        for (int i = 0; i < iterations; i++)
+                        {
+                            var pat = $"Stress/W{workerId}/Item{i % 5}";
+                            watched.Add(pat, $"Label{i}", "#ffaa00", 6f + (i % 3));
+                            watched.Update(pat, label: $"Upd{i}", enabled: (i % 2) == 0);
+                            _ = watched.All.Count;
+                            _ = watched.IsWatched($"Metadata/{pat}/Sub");
+                            if (i % 3 == 0) watched.Remove(pat);
+
+                            var pPat = $"PathTarget_W{workerId}_{i % 4}";
+                            pathing.Add(pPat, $"PT{i}");
+                            _ = pathing.CycleNext();
+                            _ = pathing.All.Count;
+                            if (i % 3 == 0) pathing.Remove(pPat);
+
+                            settings.WithLock(s =>
+                            {
+                                s.FpsCap = 60 + (i % 60);
+                                s.MonsterDotSize = 2.5f + (i % 4) * 0.25f;
+                            });
+                            var json = settings.ToJsonSnapshot();
+                            Assert(json.Contains("fpsCap"), "ToJsonSnapshot missing fpsCap");
+                            if (i % 8 == 0) settings.Save();
+
+                            float px = 20 + ((workerId * 7 + i) % 80);
+                            float py = 20 + ((workerId * 11 + i) % 80);
+                            exploration.Update(px, py, area);
+                            _ = exploration.IsExplored((int)px, (int)py);
+                            _ = exploration.ExploredCount;
+                            if (i % 10 == 0) _ = exploration.SnapshotVisited();
+
+                            var lever = CustomLandmarkData.TryMatch(
+                                "Sanctum_1",
+                                "Metadata/Terrain/Gallows/Leagues/Sanctum/Objects/SanctumGenericLever");
+                            Assert(lever == "Lever", $"Expected 'Lever' for Sanctum_1 prefix match, got '{lever}'");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        exceptions.Add(ex);
+                    }
+                });
+            }
+
+            Task.WaitAll(tasks);
+            Assert(exceptions.IsEmpty,
+                $"Concurrent stress threw {exceptions.Count} exception(s), first: {exceptions.FirstOrDefault()}");
+
+            var crystal = CustomLandmarkData.TryMatch(
+                "Sanctum_1",
+                "Metadata/Monsters/MarakethSanctumTrial/Hazards/HourglassLethal");
+            Assert(crystal == "Crystal", $"Expected 'Crystal' for Sanctum* wildcard match, got '{crystal}'");
+            Assert(exploration.ExploredCount > 0, "Expected ExploredCount > 0 after concurrent updates");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestOfflineSimulatorMazeAndDeterminism()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc);
+
+            var mazeSim = new OfflineSimulatorRuntime(SimScenarios.NarrowCorridorMaze(), fixedUtc);
+            var mazeStorage = new ScriptStorage(Path.Combine(dir, "maze"));
+            using (var engine = new ScriptEngine(mazeSim, mazeStorage))
+            {
+                const string mazeJs = """
+                    const blockedPt = world.gridToScreen(60, 75);
+                    if (!blockedPt.onScreen) throw new Error("blockedPt off-screen");
+                    input.click(blockedPt.screenX, blockedPt.screenY, "LMB", 300);
+
+                    const navRes = nav.moveTo(100, 75, { arriveDist: 14, stepGrid: 8, holdMs: 90, timeoutMs: 30000 });
+                    if (!navRes.arrived) throw new Error("nav.moveTo did not arrive: " + JSON.stringify(navRes));
+                    const dist = player.distanceTo(100, 75);
+                    if (dist > 16) throw new Error("Final distance too far: " + dist);
+                    log("MAZE_ARRIVED dist=" + dist);
+                    """;
+
+                var wallSw = Stopwatch.StartNew();
+                Assert(engine.RunCode(mazeJs, "maze_nav.js", dryRun: false), "Failed to start maze script");
+                Assert(engine.WaitForExit(5000), "Maze navigation script timed out");
+                wallSw.Stop();
+
+                var st = engine.GetStatus();
+                var metrics = mazeSim.GetMetrics();
+                Assert(st.LastError == null, $"Maze script error: {st.LastError}");
+                Assert(metrics.WallCollisions > 0, $"Expected WallCollisions > 0 from direct wall click, got {metrics.WallCollisions}");
+                var finalDist = (mazeSim.PlayerGrid - new NumVec2(100f, 75f)).Length();
+                Assert(finalDist <= 16f, $"Expected final distance <= 16, got {finalDist:F2}");
+                Assert(wallSw.ElapsedMilliseconds < 1500,
+                    $"Maze VirtualClock run exceeded 1500ms wall-clock: {wallSw.ElapsedMilliseconds}ms");
+            }
+
+            const string clearfellJs = """
+                const unaTalk = nav.interact("Una", { arriveDist: 18, timeoutMs: 10000 });
+                if (!unaTalk.ok) throw new Error("Failed to interact with Una: " + JSON.stringify(unaTalk));
+                if (!waitUntil(() => ui.isDialogOpen(), 2000, 50)) throw new Error("Una dialog did not open");
+                const dlgRes = ui.selectDialog("Secrets in the Dark", 100);
+                if (!dlgRes.ok) throw new Error("selectDialog failed: " + JSON.stringify(dlgRes));
+
+                // Step south first so movement clicks toward Clearfell exit stay clear of Una's interaction radius
+                const clearUna = nav.moveTo(30, 56, { arriveDist: 8, stepGrid: 10, holdMs: 100, timeoutMs: 10000 });
+                if (!clearUna.arrived) throw new Error("Failed to step around Una: " + JSON.stringify(clearUna));
+
+                const exitRes = nav.interact("Clearfell", { arriveDist: 18, expectZoneChange: true, timeoutMs: 15000 });
+                if (!exitRes.ok || !exitRes.zoneChanged) throw new Error("Failed to enter G1_2: " + JSON.stringify(exitRes));
+                if (game.areaCode() !== "G1_2") throw new Error("Expected G1_2, got " + game.areaCode());
+
+                const bosses = world.findBosses(250);
+                if (bosses.length === 0) throw new Error("Boss missing in G1_2");
+                const moveBoss = nav.moveTo(bosses[0].x, bosses[0].y, { arriveDist: 20, combatRadius: 45, timeoutMs: 25000 });
+                if (!moveBoss.arrived) throw new Error("Did not reach boss: " + JSON.stringify(moveBoss));
+
+                const woke = waitUntil(() => {
+                  const b = world.findBosses(250);
+                  return b.length > 0 && b[0].targetable;
+                }, 4000, 50);
+                if (!woke) throw new Error("Boss never woke up");
+
+                const clearRes = combat.clearNearby({ radius: 80, skills: ["Q", "RMB"], timeoutMs: 15000 });
+                if (!clearRes.cleared) throw new Error("Failed to clear boss: " + JSON.stringify(clearRes));
+                if (!quest.isCompleted("a1q1_clearfell")) throw new Error("Clearfell quest not completed");
+                log("CLEARFELL_DONE");
+                """;
+
+            SimMetrics RunClearfellOnce(string subDir)
+            {
+                var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+                var storage = new ScriptStorage(Path.Combine(dir, subDir));
+                using var engine = new ScriptEngine(sim, storage);
+                Assert(engine.RunCode(clearfellJs, "clearfell_campaign.js", dryRun: false), $"Failed to start {subDir}");
+                Assert(engine.WaitForExit(8000), $"{subDir} timed out");
+                var st = engine.GetStatus();
+                Assert(st.LastError == null, $"{subDir} error: {st.LastError}");
+                Assert(st.Logs.Any(l => l.Message.Contains("CLEARFELL_DONE")), $"{subDir} missing CLEARFELL_DONE");
+                return sim.GetMetrics();
+            }
+
+            var m1 = RunClearfellOnce("cf1");
+            var m2 = RunClearfellOnce("cf2");
+
+            Assert(m1.FinalAreaCode == "G1_2", $"Expected FinalAreaCode=G1_2, got {m1.FinalAreaCode}");
+            Assert(m1.Kills >= 1, $"Expected Kills >= 1, got {m1.Kills}");
+            Assert(m1.QuestsCompleted >= 1, $"Expected QuestsCompleted >= 1, got {m1.QuestsCompleted}");
+            Assert(m1.ZonesVisited.SequenceEqual(["G1_town", "G1_2"]),
+                $"Unexpected ZonesVisited: [{string.Join(",", m1.ZonesVisited)}]");
+
+            Assert(m1.Kills == m2.Kills, $"Non-deterministic Kills: {m1.Kills} vs {m2.Kills}");
+            Assert(m1.ZonesVisited.SequenceEqual(m2.ZonesVisited), "Non-deterministic ZonesVisited");
+            Assert(m1.FinalAreaCode == m2.FinalAreaCode, $"Non-deterministic FinalAreaCode: {m1.FinalAreaCode} vs {m2.FinalAreaCode}");
+            Assert(m1.QuestsCompleted == m2.QuestsCompleted, $"Non-deterministic QuestsCompleted: {m1.QuestsCompleted} vs {m2.QuestsCompleted}");
+            Assert(m1.VirtualElapsedMs == m2.VirtualElapsedMs,
+                $"Non-deterministic VirtualElapsedMs: {m1.VirtualElapsedMs} vs {m2.VirtualElapsedMs}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestOfflineSimulatorHighDpiAndMultiPhaseBoss()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc);
+
+            var dpiSim = new OfflineSimulatorRuntime(SimScenarios.HighDpiTownDialog(), fixedUtc);
+            var dpiStorage = new ScriptStorage(Path.Combine(dir, "highdpi"));
+            using (var engine = new ScriptEngine(dpiSim, dpiStorage))
+            {
+                const string dpiJs = """
+                    const allNpcs = world.findNpcs();
+                    if (allNpcs.length !== 2) throw new Error("Expected 2 raw NPCs (Una + UnaVisitedAct2), got " + allNpcs.length);
+                    const questNpcs = world.findQuestNpcs();
+                    if (questNpcs.length !== 1 || questNpcs[0].shortName !== "Una") {
+                      throw new Error("findQuestNpcs must filter out hidden UnaVisitedAct2, got: " + JSON.stringify(questNpcs));
+                    }
+
+                    const talk = nav.interact({ category: "Npc", hasQuestMarker: true, targetable: true }, { arriveDist: 18, timeoutMs: 8000 });
+                    if (!talk.ok) throw new Error("Failed to interact with Una: " + JSON.stringify(talk));
+                    if (!waitUntil(() => ui.isDialogOpen(), 2000, 50)) throw new Error("Una dialog never opened");
+
+                    const sel = ui.selectDialog("Secrets in the Dark", 100);
+                    if (!sel.ok) throw new Error("selectDialog failed: " + JSON.stringify(sel));
+                    if (ui.isDialogOpen()) throw new Error("Dialog should close after selecting Secrets in the Dark");
+                    if (!quest.isCompleted("secrets_in_the_dark")) throw new Error("Quest should be completed");
+                    log("SIM_HIGHDPI_DIALOG_OK");
+                    """;
+
+                Assert(engine.RunCode(dpiJs, "sim_highdpi.js", dryRun: false), "Failed to start HighDpiTownDialog script");
+                Assert(engine.WaitForExit(5000), "HighDpiTownDialog script timed out");
+
+                var st = engine.GetStatus();
+                var metrics = dpiSim.GetMetrics();
+                Assert(st.LastError == null, $"HighDpiTownDialog error: {st.LastError}");
+                Assert(st.Logs.Any(l => l.Message.Contains("SIM_HIGHDPI_DIALOG_OK")), "Missing SIM_HIGHDPI_DIALOG_OK log");
+                Assert(metrics.DialogOptionsSelected >= 1,
+                    $"Expected DialogOptionsSelected >= 1, got {metrics.DialogOptionsSelected}");
+                Assert(metrics.QuestsCompleted >= 1,
+                    $"Expected QuestsCompleted >= 1, got {metrics.QuestsCompleted}");
+            }
+
+            var bossSim = new OfflineSimulatorRuntime(SimScenarios.MultiPhaseBoss(), fixedUtc);
+            var bossStorage = new ScriptStorage(Path.Combine(dir, "boss"));
+            using (var engine = new ScriptEngine(bossSim, bossStorage))
+            {
+                const string bossJs = """
+                    const bosses = world.findBosses(250);
+                    if (bosses.length !== 1 || bosses[0].targetable) {
+                      throw new Error("Expected 1 dormant boss (targetable=false), got: " + JSON.stringify(bosses));
+                    }
+                    if (world.findMonsters(250).length !== 0) {
+                      throw new Error("Dormant boss should not appear in findMonsters()");
+                    }
+
+                    const approach = nav.moveTo(bosses[0].x, bosses[0].y, { arriveDist: 20, timeoutMs: 15000 });
+                    if (!approach.arrived) throw new Error("Failed to approach dormant boss: " + JSON.stringify(approach));
+
+                    const woke = waitUntil(() => {
+                      const b = world.findBosses(250);
+                      return b.length > 0 && b[0].targetable;
+                    }, 3000, 50);
+                    if (!woke) throw new Error("Dormant boss did not wake up");
+
+                    const clearRes = combat.clearNearby({ radius: 80, skills: ["Q", "RMB"], timeoutMs: 10000 });
+                    if (!clearRes.cleared) throw new Error("Failed to kill awakened boss: " + JSON.stringify(clearRes));
+                    if (world.findBosses(250).length !== 0) throw new Error("Killed boss still returned by findBosses()");
+                    if (!quest.isCompleted("boss_hunt")) throw new Error("boss_hunt quest not completed");
+                    log("SIM_MULTIPHASE_BOSS_OK");
+                    """;
+
+                var sw = Stopwatch.StartNew();
+                Assert(engine.RunCode(bossJs, "sim_boss.js", dryRun: false), "Failed to start MultiPhaseBoss script");
+                Assert(engine.WaitForExit(5000), "MultiPhaseBoss script timed out");
+                sw.Stop();
+
+                var st = engine.GetStatus();
+                var metrics = bossSim.GetMetrics();
+                Assert(st.LastError == null, $"MultiPhaseBoss error: {st.LastError}");
+                Assert(st.Logs.Any(l => l.Message.Contains("SIM_MULTIPHASE_BOSS_OK")), "Missing SIM_MULTIPHASE_BOSS_OK log");
+                Assert(metrics.Kills >= 1, $"Expected Kills >= 1, got {metrics.Kills}");
+                Assert(metrics.QuestsCompleted >= 1, $"Expected QuestsCompleted >= 1, got {metrics.QuestsCompleted}");
+                Assert(sw.ElapsedMilliseconds < 1500, $"MultiPhaseBoss VirtualClock took too long: {sw.ElapsedMilliseconds}ms");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSnapshotReplayE2E()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var jsonlPath = Path.Combine(dir, "clearfell_recording.jsonl");
+            var fixedUtc = new DateTime(2026, 12, 18, 0, 0, 0, DateTimeKind.Utc);
+
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+            var recStorage = new ScriptStorage(Path.Combine(dir, "rec"));
+            using (var recorder = new SnapshotRecorder(jsonlPath, "clearfell_replay_test"))
+            {
+                recorder.Record(sim.GetSnapshot(), 0);
+                sim.StepTime(200);
+                recorder.Record(sim.GetSnapshot(), 200);
+                sim.StepTime(200);
+                recorder.Record(sim.GetSnapshot(), 400);
+
+                using (var navEngine = new ScriptEngine(sim, recStorage))
+                {
+                    const string transitionJs = """
+                        const bypassUna = nav.moveTo(30, 56, { arriveDist: 8, stepGrid: 10, holdMs: 100, timeoutMs: 10000 });
+                        if (!bypassUna.arrived) throw new Error("Failed to step around Una: " + JSON.stringify(bypassUna));
+                        const res = nav.interact("Clearfell", { arriveDist: 18, expectZoneChange: true, timeoutMs: 15000 });
+                        if (!res.ok || !res.zoneChanged) throw new Error("Failed to transition to G1_2: " + JSON.stringify(res));
+                        """;
+                    Assert(navEngine.RunCode(transitionJs, "enter_g1_2.js", dryRun: false), "Failed to start transition script");
+                    Assert(navEngine.WaitForExit(5000), "Transition script timed out");
+                    Assert(navEngine.GetStatus().LastError == null, $"Transition script error: {navEngine.GetStatus().LastError}");
+                }
+
+                Assert(sim.CurrentZoneCode == "G1_2", $"Expected G1_2 after transition, got {sim.CurrentZoneCode}");
+                recorder.Record(sim.GetSnapshot(), 600);
+                sim.StepTime(200);
+                recorder.Record(sim.GetSnapshot(), 800);
+                sim.StepTime(200);
+                recorder.Record(sim.GetSnapshot(), 1000);
+                Assert(recorder.FrameCount == 6, $"Expected 6 recorded frames, got {recorder.FrameCount}");
+            }
+
+            var lines = File.ReadAllLines(jsonlPath);
+            Assert(lines.Length == 7, $"Expected 1 header + 6 frame lines, got {lines.Length}");
+            var rleByAreaHash = new Dictionary<uint, int>();
+            int totalRleFrames = 0;
+            for (int i = 1; i < lines.Length; i++)
+            {
+                using var doc = JsonDocument.Parse(lines[i]);
+                var root = doc.RootElement;
+                var hash = root.GetProperty("areaHash").GetUInt32();
+                if (root.TryGetProperty("terrainRle", out var rleEl) && rleEl.ValueKind == JsonValueKind.String)
+                {
+                    var rle = rleEl.GetString()!;
+                    var tw = root.GetProperty("terrainWidth").GetInt32();
+                    var th = root.GetProperty("terrainHeight").GetInt32();
+                    var rawCells = tw * th;
+                    Assert(rle.Length > 0 && rle.Length < rawCells / 10,
+                        $"Expected compact RLE terrain (<10% of {rawCells} cells), got length {rle.Length}");
+                    totalRleFrames++;
+                    rleByAreaHash[hash] = rleByAreaHash.GetValueOrDefault(hash) + 1;
+                }
+            }
+            Assert(totalRleFrames == 2, $"Expected terrainRle emitted exactly twice (once per zone), got {totalRleFrames}");
+            Assert(rleByAreaHash.Count == 2 && rleByAreaHash.Values.All(c => c == 1),
+                "Each AreaHash must emit terrainRle exactly once");
+
+            const string replayJs = """
+                const seen = [];
+                for (let step = 0; step < 6; step++) {
+                  const tInfo = world.terrainInfo();
+                  if (!tInfo.ready || tInfo.width <= 0 || tInfo.height <= 0) {
+                    throw new Error("Terrain missing on replay step " + step + ": " + JSON.stringify(tInfo));
+                  }
+                  const area = game.areaCode();
+                  if (seen.indexOf(area) < 0) seen.push(area);
+                  input.tap("Q");
+                  nav.stepToward(60, 60);
+                  sleep(200);
+                }
+                log("REPLAY_AREAS=" + seen.join(","));
+                """;
+
+            var replay = SessionReplayRuntime.LoadFromFile(jsonlPath, initialUtc: fixedUtc);
+            var replayStorage = new ScriptStorage(Path.Combine(dir, "replay"));
+            using (var engine = new ScriptEngine(replay, replayStorage))
+            {
+                Assert(engine.RunCode(replayJs, "replay_dry.js", dryRun: true), "Failed to start replay dry-run script");
+                Assert(engine.WaitForExit(5000), "Replay dry-run script timed out");
+
+                var st = engine.GetStatus();
+                Assert(st.LastError == null, $"Replay dry-run error: {st.LastError}");
+                Assert(st.Logs.Any(l => l.Message.Contains("REPLAY_AREAS=G1_town,G1_2")),
+                    "Replay script did not observe both G1_town and G1_2");
+
+                var dryActions = engine.GetLastDryRunActions();
+                Assert(dryActions.Count >= 6, $"Expected >= 6 captured DryRunActions, got {dryActions.Count}");
+                Assert(st.DryRunActionCount == dryActions.Count,
+                    $"DryRunActionCount ({st.DryRunActionCount}) mismatch with GetLastDryRunActions().Count ({dryActions.Count})");
+
+                var summary = replay.GetSummary();
+                Assert(summary.TotalFrames == 6, $"Expected TotalFrames=6, got {summary.TotalFrames}");
+                Assert(summary.FramesPlayed == 6, $"Expected FramesPlayed=6, got {summary.FramesPlayed}");
+                Assert(summary.AreasSeen.Contains("G1_town") && summary.AreasSeen.Contains("G1_2"),
+                    $"Expected AreasSeen to include G1_town & G1_2, got [{string.Join(",", summary.AreasSeen)}]");
+            }
+
+            var replayBuiltIn = SessionReplayRuntime.LoadFromFile(jsonlPath, initialUtc: fixedUtc);
+            using (var engine2 = new ScriptEngine(replayBuiltIn, replayStorage))
+            {
+                Assert(engine2.RunCode(replayJs, "replay_builtin_guard.js", dryRun: false), "Failed to start built-in guard replay");
+                Assert(engine2.WaitForExit(5000), "Built-in guard replay timed out");
+                Assert(engine2.GetStatus().LastError == null, $"Built-in guard replay error: {engine2.GetStatus().LastError}");
+                var summary2 = replayBuiltIn.GetSummary();
+                Assert(summary2.TotalFrames == 6 && summary2.FramesPlayed == 6, "Built-in guard replay frame counts mismatch");
+                Assert(summary2.AttemptedActions.Count >= 6,
+                    $"Expected ReplaySummary.AttemptedActions >= 6, got {summary2.AttemptedActions.Count}");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestApiServerConcurrencyResetAndSessions()
+    {
+        var dir = CreateTempDir();
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var mock = new MockScriptRuntime();
+            using var scriptEngine = new ScriptEngine(mock, storage);
+
+            var enrichedState = new RadarState(
+                InGame: true,
+                AreaHash: 0x55667788u,
+                AreaLevel: 12,
+                MapVisible: true,
+                Zoom: 1.25f,
+                Player: new NumVec2(42, 64),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                HpPct: 88.5f,
+                ManaPct: 64.0f,
+                AutoFlask: true,
+                FlaskNote: "ready",
+                AreaCode: "G1_2",
+                CharName: "ApiTester",
+                CharLevel: 14,
+                EsPct: 72.5f,
+                ExploredCount: 1234,
+                NpcDialog: new Poe2Live.NpcDialogInfo(
+                    IsOpen: true,
+                    Title: "Una",
+                    Options: [new Poe2Live.UiNode(0x9001, "Secrets in the Dark", 100f, 200f, 300f, 40f, true, 1)],
+                    CanvasWidth: 2560f,
+                    CanvasHeight: 1600f),
+                Quests:
+                [
+                    new Poe2Live.QuestEntry("a1q1", "Secrets in the Dark", "Speak with Una", 1, false),
+                    new Poe2Live.QuestEntry("a1q0", "Reaching Clearfell", "Enter Clearfell", 0, true),
+                ]);
+
+            using var api = new ApiServer(() => enrichedState, watched, settings, pathing, rules, scriptEngine, port);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            Assert(scriptEngine.RunCode("input.tap('Q'); log('API_SESSION_HIST_OK');", "api_session_hist.js", dryRun: true),
+                "Failed to run history script");
+            Assert(scriptEngine.WaitForExit(4000), "History script timed out");
+
+            var sessionsJson = http.GetStringAsync("/api/scripts/sessions").GetAwaiter().GetResult();
+            using (var sDoc = JsonDocument.Parse(sessionsJson))
+            {
+                var sessionsEl = sDoc.RootElement.GetProperty("sessions");
+                Assert(sessionsEl.GetArrayLength() >= 1, "GET /api/scripts/sessions returned empty sessions array");
+                Assert(sessionsEl.EnumerateArray().Any(e => e.GetProperty("scriptName").GetString() == "api_session_hist.js"),
+                    "GET /api/scripts/sessions missing api_session_hist.js");
+                var dryEl = sDoc.RootElement.GetProperty("dryRunActions");
+                Assert(dryEl.GetArrayLength() >= 1, "GET /api/scripts/sessions missing dryRunActions");
+            }
+
+            var stateResp = http.GetAsync("/state").GetAwaiter().GetResult();
+            var stateJson = stateResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(stateResp.IsSuccessStatusCode, $"GET /state failed ({(int)stateResp.StatusCode}): {stateJson}");
+            using (var stDoc = JsonDocument.Parse(stateJson))
+            {
+                var root = stDoc.RootElement;
+                Assert(Math.Abs(root.GetProperty("esPct").GetDouble() - 72.5) < 0.01, "GET /state esPct mismatch");
+                Assert(root.GetProperty("exploredCount").GetInt32() == 1234, "GET /state exploredCount mismatch");
+                var dlg = root.GetProperty("npcDialog");
+                Assert(dlg.GetProperty("isOpen").GetBoolean() && dlg.GetProperty("title").GetString() == "Una",
+                    "GET /state npcDialog mismatch");
+                var quests = root.GetProperty("quests");
+                Assert(quests.GetArrayLength() == 2, $"GET /state expected 2 quests, got {quests.GetArrayLength()}");
+            }
+
+            var mutateBody = JsonSerializer.Serialize(new { fpsCap = 144, language = "en" });
+            var mutateRes = http.PostAsync("/api/settings", new StringContent(mutateBody, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(mutateRes.IsSuccessStatusCode, "POST /api/settings mutation failed");
+            Assert(settings.FpsCap == 144 && settings.Language == "en", "Settings mutation did not apply");
+
+            var resetRes = http.PostAsync("/api/settings/reset", new StringContent("", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(resetRes.IsSuccessStatusCode, "POST /api/settings/reset failed");
+            var resetJson = resetRes.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var rDoc = JsonDocument.Parse(resetJson))
+            {
+                Assert(rDoc.RootElement.GetProperty("fpsCap").GetInt32() == 60, "Reset fpsCap should be default 60");
+                Assert(rDoc.RootElement.GetProperty("language").GetString() == "zh", "Reset language should be default 'zh'");
+            }
+            Assert(settings.FpsCap == 60 && settings.Language == "zh", "In-memory RadarSettings did not reset to defaults");
+
+            var evalBody = JsonSerializer.Serialize(new { expression = "sleep(350); 42" });
+            var evalTask = http.PostAsync("/api/scripts/eval", new StringContent(evalBody, Encoding.UTF8, "application/json"));
+            Thread.Sleep(40);
+
+            var stateSw = Stopwatch.StartNew();
+            var concurrentState = http.GetStringAsync("/state").GetAwaiter().GetResult();
+            stateSw.Stop();
+
+            Assert(concurrentState.Contains("1234"),
+                "Concurrent GET /state returned unexpected payload");
+            Assert(stateSw.ElapsedMilliseconds < 220,
+                $"GET /state appears blocked by concurrent eval ({stateSw.ElapsedMilliseconds}ms)");
+
+            var evalResp = evalTask.GetAwaiter().GetResult();
+            Assert(evalResp.IsSuccessStatusCode, "POST /api/scripts/eval failed");
+            var evalJson = evalResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var eDoc = JsonDocument.Parse(evalJson))
+            {
+                Assert(eDoc.RootElement.GetProperty("ok").GetBoolean(), $"Eval failed: {evalJson}");
+                Assert(eDoc.RootElement.GetProperty("value").GetString() == "42", $"Expected eval value 42, got: {evalJson}");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
     }
 }
