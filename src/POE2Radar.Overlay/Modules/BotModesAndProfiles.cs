@@ -40,7 +40,7 @@ public sealed record CampaignProfile(
                         Pattern: "Una",
                         ExpectZoneChange: false,
                         Once: true,
-                        DialogOption: "Secrets in the Dark"),
+                        DialogOption: "Secrets in the Dark|黑暗中的秘密"),
                     new ProfileGoal(
                         Id: "exit_clearfell",
                         Type: "portal",
@@ -62,7 +62,7 @@ public sealed record CampaignProfile(
                     new ProfileGoal(
                         Id: "visit_mud_burrow",
                         Type: "landmark",
-                        Pattern: "Mud Burrow",
+                        Pattern: "Mud Burrow|泥沼陋居",
                         ExpectZoneChange: false,
                         Once: true),
                     new ProfileGoal(
@@ -667,6 +667,22 @@ public sealed class CampaignProfileMode : IBotMode
         if (string.IsNullOrEmpty(pattern)) return true;
         if (string.IsNullOrEmpty(text)) return false;
 
+        if (pattern.Contains('|'))
+        {
+            foreach (var raw in pattern.Split('|'))
+            {
+                var seg = raw.Trim();
+                if (seg.Length == 0) continue;
+                if (MatchesSinglePattern(text, seg)) return true;
+            }
+            return false;
+        }
+
+        return MatchesSinglePattern(text, pattern);
+    }
+
+    private static bool MatchesSinglePattern(string text, string pattern)
+    {
         if (pattern.Contains('*') || pattern.Contains('?'))
         {
             var regex = "^" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";

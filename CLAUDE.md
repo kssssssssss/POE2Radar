@@ -25,6 +25,12 @@ clearly gated — a personal QoL tool, not a headless bot.
 - `src/POE2Radar.Overlay` — tick loop, Direct2D overlay, HTTP API, opt-in input. The deliverable `.exe`.
 - `src/POE2Radar.Research` — dev-time discovery/validation tooling. Never linked into the overlay.
 
+**Bilingual ZH/EN Support (中英双语规范).** Every user-facing UI label, button, status, tooltip, and panel in
+`OverlayRenderer`, `SettingsForm`, `Localization.cs`, and `DashboardHtml.cs` MUST support both Chinese (`zh`)
+and English (`en`) via `L10n` / `I18N`. All game-text matching in scripts, profiles, and tests MUST support
+pipe-separated bilingual aliases (`"EN|繁中|简中"`) so scripts work on English, Traditional Chinese, and
+Simplified Chinese PoE2 clients.
+
 ## Architecture
 
 **Entry point:** `src/POE2Radar.Overlay/Program.cs` — attach (`ProcessHandle.AttachToPoE`) →

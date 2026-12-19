@@ -121,6 +121,39 @@ internal static class L10n
         };
     }
 
+    public static string SessionState(string state, bool zh)
+    {
+        if (string.IsNullOrEmpty(state)) return "";
+        return state.ToLowerInvariant() switch
+        {
+            "idle"      => zh ? "空闲" : "Idle",
+            "starting"  => zh ? "启动中" : "Starting",
+            "running"   => zh ? "运行中" : "Running",
+            "paused"    => zh ? "已暂停" : "Paused",
+            "stopping"  => zh ? "停止中" : "Stopping",
+            "completed" => zh ? "已完成" : "Completed",
+            "cancelled" => zh ? "已取消" : "Cancelled",
+            "faulted"   => zh ? "异常终止" : "Faulted",
+            _           => state,
+        };
+    }
+
+    public static string DecisionBandName(string band, bool zh)
+    {
+        if (string.IsNullOrEmpty(band)) return "";
+        return band.ToLowerInvariant() switch
+        {
+            "idle"        => zh ? "空闲" : "Idle",
+            "survival"    => zh ? "生存保命" : "Survival",
+            "hazarddodge" => zh ? "规避危险" : "Hazard Dodge",
+            "interrupt"   => zh ? "打断/防卡" : "Interrupt",
+            "combat"      => zh ? "自动战斗" : "Combat",
+            "objective"   => zh ? "剧情目标" : "Objective",
+            "navigation"  => zh ? "路径导航" : "Navigation",
+            _             => band,
+        };
+    }
+
     /// <summary>
     /// Estimate display width in pixels for mixed ASCII + CJK text so Direct2D panels
     /// and segmented HUD text never clip or overlap when rendering Chinese characters.

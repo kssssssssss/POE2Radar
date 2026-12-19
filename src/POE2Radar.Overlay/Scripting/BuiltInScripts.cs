@@ -339,10 +339,13 @@ if (dlgOpen) {
     const sel = ui.selectDialog(0);
     check("ui.selectDialog(0) Dry-Run", sel.ok === true && sel.reason === "dry_run_clicked", `opt="${sel.option.text}" -> (${sel.option.screenX},${sel.option.screenY})`);
   } else if (RUN_LIVE_DIALOG_CLICK) {
-    const bye = opts.find(o => o.text.toLowerCase().indexOf("goodbye") >= 0);
+    const bye = opts.find(o => {
+      const txt = (o.text || "").toLowerCase();
+      return txt.indexOf("goodbye") >= 0 || txt.indexOf("再會") >= 0 || txt.indexOf("再见") >= 0;
+    });
     if (bye) {
-      const sel = ui.selectDialog(bye.index, 300);
-      check("ui.selectDialog(Goodbye) 实机点击", sel.ok === true, `clicked (${bye.screenX},${bye.screenY})`);
+      const sel = ui.selectDialog("Goodbye|再會|再见", 300);
+      check("ui.selectDialog(\"Goodbye|再會|再见\") 实机点击", sel.ok === true, `clicked (${bye.screenX},${bye.screenY})`);
     } else {
       const closed = ui.closeDialog(false, 250);
       check("ui.closeDialog() 实机关闭", closed === true, "Escape sent");

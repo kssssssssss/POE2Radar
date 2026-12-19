@@ -84,6 +84,7 @@ internal static class ScriptSelfTest
         RunTest("28. StrategyRunner: 6-Band Preemption (AutoFlask Survival > Combat > CampaignProfileMode)", TestStrategyRunnerPreemptionAndCampaign);
         RunTest("29. StrategyRunner + SessionRecorderPlugin -> SessionReplayRuntime E2E", TestStrategyRunnerRecorderReplayE2E);
         RunTest("30. ApiServer: /api/strategy/status, /api/strategy/traces & /api/sim/run E2E", TestApiServerStrategyAndSimEndpointsE2E);
+        RunTest("31. Bilingual: Pipe-Alias Matching (EN/ZH-TW/ZH-CN) & ZH Dialog/Quest Profile", TestBilingualAliasesLocalizationAndDashboard);
 
         Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
@@ -2396,6 +2397,176 @@ internal static class ScriptSelfTest
             }
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBilingualAliasesLocalizationAndDashboard()
+    {
+        // 1) Pipe-separated bilingual alias matching (EN / ZH-TW / ZH-CN + wildcards)
+        Assert(ScriptHostContext.MatchesPattern("Secrets in the Dark", "Secrets in the Dark|黑暗中的秘密"),
+            "MatchesPattern failed EN side of Secrets in the Dark alias");
+        Assert(ScriptHostContext.MatchesPattern("黑暗中的秘密", "Secrets in the Dark|黑暗中的秘密"),
+            "MatchesPattern failed ZH-TW side of Secrets in the Dark alias");
+        Assert(!ScriptHostContext.MatchesPattern("Ogham Manor", "Secrets in the Dark|黑暗中的秘密"),
+            "MatchesPattern falsely matched unrelated text");
+
+        Assert(ScriptHostContext.MatchesPattern("Goodbye", "Goodbye|再會|再见"),
+            "MatchesPattern failed EN Goodbye");
+        Assert(ScriptHostContext.MatchesPattern("goodbye", "Goodbye|再會|再见"),
+            "MatchesPattern failed case-insensitive EN goodbye");
+        Assert(ScriptHostContext.MatchesPattern("再會", "Goodbye|再會|再见"),
+            "MatchesPattern failed ZH-TW 再會");
+        Assert(ScriptHostContext.MatchesPattern("再见", "Goodbye|再會|再见"),
+            "MatchesPattern failed ZH-CN 再见");
+        Assert(!ScriptHostContext.MatchesPattern("購買或販售物品", "Goodbye|再會|再见"),
+            "MatchesPattern falsely matched Trade option");
+        Assert(ScriptHostContext.MatchesPattern("再會", "|Goodbye||再會|"),
+            "MatchesPattern failed with empty pipe segments");
+
+        Assert(ScriptHostContext.MatchesPattern("Clearfell Encampment", "*Clearfell*|*皆伐*"),
+            "MatchesPattern failed EN wildcard alias");
+        Assert(ScriptHostContext.MatchesPattern("皆伐營地", "*Clearfell*|*皆伐*"),
+            "MatchesPattern failed ZH wildcard alias");
+        Assert(!ScriptHostContext.MatchesPattern("Ogham Manor", "*Clearfell*|*皆伐*"),
+            "MatchesPattern wildcard falsely matched unrelated area");
+
+        var dir = CreateTempDir();
+        try
+        {
+            const uint areaHash = 0x778899AAu;
+            var zhDialog = new Poe2Live.NpcDialogInfo(
+                IsOpen: true,
+                Title: "烏娜",
+                Options:
+                [
+                    new Poe2Live.UiNode(0x6001, "購買或販售物品", 120f, 100f, 260f, 36f, true, 2),
+                    new Poe2Live.UiNode(0x6002, "黑暗中的秘密", 120f, 148f, 260f, 36f, true, 2),
+                    new Poe2Live.UiNode(0x6003, "再會", 120f, 196f, 260f, 36f, true, 2),
+                ],
+                CanvasWidth: 1920f,
+                CanvasHeight: 1080f);
+
+            var zhQuests = new Poe2Live.QuestEntry[]
+            {
+                new("a1q1", "黑暗中的秘密", "與烏娜交談", 1, false),
+            };
+
+            var zhSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: "G1_town",
+                AreaLevel: 1,
+                AreaHash: areaHash,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(30, 30),
+                PlayerWorld: default,
+                PlayerName: "雙語測試員",
+                PlayerLevel: 3,
+                Vitals: new Poe2Live.Vitals(300, 300, 120, 120, 0, 0),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: null,
+                ExploredCount: 10,
+                IsCellExplored: static (_, _) => false,
+                CameraMatrix: null,
+                WindowX: 0,
+                WindowY: 0,
+                WindowWidth: 1920,
+                WindowHeight: 1080,
+                NpcDialog: zhDialog,
+                Quests: zhQuests);
+
+            // 2) JS script against Traditional Chinese snapshot using pipe-separated bilingual aliases
+            var zhRt = new StaticSnapshotRuntime(zhSnap);
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            using (var engine = new ScriptEngine(zhRt, storage))
+            {
+                const string js = """
+                    if (ui.dialogTitle() !== "烏娜") throw new Error("unexpected dialog title: " + ui.dialogTitle());
+                    if (!quest.has("Secrets in the Dark|黑暗中的秘密")) throw new Error("bilingual quest.has failed");
+                    const sel = ui.selectDialog("Goodbye|再會|再见", 0);
+                    if (!sel.ok || sel.option.text !== "再會") throw new Error("bilingual selectDialog failed: " + JSON.stringify(sel));
+                    log("BILINGUAL_JS_OK:" + sel.option.text);
+                    """;
+
+                Assert(engine.RunCode(js, "bilingual_zh_tw.js", dryRun: false), "Failed to launch bilingual JS test");
+                Assert(engine.WaitForExit(5000), "Bilingual JS test timed out");
+                var st = engine.GetStatus();
+                Assert(st.LastError == null, $"Bilingual JS test error: {st.LastError}");
+                Assert(st.Logs.Any(l => l.Message.Contains("BILINGUAL_JS_OK:再會")),
+                    "Bilingual JS script did not log BILINGUAL_JS_OK:再會");
+                Assert(zhRt.MockInput.Actions.Any(a => a == "Click:Left@250,214"),
+                    $"Expected click on 再會 option at 250,214, got [{string.Join(", ", zhRt.MockInput.Actions)}]");
+            }
+
+            // 3) CampaignProfileMode(CreateDefaultClearfell) against Traditional Chinese dialog option
+            var clock = new VirtualClock(new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc));
+            var world = new WorldModel(clock);
+            var recInput = new RecordingScriptInput();
+            using var arbiter = new InputArbiter(recInput, clock);
+            var nav = new NavigatorService(clock);
+            var modeStorage = new ScriptStorage(Path.Combine(dir, "profile_scripts"));
+            var mode = new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell());
+
+            var res = mode.EvaluateTick(zhSnap, world, arbiter, nav, modeStorage, CancellationToken.None);
+            Assert(res.Handled && res.Band == "Objective",
+                $"Expected CampaignProfileMode to handle ZH dialog in Objective band, got Handled={res.Handled} Band={res.Band} Summary={res.Summary}");
+            Assert(res.Summary.Contains("clicked:黑暗中的秘密"),
+                $"Expected clicked:黑暗中的秘密 in summary, got: {res.Summary}");
+            Assert(modeStorage.GetState($"profile:{areaHash}:talk_una") is true,
+                "Expected talk_una goal to be marked done after selecting ZH dialog option");
+            Assert(recInput.Actions.Any(a => a == "Click:Left@250,166"),
+                $"Expected click on 黑暗中的秘密 at 250,166, got [{string.Join(", ", recInput.Actions)}]");
+            Assert(recInput.Actions.Contains("Tap:0x1B"),
+                $"Expected Escape tap to close dialog, got [{string.Join(", ", recInput.Actions)}]");
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // 4) L10n.SessionState & L10n.DecisionBandName ZH/EN localization
+        string[] sessionStates = ["Idle", "Starting", "Running", "Paused", "Stopping", "Completed", "Cancelled", "Faulted"];
+        foreach (var s in sessionStates)
+        {
+            var zh = L10n.SessionState(s, zh: true);
+            var en = L10n.SessionState(s, zh: false);
+            Assert(!string.IsNullOrWhiteSpace(zh) && !string.IsNullOrWhiteSpace(en),
+                $"L10n.SessionState returned empty for {s}: zh='{zh}' en='{en}'");
+            Assert(zh != en, $"L10n.SessionState did not localize {s} into distinct ZH/EN strings ('{zh}')");
+        }
+
+        string[] bands = ["Idle", "Survival", "HazardDodge", "Interrupt", "Combat", "Objective", "Navigation"];
+        foreach (var b in bands)
+        {
+            var zh = L10n.DecisionBandName(b, zh: true);
+            var en = L10n.DecisionBandName(b, zh: false);
+            Assert(!string.IsNullOrWhiteSpace(zh) && !string.IsNullOrWhiteSpace(en),
+                $"L10n.DecisionBandName returned empty for {b}: zh='{zh}' en='{en}'");
+            Assert(zh != en, $"L10n.DecisionBandName did not localize {b} into distinct ZH/EN strings ('{zh}')");
+        }
+
+        // 5) DashboardHtml I18N.zh and I18N.en coverage for new bilingual controls
+        var html = DashboardHtml.Page;
+        var zhStart = html.IndexOf("zh:{", StringComparison.Ordinal);
+        var enStart = html.IndexOf("en:{", zhStart > 0 ? zhStart : 0, StringComparison.Ordinal);
+        var i18nEnd = html.IndexOf("const ZH_MAP=", enStart > 0 ? enStart : 0, StringComparison.Ordinal);
+        Assert(zhStart > 0 && enStart > zhStart && i18nEnd > enStart,
+            "Failed to locate I18N.zh and I18N.en blocks in DashboardHtml.Page");
+        var zhBlock = html[zhStart..enStart];
+        var enBlock = html[enStart..i18nEnd];
+
+        string[] requiredKeys = ["snip_plan:", "btn_eval:", "strat_title:", "sim_run_btn:", "bp_count:", "strat_start:", "strat_stop:"];
+        foreach (var key in requiredKeys)
+        {
+            Assert(zhBlock.Contains(key, StringComparison.Ordinal), $"DashboardHtml I18N.zh missing key {key}");
+            Assert(enBlock.Contains(key, StringComparison.Ordinal), $"DashboardHtml I18N.en missing key {key}");
+        }
+    }
+
+    private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot) : IScriptRuntime
+    {
+        public RecordingScriptInput MockInput { get; } = new();
+        public IScriptInput Input => MockInput;
+        public bool AutoRulesEnabled { get; set; } = true;
+        public ScriptGameSnapshot GetSnapshot() => snapshot;
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
     }
 
     private sealed class ConcurrencyProbingInput : IScriptInput

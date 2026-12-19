@@ -107,9 +107,25 @@ internal sealed class ScriptHostContext
         return at >= 0 ? name[..at] : name;
     }
 
-    public static bool MatchesPattern(string text, string pattern)
+    public static bool MatchesPattern(string? text, string pattern)
     {
         if (string.IsNullOrEmpty(pattern)) return true;
+        if (text == null) return false;
+        if (pattern.Contains('|'))
+        {
+            foreach (var raw in pattern.Split('|'))
+            {
+                var seg = raw.Trim();
+                if (seg.Length == 0) continue;
+                if (MatchesSinglePattern(text, seg)) return true;
+            }
+            return false;
+        }
+        return MatchesSinglePattern(text, pattern);
+    }
+
+    private static bool MatchesSinglePattern(string text, string pattern)
+    {
         if (pattern.Contains('*') || pattern.Contains('?'))
         {
             var regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern)

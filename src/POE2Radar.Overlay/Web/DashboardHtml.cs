@@ -274,12 +274,12 @@ tr.watched{background:#2a3a2a}
       <!-- Campaign snippet palette -->
       <div class="snippet-bar">
         <span style="color:#889" data-i18n="snippets_lbl">快捷插入:</span>
-        <button class="btn" onclick="insertSnippet('plan')">+ 区域剧情模板</button>
-        <button class="btn" onclick="insertSnippet('combat')">+ 清怪</button>
-        <button class="btn" onclick="insertSnippet('landmark')">+ 寻路地标</button>
-        <button class="btn" onclick="insertSnippet('interact')">+ 交互过图</button>
-        <button class="btn" onclick="insertSnippet('explore')">+ 探索未知</button>
-        <button class="btn" onclick="insertSnippet('wait')">+ 等待条件</button>
+        <button class="btn" data-i18n="snip_plan" onclick="insertSnippet('plan')">+ 区域剧情模板</button>
+        <button class="btn" data-i18n="snip_combat" onclick="insertSnippet('combat')">+ 清怪</button>
+        <button class="btn" data-i18n="snip_landmark" onclick="insertSnippet('landmark')">+ 寻路地标</button>
+        <button class="btn" data-i18n="snip_interact" onclick="insertSnippet('interact')">+ 交互过图</button>
+        <button class="btn" data-i18n="snip_explore" onclick="insertSnippet('explore')">+ 探索未知</button>
+        <button class="btn" data-i18n="snip_wait" onclick="insertSnippet('wait')">+ 等待条件</button>
         <button class="btn" style="color:#f99" onclick="insertSnippet('debugger')">+ debugger;</button>
       </div>
       <!-- Custom syntax-highlighted editor with line-number breakpoint gutter -->
@@ -308,11 +308,11 @@ tr.watched{background:#2a3a2a}
           </div>
         </div>
         <div class="dbg-card">
-          <h4><span data-i18n="repl_title">交互式调试控制台 (REPL)</span><button class="btn" style="background:#333;color:#ccc;padding:1px 6px;font-size:10px" onclick="$('replOut').textContent=''">清空</button></h4>
+          <h4><span data-i18n="repl_title">交互式调试控制台 (REPL)</span><button class="btn" style="background:#333;color:#ccc;padding:1px 6px;font-size:10px" data-i18n="btn_clear_logs" onclick="$('replOut').textContent=''">清空</button></h4>
           <div id="replOut" class="repl-out"></div>
           <div style="display:flex;gap:4px">
             <input type="text" id="replInput" data-i18n-ph="ph_repl" placeholder="输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)" style="flex:1;font-family:Consolas,monospace;font-size:11px">
-            <button class="btn btn-save" style="padding:3px 10px;font-size:11px" onclick="evalRepl()">求值</button>
+            <button class="btn btn-save" style="padding:3px 10px;font-size:11px" data-i18n="btn_eval" onclick="evalRepl()">求值</button>
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">
             <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('game.areaCode()')">areaCode</button>
@@ -320,8 +320,33 @@ tr.watched{background:#2a3a2a}
             <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.findMonsters(80)')">monsters</button>
             <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.findTransitions()')">exits</button>
             <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.landmarks()')">landmarks</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('quest.list()')">quests</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('ui.dialogOptions()')">dialog</button>
           </div>
         </div>
+      </div>
+
+      <!-- Strategy Runner & Offline Simulator -->
+      <div class="dbg-card" style="margin-top:8px">
+        <h4>
+          <span data-i18n="strat_title">策略引擎 &amp; 离线模拟</span>
+          <span id="stratBadge" class="script-badge badge-stop" data-i18n="script_stopped">已停止</span>
+        </h4>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px">
+          <button class="btn btn-add" data-i18n="strat_start" onclick="startStrategy()">▶ 启动策略</button>
+          <button class="btn btn-rm" data-i18n="strat_stop" onclick="stopStrategy()">■ 停止策略</button>
+          <span id="stratInfo" style="color:#9cf;font-family:Consolas,monospace">-</span>
+          <span style="color:#445;margin-left:auto">|</span>
+          <label style="color:#aaa" data-i18n="sim_scenario_lbl">场景:</label>
+          <select id="simScenario" style="background:#181822;color:#ddd;border:1px solid #444;border-radius:4px;padding:3px 6px;font-size:11px">
+            <option value="ClearfellCampaign" data-i18n="sim_sc_clearfell">Clearfell 战役流程</option>
+            <option value="MultiPhaseBoss" data-i18n="sim_sc_boss">多阶段 Boss 战</option>
+            <option value="NarrowCorridorMaze" data-i18n="sim_sc_maze">窄道迷宫寻路</option>
+            <option value="HighDpiTownDialog" data-i18n="sim_sc_dialog">高DPI 城镇对话</option>
+          </select>
+          <button class="btn" id="btnRunSim" style="background:#3a2f5a;color:#c9f" data-i18n="sim_run_btn" onclick="runOfflineSim()">⚡ 运行离线模拟</button>
+        </div>
+        <div id="simResult" style="margin-top:5px;font-size:11px;color:#9ab;font-family:Consolas,monospace"></div>
       </div>
 
       <div class="dbg-card" style="margin-top:8px">
@@ -331,7 +356,7 @@ tr.watched{background:#2a3a2a}
 
       <details style="margin-top:8px;background:#22222e;border-radius:6px;padding:8px;font-size:11px;color:#bbb">
         <summary style="cursor:pointer;color:#78b4ff;font-weight:bold" data-i18n="script_api_ref">脚本 API 速查（点击展开）</summary>
-        <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">全局函数: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning() | debugger;
+        <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">Global / 全局: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning() | debugger;
 game:     inGame() | isFocused() | areaCode() | areaLevel() | areaHash() | isMapOpen() | windowRect()
           waitInGame(ms) | waitForZoneChange(fromHash, ms) | waitForArea(pattern, ms)
 player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | distanceTo(x, y)
@@ -490,7 +515,12 @@ const I18N={
     script_f6_hint:'F6 启停 · 点击行号设断点 · Ctrl+S 保存 · F5 继续 · F10 单步',btn_new_script:'+ 新建',btn_del_script:'删除',ph_script_name:'脚本名 (如 act1_quest.js)',
     btn_validate:'✓ 语法检查',btn_run_script:'▶ 运行',btn_dry_run:'🧪 模拟运行',btn_debug_run:'🐞 调试运行',btn_stop_script:'■ 停止',script_logs_title:'运行日志',btn_clear_logs:'清空',
     dbg_dry_opt:'调试时模拟输入(安全)',dbg_pause_entry:'首行暂停',dbg_pause:'暂停',dbg_cont:'继续',dbg_over:'单步跳过',dbg_into:'单步进入',dbg_out:'步出',btn_clear_bp:'清除断点',
-    snippets_lbl:'快捷插入:',live_picker_title:'实时游戏数据拾取',pick_area:'+ 插入当前区域判断',pick_pos:'+ 插入当前坐标寻路',pick_interact:'+ 插入选中实体交互',
+    snippets_lbl:'快捷插入:',snip_plan:'+ 区域剧情模板',snip_combat:'+ 清怪',snip_landmark:'+ 寻路地标',snip_interact:'+ 交互过图',snip_explore:'+ 探索未知',snip_wait:'+ 等待条件',
+    bp_count:'断点: {n}',btn_eval:'求值',syntax_ok:'✓ 语法检查通过',syntax_err:'✗ 行 {l}:{c} {e}',
+    live_picker_title:'实时游戏数据拾取',picker_area:'区域',picker_pos:'坐标',picker_none:'-- 无出口/NPC --',pick_area:'+ 插入当前区域判断',pick_pos:'+ 插入当前坐标寻路',pick_interact:'+ 插入选中实体交互',
+    strat_title:'策略引擎 & 离线模拟',strat_start:'▶ 启动策略',strat_stop:'■ 停止策略',strat_running:'运行中',strat_unavail:'不可用',
+    sim_scenario_lbl:'场景:',sim_sc_clearfell:'Clearfell 战役流程',sim_sc_boss:'多阶段 Boss 战',sim_sc_maze:'窄道迷宫寻路',sim_sc_dialog:'高DPI 城镇对话',
+    sim_run_btn:'⚡ 运行离线模拟',sim_running:'离线模拟运行中...',sim_done:'模拟完成',sim_fail:'模拟失败',sim_ticks:'帧',sim_kills:'击杀',sim_quests:'任务',sim_dialogs:'对话',
     dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
     ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
@@ -537,7 +567,12 @@ const I18N={
     script_f6_hint:'F6 start/stop · Click line# for breakpoint · Ctrl+S save · F5 continue · F10 step',btn_new_script:'+ New',btn_del_script:'Delete',ph_script_name:'Script name (e.g. act1.js)',
     btn_validate:'✓ Check Syntax',btn_run_script:'▶ Run',btn_dry_run:'🧪 Dry-Run',btn_debug_run:'🐞 Debug',btn_stop_script:'■ Stop',script_logs_title:'Execution Logs',btn_clear_logs:'Clear',
     dbg_dry_opt:'Dry-run input (safe)',dbg_pause_entry:'Pause on entry',dbg_pause:'Pause',dbg_cont:'Continue',dbg_over:'Step Over',dbg_into:'Step Into',dbg_out:'Step Out',btn_clear_bp:'Clear BPs',
-    snippets_lbl:'Snippets:',live_picker_title:'Live Game Picker',pick_area:'+ Insert Area Check',pick_pos:'+ Insert Current Grid',pick_interact:'+ Insert Entity Interact',
+    snippets_lbl:'Snippets:',snip_plan:'+ Area Plan',snip_combat:'+ Clear Monsters',snip_landmark:'+ Move Landmark',snip_interact:'+ Interact/Exit',snip_explore:'+ Explore',snip_wait:'+ Wait Until',
+    bp_count:'Breakpoints: {n}',btn_eval:'Eval',syntax_ok:'✓ Syntax OK',syntax_err:'✗ Line {l}:{c} {e}',
+    live_picker_title:'Live Game Picker',picker_area:'Area',picker_pos:'Pos',picker_none:'-- No Exit/NPC --',pick_area:'+ Insert Area Check',pick_pos:'+ Insert Current Grid',pick_interact:'+ Insert Entity Interact',
+    strat_title:'Strategy Runner & Offline Sim',strat_start:'▶ Start Strategy',strat_stop:'■ Stop Strategy',strat_running:'Running',strat_unavail:'Unavailable',
+    sim_scenario_lbl:'Scenario:',sim_sc_clearfell:'Clearfell Campaign',sim_sc_boss:'Multi-Phase Boss',sim_sc_maze:'Narrow Corridor Maze',sim_sc_dialog:'High-DPI Town Dialog',
+    sim_run_btn:'⚡ Run Offline Sim',sim_running:'Running offline simulation...',sim_done:'Sim Done',sim_fail:'Sim Failed',sim_ticks:'ticks',sim_kills:'kills',sim_quests:'quests',sim_dialogs:'dialogs',
     dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
     ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
@@ -548,6 +583,7 @@ const I18N={
 const ZH_MAP={
   // Categories & Rarities & Leagues
   'Monster':'怪物','Player':'玩家','Npc':'NPC','Chest':'宝箱','Transition':'出口','Object':'物件','Other':'其他',
+  'Idle':'空闲','Survival':'生存保命','HazardDodge':'规避危险','Interrupt':'打断/防卡','Combat':'自动战斗','Objective':'剧情目标','Navigation':'路径导航',
   'Normal':'普通','Magic':'魔法','Rare':'稀有','Unique':'传奇','NonMonster':'-',
   'Expedition':'先祖秘藏','Breach':'裂隙','Ritual':'祭祀','Delirium':'惊悸迷雾','Abyss':'深渊','Incursion':'穿越',
   'Legion':'军团','Betrayal':'辛迪加','Ultimatum':'致命贪婪','Sanctum':'圣所','Delve':'矿坑','Heist':'夺宝奇兵','Blight':'菌潮','Hellscape':'天灾',
@@ -640,6 +676,13 @@ function applyI18n(){
   if(activeTab==='landmarks')filterLandmarks();
   if(activeTab==='hidden')refreshHidden();
   if(activeTab==='keybinds')loadKeybinds();
+  if($('ideBpCount'))$('ideBpCount').textContent=t('bp_count').replace('{n}',breakpoints.size);
+  if(activeTab==='scripts'){
+    refreshLivePicker();
+    if(lastScriptStatus)renderScriptStatus(lastScriptStatus);
+    if(lastStratStatus)renderStrategyStatus(lastStratStatus);
+    if(lastSimResult)renderSimResult(lastSimResult);
+  }
 }
 
 async function toggleLang(){
@@ -1454,7 +1497,7 @@ async function saveKeybinds(){
 }
 
 // ── SCRIPTS & CUSTOM IDE DEBUGGER ──
-let scriptFiles=[], currentScript='', breakpoints=new Set(), dbgCurrentLine=0, dbgErrorLine=0, lastLiveState=null;
+let scriptFiles=[], currentScript='', breakpoints=new Set(), dbgCurrentLine=0, dbgErrorLine=0, lastLiveState=null, lastScriptStatus=null, lastStratStatus=null, lastSimResult=null;
 
 const JS_KW=new Set(['const','let','var','function','return','if','else','for','while','do','break','continue','switch','case','default','try','catch','finally','throw','new','typeof','instanceof','in','of','true','false','null','undefined','async','await']);
 const JS_API=new Set(['game','player','world','nav','combat','input','ui','quest','script','log','sleep','waitUntil','isRunning']);
@@ -1504,7 +1547,7 @@ function renderEditorOverlay(){
   hl.innerHTML=hlHtml;
   gt.innerHTML=gtHtml;
   syncEditorScroll();
-  $('ideBpCount').textContent=(lang==='zh'?'断点: ':'BPs: ')+breakpoints.size;
+  $('ideBpCount').textContent=t('bp_count').replace('{n}',breakpoints.size);
 }
 function syncEditorScroll(){
   const ed=$('scriptEditor'), hl=$('scriptHighlight'), gt=$('scriptGutter');
@@ -1551,14 +1594,14 @@ function refreshLivePicker(){
   const area=lastLiveState?.areaCode||'-';
   const px=lastLiveState?.player?.x?.toFixed?.(1)??'-';
   const py=lastLiveState?.player?.y?.toFixed?.(1)??'-';
-  $('pickerInfo').innerHTML=`区域: <b style="color:#fff">${area}</b><br>坐标: <b style="color:#9f9">(${px}, ${py})</b>`;
+  $('pickerInfo').innerHTML=`${t('picker_area')}: <b style="color:#fff">${area}</b><br>${t('picker_pos')}: <b style="color:#9f9">(${px}, ${py})</b>`;
   const sel=$('pickerEntity');
   const prev=sel.value;
   const opts=entities.filter(e=>e.category==='Transition'||e.category==='Npc'||e.poi).slice(0,40);
   sel.innerHTML=opts.map(e=>{
     const short=e.metadata.split('/').pop().replace(/@\d+$/,'');
     return `<option value="${esc(short)}">[${tr(e.category)}] ${short} (${e.dist})</option>`;
-  }).join('')||`<option value="">-- 无出口/NPC --</option>`;
+  }).join('')||`<option value="">${t('picker_none')}</option>`;
   if(prev) sel.value=prev;
 }
 function insertLiveArea(){
@@ -1583,6 +1626,7 @@ async function loadScriptsTab(){
   if(!currentScript && scriptFiles.length>0) await selectScript(scriptFiles[0].name);
   else renderEditorOverlay();
   refreshLivePicker();
+  pollStrategyStatus();
 }
 function renderScriptList(){
   $('scriptList').innerHTML=scriptFiles.map(s=>
@@ -1604,7 +1648,9 @@ function newScript(){
   currentScript='';
   dbgErrorLine=0; dbgCurrentLine=0;
   $('scriptName').value='custom_campaign.js';
-  $('scriptEditor').value='// 自定义过剧情脚本\nscript.setStep("开始推进");\nconst area = game.areaCode();\nlog("当前区域: " + area + " 坐标=" + JSON.stringify(player.grid()));\n';
+  $('scriptEditor').value=lang==='en'
+    ? '// Custom campaign automation script\nscript.setStep("Starting campaign");\nconst area = game.areaCode();\nlog("Area: " + area + " pos=" + JSON.stringify(player.grid()));\n'
+    : '// 自定义过剧情脚本\nscript.setStep("开始推进");\nconst area = game.areaCode();\nlog("当前区域: " + area + " 坐标=" + JSON.stringify(player.grid()));\n';
   renderScriptList(); renderEditorOverlay();
   $('scriptName').focus();
 }
@@ -1627,11 +1673,11 @@ async function validateCurrentScript(){
   if(res.ok){
     dbgErrorLine=0;
     $('ideSyntaxMsg').style.color='#7f9';
-    $('ideSyntaxMsg').textContent=lang==='zh'?'✓ 语法检查通过':'✓ Syntax OK';
+    $('ideSyntaxMsg').textContent=t('syntax_ok');
   }else{
     dbgErrorLine=res.line||1;
     $('ideSyntaxMsg').style.color='#f77';
-    $('ideSyntaxMsg').textContent=`✗ 行 ${res.line}:${res.column} ${res.error}`;
+    $('ideSyntaxMsg').textContent=t('syntax_err').replace('{l}',res.line).replace('{c}',res.column).replace('{e}',res.error);
   }
   renderEditorOverlay();
   return res.ok;
@@ -1685,6 +1731,7 @@ async function quickEval(expr){
 }
 function renderScriptStatus(st){
   if(!st) return;
+  lastScriptStatus=st;
   const badge=$('scriptBadge');
   if(st.running){
     if(st.paused){ badge.className='script-badge badge-pause'; badge.textContent=`${t('script_paused')} @ L${st.currentLine}`; }
@@ -1725,12 +1772,73 @@ function renderScriptStatus(st){
   }).join('\n');
   if(atBottom) logsEl.scrollTop=logsEl.scrollHeight;
 }
+function renderStrategyStatus(st){
+  lastStratStatus=st;
+  const badge=$('stratBadge'), info=$('stratInfo');
+  if(!badge||!info) return;
+  if(!st || st.error){
+    badge.className='script-badge badge-stop';
+    badge.textContent=t('strat_unavail');
+    info.textContent=st?.error||'-';
+    return;
+  }
+  badge.className='script-badge '+(st.running?'badge-run':'badge-stop');
+  badge.textContent=st.running?t('strat_running'):t('script_stopped');
+  const band=tr(st.lastBand||'Idle');
+  info.textContent=`${st.modeName||'-'} | ${band} | ${st.ticks||0} ${t('sim_ticks')}${st.lastAction?' · '+st.lastAction:''}`;
+}
+async function pollStrategyStatus(){
+  if(activeTab!=='scripts') return;
+  try{
+    const r=await fetch('/api/strategy/status');
+    const st=await r.json();
+    renderStrategyStatus(r.ok?st:{error:st.error});
+  }catch{}
+}
+async function startStrategy(){
+  try{
+    const res=await(await fetch('/api/strategy/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tickIntervalMs:100})})).json();
+    if(res.status) renderStrategyStatus(res.status);
+  }catch{}
+}
+async function stopStrategy(){
+  try{
+    const res=await(await fetch('/api/strategy/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+    if(res.status) renderStrategyStatus(res.status);
+  }catch{}
+}
+function renderSimResult(res){
+  lastSimResult=res;
+  const el=$('simResult'); if(!el) return;
+  if(!res){ el.textContent=''; return; }
+  if(res.error){ el.style.color='#f77'; el.textContent=`${t('sim_fail')}: ${res.error}`; return; }
+  const m=res.metrics||{};
+  const zones=(m.zonesVisited||[]).join(' → ');
+  el.style.color=res.ok?'#9f9':'#f77';
+  el.textContent=`[${res.ok?t('sim_done'):t('sim_fail')}] ${res.scenario||''} | ${m.ticks??0} ${t('sim_ticks')} · ${t('sim_kills')}:${m.kills??0} · ${t('sim_quests')}:${m.questsCompleted??0} · ${t('sim_dialogs')}:${m.dialogOptionsSelected??0}${zones?' · '+zones:''}`;
+}
+async function runOfflineSim(){
+  const btn=$('btnRunSim'), out=$('simResult');
+  const scenario=$('simScenario')?.value||'ClearfellCampaign';
+  if(btn) btn.disabled=true;
+  if(out){ out.style.color='#fd6'; out.textContent=t('sim_running'); }
+  try{
+    const r=await fetch('/api/sim/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario,maxTicks:220})});
+    const res=await r.json();
+    renderSimResult(r.ok?res:{ok:false,error:res.error||('HTTP '+r.status)});
+  }catch(e){
+    renderSimResult({ok:false,error:e.message});
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
 async function pollScriptStatus(){
   if(activeTab!=='scripts') return;
   try{
     const st=await(await fetch('/api/scripts/status')).json();
     renderScriptStatus(st);
     refreshLivePicker();
+    pollStrategyStatus();
   }catch{}
 }
 const _ed=$('scriptEditor');
