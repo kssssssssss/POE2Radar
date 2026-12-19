@@ -69,6 +69,9 @@ if (HasFlag(args, "--probe-npc"))
 if (HasFlag(args, "--probe-ui"))
     return RunProbeUi(process, reader, TryGetStringArg(args, "--text"), HasFlag(args, "--all"));
 
+if (HasFlag(args, "--probe-login-ui"))
+    return RunProbeLoginUi(process, reader);
+
 if (HasFlag(args, "--probe-quests"))
     return RunProbeQuests(process, reader);
 
@@ -993,6 +996,183 @@ static int RunProbeNpc(ProcessHandle process, MemoryReader reader)
     var withoutMarker = npcs.Count(x => x.marker == 0);
     Console.WriteLine($"\nSummary: {npcs.Count} NPCs ({withMarker} with MarkerEnabled!=0, {withoutMarker} with MarkerEnabled==0).");
     return 0;
+}
+
+static int RunProbeLoginUi(ProcessHandle process, MemoryReader reader)
+{
+    nint gs = 0;
+    foreach (var pattern in AobPatterns.GameStateRefs)
+    {
+        foreach (var slot in AobScanner.ScanForResolvedAddresses(process, reader, pattern).Distinct())
+        {
+            var cand = SafePtr(reader, slot);
+            if (cand == 0) continue;
+            var vf = SafePtr(reader, cand + Poe2.GameState.CurrentStatePtr);
+            if (vf != 0) { gs = cand; break; }
+        }
+        if (gs != 0) break;
+    }
+    if (gs == 0) { Console.Error.WriteLine("Could not resolve GameState ptr."); return 1; }
+
+    // Also verify Poe2Live.ReadLoginUiSnapshot() directly against the live process!
+    nint gsSlot = 0;
+    foreach (var pattern in AobPatterns.GameStateRefs)
+    {
+        foreach (var s in AobScanner.ScanForResolvedAddresses(process, reader, pattern).Distinct())
+        {
+            if (SafePtr(reader, s) == gs) { gsSlot = s; break; }
+        }
+        if (gsSlot != 0) break;
+    }
+    if (gsSlot != 0)
+    {
+        var live = new Poe2Live(reader, gsSlot);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var snap = live.ReadLoginUiSnapshot();
+        sw.Stop();
+        Console.WriteLine($"[Poe2Live.ReadLoginUiSnapshot] elapsed={sw.Elapsed.TotalMilliseconds:F2}ms isLogin={snap.IsLoginScreen} isCharSelect={snap.IsCharacterSelectScreen} connecting={snap.IsConnectingOrQueue} unlock2FA={snap.HasUnlockOrVerificationPrompt} canvasH={snap.CanvasHeight}");
+        if (snap.UsernameBox is { } u) { var p = Poe2Live.UiNodeToClientPixel(u, 1920, 1080, snap.CanvasHeight); Console.WriteLine($"  UsernameBox : ui=({u.X:0.#},{u.Y:0.#} {u.Width:0.#}x{u.Height:0.#}) -> 1080p=({p.X},{p.Y})"); }
+        if (snap.PasswordBox is { } pw) { var p = Poe2Live.UiNodeToClientPixel(pw, 1920, 1080, snap.CanvasHeight); Console.WriteLine($"  PasswordBox : ui=({pw.X:0.#},{pw.Y:0.#} {pw.Width:0.#}x{pw.Height:0.#}) -> 1080p=({p.X},{p.Y})"); }
+        if (snap.LoginButton is { } lb) { var p = Poe2Live.UiNodeToClientPixel(lb, 1920, 1080, snap.CanvasHeight); Console.WriteLine($"  LoginButton : ui=({lb.X:0.#},{lb.Y:0.#} {lb.Width:0.#}x{lb.Height:0.#}) -> 1080p=({p.X},{p.Y})"); }
+        if (snap.PlayButton is { } pb) { var p = Poe2Live.UiNodeToClientPixel(pb, 1920, 1080, snap.CanvasHeight); Console.WriteLine($"  PlayButton  : \"{pb.Text}\" ui=({pb.X:0.#},{pb.Y:0.#} {pb.Width:0.#}x{pb.Height:0.#}) -> 1080p=({p.X},{p.Y})"); }
+        for (var ci = 0; ci < snap.CharacterEntries.Count; ci++)
+        {
+            var ce = snap.CharacterEntries[ci];
+            var p = Poe2Live.UiNodeToClientPixel(ce, 1920, 1080, snap.CanvasHeight);
+            Console.WriteLine($"  Char[{ci}]     : \"{ce.Text}\" ui=({ce.X:0.#},{ce.Y:0.#} {ce.Width:0.#}x{ce.Height:0.#}) -> 1080p=({p.X},{p.Y})");
+        }
+        if (snap.HasErrorDialog) Console.WriteLine($"  ErrorDialog : title=\"{snap.DialogTitle}\" msg=\"{snap.DialogMessage}\"");
+    }
+
+    var vecFirst = SafePtr(reader, gs + Poe2.GameState.CurrentStatePtr);
+    var vecLast = SafePtr(reader, gs + Poe2.GameState.CurrentStatePtr + 8);
+    var curCount = (vecFirst != 0 && vecLast > vecFirst && (vecLast - vecFirst) <= 64) ? (int)((vecLast - vecFirst) / 8) : 0;
+    Console.WriteLine($"GameState=0x{gs:X16} CurrentStates({curCount}):");
+    var activeStates = new List<nint>();
+    for (var i = 0; i < curCount; i++)
+    {
+        var st = SafePtr(reader, vecFirst + i * 8);
+        Console.WriteLine($"  Current[{i}] = 0x{st:X16}");
+        if (st != 0) activeStates.Add(st);
+    }
+
+    Console.WriteLine("GameState.States[0..12]:");
+    for (var i = 0; i < Poe2.GameState.StateSlotCount; i++)
+    {
+        var st = SafePtr(reader, gs + Poe2.GameState.States + i * Poe2.GameState.StateSlotStride);
+        var mark = activeStates.Contains(st) ? " <-- ACTIVE" : "";
+        var rootHint = "";
+        if (st != 0)
+        {
+            var sb = new byte[0x400];
+            if (reader.TryReadBytes(st, sb) >= 0x100)
+            {
+                for (var off = 0; off + 8 <= sb.Length; off += 8)
+                {
+                    var p = (nint)BitConverter.ToInt64(sb, off);
+                    if (!IsUserPtr(p) || ((ulong)p & 7) != 0) continue;
+                    if (SafePtr(reader, p + Poe2.UiElement.Self) != p) continue;
+                    var rn = ReadStdWStringAt(reader, p + Poe2.UiElement.ElementName);
+                    if (!string.IsNullOrEmpty(rn)) { rootHint = $"  (+0x{off:X3} \"{rn}\")"; break; }
+                }
+            }
+        }
+        Console.WriteLine($"  States[{i,2}] = 0x{st:X16}{mark}{rootHint}");
+    }
+
+    foreach (var st in activeStates)
+    {
+        Console.WriteLine($"\nScanning active state 0x{st:X16} [0x0..0x600) for UiRoot pointers (where *(ptr+0x08)==ptr):");
+        var buf = new byte[0x600];
+        if (reader.TryReadBytes(st, buf) < 0x100) continue;
+        var foundRoots = new HashSet<nint>();
+        for (var off = 0; off + 8 <= buf.Length; off += 8)
+        {
+            var p = (nint)BitConverter.ToInt64(buf, off);
+            if (!IsUserPtr(p) || ((ulong)p & 7) != 0) continue;
+            var self = SafePtr(reader, p + Poe2.UiElement.Self);
+            if (self != p) continue;
+            if (!foundRoots.Add(p)) continue;
+
+            var childFirst = SafePtr(reader, p + Poe2.UiElement.Children);
+            var childLast = SafePtr(reader, p + Poe2.UiElement.Children + 8);
+            var childCnt = (childFirst != 0 && childLast >= childFirst && (childLast - childFirst) <= 8192)
+                ? (int)((childLast - childFirst) / 8)
+                : -1;
+            reader.TryReadStruct<float>(p + Poe2.UiElementTextAndRect.Width, out var rw);
+            reader.TryReadStruct<float>(p + Poe2.UiElementTextAndRect.Height, out var rh);
+            var rName = ReadStdWStringAt(reader, p + Poe2.UiElement.ElementName);
+            Console.WriteLine($"  [UiRoot!] State+0x{off:X3} -> 0x{p:X16} name=\"{rName}\" size=({rw:0.#}x{rh:0.#}) children={childCnt}");
+
+            // Walk visible tree and print elements with text or meaningful names/input size
+            var q = new Queue<(nint node, int depth, float ox, float oy, bool vis)>();
+            q.Enqueue((p, 0, 0f, 0f, true));
+            var visSet = new HashSet<nint>();
+            var printed = 0;
+            while (q.Count > 0 && visSet.Count < 8000)
+            {
+                var (node, depth, ox, oy, pvis) = q.Dequeue();
+                if (node == 0 || !visSet.Add(node)) continue;
+                var localVis = reader.TryReadStruct<uint>(node + Poe2.UiElement.Flags, out var fl)
+                    && (fl & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+                var cvis = depth == 0 ? true : (pvis && localVis);
+                if (!cvis) continue;
+
+                reader.TryReadStruct<float>(node + Poe2.UiElementTextAndRect.PosX, out var px);
+                reader.TryReadStruct<float>(node + Poe2.UiElementTextAndRect.PosY, out var py);
+                reader.TryReadStruct<float>(node + Poe2.UiElementTextAndRect.Width, out var nw);
+                reader.TryReadStruct<float>(node + Poe2.UiElementTextAndRect.Height, out var nh);
+                var ax = depth == 0 ? 0f : ox + (float.IsFinite(px) ? px : 0f);
+                var ay = depth == 0 ? 0f : oy + (float.IsFinite(py) ? py : 0f);
+                var name = ReadStdWStringAt(reader, node + Poe2.UiElement.ElementName);
+                var text = ReadStdWStringAt(reader, node + Poe2.UiElementTextAndRect.TextStdWString);
+
+                if (printed < 120 && (!string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(name)))
+                {
+                    var cleanT = (text ?? "").Replace("\r", "\\r").Replace("\n", "\\n");
+                    if (cleanT.Length > 60) cleanT = cleanT[..60] + "...";
+                    Console.WriteLine($"    d={depth,2} ({ax,6:0.#},{ay,6:0.#}) {nw,6:0.#}x{nh,-5:0.#} name=\"{name}\" text=\"{cleanT}\"");
+                    printed++;
+                }
+
+                var cf = SafePtr(reader, node + Poe2.UiElement.Children);
+                var cl = SafePtr(reader, node + Poe2.UiElement.Children + 8);
+                if (cf != 0 && cl > cf && (cl - cf) <= 4096)
+                {
+                    var cnt = (int)((cl - cf) / 8);
+                    for (var ci = 0; ci < cnt; ci++)
+                    {
+                        var ch = SafePtr(reader, cf + ci * 8);
+                        if (ch != 0) q.Enqueue((ch, depth + 1, ax, ay, cvis));
+                    }
+                }
+            }
+            Console.WriteLine($"    (total visible walked={visSet.Count}, printed={printed})");
+        }
+    }
+    return 0;
+}
+
+static string ReadStdWStringAt(MemoryReader reader, nint addr)
+{
+    var raw = new byte[32];
+    if (reader.TryReadBytes(addr, raw) < 32) return "";
+    var len = BitConverter.ToInt64(raw, 16);
+    var cap = BitConverter.ToInt64(raw, 24);
+    if (len <= 0 || len > 256 || cap < len || cap > 4096) return "";
+    byte[] chars;
+    if (cap >= 8)
+    {
+        var ptr = (nint)BitConverter.ToInt64(raw, 0);
+        if (!IsUserPtr(ptr)) return "";
+        chars = new byte[len * 2];
+        if (reader.TryReadBytes(ptr, chars) < chars.Length) return "";
+    }
+    else
+    {
+        chars = raw[..(int)(len * 2)];
+    }
+    return System.Text.Encoding.Unicode.GetString(chars);
 }
 
 // ── Probe UI: walk UiRoot and scan for StdWString text, screen-space rect floats, and Parent ptr ──

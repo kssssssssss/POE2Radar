@@ -3,11 +3,16 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using POE2Radar.Core;
+using POE2Radar.Core.BuildEngine;
+using POE2Radar.Core.Modes;
 using POE2Radar.Overlay;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Web;
 
 Console.OutputEncoding = Encoding.UTF8;
+
+if (args.Contains("--selftest-offline"))
+    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunOfflineAll();
 
 if (args.Contains("--selftest"))
     return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunAll();
@@ -24,6 +29,35 @@ if (treeServerIdx >= 0)
     }
 
     return RunOfflineTreeServer(port);
+}
+
+var modesServerIdx = Array.FindIndex(args, a => string.Equals(a, "--modes-server", StringComparison.OrdinalIgnoreCase));
+if (modesServerIdx >= 0)
+{
+    var port = 7777;
+    if (modesServerIdx + 1 < args.Length
+        && int.TryParse(args[modesServerIdx + 1], out var parsedPort)
+        && parsedPort is >= 1 and <= 65535)
+    {
+        port = parsedPort;
+    }
+
+    string? dataDir = null;
+    for (var i = 0; i < args.Length; i++)
+    {
+        if (string.Equals(args[i], "--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+        {
+            dataDir = args[i + 1];
+            break;
+        }
+        if (args[i].StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+        {
+            dataDir = args[i]["--data-dir=".Length..];
+            break;
+        }
+    }
+
+    return RunOfflineModesServer(port, dataDir);
 }
 
 // ── Self-relaunch with random process name ──
@@ -56,35 +90,102 @@ if (!args.Contains("--launched"))
     }
 }
 
+try { SetProcessDpiAwarenessContext(new nint(-4)); } catch { }
 Application.EnableVisualStyles();
 Application.SetCompatibleTextRenderingDefault(false);
-Application.SetHighDpiMode(HighDpiMode.SystemAware);
+Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
 
 var myName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "Radar");
 Console.Title = myName;
 Console.WriteLine(myName);
 Console.WriteLine(new string('=', myName.Length));
 
-ProcessHandle? process;
-try
+CleanupStaleHardlinks();
+
+var exitRequested = false;
+RadarApp? activeApp = null;
+Console.CancelKeyPress += (_, e) =>
 {
-    process = ProcessHandle.AttachToPoE();
-}
-catch (Exception ex)
-{
-    Console.Error.WriteLine($"Failed to attach: {ex.Message}");
-    Console.Error.WriteLine("Make sure PoE2 is running and you launched as Administrator.");
-    Console.WriteLine("Press any key to exit...");
-    Console.ReadKey();
-    return 1;
-}
+    e.Cancel = true;
+    exitRequested = true;
+    activeApp?.RequestShutdown();
+};
+
+var exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+var sharedConfigDir = Path.Combine(exeDir, "config");
+Directory.CreateDirectory(sharedConfigDir);
+using var sharedAutoLogin = new AutoLoginService(
+    AutoLoginConfig.Load(Path.Combine(sharedConfigDir, "auto_login.json")),
+    new LiveAutoLoginHost());
+
+ProcessHandle? process = TryAttachSilently();
 if (process is null)
 {
-    Console.Error.WriteLine("PoE2 not running (no matching process found).");
-    Console.WriteLine("Press any key to exit...");
-    Console.ReadKey();
-    return 1;
+    // Standby Launcher Mode: keep Web Dashboard + Auto-Login live on http://localhost:7777
+    // so the user can launch PoE2 directly from the UI and auto-attach seamlessly once started.
+    var standbySettings = RadarSettings.Load(Path.Combine(sharedConfigDir, "radar_settings.json"));
+    var standbyWatched = new WatchedEntities(Path.Combine(sharedConfigDir, "watched_entities.json"));
+    var standbyPathing = new PathingTargets(Path.Combine(sharedConfigDir, "pathing_targets.json"));
+    var standbyRules = new AutoRuleEngine(Path.Combine(sharedConfigDir, "auto_rules.json"));
+    using var standbyApi = new ApiServer(
+        () => RadarState.Empty,
+        standbyWatched,
+        standbySettings,
+        standbyPathing,
+        standbyRules,
+        scripts: null,
+        port: 7777,
+        autoLogin: sharedAutoLogin);
+    try
+    {
+        standbyApi.Start();
+        Console.WriteLine("PoE2 not running yet — Standby Launcher active at http://localhost:7777");
+        Console.WriteLine("未检测到运行中的流放之路 2 — 待机启动器已就绪：http://localhost:7777（可在“自动登录”页一键启动并登录，启动后将自动附加）");
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Standby API server failed: {ex.Message}");
+    }
+
+    while (!exitRequested && process is null)
+    {
+        Thread.Sleep(500);
+        process = TryAttachSilently();
+    }
+
+    if (exitRequested || process is null)
+    {
+        CleanupStaleHardlinks();
+        return 0;
+    }
+
+    // Give freshly started PoE2 a moment to initialize GameState before resolving AOB.
+    Console.WriteLine($"Detected {process.ProcessName} (PID {process.ProcessId}), resolving GameState...");
+    var readerInit = new MemoryReader(process);
+    nint slotInit = 0;
+    for (var attempt = 0; attempt < 60 && !exitRequested && slotInit == 0; attempt++)
+    {
+        slotInit = Bootstrap.ResolveGameStateSlot(process, readerInit);
+        if (slotInit == 0) Thread.Sleep(500);
+    }
+    if (exitRequested || slotInit == 0)
+    {
+        process.Dispose();
+        CleanupStaleHardlinks();
+        return exitRequested ? 0 : 2;
+    }
+
+    standbyApi.Dispose();
+    using var procHandle = process;
+    Console.WriteLine($"Attached to {procHandle.ProcessName} (PID {procHandle.ProcessId})");
+    Console.WriteLine("Running. F9 = settings. Ctrl+C to exit.");
+    using var appFromStandby = new RadarApp(procHandle, readerInit, slotInit, sharedAutoLogin);
+    activeApp = appFromStandby;
+    appFromStandby.Run();
+    CleanupStaleHardlinks();
+    return 0;
 }
+
 using var processHandle = process;
 Console.WriteLine($"Attached to {process.ProcessName} (PID {process.ProcessId})");
 
@@ -95,28 +196,40 @@ if (slot == 0) return 2;
 Console.WriteLine();
 Console.WriteLine("Running. F9 = settings. Ctrl+C to exit.");
 
-using var app = new RadarApp(process, reader, slot);
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; app.RequestShutdown(); };
+using var app = new RadarApp(process, reader, slot, sharedAutoLogin);
+activeApp = app;
 app.Run();
 
-// Clean up hardlinks (anything that isn't the original exe)
-try
+CleanupStaleHardlinks();
+return 0;
+
+static ProcessHandle? TryAttachSilently()
 {
-    var self = Environment.ProcessPath;
-    var dir = Path.GetDirectoryName(self);
-    if (self != null && dir != null)
+    try { return ProcessHandle.AttachToPoE(); }
+    catch { return null; }
+}
+
+static void CleanupStaleHardlinks()
+{
+    try
     {
-        foreach (var f in Directory.GetFiles(dir, "*.exe"))
+        var self = Environment.ProcessPath;
+        var dir = Path.GetDirectoryName(self);
+        if (self != null && dir != null)
         {
-            var name = Path.GetFileNameWithoutExtension(f);
-            if (name != "Overlay" && f != self)
-                try { File.Delete(f); } catch { }
+            foreach (var f in Directory.GetFiles(dir, "*.exe"))
+            {
+                var name = Path.GetFileNameWithoutExtension(f);
+                if (!string.Equals(name, "Overlay", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(f, self, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(f); } catch { }
+                }
+            }
         }
     }
+    catch { }
 }
-catch { }
-
-return 0;
 
 static int RunOfflineTreeServer(int port)
 {
@@ -168,6 +281,74 @@ static int RunOfflineTreeServer(int port)
     return 0;
 }
 
+static int RunOfflineModesServer(int port, string? dataDir)
+{
+    string profilesDir;
+    string settingsDir;
+    if (!string.IsNullOrWhiteSpace(dataDir))
+    {
+        profilesDir = Path.GetFullPath(dataDir.Trim());
+        settingsDir = Path.Combine(profilesDir, "_server_config");
+    }
+    else
+    {
+        var configDir = Path.Combine(AppContext.BaseDirectory, "config");
+        profilesDir = Path.Combine(configDir, "run-profiles");
+        settingsDir = configDir;
+    }
+
+    Directory.CreateDirectory(profilesDir);
+    Directory.CreateDirectory(settingsDir);
+
+    var settings = RadarSettings.Load(Path.Combine(settingsDir, "radar_settings.json"));
+    var watched = new WatchedEntities(Path.Combine(settingsDir, "watched_entities.json"));
+    var pathing = new PathingTargets(Path.Combine(settingsDir, "pathing_targets.json"));
+    var autoRules = new AutoRuleEngine(Path.Combine(settingsDir, "auto_rules.json"));
+    var buildRegistry = new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
+    var runProfileStore = new RunProfileStore(profilesDir, buildRegistry);
+
+    using var api = new ApiServer(
+        state: () => RadarState.Empty,
+        watched: watched,
+        settings: settings,
+        pathing: pathing,
+        autoRules: autoRules,
+        scripts: null,
+        port: port,
+        buildRegistry: buildRegistry,
+        runProfileStore: runProfileStore);
+
+    api.Start();
+    Console.WriteLine($"Modes offline server listening at http://localhost:{port}/modes (dataDir: {profilesDir})");
+
+    using var stopEvent = new ManualResetEventSlim(false);
+    void SignalStop()
+    {
+        try { stopEvent.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    ConsoleCancelEventHandler onCancel = (_, e) =>
+    {
+        e.Cancel = true;
+        SignalStop();
+    };
+    EventHandler onProcessExit = (_, _) => SignalStop();
+
+    Console.CancelKeyPress += onCancel;
+    AppDomain.CurrentDomain.ProcessExit += onProcessExit;
+    try
+    {
+        stopEvent.Wait();
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+        AppDomain.CurrentDomain.ProcessExit -= onProcessExit;
+    }
+
+    return 0;
+}
+
 static string GenName()
 {
     var rng = Random.Shared;
@@ -188,3 +369,7 @@ static string GenName()
 
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+[DllImport("user32.dll", SetLastError = true)]
+[return: MarshalAs(UnmanagedType.Bool)]
+static extern bool SetProcessDpiAwarenessContext(nint value);

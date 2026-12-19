@@ -46,6 +46,9 @@ public sealed class NavigatorService
     private readonly HashSet<(int X, int Y)> _blockedCells = new();
 
     private uint _areaHash;
+    private byte[]? _wallClearanceCost;
+    private int _wallClearanceWidth;
+    private int _wallClearanceHeight;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPath;
@@ -245,7 +248,7 @@ public sealed class NavigatorService
             : path;
         _setPathHighlight?.Invoke(remaining, label ?? $"Nav ({destIx},{destIy})");
 
-        var nextPt = SelectLookaheadPoint(path, startIdx, snap.PlayerGrid);
+        var nextPt = SelectLookaheadPoint(terrain, path, startIdx, snap.PlayerGrid);
         var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
         DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
 
@@ -327,7 +330,7 @@ public sealed class NavigatorService
                     : path;
                 _setPathHighlight?.Invoke(remaining, label ?? $"Replan ({destIx},{destIy})");
 
-                var nextPt = SelectLookaheadPoint(path, startIdx, snap.PlayerGrid);
+                var nextPt = SelectLookaheadPoint(terrain, path, startIdx, snap.PlayerGrid);
                 var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
                 DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
                 return new NavStepResult(
@@ -445,8 +448,10 @@ public sealed class NavigatorService
         var goalY = Math.Clamp((int)MathF.Round(destVec.Y), 0, terrain.Height - 1);
 
         var walkable = BuildEffectiveWalkable(terrain, blockedSnapshot, startX, startY, goalX, goalY);
+        var clearance = GetOrBuildWallClearance(terrain);
         var pathResult = AStarPathfinder.FindPath(
-            walkable, terrain.Width, terrain.Height, startX, startY, goalX, goalY, AStarMaxNodes);
+            walkable, terrain.Width, terrain.Height, startX, startY, goalX, goalY,
+            dangerCost: clearance, dangerWeight: 1.5f, maxNodes: AStarMaxNodes);
 
         startIdx = 0;
         if (pathResult is not { } pr || pr.Points.Count == 0)
@@ -501,19 +506,74 @@ public sealed class NavigatorService
         return copy;
     }
 
-    private static (int X, int Y) SelectLookaheadPoint(List<(int X, int Y)> path, int startIdx, NumVec2 playerGrid)
+    private byte[]? GetOrBuildWallClearance(Poe2Live.TerrainData terrain)
     {
-        var chosen = path[^1];
-        for (var i = Math.Max(0, startIdx); i < path.Count; i++)
+        lock (_lock)
+        {
+            if (_wallClearanceCost is not null
+                && _wallClearanceWidth == terrain.Width
+                && _wallClearanceHeight == terrain.Height)
+            {
+                return _wallClearanceCost;
+            }
+        }
+
+        var computed = AStarPathfinder.ComputeWallClearanceCost(terrain.Walkable, terrain.Width, terrain.Height);
+        lock (_lock)
+        {
+            _wallClearanceCost = computed;
+            _wallClearanceWidth = terrain.Width;
+            _wallClearanceHeight = terrain.Height;
+        }
+        return computed;
+    }
+
+    private static (int X, int Y) SelectLookaheadPoint(
+        Poe2Live.TerrainData terrain,
+        List<(int X, int Y)> path,
+        int startIdx,
+        NumVec2 playerGrid)
+    {
+        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+        var start = Math.Clamp(startIdx, 0, path.Count - 1);
+        var bestVisible = path[Math.Min(start + 1, path.Count - 1)];
+        var foundClear = false;
+        var foundLos = false;
+
+        for (var i = start + 1; i < path.Count; i++)
         {
             var pt = path[i];
-            if ((new NumVec2(pt.X, pt.Y) - playerGrid).Length() >= StepLookaheadGrid)
+            var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
+            if (d < 2.0f && i < path.Count - 1)
+                continue;
+            if (d > StepLookaheadGrid && (foundClear || foundLos))
+                break;
+
+            if (AStarPathfinder.HasClearLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y, clearanceRadius: 1))
             {
-                chosen = pt;
+                bestVisible = pt;
+                if (d >= 2.0f)
+                    foundClear = true;
+                if (d >= StepLookaheadGrid)
+                    break;
+            }
+            else if (!foundClear && AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y))
+            {
+                bestVisible = pt;
+                if (d >= 2.0f)
+                    foundLos = true;
+                if (d >= StepLookaheadGrid * 0.65f)
+                    break;
+            }
+            else if (foundClear || foundLos)
+            {
+                // Path bends around a wall corner — stop at the last visible apex first
                 break;
             }
         }
-        return chosen;
+
+        return bestVisible;
     }
 
     private static (int X, int Y) FindPerpendicularSidestep(Poe2Live.TerrainData terrain, NumVec2 playerGrid, NumVec2 destVec)
@@ -557,6 +617,7 @@ public sealed class NavigatorService
 
         _areaHash = areaHash;
         _cachedPath = null;
+        _wallClearanceCost = null;
         _cachedAtUtc = DateTime.MinValue;
         _blockedCells.Clear();
         _hasProgressSample = false;

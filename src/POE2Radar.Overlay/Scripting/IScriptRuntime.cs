@@ -31,7 +31,8 @@ public sealed record ScriptGameSnapshot(
     int WindowWidth,
     int WindowHeight,
     Poe2Live.NpcDialogInfo? NpcDialog = null,
-    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null);
+    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
+    Poe2Live.ResurrectDialogInfo? ResurrectDialog = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production

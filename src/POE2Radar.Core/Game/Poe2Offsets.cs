@@ -377,6 +377,7 @@ public static class Poe2
         public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
         public const int NpcDialogPanelIndex    = 24;    // ✓ live validated 2026-12-18 (rootChildIndex=24, NPC "Una" dialog)
         public const int QuestTrackerPanelIndex = 7;     // ✓ live validated (rootChildIndex=7 quests_display_pages_root)
+        public const int ResurrectPanelIndex    = -1;    // dynamic visible UiRoot scan when dead; set >= 0 if pinned
     }
 
     /// <summary>

@@ -35,8 +35,8 @@ internal sealed class ScriptHostApi
         Input = new InputApi(_ctx);
         Ui = new UiApi(_ctx, Input);
         Quest = new QuestApi(_ctx);
-        Combat = new CombatApi(_ctx, Player, World, Input);
-        Nav = new NavApi(_ctx, Game, Player, World, Input, Combat.clearNearby);
+        Combat = new CombatApi(_ctx, Player, World, Input, Ui);
+        Nav = new NavApi(_ctx, Game, Player, World, Input, Ui, Combat.clearNearby, () => Combat.dodgeHazard());
         Script = new ScriptMetaApi(_ctx);
     }
 

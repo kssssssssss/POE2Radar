@@ -89,6 +89,54 @@ public sealed class Poe2Live
         public static readonly NpcDialogInfo Closed = new(false, "", Array.Empty<UiNode>());
     }
 
+    public sealed record ResurrectDialogInfo(
+        bool IsOpen,
+        IReadOnlyList<UiNode> Buttons,
+        float CanvasWidth = 2560f,
+        float CanvasHeight = 1600f)
+    {
+        public static readonly ResurrectDialogInfo Closed = new(false, Array.Empty<UiNode>());
+    }
+
+    public sealed record LoginUiSnapshot(
+        bool IsLoginScreen,
+        bool IsCharacterSelectScreen,
+        UiNode? UsernameBox,
+        UiNode? PasswordBox,
+        UiNode? LoginButton,
+        bool IsConnectingOrQueue,
+        bool HasUnlockOrVerificationPrompt,
+        string? DialogTitle,
+        string? DialogMessage,
+        UiNode? DialogConfirmButton,
+        UiNode? PlayButton,
+        IReadOnlyList<UiNode> CharacterEntries,
+        float CanvasHeight = 1600f,
+        bool HasActiveGameState = true)
+    {
+        public bool HasErrorDialog =>
+            !string.IsNullOrWhiteSpace(DialogTitle) || !string.IsNullOrWhiteSpace(DialogMessage);
+
+        public static readonly LoginUiSnapshot Empty = new(
+            false, false, null, null, null, false, false, null, null, null, null, Array.Empty<UiNode>(), 1600f, HasActiveGameState: false);
+    }
+
+    /// <summary>
+    /// Convert a PoE2 UI element rect (in height-normalized 1600p virtual canvas units) to exact
+    /// client-area pixel coordinates for any window size, aspect ratio, or DPI scaling.
+    /// Live-verified on PoE2 1.0.0c: scale = clientHeight / 1600.0 (exact to &lt;0.5 px on 16:9).
+    /// </summary>
+    public static (int X, int Y) UiNodeToClientPixel(UiNode node, int clientWidth, int clientHeight, float canvasHeight = 1600f)
+    {
+        var ch = canvasHeight > 100f ? canvasHeight : 1600f;
+        var scale = clientHeight / (double)ch;
+        var cx = (node.X + node.Width * 0.5) * scale;
+        var cy = (node.Y + node.Height * 0.5) * scale;
+        var px = Math.Clamp((int)Math.Round(cx), 1, Math.Max(1, clientWidth - 1));
+        var py = Math.Clamp((int)Math.Round(cy), 1, Math.Max(1, clientHeight - 1));
+        return (px, py);
+    }
+
     public sealed record QuestEntry(string Id, string Title, string Detail, int State, bool Completed);
 
     /// <summary>A static tile-based landmark: a notable terrain feature and its grid centroid.</summary>
@@ -97,7 +145,15 @@ public sealed class Poe2Live
     /// <summary>A raw tile path entry with grid position (unfiltered, for discovery).</summary>
     public readonly record struct TilePathEntry(string Path, System.Numerics.Vector2 Center, int TileCount);
 
-    public sealed record TerrainData(byte[] Walkable, int Width, int Height);
+    public sealed record TerrainData(byte[] Walkable, int Width, int Height)
+    {
+        public bool IsWalkable(int x, int y)
+            => Walkable is not null
+            && (uint)x < (uint)Width
+            && (uint)y < (uint)Height
+            && y * Width + x < Walkable.Length
+            && Walkable[y * Width + x] != 0;
+    }
 
     /// <summary>Resolve the in-game chain. Returns false during loading / character select.</summary>
     public bool TryResolve(out nint inGameState, out nint areaInstance, out nint localPlayer)
@@ -186,6 +242,7 @@ public sealed class Poe2Live
         public float HpPct   => HpUnreserved   > 0 ? 100f * HpCur   / HpUnreserved   : 100f;
         public float ManaPct => ManaUnreserved > 0 ? 100f * ManaCur / ManaUnreserved : 100f;
         public float EsPct   => EsUnreserved   > 0 ? 100f * EsCur   / EsUnreserved   : 0f;
+        public bool IsDead   => HpUnreserved   > 0 && HpCur <= 0;
     }
 
     private nint _plLife, _plLifeFor;
@@ -760,6 +817,361 @@ public sealed class Poe2Live
 
         var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
         return new NpcDialogInfo(true, title, options, canvasW, canvasH);
+    }
+
+    private static readonly string[] ResurrectDetectKeywords =
+    [
+        "Resurrect", "Respawn", "復活", "复活", "You have died", "你已死亡", "已死亡"
+    ];
+
+    private static readonly string[] ResurrectButtonKeywords =
+    [
+        "Resurrect", "Respawn", "復活", "复活",
+        "Checkpoint", "檢查點", "检查点",
+        "Town", "城鎮", "城镇",
+        "Hideout", "藏身處", "藏身处"
+    ];
+
+    private static readonly string[] DeathBannerKeywords =
+    [
+        "You have died", "你已死亡", "已死亡"
+    ];
+
+    public ResurrectDialogInfo ReadResurrectDialog(nint inGameState, bool playerIsDead)
+    {
+        int textOff = Poe2.UiElementTextAndRect.TextStdWString;
+        if (!playerIsDead || inGameState == 0 || textOff <= 0)
+            return ResurrectDialogInfo.Closed;
+
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return ResurrectDialogInfo.Closed;
+
+        var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
+
+        int pinnedIdx = Poe2.UiElementTextAndRect.ResurrectPanelIndex;
+        if (pinnedIdx >= 0)
+        {
+            var pinned = GetUiChild(uiRoot, pinnedIdx);
+            if (pinned != 0 && IsVisible(pinned)
+                && TryExtractResurrectButtons(pinned, out var pinnedButtons, out _))
+            {
+                return new ResurrectDialogInfo(true, pinnedButtons, canvasW, canvasH);
+            }
+        }
+
+        var first = Ptr(uiRoot + Poe2.UiElement.Children);
+        if (first == 0 || !_reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last))
+            return ResurrectDialogInfo.Closed;
+
+        var count = ((long)last - (long)first) / 8;
+        if (count <= 0 || count > 8192)
+            return ResurrectDialogInfo.Closed;
+
+        var limit = (int)Math.Min(count, 128);
+        ResurrectDialogInfo? bannerFallback = null;
+        for (var i = 0; i < limit; i++)
+        {
+            if (i == pinnedIdx) continue;
+            var child = Ptr(first + (nint)(i * 8));
+            if (child == 0 || !IsVisible(child)) continue;
+
+            if (TryExtractResurrectButtons(child, out var buttons, out var hasActionButtons))
+            {
+                var info = new ResurrectDialogInfo(true, buttons, canvasW, canvasH);
+                if (hasActionButtons)
+                    return info;
+                bannerFallback ??= info;
+            }
+        }
+
+        return bannerFallback ?? ResurrectDialogInfo.Closed;
+    }
+
+    private bool TryExtractResurrectButtons(nint panel, out List<UiNode> buttons, out bool hasActionButtons)
+    {
+        buttons = new List<UiNode>();
+        hasActionButtons = false;
+
+        var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 96, maxDepth: 10);
+        if (nodes.Count == 0) return false;
+
+        var detected = false;
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            if (ContainsAnyKeyword(nodes[i].Text, ResurrectDetectKeywords))
+            {
+                detected = true;
+                break;
+            }
+        }
+        if (!detected) return false;
+
+        var sizedAction = new List<UiNode>();
+        var anyAction = new List<UiNode>();
+        var bannerAction = new List<UiNode>();
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            var n = nodes[i];
+            if (!ContainsAnyKeyword(n.Text, ResurrectButtonKeywords)) continue;
+
+            var isBanner = ContainsAnyKeyword(n.Text, DeathBannerKeywords);
+            if (isBanner)
+            {
+                bannerAction.Add(n);
+                continue;
+            }
+
+            anyAction.Add(n);
+            if (n.Width > 10f && n.Height > 8f)
+                sizedAction.Add(n);
+        }
+
+        if (sizedAction.Count > 0)
+        {
+            buttons = sizedAction;
+            hasActionButtons = true;
+            return true;
+        }
+
+        if (anyAction.Count > 0)
+        {
+            buttons = anyAction;
+            hasActionButtons = true;
+            return true;
+        }
+
+        if (bannerAction.Count > 0)
+        {
+            buttons = bannerAction;
+            hasActionButtons = true;
+            return true;
+        }
+
+        buttons = nodes;
+        return true;
+    }
+
+    private static bool ContainsAnyKeyword(string text, string[] keywords)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        for (var i = 0; i < keywords.Length; i++)
+        {
+            if (text.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Read live Login / Character-Select / Error-Modal UI controls directly from active PoE2 GameStates.
+    /// Pure read-only memory traversal (~0.5ms). Works across any window resolution, aspect ratio, or DPI.
+    /// </summary>
+    public LoginUiSnapshot ReadLoginUiSnapshot()
+    {
+        var gameState = Ptr(_gameStateSlot);
+        if (gameState == 0) return LoginUiSnapshot.Empty;
+
+        var vecFirst = Ptr(gameState + Poe2.GameState.CurrentStatePtr);
+        if (vecFirst == 0 || !_reader.TryReadStruct<nint>(gameState + Poe2.GameState.CurrentStatePtr + 8, out var vecLast))
+            return LoginUiSnapshot.Empty;
+
+        var stateCount = (int)Math.Clamp(((long)vecLast - (long)vecFirst) / 8, 0, 16);
+        if (stateCount == 0) return LoginUiSnapshot.Empty;
+
+        var activeStates = new List<nint>(stateCount);
+        var seenStates = new HashSet<nint>();
+        for (var i = 0; i < stateCount; i++)
+        {
+            var st = Ptr(vecFirst + i * 8);
+            if (st != 0 && seenStates.Add(st))
+                activeStates.Add(st);
+        }
+
+        bool isLoginScreen = false;
+        bool isCharSelectScreen = false;
+        UiNode? usernameBox = null;
+        UiNode? passwordBox = null;
+        UiNode? loginButton = null;
+        bool isConnectingOrQueue = false;
+        bool hasUnlockPrompt = false;
+        string? dialogTitle = null;
+        string? dialogMessage = null;
+        UiNode? dialogConfirmButton = null;
+        UiNode? playButton = null;
+        var charEntries = new List<UiNode>();
+        var canvasHeight = 1600f;
+
+        var stateBuf = new byte[0x480];
+        var visitedRoots = new HashSet<nint>();
+        var posXOff = Poe2.UiElementTextAndRect.PosX;
+        var posYOff = Poe2.UiElementTextAndRect.PosY;
+        var widthOff = Poe2.UiElementTextAndRect.Width;
+        var heightOff = Poe2.UiElementTextAndRect.Height;
+        var textOff = Poe2.UiElementTextAndRect.TextStdWString;
+
+        foreach (var st in activeStates)
+        {
+            var bytesRead = _reader.TryReadBytes(st, stateBuf);
+            if (bytesRead < 0x100) continue;
+
+            // Scan plausible UiRoot pointer fields inside the active GameState ([0x200..0x478]).
+            for (var off = 0x200; off + 8 <= bytesRead; off += 8)
+            {
+                var root = (nint)BitConverter.ToInt64(stateBuf, off);
+                var u = (ulong)root;
+                if (u < 0x10000 || u > 0x7FFFFFFFFFFF || (u & 7) != 0) continue;
+                if (!visitedRoots.Add(root)) continue;
+                if (Ptr(root + Poe2.UiElement.Self) != root) continue;
+                if (!IsVisible(root)) continue;
+
+                var rootName = ReadUiStdWString(root + Poe2.UiElement.ElementName);
+                _reader.TryReadStruct<float>(root + widthOff, out var rw);
+                _reader.TryReadStruct<float>(root + heightOff, out var rh);
+
+                // Only walk full-screen state roots or floating confirmation/unlock/queue roots (skip leaf widget mirrors).
+                var hasChildren = false;
+                var cf0 = Ptr(root + Poe2.UiElement.Children);
+                if (cf0 != 0 && _reader.TryReadStruct<nint>(root + Poe2.UiElement.Children + 8, out var cl0))
+                    hasChildren = cl0 > cf0 && (cl0 - cf0) <= 8192;
+                if (!hasChildren) continue;
+
+                var isFullCanvas = rw >= 1600f && rh >= 900f;
+                if (isFullCanvas && rh >= 900f && rh <= 4320f)
+                    canvasHeight = rh;
+
+                if (rootName.Contains("select_character", StringComparison.OrdinalIgnoreCase) ||
+                    rootName.Contains("character_select", StringComparison.OrdinalIgnoreCase))
+                    isCharSelectScreen = true;
+
+                // Only walk roots that are full-screen state roots OR known modal/overlay containers
+                // (prevents redundant walks of mirrored single-button pointers on LoginState).
+                var walkThisRoot = isFullCanvas
+                    || string.Equals(rootName, "", StringComparison.Ordinal)
+                    || string.Equals(rootName, "confirmation_window", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(rootName, "unlock_interface", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(rootName, "login_queue_frame", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(rootName, "connecting_frame", StringComparison.OrdinalIgnoreCase);
+                if (!walkThisRoot) continue;
+
+                var q = new Queue<(nint Node, float Ox, float Oy, int Depth, bool InsideConfirm, bool InsideCharPanel)>();
+                var seen = new HashSet<nint>();
+                _reader.TryReadStruct<float>(root + posXOff, out var rootPx);
+                _reader.TryReadStruct<float>(root + posYOff, out var rootPy);
+                var startOx = isFullCanvas ? 0f : (float.IsFinite(rootPx) ? rootPx : 0f);
+                var startOy = isFullCanvas ? 0f : (float.IsFinite(rootPy) ? rootPy : 0f);
+                q.Enqueue((root, startOx, startOy, 0,
+                    string.Equals(rootName, "confirmation_window", StringComparison.OrdinalIgnoreCase),
+                    rootName.Contains("character_selection_panel", StringComparison.OrdinalIgnoreCase)));
+
+                while (q.Count > 0 && seen.Count < 2500)
+                {
+                    var (el, ox, oy, depth, inConfirm, inCharPanel) = q.Dequeue();
+                    if (el == 0 || !seen.Add(el)) continue;
+                    if (depth > 0 && !IsVisible(el)) continue;
+
+                    _reader.TryReadStruct<float>(el + posXOff, out var lx);
+                    _reader.TryReadStruct<float>(el + posYOff, out var ly);
+                    _reader.TryReadStruct<float>(el + widthOff, out var w);
+                    _reader.TryReadStruct<float>(el + heightOff, out var h);
+                    if (!float.IsFinite(lx)) lx = 0f;
+                    if (!float.IsFinite(ly)) ly = 0f;
+                    if (!float.IsFinite(w)) w = 0f;
+                    if (!float.IsFinite(h)) h = 0f;
+
+                    var ax = depth == 0 ? ox : ox + lx;
+                    var ay = depth == 0 ? oy : oy + ly;
+                    var name = ReadUiStdWString(el + Poe2.UiElement.ElementName);
+                    var text = ReadUiStdWString(el + textOff).Trim();
+
+                    var nowInConfirm = inConfirm || string.Equals(name, "confirmation_window", StringComparison.OrdinalIgnoreCase);
+                    var nowInCharPanel = inCharPanel || name.Contains("character_selection_panel", StringComparison.OrdinalIgnoreCase);
+
+                    if (nowInCharPanel)
+                        isCharSelectScreen = true;
+
+                    if (string.Equals(name, "username_textbox", StringComparison.OrdinalIgnoreCase) && w > 20f && h > 10f)
+                        usernameBox ??= new UiNode(el, name, ax, ay, w, h, true, depth);
+                    else if (string.Equals(name, "password_textbox", StringComparison.OrdinalIgnoreCase) && w > 20f && h > 10f)
+                        passwordBox ??= new UiNode(el, name, ax, ay, w, h, true, depth);
+                    else if (string.Equals(name, "login_button", StringComparison.OrdinalIgnoreCase) && w > 20f && h > 10f)
+                        loginButton ??= new UiNode(el, name, ax, ay, w, h, true, depth);
+                    else if (string.Equals(name, "unlock_interface", StringComparison.OrdinalIgnoreCase) && w > 50f && h > 50f)
+                        hasUnlockPrompt = true;
+                    else if ((string.Equals(name, "connecting_frame", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(name, "login_queue_frame", StringComparison.OrdinalIgnoreCase)) && w > 50f && h > 30f)
+                        isConnectingOrQueue = true;
+
+                    if (nowInConfirm)
+                    {
+                        if (string.Equals(name, "title_label", StringComparison.OrdinalIgnoreCase) && text.Length > 0)
+                            dialogTitle ??= text;
+                        else if (string.Equals(name, "message_label", StringComparison.OrdinalIgnoreCase) && text.Length > 0)
+                            dialogMessage ??= text;
+                        else if (string.Equals(name, "action_button", StringComparison.OrdinalIgnoreCase) && w > 20f && h > 10f)
+                            dialogConfirmButton ??= new UiNode(el, "action_button", ax, ay, w, h, true, depth);
+                    }
+
+                    // Character-select screen dynamic detection (PoE2 1.0.0c shares "login_state_root_control"
+                    // between LoginState and SelectCharacterState; distinguish via character_selection_panel_pc,
+                    // Play / 開始遊戲 / 开始游戏 button, and name_label entries at depth ~10).
+                    if (isFullCanvas)
+                    {
+                        if ((string.Equals(name, "play_button", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(text, "Play", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(text, "開始遊戲", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(text, "开始游戏", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(text, "進入遊戲", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(text, "进入游戏", StringComparison.OrdinalIgnoreCase)) &&
+                            w > 20f && h > 10f)
+                        {
+                            playButton ??= new UiNode(el, text.Length > 0 ? text : name, ax, ay, w, h, true, depth);
+                            isCharSelectScreen = true;
+                        }
+                        else if (nowInCharPanel &&
+                                 string.Equals(name, "name_label", StringComparison.OrdinalIgnoreCase) &&
+                                 text.Length > 0 && w > 20f && h > 10f)
+                        {
+                            if (!charEntries.Any(c => string.Equals(c.Text, text, StringComparison.Ordinal) && MathF.Abs(c.Y - ay) < 4f))
+                                charEntries.Add(new UiNode(el, text, ax, ay, w, h, true, depth));
+                            isCharSelectScreen = true;
+                        }
+                    }
+
+                    if (depth >= 14) continue;
+                    var cf = Ptr(el + Poe2.UiElement.Children);
+                    if (cf == 0 || !_reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var cl)) continue;
+                    var cnt = ((long)cl - (long)cf) / 8;
+                    if (cnt is <= 0 or > 256) continue;
+                    for (long k = 0; k < cnt; k++)
+                    {
+                        var child = Ptr(cf + (nint)(k * 8));
+                        if (child != 0) q.Enqueue((child, ax, ay, depth + 1, nowInConfirm, nowInCharPanel));
+                    }
+                }
+            }
+        }
+
+        if (charEntries.Count > 1)
+            charEntries.Sort((a, b) => a.Y.CompareTo(b.Y));
+
+        // Login screen is ONLY active when we are NOT on Character Select and at least one login control is visible.
+        isLoginScreen = !isCharSelectScreen && (usernameBox is not null || passwordBox is not null || loginButton is not null);
+
+        return new LoginUiSnapshot(
+            IsLoginScreen: isLoginScreen,
+            IsCharacterSelectScreen: isCharSelectScreen,
+            UsernameBox: usernameBox,
+            PasswordBox: passwordBox,
+            LoginButton: loginButton,
+            IsConnectingOrQueue: isConnectingOrQueue,
+            HasUnlockOrVerificationPrompt: hasUnlockPrompt,
+            DialogTitle: dialogTitle,
+            DialogMessage: dialogMessage,
+            DialogConfirmButton: dialogConfirmButton,
+            PlayButton: playButton,
+            CharacterEntries: charEntries,
+            CanvasHeight: canvasHeight,
+            HasActiveGameState: activeStates.Count > 0);
     }
 
     private (float Width, float Height) ReadUiCanvasSize(nint uiRoot)

@@ -156,6 +156,79 @@ tr.watched{background:#2a3a2a}
 .build-gear-strip{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .bgear-pill{padding:2px 7px;border-radius:4px;background:#181822;border:1px solid #343448;color:#bcd;font-size:11px;cursor:pointer}
 .bgear-pill:hover{border-color:#78b4ff;color:#fff}
+input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding:4px 8px;border-radius:4px;font-size:13px}
+.al-banner{background:#1b2838;border:1px solid #3c628f;border-left:4px solid #78b4ff;border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.55;color:#cfe2ff}
+.al-banner strong{color:#8ec8ff;display:block;margin-bottom:2px;font-size:13px}
+.al-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,0.85fr);gap:12px;align-items:start}
+@media(max-width:920px){.al-grid{grid-template-columns:1fr}}
+.al-field{display:flex;flex-direction:column;gap:3px;margin-bottom:8px}
+.al-field label{font-size:11px;color:#aab;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.al-field input[type=text],.al-field input[type=password],.al-field input[type=number]{width:100%;background:#181822;border:1px solid #445;color:#eee;padding:5px 8px;border-radius:4px;font-size:12px}
+.al-field input:focus{outline:none;border-color:#78b4ff}
+.al-inline{display:flex;gap:6px;align-items:center}
+.al-inline input{flex:1;min-width:0}
+.al-row-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.al-row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 8px}
+.al-checks{display:flex;flex-direction:column;gap:6px;margin:8px 0;padding:8px 10px;background:#1a1a26;border:1px solid #2f2f44;border-radius:5px;font-size:12px;color:#d6e0f0}
+.al-checks label{display:flex;align-items:center;gap:8px;cursor:pointer}
+.al-details{margin-top:8px;background:#1a1a26;border:1px solid #323248;border-radius:6px;padding:8px 10px}
+.al-details summary{cursor:pointer;color:#8ec8ff;font-size:12px;font-weight:bold;user-select:none}
+.al-details h4{font-size:11px;color:#9cc4ff;margin:8px 0 5px}
+.al-progress-track{width:100%;height:12px;background:#14141e;border:1px solid #343448;border-radius:6px;overflow:hidden;margin:6px 0}
+.al-progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#3a6fb8,#56c28b);transition:width 0.25s ease}
+.al-progress-fill.dry{background:linear-gradient(90deg,#9b7822,#e2bd4a)}
+.al-progress-fill.err{background:linear-gradient(90deg,#8f2c34,#e25862)}
+.al-step-box{background:#181822;border:1px solid #2e2e42;border-radius:5px;padding:8px 10px;font-size:12px;color:#dce8ff;min-height:36px;margin-bottom:8px;line-height:1.45}
+.al-err-box{background:#3a191e;border:1px solid #8f353d;border-radius:5px;padding:8px 10px;font-size:12px;color:#ffb4ba;margin-bottom:8px;word-break:break-word}
+.al-logs{height:270px;overflow-y:auto;background:#121218;border:1px solid #2a2a38;border-radius:5px;padding:8px;font-family:Consolas,'Cascadia Code',monospace;font-size:11px;line-height:1.45;color:#bcd;white-space:pre-wrap;word-break:break-word}
+.al-hint{font-size:11px;color:#8a99ad;margin-top:3px}
+.al-btn-dry{background:#5a481a;color:#ffe07d;padding:6px 12px;font-size:12px;font-weight:bold}.al-btn-dry:hover{background:#735c22}
+.al-btn-start{background:#1f5a32;color:#8ff5ab;padding:6px 14px;font-size:12px;font-weight:bold}.al-btn-start:hover{background:#297542}
+.al-btn-stop{background:#5a2429;color:#ff9aa2;padding:6px 12px;font-size:12px;font-weight:bold}.al-btn-stop:hover{background:#7a3037}
+.al-btn-dry:disabled,.al-btn-start:disabled,.al-btn-stop:disabled{opacity:0.45;cursor:not-allowed}
+.al-win-banner{background:linear-gradient(135deg,#33260e,#241b0b);border:2px solid #e5a93c;border-left:5px solid #ffd24d;border-radius:7px;padding:12px 14px;margin-bottom:12px;color:#fff0cc;box-shadow:0 0 14px rgba(229,169,60,0.18)}
+.al-win-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.al-win-title{color:#ffd86b;font-size:14px;font-weight:bold;letter-spacing:0.2px}
+.al-win-badge{display:inline-flex;align-items:center;padding:3px 12px;border-radius:14px;background:#593f10;border:1px solid #ffd24d;color:#ffe694;font-size:15px;font-weight:800;font-family:Consolas,'Cascadia Code',monospace;letter-spacing:0.5px}
+.al-win-desc{font-size:12px;line-height:1.55;color:#f7e2b2;margin-bottom:9px}
+.al-win-desc strong{color:#ffe48a;font-family:Consolas,'Cascadia Code',monospace;font-size:13px}
+.al-win-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;background:rgba(16,14,10,0.58);border:1px solid #6b5222;border-radius:5px}
+.al-win-pill{font-size:12px;padding:3px 10px}
+.al-win-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.al-btn-win-check{background:#2a3e5a;color:#c8e8ff;padding:4px 10px;font-size:12px;font-weight:bold}.al-btn-win-check:hover{background:#385278}
+.al-btn-win-resize{background:#6b4c12;color:#ffe694;border:1px solid #c9922c;padding:4px 11px;font-size:12px;font-weight:bold}.al-btn-win-resize:hover{background:#855f17}
+.al-btn-win-check:disabled,.al-btn-win-resize:disabled{opacity:0.45;cursor:not-allowed}
+.al-win-msg{margin-top:6px;font-size:12px;line-height:1.4;padding:5px 8px;border-radius:4px;background:rgba(16,14,10,0.55);border:1px solid #4a3c20}
+.al-win-cfg{background:#1b1a24;border:1px solid #4e4228;border-radius:6px;padding:8px 10px;margin:8px 0}
+.al-win-cfg-title{font-size:12px;color:#ffd266;font-weight:bold;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.al-presets{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px}
+.al-preset-btn{padding:2px 8px;background:#272736;border:1px solid #484862;color:#ccd;border-radius:4px;font-size:11px;cursor:pointer}
+.al-preset-btn:hover{border-color:#e5a93c;color:#ffe694}
+.al-preset-btn.active{background:#4d3c16;border-color:#ffd24d;color:#ffe694;font-weight:bold}
+.al-px-preview{margin-top:8px;padding:6px 8px;background:#14141e;border:1px solid #303a52;border-radius:4px;font-family:Consolas,'Cascadia Code',monospace;font-size:11px;color:#9cd4ff;line-height:1.5;word-break:break-word}
+.al-calib-card{background:linear-gradient(135deg,#13242c,#161b26);border:1px solid #2d6c7d;border-left:4px solid #44d4c8;border-radius:7px;padding:11px 13px;margin-bottom:12px;color:#d6f1f5}
+.al-calib-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.al-calib-title{color:#6ff2e6;font-size:14px;font-weight:bold;letter-spacing:0.2px}
+.al-calib-badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:12px;background:#193844;border:1px solid #378399;color:#a8eef5;font-size:11px;font-weight:bold}
+.al-calib-desc{font-size:12px;line-height:1.5;color:#bde3ea;margin-bottom:8px}
+.al-pick-banner{margin-bottom:9px;padding:7px 10px;border-radius:5px;font-size:12px;line-height:1.45;font-weight:bold;display:none}
+.al-pick-banner.picking{display:block;background:#35270c;border:1px solid #e5a93c;color:#ffe694}
+.al-pick-banner.ok{display:block;background:#153322;border:1px solid #3ca36a;color:#8ff5ab}
+.al-pick-banner.info{display:block;background:#162b3e;border:1px solid #3e82bf;color:#b2e2ff}
+.al-pick-banner.warn{display:block;background:#312511;border:1px solid #a87b28;color:#ffd266}
+.al-pick-banner.err{display:block;background:#3a191e;border:1px solid #a33d47;color:#ffb4ba}
+.al-calib-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media(max-width:980px){.al-calib-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.al-calib-grid{grid-template-columns:1fr}}
+.al-calib-item{background:#151a24;border:1px solid #2b3a4c;border-radius:6px;padding:8px 9px;display:flex;flex-direction:column;gap:6px;transition:border-color 0.15s,background 0.15s}
+.al-calib-item.picking{border-color:#ffd24d;background:#2b2312;box-shadow:0 0 10px rgba(255,210,77,0.22)}
+.al-calib-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.al-calib-name{font-size:12px;font-weight:bold;color:#e4f2ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-calib-px{font-family:Consolas,'Cascadia Code',monospace;font-size:11px;color:#8cd8ff;background:#10141c;border:1px solid #2a374a;border-radius:4px;padding:1px 6px;white-space:nowrap}
+.al-calib-acts{display:flex;gap:6px;align-items:center}
+.al-btn-pick{flex:1;background:#1d4e5e;color:#9ff7ef;border:1px solid #348499;padding:4px 8px;font-size:12px;font-weight:bold}.al-btn-pick:hover{background:#26677b}
+.al-btn-test{background:#27344a;color:#cbe0ff;border:1px solid #445a80;padding:4px 9px;font-size:12px;font-weight:bold}.al-btn-test:hover{background:#344766}
+.al-btn-pick:disabled,.al-btn-test:disabled{opacity:0.45;cursor:not-allowed}
 </style></head><body>
 <div class="topbar">
   <h1 data-i18n="title">雷达控制台</h1>
@@ -179,7 +252,9 @@ tr.watched{background:#2a3a2a}
   <button class="tab" data-tab="devtest" data-i18n="tab_devtest" onclick="showTab('devtest')" style="color:#f88">实验功能</button>
   <button class="tab" data-tab="inspector" data-i18n="tab_inspector" onclick="showTab('inspector')">实体检查器</button>
   <button class="tab" data-tab="build" data-i18n="tab_build" onclick="showTab('build')" style="color:#ffd966">构筑引擎</button>
+  <button class="tab" data-tab="autologin" data-i18n="tab_autologin" onclick="showTab('autologin')" style="color:#8cf">🔑 自动登录</button>
   <a class="tab" href="/passive-tree" target="_blank" style="text-decoration:none;color:#edc58a" data-i18n="tab_passive_tree">🌳 天赋树模拟器 ↗</a>
+  <a class="tab" href="/modes" target="_blank" style="text-decoration:none;color:#8de6c5" data-i18n="tab_modes_runs">🧭 模式与方案 ↗</a>
 </div>
 
 <!-- LIVE ENTITIES -->
@@ -744,6 +819,265 @@ script:   setStep(text) | get(key, def) | set(key, val) | clearState() | isDryRu
   </div>
 </div>
 
+<!-- AUTO LOGIN -->
+<div class="panel" id="tab-autologin">
+  <div class="al-win-banner" id="alObsStrip" style="border-color:#2d6cdf;background:linear-gradient(135deg,rgba(45,108,223,0.14),rgba(18,28,48,0.88));margin-bottom:10px">
+    <div class="al-win-hdr">
+      <span class="al-win-title" data-i18n="al_obs_title">📡 当前游戏实时状态（状态驱动，不重复输账密）</span>
+      <span class="b-badge b-muted" id="alObsScreenBadge">检测中…</span>
+    </div>
+    <div class="al-win-bar" style="margin-top:6px">
+      <span id="alObsNextText" style="font-size:12px;color:#cdd9f0">将根据当前所处画面自动决定下一步操作（已登录/选角色界面会自动跳过输账密）。</span>
+      <div class="al-win-actions">
+        <button class="btn al-btn-win-check" type="button" data-i18n="al_obs_btn_refresh" onclick="pollAutoLoginStatus();checkAutoLoginWindow();">🔄 刷新状态</button>
+      </div>
+    </div>
+  </div>
+  <div class="al-win-banner" id="alWinBanner">
+    <div class="al-win-hdr">
+      <span class="al-win-title" data-i18n="al_win_req_title">📐 固定窗口尺寸要求</span>
+      <span class="al-win-badge" id="alWinReqBadge">1920 × 1080</span>
+    </div>
+    <div class="al-win-desc" id="alWinReqBody">使用自动登录前，必须将《流放之路 2》游戏窗口客户区设为 <strong>1920 × 1080</strong>（16:9 窗口化或无边框全屏，Windows 显示缩放 100%），否则点击坐标会偏移。</div>
+    <div class="al-win-bar">
+      <span id="alWinStatusPill" class="b-badge b-muted al-win-pill">⚪ 未检测到运行中的游戏窗口（要求 1920 × 1080）</span>
+      <div class="al-win-actions">
+        <button class="btn al-btn-win-check" id="alBtnCheckWin" data-i18n="al_win_btn_check" onclick="checkAutoLoginWindow()">🔄 检测当前窗口</button>
+        <button class="btn al-btn-win-resize" id="alBtnResizeWin" onclick="resizeAutoLoginWindow()">📐 一键调整为 1920×1080</button>
+      </div>
+    </div>
+    <div id="alWinActionMsg" class="al-win-msg" style="display:none"></div>
+  </div>
+
+  <div class="al-calib-card" id="alCalibCard">
+    <div class="al-calib-hdr">
+      <span class="al-calib-title" data-i18n="al_calib_card_title">🎯 一键精准坐标校准（10秒搞定）</span>
+      <span class="al-calib-badge" data-i18n="al_calib_card_badge">F2 / 中键确认 · Esc 取消</span>
+    </div>
+    <div class="al-calib-desc" data-i18n="al_calib_card_desc">不同客户端（官网/Steam/国服）按钮位置不同。点「🎯 拾取」后把鼠标移到游戏对应按钮上按 F2（或鼠标中键）即可自动保存精确坐标，点「👁 测试」可验证鼠标落点（不点击）。</div>
+    <div id="alPickBanner" class="al-pick-banner"></div>
+    <div class="al-calib-grid">
+      <div class="al-calib-item" id="alCalibItem_email">
+        <div class="al-calib-top">
+          <span class="al-calib-name">📧 <span data-i18n="al_calib_tgt_email">邮箱输入框</span></span>
+          <span class="al-calib-px" id="alCalibPx_email">960, 626 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('email')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('email')">👁 测试</button>
+        </div>
+      </div>
+      <div class="al-calib-item" id="alCalibItem_password">
+        <div class="al-calib-top">
+          <span class="al-calib-name">🔒 <span data-i18n="al_calib_tgt_password">密码输入框</span></span>
+          <span class="al-calib-px" id="alCalibPx_password">960, 691 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('password')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('password')">👁 测试</button>
+        </div>
+      </div>
+      <div class="al-calib-item" id="alCalibItem_login">
+        <div class="al-calib-top">
+          <span class="al-calib-name">🚀 <span data-i18n="al_calib_tgt_login">登录按钮</span></span>
+          <span class="al-calib-px" id="alCalibPx_login">960, 778 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('login')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('login')">👁 测试</button>
+        </div>
+      </div>
+      <div class="al-calib-item" id="alCalibItem_char1">
+        <div class="al-calib-top">
+          <span class="al-calib-name">👤 <span data-i18n="al_calib_tgt_char1">第1个角色</span></span>
+          <span class="al-calib-px" id="alCalibPx_char1">1574, 238 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('char1')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('char1')">👁 测试</button>
+        </div>
+      </div>
+      <div class="al-calib-item" id="alCalibItem_char2">
+        <div class="al-calib-top">
+          <span class="al-calib-name">👥 <span data-i18n="al_calib_tgt_char2">第2个角色（算行距）</span></span>
+          <span class="al-calib-px" id="alCalibPx_char2">1574, 308 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('char2')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('char2')">👁 测试</button>
+        </div>
+      </div>
+      <div class="al-calib-item" id="alCalibItem_play">
+        <div class="al-calib-top">
+          <span class="al-calib-name">▶ <span data-i18n="al_calib_tgt_play">进入游戏按钮</span></span>
+          <span class="al-calib-px" id="alCalibPx_play">1574, 950 px</span>
+        </div>
+        <div class="al-calib-acts">
+          <button type="button" class="btn al-btn-pick" data-al-calib-btn="1" data-i18n="al_btn_pick" onclick="pickAutoLoginPoint('play')">🎯 拾取</button>
+          <button type="button" class="btn al-btn-test" data-al-calib-btn="1" data-i18n="al_btn_test" onclick="testAutoLoginPoint('play')">👁 测试</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="al-banner">
+    <strong data-i18n="al_notice_title">🔒 安全与人机验证提示</strong>
+    <span data-i18n="al_notice_body">密码仅通过 Windows DPAPI 在本机加密存储，绝不以明文保存、回传或写入日志。若 GGG / Steam 登录过程弹出图形验证码（CAPTCHA）或邮箱二次验证（2FA），自动化将自动暂停并等待你手动完成。</span>
+  </div>
+
+  <div class="al-grid">
+    <!-- LEFT CARD: Account & Launch Configuration -->
+    <div class="build-card">
+      <h3>
+        <span data-i18n="al_cfg_title">账号与启动配置</span>
+        <span class="saved" id="alSaveToast" data-i18n="al_saved_ok">✓ 配置已保存</span>
+      </h3>
+
+      <div class="al-field">
+        <label for="alExePath" data-i18n="al_lbl_exe">PoE2 客户端路径 (.exe)</label>
+        <div class="al-inline">
+          <input type="text" id="alExePath" data-i18n-ph="al_ph_exe" placeholder="例如 C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\PathOfExile.exe" autocomplete="off">
+          <button class="btn" id="alBtnDetect" style="background:#2a3e5a;color:#aee;padding:5px 10px;white-space:nowrap" data-i18n="al_btn_detect" onclick="detectAutoLoginExe()">自动检测路径</button>
+        </div>
+        <div id="alDetectMsg" class="al-hint"></div>
+      </div>
+
+      <div class="al-field">
+        <label for="alLaunchArgs" data-i18n="al_lbl_args">启动参数（可选）</label>
+        <input type="text" id="alLaunchArgs" data-i18n-ph="al_ph_args" placeholder="例如 --nologo --waitforpreload" autocomplete="off">
+      </div>
+
+      <div class="al-field">
+        <label for="alEmail" data-i18n="al_lbl_email">游戏账号 / 邮箱</label>
+        <input type="text" id="alEmail" data-i18n-ph="al_ph_email" placeholder="输入登录邮箱账号" autocomplete="off">
+      </div>
+
+      <div class="al-field">
+        <label for="alPassword">
+          <span data-i18n="al_lbl_pwd">游戏密码</span>
+          <span id="alPwdBadge" class="b-badge b-muted" data-i18n="al_pwd_not_set">未保存密码</span>
+        </label>
+        <div class="al-inline">
+          <input type="password" id="alPassword" placeholder="输入登录密码（本地 DPAPI 加密保存）" autocomplete="new-password">
+          <button class="btn btn-rm" id="alBtnClearPwd" style="padding:5px 10px;white-space:nowrap" data-i18n="al_btn_clear_pwd" onclick="clearAutoLoginPassword()">清除密码</button>
+        </div>
+      </div>
+
+      <div class="al-row-2">
+        <div class="al-field">
+          <label for="alCharName" data-i18n="al_lbl_char_name">目标角色名（可选）</label>
+          <input type="text" id="alCharName" data-i18n-ph="al_ph_char_name" placeholder="留空则按下方槽位序号选择" autocomplete="off">
+        </div>
+        <div class="al-field">
+          <label for="alCharSlot" data-i18n="al_lbl_char_slot">角色槽位序号 (1-24)</label>
+          <input type="number" id="alCharSlot" min="1" max="24" step="1" value="1" oninput="updateAutoLoginPixelPreview()">
+        </div>
+      </div>
+
+      <div class="al-win-cfg">
+        <div class="al-win-cfg-title">
+          <span data-i18n="al_win_cfg_title">📐 固定窗口分辨率设置</span>
+        </div>
+        <div class="al-row-2">
+          <div class="al-field" style="margin-bottom:4px">
+            <label for="alReqW" data-i18n="al_lbl_req_w">要求宽度 (px)</label>
+            <input type="number" id="alReqW" min="640" max="7680" step="1" value="1920" oninput="onAutoLoginResolutionChanged()">
+          </div>
+          <div class="al-field" style="margin-bottom:4px">
+            <label for="alReqH" data-i18n="al_lbl_req_h">要求高度 (px)</label>
+            <input type="number" id="alReqH" min="360" max="4320" step="1" value="1080" oninput="onAutoLoginResolutionChanged()">
+          </div>
+        </div>
+        <div class="al-presets">
+          <button type="button" class="al-preset-btn active" data-w="1920" data-h="1080" data-i18n="al_preset_1080" onclick="applyAutoLoginResPreset(1920,1080)">1920×1080 (推荐)</button>
+          <button type="button" class="al-preset-btn" data-w="1600" data-h="900" onclick="applyAutoLoginResPreset(1600,900)">1600×900</button>
+          <button type="button" class="al-preset-btn" data-w="1280" data-h="720" onclick="applyAutoLoginResPreset(1280,720)">1280×720</button>
+          <button type="button" class="al-preset-btn" data-w="2560" data-h="1440" onclick="applyAutoLoginResPreset(2560,1440)">2560×1440</button>
+        </div>
+      </div>
+
+      <div class="al-checks">
+        <label><input type="checkbox" id="alAutoLaunch" checked> <span data-i18n="al_chk_auto_launch">未启动时自动拉起游戏</span></label>
+        <label><input type="checkbox" id="alAutoSelect" checked> <span data-i18n="al_chk_auto_select">登录后自动选择人物并进入游戏</span></label>
+        <label><input type="checkbox" id="alEnforceSize" checked> <span data-i18n="al_chk_enforce_size">窗口尺寸不匹配时自动中止，防止点偏</span></label>
+        <label><input type="checkbox" id="alAutoResize"> <span data-i18n="al_chk_auto_resize">登录前自动调整游戏窗口为要求尺寸（需窗口化模式）</span></label>
+      </div>
+
+      <details class="al-details" id="alCalibDetails">
+        <summary data-i18n="al_calib_summary">点击坐标比例校准与超时设置（点击展开）</summary>
+        <div class="al-hint" style="margin-top:6px" data-i18n="al_calib_hint">所有坐标为相对游戏窗口客户区的归一化比例 (0.000 ~ 1.000)，适配任意分辨率与缩放。</div>
+        <div class="al-px-preview" id="alPxPreview"></div>
+
+        <h4 data-i18n="al_calib_coords_hdr">界面点击坐标比例 (0 ~ 1)</h4>
+        <div class="al-row-2">
+          <div class="al-field"><label for="alEmailFieldX" data-i18n="al_lbl_email_x">邮箱框 X</label><input type="number" id="alEmailFieldX" min="0" max="1" step="0.005" value="0.5" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alEmailFieldY" data-i18n="al_lbl_email_y">邮箱框 Y</label><input type="number" id="alEmailFieldY" min="0" max="1" step="0.005" value="0.58" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alPasswordFieldX" data-i18n="al_lbl_pwd_x">密码框 X</label><input type="number" id="alPasswordFieldX" min="0" max="1" step="0.005" value="0.5" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alPasswordFieldY" data-i18n="al_lbl_pwd_y">密码框 Y</label><input type="number" id="alPasswordFieldY" min="0" max="1" step="0.005" value="0.64" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alLoginButtonX" data-i18n="al_lbl_login_x">登录按钮 X</label><input type="number" id="alLoginButtonX" min="0" max="1" step="0.005" value="0.5" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alLoginButtonY" data-i18n="al_lbl_login_y">登录按钮 Y</label><input type="number" id="alLoginButtonY" min="0" max="1" step="0.005" value="0.72" oninput="updateAutoLoginPixelPreview()"></div>
+        </div>
+        <div class="al-row-3">
+          <div class="al-field"><label for="alCharListX" data-i18n="al_lbl_char_x">角色列表 X</label><input type="number" id="alCharListX" min="0" max="1" step="0.005" value="0.82" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alCharFirstRowY" data-i18n="al_lbl_char_y0">首行角色 Y</label><input type="number" id="alCharFirstRowY" min="0" max="1" step="0.005" value="0.22" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alCharRowStepY" data-i18n="al_lbl_char_step">角色行距 ΔY</label><input type="number" id="alCharRowStepY" min="0" max="0.5" step="0.005" value="0.065" oninput="updateAutoLoginPixelPreview()"></div>
+        </div>
+        <div class="al-row-2">
+          <div class="al-field"><label for="alPlayButtonX" data-i18n="al_lbl_play_x">进入游戏按钮 X</label><input type="number" id="alPlayButtonX" min="0" max="1" step="0.005" value="0.82" oninput="updateAutoLoginPixelPreview()"></div>
+          <div class="al-field"><label for="alPlayButtonY" data-i18n="al_lbl_play_y">进入游戏按钮 Y</label><input type="number" id="alPlayButtonY" min="0" max="1" step="0.005" value="0.88" oninput="updateAutoLoginPixelPreview()"></div>
+        </div>
+
+        <h4 data-i18n="al_calib_timeouts_hdr">阶段等待超时（秒）</h4>
+        <div class="al-row-2">
+          <div class="al-field"><label for="alWindowWaitTimeoutSec" data-i18n="al_lbl_to_win">等待窗口超时 (秒)</label><input type="number" id="alWindowWaitTimeoutSec" min="5" max="300" step="1" value="60"></div>
+          <div class="al-field"><label for="alLoginWaitTimeoutSec" data-i18n="al_lbl_to_login">等待登录超时 (秒)</label><input type="number" id="alLoginWaitTimeoutSec" min="5" max="300" step="1" value="45"></div>
+          <div class="al-field"><label for="alCharSelectWaitTimeoutSec" data-i18n="al_lbl_to_char">等待选人界面超时 (秒)</label><input type="number" id="alCharSelectWaitTimeoutSec" min="5" max="300" step="1" value="45"></div>
+          <div class="al-field"><label for="alEnterGameWaitTimeoutSec" data-i18n="al_lbl_to_enter">等待进图超时 (秒)</label><input type="number" id="alEnterGameWaitTimeoutSec" min="5" max="300" step="1" value="60"></div>
+        </div>
+      </details>
+
+      <div class="build-row" style="margin-top:10px">
+        <button class="btn btn-save" id="alBtnSave" data-i18n="al_btn_save" onclick="saveAutoLoginConfig(false)">💾 保存配置</button>
+        <span id="alSaveFeedback" style="font-size:12px"></span>
+      </div>
+    </div>
+
+    <!-- RIGHT CARD: Run Control & Live Status -->
+    <div class="build-card">
+      <h3>
+        <span data-i18n="al_run_title">运行控制与实时状态</span>
+        <span class="build-row" style="gap:5px">
+          <span id="alDryBadge" class="b-badge b-warn" style="display:none" data-i18n="al_badge_dry">模拟演练</span>
+          <span id="alStatePill" class="b-badge b-muted" data-i18n="al_st_Idle">空闲</span>
+        </span>
+      </h3>
+
+      <div class="build-row" style="margin-bottom:10px">
+        <button class="btn al-btn-dry" id="alBtnDryRun" data-i18n="al_btn_dryrun" onclick="startAutoLogin(true)">🧪 模拟演练 (Dry-Run)</button>
+        <button class="btn al-btn-start" id="alBtnStart" data-i18n="al_btn_start" onclick="startAutoLogin(false)">▶ 一键启动并自动登录</button>
+        <button class="btn al-btn-stop" id="alBtnStop" data-i18n="al_btn_stop" onclick="stopAutoLogin()" disabled>⏹ 停止</button>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#9aa">
+        <span data-i18n="al_lbl_progress">执行进度</span>
+        <span id="alProgressPct" style="color:#cfe4ff;font-weight:bold">0%</span>
+      </div>
+      <div class="al-progress-track"><div id="alProgressBar" class="al-progress-fill"></div></div>
+
+      <div style="font-size:11px;color:#9aa;margin:6px 0 3px" data-i18n="al_lbl_step">当前步骤</div>
+      <div id="alStepMsg" class="al-step-box" data-i18n="al_step_idle">待命，可点击模拟演练或一键启动。</div>
+
+      <div id="alErrorBox" class="al-err-box" style="display:none"></div>
+
+      <h4>
+        <span data-i18n="al_logs_title">实时运行日志</span>
+        <span id="alPollIndicator" class="b-badge b-muted" style="font-size:10px" data-i18n="al_polling_off">空闲</span>
+      </h4>
+      <div id="alLogs" class="al-logs"></div>
+    </div>
+  </div>
+</div>
+
 <script>
 let entities=[],watched=[],landmarks=[],db=[],settings={},catFilter='',dbCatFilter='',activeTab='entities';
 let lang=localStorage.getItem('poe2radar_lang')||'zh';
@@ -801,7 +1135,7 @@ const I18N={
     dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
     ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
-    tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
+    tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',tab_modes_runs:'🧭 模式与方案 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
     build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
     build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
     build_btn_eval:'重新评估',build_btn_import:'导入角色或旧助手JSON',build_btn_export_plan:'导出本地方案',build_btn_export_char:'导出角色数据',
@@ -849,6 +1183,70 @@ const I18N={
     build_msg_loaded:'构筑方案已就绪',build_msg_imported:'导入成功并已重新评估',build_msg_exported:'已导出 JSON',build_msg_err:'请求失败: ',
     build_attr_str:'力量',build_attr_dex:'敏捷',build_attr_int:'智慧',
     build_unit_stages:'阶段',build_unit_gems:'宝石',build_unit_nodes:'节点',bstat_res_short:'火/冰/电抗',
+    tab_autologin:'🔑 自动登录',
+    al_win_req_title:'📐 固定窗口尺寸要求',
+    al_win_req_body:'使用自动登录前，必须将《流放之路 2》游戏窗口客户区设为 <strong>{w} × {h}</strong>（16:9 窗口化或无边框全屏，Windows 显示缩放 100%），否则点击坐标会偏移。',
+    al_win_btn_check:'🔄 检测当前窗口',
+    al_win_btn_resize:'📐 一键调整为 {w}×{h}',
+    al_win_resizing:'⏳ 正在调整游戏窗口尺寸...',
+    al_win_status_matched:'✅ 当前窗口：{cw} × {ch}（已匹配）',
+    al_win_status_mismatch:'⚠️ 当前窗口：{cw} × {ch}（不匹配！必须为 {rw} × {rh}）',
+    al_win_status_not_found:'⚪ 未检测到运行中的游戏窗口（要求 {rw} × {rh}）',
+    al_win_resize_ok:'✓ 已成功调整游戏窗口尺寸',
+    al_win_resize_err:'调整窗口失败: ',
+    al_win_cfg_title:'📐 固定窗口分辨率设置',
+    al_lbl_req_w:'要求宽度 (px)',al_lbl_req_h:'要求高度 (px)',
+    al_preset_1080:'1920×1080 (推荐)',
+    al_chk_enforce_size:'窗口尺寸不匹配时自动中止，防止点偏',
+    al_chk_auto_resize:'登录前自动调整游戏窗口为要求尺寸（需窗口化模式）',
+    al_px_preview_fmt:'目标分辨率 {w}×{h} 换算像素：邮箱({ex},{ey}) · 密码({px},{py}) · 登录({lx},{ly}) · 角色{slot}({cx},{cy}) · 进入({plx},{ply})',
+    al_calib_card_title:'🎯 一键精准坐标校准（10秒搞定）',
+    al_calib_card_badge:'F2 / 中键确认 · Esc 取消',
+    al_calib_card_desc:'不同客户端（官网/Steam/国服）按钮位置不同。点「🎯 拾取」后把鼠标移到游戏对应按钮上按 F2（或鼠标中键）即可自动保存精确坐标，点「👁 测试」可验证鼠标落点（不点击）。',
+    al_calib_tgt_email:'邮箱输入框',al_calib_tgt_password:'密码输入框',al_calib_tgt_login:'登录按钮',
+    al_calib_tgt_char1:'第1个角色',al_calib_tgt_char2:'第2个角色（算行距）',al_calib_tgt_play:'进入游戏按钮',
+    al_btn_pick:'🎯 拾取',al_btn_test:'👁 测试',
+    al_pick_wait:'🎯 请在 {sec} 秒内将鼠标移到游戏中的【{name}】并按 F2（或中键）确认，Esc 取消...',
+    al_pick_ok:'✅ 已校准【{name}】：({px}, {py}) px',
+    al_pick_cancelled:'⏹ 已取消校准【{name}】',
+    al_pick_err:'❌ 校准【{name}】失败：{err}',
+    al_test_running:'👁 正在移动鼠标至【{name}】...',
+    al_test_ok:'👁 鼠标已移动至 ({sx}, {sy})（窗口内 {lx}, {ly}），请确认是否对准按钮',
+    al_test_err:'❌ 测试【{name}】失败：{err}',
+    al_notice_title:'🔒 安全与人机验证提示',
+    al_notice_body:'密码仅通过 Windows DPAPI 在本机加密存储，绝不以明文保存、回传或写入日志。若 GGG / Steam 登录过程弹出图形验证码（CAPTCHA）或邮箱二次验证（2FA），自动化将自动暂停并等待你手动完成。',
+    al_cfg_title:'账号与启动配置',
+    al_lbl_exe:'PoE2 客户端路径 (.exe)',
+    al_ph_exe:'例如 C:\\Program Files (x86)\\Grinding Gear Games\\Path of Exile 2\\PathOfExile.exe',
+    al_btn_detect:'自动检测路径',al_detecting:'正在检测客户端路径...',al_detect_found:'已检测到客户端路径',al_detect_not_found:'未自动检测到客户端，请手动填写路径',
+    al_lbl_args:'启动参数（可选）',al_ph_args:'例如 --nologo --waitforpreload',
+    al_lbl_email:'游戏账号 / 邮箱',al_ph_email:'输入登录邮箱账号',
+    al_lbl_pwd:'游戏密码',al_ph_pwd_saved:'留空则保持已加密保存的密码',al_ph_pwd_empty:'输入登录密码（本地 DPAPI 加密保存）',
+    al_pwd_encrypted:'🔒 DPAPI 已加密',al_pwd_not_set:'未保存密码',al_btn_clear_pwd:'清除密码',al_pwd_cleared:'已清除保存的密码',
+    al_lbl_char_name:'目标角色名（可选）',al_ph_char_name:'留空则按下方槽位序号选择',al_lbl_char_slot:'角色槽位序号 (1-24)',
+    al_chk_auto_launch:'未启动时自动拉起游戏',al_chk_auto_select:'登录后自动选择人物并进入游戏',
+    al_calib_summary:'点击坐标比例校准与超时设置（点击展开）',
+    al_calib_hint:'所有坐标为相对游戏窗口客户区的归一化比例 (0.000 ~ 1.000)，适配任意分辨率与缩放。',
+    al_calib_coords_hdr:'界面点击坐标比例 (0 ~ 1)',al_calib_timeouts_hdr:'阶段等待超时（秒）',
+    al_lbl_email_x:'邮箱框 X',al_lbl_email_y:'邮箱框 Y',al_lbl_pwd_x:'密码框 X',al_lbl_pwd_y:'密码框 Y',
+    al_lbl_login_x:'登录按钮 X',al_lbl_login_y:'登录按钮 Y',
+    al_lbl_char_x:'角色列表 X',al_lbl_char_y0:'首行角色 Y',al_lbl_char_step:'角色行距 ΔY',
+    al_lbl_play_x:'进入游戏按钮 X',al_lbl_play_y:'进入游戏按钮 Y',
+    al_lbl_to_win:'等待窗口超时 (秒)',al_lbl_to_login:'等待登录超时 (秒)',al_lbl_to_char:'等待选人界面超时 (秒)',al_lbl_to_enter:'等待进图超时 (秒)',
+    al_btn_save:'💾 保存配置',al_saved_ok:'✓ 配置已保存',al_save_err:'保存失败: ',
+    al_run_title:'运行控制与实时状态',al_btn_dryrun:'🧪 模拟演练 (Dry-Run)',al_btn_start:'▶ 一键启动并自动登录',al_btn_stop:'⏹ 停止',
+    al_obs_title:'📡 当前游戏实时状态（状态驱动，不重复输账密）',al_obs_btn_refresh:'🔄 刷新状态',al_obs_next_prefix:'下一步：',al_obs_mem_tag:'[实时内存UI]',
+    al_lbl_progress:'执行进度',al_lbl_step:'当前步骤',al_step_idle:'待命，可点击模拟演练或一键启动。',
+    al_logs_title:'实时运行日志',al_logs_empty:'暂无运行日志',al_polling_on:'轮询中 (600ms)',al_polling_off:'空闲',al_badge_dry:'模拟演练',al_err_prefix:'错误: ',
+    al_st_Idle:'空闲',al_st_Starting:'启动中',al_st_Launching:'拉起游戏',al_st_LaunchingGame:'拉起游戏',
+    al_st_WaitingForWindow:'等待游戏窗口',al_st_WaitingWindow:'等待游戏窗口',al_st_FocusingWindow:'聚焦窗口',
+    al_st_EnteringCredentials:'输入凭据',al_st_FillingCredentials:'输入凭据',al_st_SubmittingLogin:'提交登录',
+    al_st_LoggingIn:'正在登录',al_st_WaitingForLogin:'等待登录完成',al_st_WaitingForCharSelect:'等待选人界面',
+    al_st_WaitingCharSelect:'等待选人界面',al_st_WaitingForManualVerification:'等待手动验证 (CAPTCHA/2FA)',
+    al_st_ManualVerificationRequired:'需要手动验证 (CAPTCHA/2FA)',al_st_PausedForVerification:'已暂停：等待手动验证',
+    al_st_Paused:'已暂停',al_st_SelectingCharacter:'选择角色',al_st_EnteringGame:'进入游戏中',
+    al_st_WaitingInGame:'等待进入世界',al_st_InGame:'已进入游戏',al_st_Completed:'已完成',al_st_Succeeded:'已完成',
+    al_st_Stopped:'已停止',al_st_Cancelled:'已取消',al_st_Failed:'失败',al_st_Error:'错误',
     lang_btn:'Switch to EN',
   },
   en:{
@@ -901,7 +1299,7 @@ const I18N={
     dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
     ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
-    tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
+    tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',tab_modes_runs:'🧭 Modes & Runs ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
     build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
     build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
     build_btn_eval:'Evaluate',build_btn_import:'Import Character / Legacy JSON',build_btn_export_plan:'Export Plan JSON',build_btn_export_char:'Export Character JSON',
@@ -949,6 +1347,70 @@ const I18N={
     build_msg_loaded:'Build plan ready',build_msg_imported:'Imported and evaluated',build_msg_exported:'JSON exported',build_msg_err:'Error: ',
     build_attr_str:'Str',build_attr_dex:'Dex',build_attr_int:'Int',
     build_unit_stages:'stages',build_unit_gems:'gems',build_unit_nodes:'nodes',bstat_res_short:'F/C/L Res',
+    tab_autologin:'🔑 Auto Login',
+    al_win_req_title:'📐 Fixed Window Size Requirement',
+    al_win_req_body:'Set the Path of Exile 2 client area to <strong>{w} × {h}</strong> (16:9 Windowed or Borderless Fullscreen, 100% DPI scaling) before running Auto Login, or click coordinates will miss.',
+    al_win_btn_check:'🔄 Check Window',
+    al_win_btn_resize:'📐 Resize Window to {w}×{h}',
+    al_win_resizing:'⏳ Resizing game window...',
+    al_win_status_matched:'✅ Current window: {cw} × {ch} (Matched)',
+    al_win_status_mismatch:'⚠️ Current window: {cw} × {ch} (Mismatch! Must be {rw} × {rh})',
+    al_win_status_not_found:'⚪ No running game window detected (requires {rw} × {rh})',
+    al_win_resize_ok:'✓ Game window resized successfully',
+    al_win_resize_err:'Resize failed: ',
+    al_win_cfg_title:'📐 Fixed Window Resolution',
+    al_lbl_req_w:'Required Width (px)',al_lbl_req_h:'Required Height (px)',
+    al_preset_1080:'1920×1080 (Rec)',
+    al_chk_enforce_size:'Abort login if window size mismatches',
+    al_chk_auto_resize:'Auto-resize game window before login (windowed mode)',
+    al_px_preview_fmt:'Target {w}×{h} pixel coords: Email({ex},{ey}) · Password({px},{py}) · Login({lx},{ly}) · Char{slot}({cx},{cy}) · Play({plx},{ply})',
+    al_calib_card_title:'🎯 1-Click Point Calibration (10s Setup)',
+    al_calib_card_badge:'F2 / Mid-Click Confirm · Esc Cancel',
+    al_calib_card_desc:'Button positions vary across Standalone/Steam/CN clients. Click "🎯 Pick", hover over the button in-game and press F2 (or Middle Click) to calibrate automatically. Click "👁 Test" to verify cursor placement (no click).',
+    al_calib_tgt_email:'Email Box',al_calib_tgt_password:'Password Box',al_calib_tgt_login:'Login Button',
+    al_calib_tgt_char1:'1st Character',al_calib_tgt_char2:'2nd Character (Row Step)',al_calib_tgt_play:'Play Button',
+    al_btn_pick:'🎯 Pick',al_btn_test:'👁 Test',
+    al_pick_wait:'🎯 Move cursor onto [{name}] in-game within {sec}s and press F2 (or Middle Click) to confirm, Esc to cancel...',
+    al_pick_ok:'✅ Calibrated [{name}]: ({px}, {py}) px',
+    al_pick_cancelled:'⏹ Calibration cancelled for [{name}]',
+    al_pick_err:'❌ Calibration failed for [{name}]: {err}',
+    al_test_running:'👁 Moving cursor to [{name}]...',
+    al_test_ok:'👁 Cursor moved to ({sx}, {sy}) (client {lx}, {ly}) — verify alignment on the button',
+    al_test_err:'❌ Test failed for [{name}]: {err}',
+    al_notice_title:'🔒 Security & Verification Notice',
+    al_notice_body:'Your password is encrypted locally with Windows DPAPI and is never stored, returned, or logged in plaintext. If GGG/Steam displays a CAPTCHA or email 2FA code, automation pauses automatically for manual completion.',
+    al_cfg_title:'Account & Launch Configuration',
+    al_lbl_exe:'PoE2 Executable Path (.exe)',
+    al_ph_exe:'e.g. C:\\Program Files (x86)\\Grinding Gear Games\\Path of Exile 2\\PathOfExile.exe',
+    al_btn_detect:'Auto-Detect',al_detecting:'Detecting PoE2 executable...',al_detect_found:'Executable detected',al_detect_not_found:'Executable not found; please enter path manually',
+    al_lbl_args:'Launch Arguments (optional)',al_ph_args:'e.g. --nologo --waitforpreload',
+    al_lbl_email:'Game Account / Email',al_ph_email:'Enter account email',
+    al_lbl_pwd:'Game Password',al_ph_pwd_saved:'Leave blank to keep encrypted password',al_ph_pwd_empty:'Enter password (saved encrypted via DPAPI)',
+    al_pwd_encrypted:'🔒 DPAPI Encrypted',al_pwd_not_set:'No password saved',al_btn_clear_pwd:'Clear Password',al_pwd_cleared:'Saved password cleared',
+    al_lbl_char_name:'Target Character Name (optional)',al_ph_char_name:'Leave blank to select by slot index',al_lbl_char_slot:'Character Slot (1-24)',
+    al_chk_auto_launch:'Auto-Launch Game If Not Running',al_chk_auto_select:'Auto-Select Character & Enter Game',
+    al_calib_summary:'Click Ratio Calibration & Timeouts (click to expand)',
+    al_calib_hint:'All coordinates are normalized ratios (0.000 ~ 1.000) relative to the game client window, adapting to any resolution.',
+    al_calib_coords_hdr:'UI Click Coordinate Ratios (0 ~ 1)',al_calib_timeouts_hdr:'Stage Wait Timeouts (sec)',
+    al_lbl_email_x:'Email Field X',al_lbl_email_y:'Email Field Y',al_lbl_pwd_x:'Password Field X',al_lbl_pwd_y:'Password Field Y',
+    al_lbl_login_x:'Login Button X',al_lbl_login_y:'Login Button Y',
+    al_lbl_char_x:'Char List X',al_lbl_char_y0:'Char First Row Y',al_lbl_char_step:'Char Row Step ΔY',
+    al_lbl_play_x:'Play Button X',al_lbl_play_y:'Play Button Y',
+    al_lbl_to_win:'Window Wait Timeout (s)',al_lbl_to_login:'Login Wait Timeout (s)',al_lbl_to_char:'Char Select Timeout (s)',al_lbl_to_enter:'Enter Game Timeout (s)',
+    al_btn_save:'💾 Save Config',al_saved_ok:'✓ Config saved',al_save_err:'Save failed: ',
+    al_run_title:'Run Control & Live Status',al_btn_dryrun:'🧪 Dry-Run Simulation',al_btn_start:'▶ Launch & Auto-Login',al_btn_stop:'⏹ Stop',
+    al_obs_title:'📡 Live Detected Game State (State-Driven, Skips Completed Steps)',al_obs_btn_refresh:'🔄 Refresh State',al_obs_next_prefix:'Next: ',al_obs_mem_tag:'[Live UI-Mem]',
+    al_lbl_progress:'Progress',al_lbl_step:'Current Step',al_step_idle:'Idle. Start a Dry-Run or Launch & Auto-Login.',
+    al_logs_title:'Live Execution Logs',al_logs_empty:'No execution logs yet',al_polling_on:'Polling (600ms)',al_polling_off:'Idle',al_badge_dry:'DRY-RUN',al_err_prefix:'Error: ',
+    al_st_Idle:'Idle',al_st_Starting:'Starting',al_st_Launching:'Launching',al_st_LaunchingGame:'Launching Game',
+    al_st_WaitingForWindow:'Waiting for Window',al_st_WaitingWindow:'Waiting for Window',al_st_FocusingWindow:'Focusing Window',
+    al_st_EnteringCredentials:'Entering Credentials',al_st_FillingCredentials:'Filling Credentials',al_st_SubmittingLogin:'Submitting Login',
+    al_st_LoggingIn:'Logging In',al_st_WaitingForLogin:'Waiting for Login',al_st_WaitingForCharSelect:'Waiting for Char Select',
+    al_st_WaitingCharSelect:'Waiting for Char Select',al_st_WaitingForManualVerification:'Paused: Manual Verification',
+    al_st_ManualVerificationRequired:'Manual Verification Needed',al_st_PausedForVerification:'Paused for Verification',
+    al_st_Paused:'Paused',al_st_SelectingCharacter:'Selecting Character',al_st_EnteringGame:'Entering Game',
+    al_st_WaitingInGame:'Waiting In-Game',al_st_InGame:'In-Game',al_st_Completed:'Completed',al_st_Succeeded:'Succeeded',
+    al_st_Stopped:'Stopped',al_st_Cancelled:'Cancelled',al_st_Failed:'Failed',al_st_Error:'Error',
     lang_btn:'切换中文',
   }
 };
@@ -972,6 +1434,13 @@ const ZH_MAP={
   'Terrain / Map Outline':'地形与地图轮廓','Performance':'性能设置','Calibration':'地图校准',
   'Exploration Fog':'探索迷雾','Map Drawing':'地图绘制细节','Boss Highlight':'Boss 高亮',
   'Nameplate HP Bars':'世界血条（头顶）','Pathfinding':'自动寻路','Auto-Flask':'自动药剂',
+  'Combat Safety & Mouse Yield':'战斗安全与鼠标手动让权',
+  'Auto-Dodge Ground Hazards (AoE/Telegraphs)':'自动躲避地面技能（范围/预警/弹幕）',
+  'Auto-Click Respawn on Death':'死亡后自动点击重生',
+  'Prefer Respawn at Checkpoint':'重生优先选择检查点',
+  'Auto-Yield on User Mouse Move (or hold Alt)':'手动移动鼠标/按住 Alt 时自动让权',
+  'User Mouse Yield Cooldown (ms)':'手动鼠标让权恢复冷却 (ms)',
+  'User Mouse Takeover Distance (px)':'手动接管鼠标触发距离 (px)',
   'Auto-Logout (kill game on low HP)':'低血自动强退（防死亡掉经验）',
   // Settings items
   'Interface Language':'界面语言（同步覆盖层与 F9 窗口）',
@@ -1076,6 +1545,7 @@ function applyI18n(){
     if(buildState.lastEqCompare) renderEqCompareResult(buildState.lastEqCompare);
     if(buildState.plan) renderBuildPlan();
   }
+  if(typeof refreshAutoLoginI18n==='function') refreshAutoLoginI18n();
 }
 
 async function toggleLang(){
@@ -1107,6 +1577,8 @@ function showTab(name){
   if(name==='keybinds'){if(!settings||!Object.keys(settings).length)loadSettings().then(loadKeybinds);else loadKeybinds();}
   if(name==='inspector'){if(!Object.keys(inspSchema).length)loadInspectorSchema();loadInspectorEntities();}
   if(name==='build'){initBuildTab();}
+  if(name==='autologin'){loadAutoLoginTab();}
+  else{stopAutoLoginPolling();}
 }
 
 // ── LIVE ENTITIES ──
@@ -1394,6 +1866,14 @@ const settingsDef = [
     {key:'pathColor',label:'Path Color',type:'color'},
     {key:'pathWidth',label:'Path Width',type:'num',min:0.5,max:8,step:0.5},
     {key:'pathMaxNodes',label:'Max Nodes (higher = longer paths, more CPU)',type:'num',min:50000,max:2000000,step:50000},
+  ]},
+  {section:'Combat Safety & Mouse Yield',items:[
+    {key:'enableHazardDodge',label:'Auto-Dodge Ground Hazards (AoE/Telegraphs)',type:'bool'},
+    {key:'enableAutoResurrect',label:'Auto-Click Respawn on Death',type:'bool'},
+    {key:'resurrectPreferCheckpoint',label:'Prefer Respawn at Checkpoint',type:'bool'},
+    {key:'yieldOnUserMouse',label:'Auto-Yield on User Mouse Move (or hold Alt)',type:'bool'},
+    {key:'userMouseYieldMs',label:'User Mouse Yield Cooldown (ms)',type:'num',min:300,max:10000,step:100},
+    {key:'userMouseThresholdPx',label:'User Mouse Takeover Distance (px)',type:'num',min:10,max:200,step:2},
   ]},
   {section:'Auto-Flask',items:[
     {key:'hpThreshold',label:'HP Threshold %',type:'num',min:5,max:95,step:5},
@@ -3121,6 +3601,658 @@ function renderBuildPlan(){
       renderBiSection(p.pendingVerification,'build_pending_ver','warn')+
       renderBiSection(p.warnings,'build_warnings','err');
   }
+}
+
+// ── AUTO LOGIN ──
+const alState={
+  hasPassword:false,
+  passwordMask:'',
+  lastStatus:null,
+  lastDetectStatus:'',
+  lastWindowCheck:null,
+  lastWinAction:null,
+  calibBusy:false,
+  pickingTarget:'',
+  lastPickBanner:null,
+  pollTimer:null,
+  pollInFlight:false,
+  toastTimer:null
+};
+
+function alNum(id,def){
+  const v=parseFloat($(id)?.value);
+  return Number.isFinite(v)?v:def;
+}
+function alInt(id,def){
+  const v=parseInt($(id)?.value,10);
+  return Number.isFinite(v)?v:def;
+}
+function alStateLabel(state){
+  if(!state) return t('al_st_Idle');
+  const k='al_st_'+state;
+  return (I18N[lang]&&I18N[lang][k])||(I18N.en&&I18N.en[k])||state;
+}
+function alStateBadgeClass(st){
+  if(!st) return 'b-muted';
+  const s=String(st.state||'Idle');
+  if(s==='Failed'||s==='Error'||st.lastError) return 'b-err';
+  if(s.includes('Pause')||s.includes('Manual')||s.includes('Verification')) return 'b-warn';
+  if(s==='Completed'||s==='Succeeded'||s==='InGame') return 'b-ok';
+  if(st.running) return st.dryRun?'b-warn':'b-info';
+  return 'b-muted';
+}
+function updateAutoLoginPwdUi(){
+  const pwd=$('alPassword'), badge=$('alPwdBadge'), clr=$('alBtnClearPwd');
+  if(pwd) pwd.placeholder=alState.hasPassword?t('al_ph_pwd_saved'):t('al_ph_pwd_empty');
+  if(badge){
+    if(alState.hasPassword){
+      badge.className='b-badge b-ok';
+      badge.textContent=t('al_pwd_encrypted')+(alState.passwordMask?` (${alState.passwordMask})`:'');
+    }else{
+      badge.className='b-badge b-muted';
+      badge.textContent=t('al_pwd_not_set');
+    }
+  }
+  if(clr) clr.disabled=!alState.hasPassword;
+}
+function updateAutoLoginPollBadge(){
+  const el=$('alPollIndicator'); if(!el) return;
+  if(alState.pollTimer){
+    el.className='b-badge b-info';
+    el.textContent=t('al_polling_on');
+  }else{
+    el.className='b-badge b-muted';
+    el.textContent=t('al_polling_off');
+  }
+}
+function getAutoLoginReqSize(){
+  const w=Math.max(320,Math.min(7680,alInt('alReqW',1920)));
+  const h=Math.max(240,Math.min(4320,alInt('alReqH',1080)));
+  return {w,h};
+}
+function updateAutoLoginPixelPreview(){
+  const {w,h}=getAutoLoginReqSize();
+  const slot=Math.max(1,Math.min(24,alInt('alCharSlot',1)));
+  const ex=Math.round(alNum('alEmailFieldX',0.5)*w);
+  const ey=Math.round(alNum('alEmailFieldY',0.58)*h);
+  const px=Math.round(alNum('alPasswordFieldX',0.5)*w);
+  const py=Math.round(alNum('alPasswordFieldY',0.64)*h);
+  const lx=Math.round(alNum('alLoginButtonX',0.5)*w);
+  const ly=Math.round(alNum('alLoginButtonY',0.72)*h);
+  const cx=Math.round(alNum('alCharListX',0.82)*w);
+  const c1y=Math.round(alNum('alCharFirstRowY',0.22)*h);
+  const c2y=Math.round((alNum('alCharFirstRowY',0.22)+alNum('alCharRowStepY',0.065))*h);
+  const cy=Math.round((alNum('alCharFirstRowY',0.22)+(slot-1)*alNum('alCharRowStepY',0.065))*h);
+  const plx=Math.round(alNum('alPlayButtonX',0.82)*w);
+  const ply=Math.round(alNum('alPlayButtonY',0.88)*h);
+  const pts={email:[ex,ey],password:[px,py],login:[lx,ly],char1:[cx,c1y],char2:[cx,c2y],play:[plx,ply]};
+  for(const [k,xy] of Object.entries(pts)){
+    const pe=$('alCalibPx_'+k);
+    if(pe) pe.textContent=`${xy[0]}, ${xy[1]} px`;
+  }
+  const el=$('alPxPreview');
+  if(!el) return;
+  el.textContent=t('al_px_preview_fmt')
+    .replace('{w}',w).replace('{h}',h)
+    .replace('{ex}',ex).replace('{ey}',ey)
+    .replace('{px}',px).replace('{py}',py)
+    .replace('{lx}',lx).replace('{ly}',ly)
+    .replace('{slot}',slot).replace('{cx}',cx).replace('{cy}',cy)
+    .replace('{plx}',plx).replace('{ply}',ply);
+}
+function alCalibTargetLabel(target){
+  const k='al_calib_tgt_'+target;
+  return (I18N[lang]&&I18N[lang][k])||(I18N.en&&I18N.en[k])||target;
+}
+function setAutoLoginCalibBusy(busy,pickingTarget){
+  alState.calibBusy=!!busy;
+  alState.pickingTarget=pickingTarget||'';
+  document.querySelectorAll('[data-al-calib-btn="1"]').forEach(btn=>{ btn.disabled=!!busy; });
+  ['email','password','login','char1','char2','play'].forEach(k=>{
+    const item=$('alCalibItem_'+k);
+    if(item) item.classList.toggle('picking',!!busy && k===alState.pickingTarget);
+  });
+}
+function renderAutoLoginPickBanner(){
+  const el=$('alPickBanner'); if(!el) return;
+  const b=alState.lastPickBanner;
+  if(!b){
+    el.className='al-pick-banner';
+    el.textContent='';
+    return;
+  }
+  const name=alCalibTargetLabel(b.target||'');
+  if(b.kind==='wait'){
+    el.className='al-pick-banner picking';
+    el.textContent=t('al_pick_wait').replace('{sec}',String(b.sec||15)).replace('{name}',name);
+  }else if(b.kind==='pick_ok'){
+    el.className='al-pick-banner ok';
+    el.textContent=t('al_pick_ok').replace('{name}',name).replace('{px}',String(b.px)).replace('{py}',String(b.py));
+  }else if(b.kind==='pick_cancelled'){
+    el.className='al-pick-banner warn';
+    el.textContent=t('al_pick_cancelled').replace('{name}',name);
+  }else if(b.kind==='pick_err'){
+    el.className='al-pick-banner err';
+    el.textContent=t('al_pick_err').replace('{name}',name).replace('{err}',b.err||'');
+  }else if(b.kind==='test_running'){
+    el.className='al-pick-banner info';
+    el.textContent=t('al_test_running').replace('{name}',name);
+  }else if(b.kind==='test_ok'){
+    el.className='al-pick-banner info';
+    el.textContent=t('al_test_ok')
+      .replace('{sx}',String(b.sx)).replace('{sy}',String(b.sy))
+      .replace('{lx}',String(b.lx)).replace('{ly}',String(b.ly));
+  }else if(b.kind==='test_err'){
+    el.className='al-pick-banner err';
+    el.textContent=t('al_test_err').replace('{name}',name).replace('{err}',b.err||'');
+  }
+}
+async function pickAutoLoginPoint(target){
+  if(alState.calibBusy) return;
+  const timeoutSec=15;
+  setAutoLoginCalibBusy(true,target);
+  alState.lastPickBanner={kind:'wait',target,sec:timeoutSec};
+  renderAutoLoginPickBanner();
+  try{
+    const r=await fetch('/api/autologin/pick-point',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({target,timeoutSec})
+    });
+    const res=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+    if(res.ok){
+      if(res.config) applyAutoLoginConfigToForm(res.config);
+      else updateAutoLoginPixelPreview();
+      const {w,h}=getAutoLoginReqSize();
+      const px=Number.isFinite(res.pixelX)?res.pixelX:Math.round((Number(res.ratioX)||0)*(res.windowWidth||w));
+      const py=Number.isFinite(res.pixelY)?res.pixelY:Math.round((Number(res.ratioY)||0)*(res.windowHeight||h));
+      alState.lastPickBanner={kind:'pick_ok',target,px,py};
+      checkAutoLoginWindow();
+    }else if(res.cancelled){
+      alState.lastPickBanner={kind:'pick_cancelled',target};
+    }else{
+      alState.lastPickBanner={kind:'pick_err',target,err:res.error||('HTTP '+r.status)};
+    }
+    renderAutoLoginPickBanner();
+  }catch(e){
+    alState.lastPickBanner={kind:'pick_err',target,err:e.message};
+    renderAutoLoginPickBanner();
+  }finally{
+    setAutoLoginCalibBusy(false,'');
+  }
+}
+async function testAutoLoginPoint(target){
+  if(alState.calibBusy) return;
+  setAutoLoginCalibBusy(true,'');
+  alState.lastPickBanner={kind:'test_running',target};
+  renderAutoLoginPickBanner();
+  try{
+    const r=await fetch('/api/autologin/test-point',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({target})
+    });
+    const res=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+    if(!r.ok || !res.ok){
+      alState.lastPickBanner={kind:'test_err',target,err:res.error||('HTTP '+r.status)};
+    }else{
+      alState.lastPickBanner={kind:'test_ok',target,sx:res.screenX,sy:res.screenY,lx:res.localX,ly:res.localY};
+    }
+    renderAutoLoginPickBanner();
+  }catch(e){
+    alState.lastPickBanner={kind:'test_err',target,err:e.message};
+    renderAutoLoginPickBanner();
+  }finally{
+    setAutoLoginCalibBusy(false,'');
+  }
+}
+function updateAutoLoginResolutionUi(){
+  const {w,h}=getAutoLoginReqSize();
+  if($('alWinReqBadge')) $('alWinReqBadge').textContent=`${w} × ${h}`;
+  if($('alWinReqBody')) $('alWinReqBody').innerHTML=t('al_win_req_body').replace('{w}',w).replace('{h}',h);
+  if($('alBtnResizeWin')) $('alBtnResizeWin').textContent=t('al_win_btn_resize').replace('{w}',w).replace('{h}',h);
+  document.querySelectorAll('.al-preset-btn').forEach(btn=>{
+    const pw=parseInt(btn.getAttribute('data-w'),10);
+    const ph=parseInt(btn.getAttribute('data-h'),10);
+    btn.classList.toggle('active',pw===w&&ph===h);
+  });
+  updateAutoLoginPixelPreview();
+  if(!alState.lastWindowCheck) renderAutoLoginWindowCheck(null);
+}
+function onAutoLoginResolutionChanged(){
+  updateAutoLoginResolutionUi();
+}
+function applyAutoLoginResPreset(w,h){
+  if($('alReqW')) $('alReqW').value=String(w);
+  if($('alReqH')) $('alReqH').value=String(h);
+  updateAutoLoginResolutionUi();
+}
+function renderAutoLoginWindowCheck(wc){
+  if(wc!==undefined) alState.lastWindowCheck=wc;
+  const cur=alState.lastWindowCheck;
+  const pill=$('alWinStatusPill');
+  if(!pill) return;
+  const req=getAutoLoginReqSize();
+  const rw=(cur&&Number.isFinite(cur.requiredWidth)&&cur.requiredWidth>0)?cur.requiredWidth:req.w;
+  const rh=(cur&&Number.isFinite(cur.requiredHeight)&&cur.requiredHeight>0)?cur.requiredHeight:req.h;
+  if(!cur||!cur.windowFound){
+    pill.className='b-badge b-muted al-win-pill';
+    pill.textContent=t('al_win_status_not_found').replace('{rw}',rw).replace('{rh}',rh);
+    return;
+  }
+  const cw=cur.currentWidth||0;
+  const ch=cur.currentHeight||0;
+  if(cur.sizeMatched){
+    pill.className='b-badge b-ok al-win-pill';
+    pill.textContent=t('al_win_status_matched').replace('{cw}',cw).replace('{ch}',ch);
+  }else{
+    pill.className='b-badge b-err al-win-pill';
+    pill.textContent=t('al_win_status_mismatch').replace('{cw}',cw).replace('{ch}',ch).replace('{rw}',rw).replace('{rh}',rh);
+  }
+}
+function renderAutoLoginWinAction(){
+  const el=$('alWinActionMsg'); if(!el) return;
+  const act=alState.lastWinAction;
+  if(!act){
+    el.style.display='none';
+    el.textContent='';
+    return;
+  }
+  el.style.display='block';
+  el.style.color=act.isErr?'#ff8f96':(act.isInfo?'#9cf':'#7ff0a4');
+  if(act.key){
+    el.textContent=t(act.key)+(act.suffix||'');
+  }else{
+    el.textContent=(lang==='zh'?(act.zh||act.en):(act.en||act.zh))||'';
+  }
+}
+async function checkAutoLoginWindow(){
+  const btn=$('alBtnCheckWin');
+  if(btn) btn.disabled=true;
+  try{
+    const r=await fetch('/api/autologin/window-check');
+    if(!r.ok) return null;
+    const wc=await r.json();
+    renderAutoLoginWindowCheck(wc);
+    return wc;
+  }catch{
+    return null;
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
+async function resizeAutoLoginWindow(){
+  const btn=$('alBtnResizeWin');
+  if(btn) btn.disabled=true;
+  alState.lastWinAction={key:'al_win_resizing',isInfo:true,isErr:false};
+  renderAutoLoginWinAction();
+  try{
+    const r=await fetch('/api/autologin/resize-window',{method:'POST'});
+    const res=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+    if(res.windowCheck) renderAutoLoginWindowCheck(res.windowCheck);
+    else await checkAutoLoginWindow();
+    if(!r.ok||!res.ok){
+      const detail=res.error||(res.windowCheck&&(lang==='zh'?res.windowCheck.messageZh:res.windowCheck.messageEn))||('HTTP '+r.status);
+      alState.lastWinAction={key:'al_win_resize_err',suffix:detail,isErr:true};
+    }else{
+      const wc=res.windowCheck;
+      if(wc&&(wc.messageZh||wc.messageEn)){
+        alState.lastWinAction={zh:wc.messageZh,en:wc.messageEn,isErr:false};
+      }else{
+        alState.lastWinAction={key:'al_win_resize_ok',isErr:false};
+      }
+    }
+    renderAutoLoginWinAction();
+  }catch(e){
+    alState.lastWinAction={key:'al_win_resize_err',suffix:e.message,isErr:true};
+    renderAutoLoginWinAction();
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
+function refreshAutoLoginI18n(){
+  updateAutoLoginPwdUi();
+  updateAutoLoginPollBadge();
+  updateAutoLoginResolutionUi();
+  renderAutoLoginWindowCheck();
+  renderAutoLoginWinAction();
+  renderAutoLoginPickBanner();
+  if(alState.lastStatus) renderAutoLoginStatus(alState.lastStatus);
+  if(alState.lastDetectStatus && $('alDetectMsg')){
+    $('alDetectMsg').textContent=t(alState.lastDetectStatus);
+  }
+}
+function applyAutoLoginConfigToForm(cfg){
+  if(!cfg) return;
+  if($('alExePath')) $('alExePath').value=cfg.gameExePath||'';
+  if($('alLaunchArgs')) $('alLaunchArgs').value=cfg.launchArgs||'';
+  if($('alEmail')) $('alEmail').value=cfg.accountEmail||'';
+  if($('alPassword')) $('alPassword').value='';
+  alState.hasPassword=!!cfg.hasPassword;
+  alState.passwordMask=cfg.passwordMask||'';
+  if($('alCharName')) $('alCharName').value=cfg.characterName||'';
+  const slot1=Math.max(1,Math.min(24,(Number.isFinite(cfg.characterSlotIndex)?cfg.characterSlotIndex:0)+1));
+  if($('alCharSlot')) $('alCharSlot').value=String(slot1);
+  if($('alReqW')) $('alReqW').value=String(cfg.requiredWindowWidth??1920);
+  if($('alReqH')) $('alReqH').value=String(cfg.requiredWindowHeight??1080);
+  if($('alAutoLaunch')) $('alAutoLaunch').checked=cfg.autoLaunchIfNotRunning!==false;
+  if($('alAutoSelect')) $('alAutoSelect').checked=cfg.autoSelectCharacter!==false;
+  if($('alEnforceSize')) $('alEnforceSize').checked=cfg.enforceWindowSize!==false;
+  if($('alAutoResize')) $('alAutoResize').checked=!!cfg.autoResizeWindow;
+
+  const numMap=[
+    ['alWindowWaitTimeoutSec','windowWaitTimeoutSec',60],
+    ['alLoginWaitTimeoutSec','loginWaitTimeoutSec',45],
+    ['alCharSelectWaitTimeoutSec','charSelectWaitTimeoutSec',45],
+    ['alEnterGameWaitTimeoutSec','enterGameWaitTimeoutSec',60],
+    ['alEmailFieldX','emailFieldX',0.5],
+    ['alEmailFieldY','emailFieldY',0.58],
+    ['alPasswordFieldX','passwordFieldX',0.5],
+    ['alPasswordFieldY','passwordFieldY',0.64],
+    ['alLoginButtonX','loginButtonX',0.5],
+    ['alLoginButtonY','loginButtonY',0.72],
+    ['alCharListX','charListX',0.82],
+    ['alCharFirstRowY','charFirstRowY',0.22],
+    ['alCharRowStepY','charRowStepY',0.065],
+    ['alPlayButtonX','playButtonX',0.82],
+    ['alPlayButtonY','playButtonY',0.88]
+  ];
+  for(const [id,key,def] of numMap){
+    const el=$(id);
+    if(el) el.value=String(cfg[key]??def);
+  }
+  updateAutoLoginPwdUi();
+  updateAutoLoginResolutionUi();
+}
+function collectAutoLoginConfigPayload(clearPwd){
+  const slot1=Math.max(1,Math.min(24,alInt('alCharSlot',1)));
+  const payload={
+    gameExePath:($('alExePath')?.value||'').trim(),
+    launchArgs:($('alLaunchArgs')?.value||'').trim(),
+    accountEmail:($('alEmail')?.value||'').trim(),
+    characterName:($('alCharName')?.value||'').trim(),
+    characterSlotIndex:slot1-1,
+    requiredWindowWidth:alInt('alReqW',1920),
+    requiredWindowHeight:alInt('alReqH',1080),
+    enforceWindowSize:!!$('alEnforceSize')?.checked,
+    autoResizeWindow:!!$('alAutoResize')?.checked,
+    autoLaunchIfNotRunning:!!$('alAutoLaunch')?.checked,
+    autoSelectCharacter:!!$('alAutoSelect')?.checked,
+    windowWaitTimeoutSec:alInt('alWindowWaitTimeoutSec',60),
+    loginWaitTimeoutSec:alInt('alLoginWaitTimeoutSec',45),
+    charSelectWaitTimeoutSec:alInt('alCharSelectWaitTimeoutSec',45),
+    enterGameWaitTimeoutSec:alInt('alEnterGameWaitTimeoutSec',60),
+    emailFieldX:alNum('alEmailFieldX',0.5),
+    emailFieldY:alNum('alEmailFieldY',0.58),
+    passwordFieldX:alNum('alPasswordFieldX',0.5),
+    passwordFieldY:alNum('alPasswordFieldY',0.64),
+    loginButtonX:alNum('alLoginButtonX',0.5),
+    loginButtonY:alNum('alLoginButtonY',0.72),
+    charListX:alNum('alCharListX',0.82),
+    charFirstRowY:alNum('alCharFirstRowY',0.22),
+    charRowStepY:alNum('alCharRowStepY',0.065),
+    playButtonX:alNum('alPlayButtonX',0.82),
+    playButtonY:alNum('alPlayButtonY',0.88)
+  };
+  if(clearPwd){
+    payload.clearPassword=true;
+  }else{
+    const rawPwd=$('alPassword')?.value||'';
+    if(rawPwd.length>0) payload.password=rawPwd;
+    payload.clearPassword=false;
+  }
+  return payload;
+}
+function showAutoLoginToast(msg,isErr){
+  const fb=$('alSaveFeedback'), toast=$('alSaveToast');
+  if(fb){
+    fb.style.color=isErr?'#ff8f96':'#7ff0a4';
+    fb.textContent=msg||'';
+  }
+  if(toast && !isErr){
+    toast.textContent=msg||t('al_saved_ok');
+    toast.classList.add('show');
+    clearTimeout(alState.toastTimer);
+    alState.toastTimer=setTimeout(()=>toast.classList.remove('show'),2000);
+  }
+}
+async function loadAutoLoginConfig(){
+  try{
+    const r=await fetch('/api/autologin/config');
+    if(!r.ok) return;
+    const cfg=await r.json();
+    applyAutoLoginConfigToForm(cfg);
+  }catch{}
+}
+async function saveAutoLoginConfig(clearPwd){
+  try{
+    const payload=collectAutoLoginConfigPayload(!!clearPwd);
+    const r=await fetch('/api/autologin/config',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    const res=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+    if(!r.ok || !res.ok){
+      showAutoLoginToast(t('al_save_err')+(res.error||('HTTP '+r.status)),true);
+      return false;
+    }
+    if($('alPassword')) $('alPassword').value='';
+    if(res.config) applyAutoLoginConfigToForm(res.config);
+    else if(clearPwd){ alState.hasPassword=false; alState.passwordMask=''; updateAutoLoginPwdUi(); }
+    showAutoLoginToast(clearPwd?t('al_pwd_cleared'):t('al_saved_ok'),false);
+    checkAutoLoginWindow();
+    return true;
+  }catch(e){
+    showAutoLoginToast(t('al_save_err')+e.message,true);
+    return false;
+  }
+}
+async function clearAutoLoginPassword(){
+  await saveAutoLoginConfig(true);
+}
+async function detectAutoLoginExe(){
+  const btn=$('alBtnDetect'), msg=$('alDetectMsg');
+  if(btn) btn.disabled=true;
+  alState.lastDetectStatus='al_detecting';
+  if(msg){ msg.style.color='#9cf'; msg.textContent=t('al_detecting'); }
+  try{
+    const r=await fetch('/api/autologin/detect-exe');
+    const res=await r.json();
+    if(res.found && res.path){
+      if($('alExePath')) $('alExePath').value=res.path;
+      alState.lastDetectStatus='al_detect_found';
+      if(msg){ msg.style.color='#7ff0a4'; msg.textContent=t('al_detect_found'); }
+    }else{
+      alState.lastDetectStatus='al_detect_not_found';
+      if(msg){ msg.style.color='#ffd266'; msg.textContent=t('al_detect_not_found'); }
+    }
+  }catch(e){
+    alState.lastDetectStatus='';
+    if(msg){ msg.style.color='#ff8f96'; msg.textContent=t('al_err_prefix')+e.message; }
+  }finally{
+    if(btn) btn.disabled=false;
+  }
+}
+function renderAutoLoginStatus(st){
+  if(!st) return;
+  alState.lastStatus=st;
+  const running=!!st.running;
+  const dryRun=!!st.dryRun;
+  const pct=Math.max(0,Math.min(100,Math.round(Number(st.progressPct)||0)));
+
+  const pill=$('alStatePill');
+  if(pill){
+    pill.className='b-badge '+alStateBadgeClass(st);
+    pill.textContent=alStateLabel(st.state);
+  }
+  const dryBadge=$('alDryBadge');
+  if(dryBadge){
+    dryBadge.style.display=dryRun?'inline-block':'none';
+    dryBadge.textContent=t('al_badge_dry');
+  }
+  if($('alProgressPct')) $('alProgressPct').textContent=pct+'%';
+  const bar=$('alProgressBar');
+  if(bar){
+    bar.style.width=pct+'%';
+    bar.className='al-progress-fill'+(st.lastError?' err':(dryRun?' dry':''));
+  }
+
+  if($('alStepMsg')){
+    const msg=lang==='zh'?(st.messageZh||st.messageEn||''):(st.messageEn||st.messageZh||'');
+    $('alStepMsg').textContent=msg||t('al_step_idle');
+  }
+  renderAutoLoginObservation(st.observation);
+
+  const errEl=$('alErrorBox');
+  if(errEl){
+    if(st.lastError){
+      errEl.style.display='block';
+      errEl.textContent=t('al_err_prefix')+st.lastError;
+    }else{
+      errEl.style.display='none';
+      errEl.textContent='';
+    }
+  }
+
+  if($('alBtnDryRun')) $('alBtnDryRun').disabled=running;
+  if($('alBtnStart')) $('alBtnStart').disabled=running;
+  if($('alBtnStop')) $('alBtnStop').disabled=!running;
+
+  const logsEl=$('alLogs');
+  if(logsEl){
+    const atBottom=logsEl.scrollTop+logsEl.clientHeight>=logsEl.scrollHeight-24;
+    const arr=Array.isArray(st.logs)?st.logs:[];
+    if(!arr.length){
+      logsEl.innerHTML=`<span style="color:#667">${escHtml(t('al_logs_empty'))}</span>`;
+    }else{
+      logsEl.innerHTML=arr.map(line=>{
+        const raw=typeof line==='string'?line:String(line??'');
+        const safe=escHtml(raw);
+        if(raw.includes('[ERROR]')||raw.includes('[FAIL]')) return `<span style="color:#ff8f96">${safe}</span>`;
+        if(raw.includes('[DRY-RUN]')||raw.includes('[DRY]')) return `<span style="color:#ffd266">${safe}</span>`;
+        if(raw.includes('[WARN]')||raw.includes('CAPTCHA')||raw.includes('2FA')) return `<span style="color:#ffb86c">${safe}</span>`;
+        if(raw.includes('[OK]')||raw.includes('InGame')||raw.includes('Completed')) return `<span style="color:#7ff0a4">${safe}</span>`;
+        return safe;
+      }).join('\n');
+    }
+    if(atBottom) logsEl.scrollTop=logsEl.scrollHeight;
+  }
+}
+function renderAutoLoginObservation(obs){
+  const badge=$('alObsScreenBadge');
+  const nextEl=$('alObsNextText');
+  if(!badge || !nextEl) return;
+  if(!obs){
+    badge.className='b-badge b-muted';
+    badge.textContent='—';
+    return;
+  }
+  const scr=obs.screen||'';
+  let cls='b-muted';
+  if(scr==='InGame') cls='b-ok';
+  else if(scr==='CharacterSelectScreen' || scr==='LoadingScreen' || scr==='ConnectingOrQueue') cls='b-info';
+  else if(scr==='LoginScreen') cls='b-warn';
+  else if(scr==='LoginErrorModal' || scr==='CaptchaOrUnlock2FA') cls='b-err';
+  badge.className='b-badge '+cls;
+  const label=lang==='zh'?(obs.screenZh||obs.screenEn||scr):(obs.screenEn||obs.screenZh||scr);
+  const mem=obs.hasLiveMemoryUi?(' '+t('al_obs_mem_tag')):'';
+  const detail=obs.detail?(' · '+obs.detail):'';
+  badge.textContent=label+mem+detail;
+  const nextMsg=lang==='zh'?(obs.nextActionZh||obs.nextActionEn||''):(obs.nextActionEn||obs.nextActionZh||'');
+  nextEl.textContent=t('al_obs_next_prefix')+nextMsg;
+}
+function isAutoLoginTabVisible(){
+  const panel=$('tab-autologin');
+  return activeTab==='autologin' && !!panel && panel.classList.contains('active');
+}
+function startAutoLoginPolling(){
+  if(!isAutoLoginTabVisible()){
+    stopAutoLoginPolling();
+    return;
+  }
+  if(alState.pollTimer) return;
+  alState.pollTimer=setInterval(()=>{
+    if(!isAutoLoginTabVisible() || (alState.lastStatus && !alState.lastStatus.running)){
+      stopAutoLoginPolling();
+      return;
+    }
+    pollAutoLoginStatus();
+  },600);
+  updateAutoLoginPollBadge();
+}
+function stopAutoLoginPolling(){
+  if(alState.pollTimer){
+    clearInterval(alState.pollTimer);
+    alState.pollTimer=null;
+  }
+  updateAutoLoginPollBadge();
+}
+async function pollAutoLoginStatus(){
+  if(!isAutoLoginTabVisible()){
+    stopAutoLoginPolling();
+    return;
+  }
+  if(alState.pollInFlight) return;
+  alState.pollInFlight=true;
+  try{
+    const r=await fetch('/api/autologin/status');
+    if(!r.ok) return;
+    const st=await r.json();
+    renderAutoLoginStatus(st);
+    if(st.running && isAutoLoginTabVisible()) startAutoLoginPolling();
+    else stopAutoLoginPolling();
+  }catch{
+    if(!isAutoLoginTabVisible()) stopAutoLoginPolling();
+  }
+  finally{ alState.pollInFlight=false; }
+}
+async function startAutoLogin(dryRun){
+  const errEl=$('alErrorBox');
+  if(errEl){ errEl.style.display='none'; errEl.textContent=''; }
+  try{
+    const r=await fetch('/api/autologin/start',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({dryRun:!!dryRun})
+    });
+    const res=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+    if(!r.ok || !res.ok){
+      if(errEl){
+        errEl.style.display='block';
+        errEl.textContent=t('al_err_prefix')+(res.error||('HTTP '+r.status));
+      }
+      return;
+    }
+    if(res.status){
+      renderAutoLoginStatus(res.status);
+      if(res.status.running && isAutoLoginTabVisible()) startAutoLoginPolling();
+      else stopAutoLoginPolling();
+    }else if(isAutoLoginTabVisible()){
+      startAutoLoginPolling();
+      pollAutoLoginStatus();
+    }
+  }catch(e){
+    if(errEl){
+      errEl.style.display='block';
+      errEl.textContent=t('al_err_prefix')+e.message;
+    }
+  }
+}
+async function stopAutoLogin(){
+  try{
+    const r=await fetch('/api/autologin/stop',{method:'POST'});
+    const res=await r.json().catch(()=>({}));
+    if(res.status){
+      renderAutoLoginStatus(res.status);
+      if(!res.status.running) stopAutoLoginPolling();
+    }else{
+      await pollAutoLoginStatus();
+    }
+  }catch{}
+}
+async function loadAutoLoginTab(){
+  await Promise.all([loadAutoLoginConfig(),pollAutoLoginStatus(),checkAutoLoginWindow()]);
 }
 
 async function initApp(){

@@ -1,3 +1,4 @@
+using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Geometry;
 
@@ -166,6 +167,47 @@ public sealed class WorldApi
             .OrderBy(e => (e.Grid - s.PlayerGrid).Length())
             .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))
             .ToArray();
+    }
+
+    public object[] findHazards(double maxDist = 45)
+    {
+        var s = _ctx.Snap();
+        var list = new List<(object Item, float Dist)>();
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (!WorldModel.TryClassifyGroundHazard(e, out var radius, out var threat))
+                continue;
+            var dist = (e.Grid - s.PlayerGrid).Length();
+            if (dist > maxDist) continue;
+            list.Add((new
+            {
+                id = e.Id,
+                metadata = e.Metadata,
+                shortName = ScriptHostContext.ShortName(e.Metadata),
+                x = Math.Round(e.Grid.X, 1),
+                y = Math.Round(e.Grid.Y, 1),
+                dist = Math.Round(dist, 1),
+                radius = Math.Round(radius, 1),
+                threat = Math.Round(threat, 1),
+                inDanger = dist <= radius + 3.5f,
+            }, dist));
+        }
+        return list.OrderBy(x => x.Dist).Select(x => x.Item).ToArray();
+    }
+
+    public bool inHazard(double safetyMargin = 3.5)
+    {
+        var s = _ctx.Snap();
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (!WorldModel.TryClassifyGroundHazard(e, out var radius, out _))
+                continue;
+            if ((e.Grid - s.PlayerGrid).Length() <= radius + (float)safetyMargin)
+                return true;
+        }
+        return false;
     }
 
     public ScriptLandmark[] landmarks(string? pattern = null)

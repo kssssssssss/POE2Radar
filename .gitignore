@@ -432,3 +432,5 @@ release_build/
 .env
 .env.*
 decisions.tsv
+**/auto_login.json
+config/auto_login.json

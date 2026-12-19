@@ -262,6 +262,14 @@ public sealed class RadarSettings
     public float FogCellScale { get; set; } = 0.12f;
     public float ClickInspectDistance { get; set; } = 40f;
 
+    // Combat safety & manual mouse yield
+    public bool EnableHazardDodge { get; set; } = true;
+    public bool EnableAutoResurrect { get; set; } = true;
+    public bool ResurrectPreferCheckpoint { get; set; } = true;
+    public bool YieldOnUserMouse { get; set; } = true;
+    public int UserMouseYieldMs { get; set; } = 1500;
+    public int UserMouseThresholdPx { get; set; } = 28;
+
     // Persistence
     private string? _filePath;
 

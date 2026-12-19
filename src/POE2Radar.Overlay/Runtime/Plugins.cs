@@ -1,8 +1,10 @@
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core.Domain;
+using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Simulation;
 
@@ -67,7 +69,7 @@ public sealed class AutoFlaskPlugin : IPlugin
         ArgumentNullException.ThrowIfNull(arbiter);
         ct.ThrowIfCancellationRequested();
 
-        if (!Enabled || !_engine.Enabled || !snap.InGame || snap.Vitals is not { } vitals)
+        if (!Enabled || !_engine.Enabled || !snap.InGame || snap.Vitals is not { } vitals || vitals.IsDead)
             return new PluginTickResult(false, Band, "skip");
 
         var moving = _hasLastPos && (snap.PlayerGrid - _lastPlayerGrid).LengthSquared() > 0.0625f;
@@ -203,4 +205,210 @@ public sealed class SessionRecorderPlugin : IPlugin, IDisposable
     }
 
     public void Dispose() => StopRecording();
+}
+
+/// <summary>
+/// High-priority Survival plugin that detects player death (<c>HpUnreserved &gt; 0 &amp;&amp; HpCur &lt;= 0</c>)
+/// or an open Resurrect overlay, preempts all combat/navigation/flask actions while dead, and clicks
+/// the preferred bilingual Respawn button (Checkpoint &gt; Hideout &gt; Town) with High-DPI canvas scaling
+/// plus a safe delayed fallback click if UI text offsets drift.
+/// </summary>
+public sealed class DeathRecoveryPlugin : IPlugin
+{
+    private const string CheckpointPattern = "Resurrect at Checkpoint|Respawn at Checkpoint|在檢查點復活|在检查点复活|檢查點|检查点";
+    private const string HideoutPattern    = "Resurrect at Hideout|Respawn at Hideout|在藏身處復活|在藏身处复活|藏身處|藏身处";
+    private const string TownPattern       = "Resurrect in Town|Respawn in Town|在城鎮復活|在城镇复活|城鎮|城镇";
+    private const string AnyResurrectPat   = "Resurrect|Respawn|復活|复活";
+
+    private readonly IClock _clock;
+    private DateTime _deadSinceUtc = DateTime.MinValue;
+    private DateTime _lastClickUtc = DateTime.MinValue;
+
+    public string Name => "DeathRecovery";
+    public bool Enabled { get; set; } = true;
+    public DecisionBand Band => DecisionBand.Survival;
+    public bool PreferCheckpoint { get; set; } = true;
+    public int ClickCooldownMs { get; set; } = 1500;
+    public int FallbackCenterDelayMs { get; set; } = 2500;
+    public bool EnableFallbackCenterClick { get; set; } = true;
+    public int ResurrectAttempts { get; private set; }
+
+    public DeathRecoveryPlugin(IClock? clock = null)
+    {
+        _clock = clock ?? SystemClock.Instance;
+    }
+
+    public void OnZoneChanged(AreaIdentity newArea)
+    {
+        _deadSinceUtc = DateTime.MinValue;
+        _lastClickUtc = DateTime.MinValue;
+    }
+
+    public PluginTickResult OnTick(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(arbiter);
+        ct.ThrowIfCancellationRequested();
+
+        var isDead = snap.Vitals is { IsDead: true };
+        var resOpen = snap.ResurrectDialog is { IsOpen: true };
+        if (!snap.InGame || (!isDead && !resOpen))
+        {
+            _deadSinceUtc = DateTime.MinValue;
+            return new PluginTickResult(false, Band, "alive");
+        }
+
+        if (!Enabled)
+            return new PluginTickResult(true, Band, "dead_auto_resurrect_disabled");
+
+        var now = _clock.UtcNow;
+        if (_deadSinceUtc == DateTime.MinValue)
+            _deadSinceUtc = now;
+
+        if (_lastClickUtc != DateTime.MinValue && (now - _lastClickUtc).TotalMilliseconds < Math.Max(300, ClickCooldownMs))
+            return new PluginTickResult(true, Band, "waiting_resurrect_cooldown");
+
+        if (TryPickButton(snap, PreferCheckpoint, out var btnText, out var sx, out var sy))
+        {
+            arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 50, InputPriority.Survival, ct);
+            _lastClickUtc = now;
+            ResurrectAttempts++;
+            return new PluginTickResult(true, Band, $"resurrect_click:{btnText} ({sx},{sy})");
+        }
+
+        if (EnableFallbackCenterClick
+            && (now - _deadSinceUtc).TotalMilliseconds >= Math.Max(500, FallbackCenterDelayMs)
+            && snap.WindowWidth > 0 && snap.WindowHeight > 0)
+        {
+            var fx = snap.WindowX + (int)Math.Round(snap.WindowWidth * 0.50);
+            var fy = snap.WindowY + (int)Math.Round(snap.WindowHeight * 0.72);
+            arbiter.MouseClickWithPriority(fx, fy, MouseButton.Left, 50, InputPriority.Survival, ct);
+            _lastClickUtc = now;
+            ResurrectAttempts++;
+            return new PluginTickResult(true, Band, $"resurrect_fallback_click ({fx},{fy})");
+        }
+
+        return new PluginTickResult(true, Band, "waiting_resurrect_ui");
+    }
+
+    internal static bool TryPickButton(
+        ScriptGameSnapshot snap,
+        bool preferCheckpoint,
+        out string label,
+        out int screenX,
+        out int screenY)
+    {
+        label = "";
+        screenX = screenY = 0;
+        var dlg = snap.ResurrectDialog;
+        if (dlg is null || !dlg.IsOpen || dlg.Buttons.Count == 0)
+            return false;
+
+        string[] order = preferCheckpoint
+            ? [CheckpointPattern, HideoutPattern, TownPattern, AnyResurrectPat]
+            : [TownPattern, HideoutPattern, CheckpointPattern, AnyResurrectPat];
+
+        Poe2Live.UiNode? chosen = null;
+        foreach (var pattern in order)
+        {
+            foreach (var b in dlg.Buttons)
+            {
+                if (b.Visible && ScriptHostContext.MatchesPattern(b.Text, pattern))
+                {
+                    chosen = b;
+                    break;
+                }
+            }
+            if (chosen is not null) break;
+        }
+        chosen ??= dlg.Buttons[0];
+
+        var node = chosen.Value;
+        var scaleX = dlg.CanvasWidth > 0f && snap.WindowWidth > 0 ? snap.WindowWidth / (double)dlg.CanvasWidth : 1.0;
+        var scaleY = dlg.CanvasHeight > 0f && snap.WindowHeight > 0 ? snap.WindowHeight / (double)dlg.CanvasHeight : 1.0;
+        screenX = snap.WindowX + (int)Math.Round((node.X + node.Width * 0.5) * scaleX);
+        screenY = snap.WindowY + (int)Math.Round((node.Y + node.Height * 0.5) * scaleY);
+        label = node.Text;
+        return true;
+    }
+}
+
+/// <summary>
+/// Band 2 (HazardDodge) plugin that monitors ground AoE skills, boss telegraphs, daemons,
+/// and enemy projectiles via <see cref="WorldModel.ComputeSafeDodgeTarget"/> and executes
+/// a walkable dodge-roll (Space) or quick step out of the danger zone before Combat runs.
+/// </summary>
+public sealed class HazardDodgePlugin : IPlugin
+{
+    private const ushort DodgeRollVk = 0x20;
+    private readonly IClock _clock;
+    private DateTime _lastDodgeUtc = DateTime.MinValue;
+
+    public string Name => "HazardDodge";
+    public bool Enabled { get; set; } = true;
+    public DecisionBand Band => DecisionBand.HazardDodge;
+    public int DodgeCooldownMs { get; set; } = 450;
+    public float DodgeDistance { get; set; } = 18f;
+    public float SafetyMargin { get; set; } = 3.5f;
+    public int DodgeCount { get; private set; }
+
+    public HazardDodgePlugin(IClock? clock = null)
+    {
+        _clock = clock ?? SystemClock.Instance;
+    }
+
+    public void OnZoneChanged(AreaIdentity newArea)
+    {
+        _lastDodgeUtc = DateTime.MinValue;
+    }
+
+    public PluginTickResult OnTick(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(arbiter);
+        ct.ThrowIfCancellationRequested();
+
+        if (!Enabled || !snap.InGame || snap.Vitals is { IsDead: true })
+            return new PluginTickResult(false, Band, "skip");
+
+        var dodge = world.ComputeSafeDodgeTarget(DodgeDistance, SafetyMargin);
+        if (dodge is not { } plan)
+            return new PluginTickResult(false, Band, "safe");
+
+        var now = _clock.UtcNow;
+        var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, plan.TargetGrid.X, plan.TargetGrid.Y);
+        var canRoll = _lastDodgeUtc == DateTime.MinValue
+            || (now - _lastDodgeUtc).TotalMilliseconds >= Math.Max(150, DodgeCooldownMs);
+
+        if (canRoll)
+        {
+            arbiter.Execute(InputPriority.HazardDodge, inp =>
+            {
+                inp.MouseMove(sx, sy);
+                inp.Tap(DodgeRollVk, 40, ct);
+            }, ct);
+            _lastDodgeUtc = now;
+            DodgeCount++;
+            return new PluginTickResult(
+                true,
+                Band,
+                $"dodge_roll:{plan.TriggerHazard.ShortName} d={plan.TriggerHazard.DistanceFromPlayer:F1} -> ({plan.TargetGrid.X:F0},{plan.TargetGrid.Y:F0})");
+        }
+
+        arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 90, InputPriority.HazardDodge, ct);
+        return new PluginTickResult(
+            true,
+            Band,
+            $"dodge_step:{plan.TriggerHazard.ShortName} d={plan.TriggerHazard.DistanceFromPlayer:F1} -> ({plan.TargetGrid.X:F0},{plan.TargetGrid.Y:F0})");
+    }
 }

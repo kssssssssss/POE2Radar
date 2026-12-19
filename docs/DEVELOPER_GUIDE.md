@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`--tree-server`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎与 `/passive-tree` / `/api/tree/*` 离线官方被动天赋树模拟器）、39 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)，离线被动天赋树模拟器完整设计见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`--tree-server`、`--modes-server`、`--selftest-offline`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎、`/passive-tree` / `/api/tree/*` 离线官方被动天赋树模拟器，以及 `/modes` / `/api/modes/*` 离线模式与运行方案引擎）、39 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)，离线被动天赋树模拟器完整设计见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)，离线模式、赛季玩法与运行方案完整规范见 [MODES_AND_RUN_PROFILES.md](MODES_AND_RUN_PROFILES.md)。
 
 ---
 
@@ -12,19 +12,19 @@
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎、**离线构筑引擎**（`BuildEngine/*`）、**离线官方被动天赋树引擎**（`PassiveTree/*` + GGG 1.0.0 树） |
-| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API（含 `/api/build/*` 与 `/api/tree/*`）、Web 控制台与独立 PixiJS v8 `/passive-tree` 天赋树模拟器（支持 `--tree-server` 离线启动） |
+| **POE2Radar.Core** | `src/POE2Radar.Core/` | 外部进程内存读写、PoE2 偏移表、AOB 特征码扫描、实时游戏状态读取、领域模型（`WorldModel`, `AreaIdentity`）、带危险权重与视线简化的 A* 寻路（`AStarPathfinder`）、BFS 探索前沿（`FrontierExplorer`）、坐标投影（`MapProjection`, `CameraProjection`）、时间抽象（`IClock`）、作弊补丁引擎、**离线构筑引擎**（`BuildEngine/*`）、**离线官方被动天赋树引擎**（`PassiveTree/*` + GGG 1.0.0 树）、**离线模式与赛季玩法引擎**（`Modes/*`：4 模式 / 8 玩法 / `RunProfileStore` / `OfflineModeRunner`） |
+| **POE2Radar.Overlay** | `src/POE2Radar.Overlay/` | 144Hz 渲染与 30Hz 世界刷新主循环、Direct2D 透明覆盖层、WinForms 设置窗、统一输入仲裁器（`InputArbiter`）、自动化规则引擎、Jint 脚本引擎（`ScriptSession` + 7 模块 Host API + `DryRunInputGuard`）、策略运行时与插件（`StrategyRunner`, `DecisionTraceLog`, `AutoFlaskPlugin`, `SessionRecorderPlugin`）、策略模块（`NavigatorService`, `DefaultArpgCombatRoutine`, `CampaignProfileMode`）、离线物理模拟器与回放（`Simulation/*`）、本地并发 HTTP API（含 `/api/build/*`、`/api/tree/*` 与 `/api/modes/*`）、Web 控制台、独立 PixiJS v8 `/passive-tree` 天赋树模拟器与 `/modes` 离线运行方案工作台（支持 `--tree-server`、`--modes-server` 与 `--selftest-offline` 离线启动） |
 | **POE2Radar.Research** | `src/POE2Radar.Research/` | 开发期偏移发现、UI/NPC/任务探针与版本更新校验 CLI 工具（不参与 Overlay 打包） |
 | **poe2radar-mcp** | `mcp-server/` | 基于 stdio 的 MCP Server，将 `http://localhost:7777` 的 HTTP API 暴露为 AI 可调用的 39 个工具（含 6 个 `build_*` 与 6 个 `tree_*` 离线工具） |
 
 ```mermaid
 flowchart LR
     PoE2["PathOfExile.exe (游戏进程)"]
-    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager / BuildEngine / PassiveTree)"]
+    Core["POE2Radar.Core (Poe2Live / WorldModel / AStarPathfinder / FrontierExplorer / CheatManager / BuildEngine / PassiveTree / Modes)"]
     Overlay["POE2Radar.Overlay (RadarApp / InputArbiter / ScriptEngine / StrategyRunner)"]
     Sim["Simulation (OfflineSimulatorRuntime / SessionReplayRuntime)"]
-    API["ApiServer (http://localhost:7777 并发异步 / --tree-server)"]
-    Web["Web UI (Dashboard + /passive-tree PixiJS v8)"]
+    API["ApiServer (http://localhost:7777 并发异步 / --tree-server / --modes-server)"]
+    Web["Web UI (Dashboard + /passive-tree + /modes)"]
     MCP["mcp-server (Node.js stdio 39 工具)"]
     AI["AI 客户端 (Claude / Antigravity)"]
     Res["POE2Radar.Research (CLI 探针)"]
@@ -54,6 +54,14 @@ dotnet run --project src/POE2Radar.Overlay -- --launched
 dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --tree-server 7779
 # 随后浏览器打开 http://localhost:7779/passive-tree
 
+# 仅启动独立离线模式与运行方案服务（仅回环监听，支持 --data-dir 隔离目录，无需管理员权限与 PoE2）
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --modes-server 7781
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --modes-server 7781 --data-dir <isolated-dir>
+# 随后浏览器打开 http://localhost:7781/modes
+
+# 运行纯离线自动化自测（零进程枚举/内存读取/键鼠输入）
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selftest-offline
+
 # 打包单文件自包含 Release 版并生成 zip（输出到 publish/Overlay.exe 与 POE2Radar-<Version>-win-x64.zip）
 powershell -ExecutionPolicy Bypass -File .\publish.ps1
 powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
@@ -72,6 +80,8 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 - 开发调试时直接传入 `--launched` 跳过随机名称重拉起。
 - 实机运行需要**管理员权限**以通过 `OpenProcess` 读取或修补游戏进程内存；进入游戏场景（非登录或选人界面）后 `Bootstrap.ResolveGameStateSlot` 才会解析成功。
 - **独立离线天赋树服务模式（`--tree-server [port]`）**：传入 `--tree-server 7779` 可在不启动 PoE2、不请求管理员权限的情况下单独拉起本地 HTTP 服务，打开 `http://localhost:7779/passive-tree` 使用 100% 离线的 PixiJS v8 被动天赋树模拟器与 `/api/tree/*` 接口（零内存读取、零键鼠输入）。
+- **独立离线模式与运行方案服务模式（`--modes-server <port> [--data-dir <dir>]`）**：仅绑定本机回环（保留 `--tree-server` 行为不变），在不枚举/附加 PoE2 进程且零 Win32 输入的前提下启动 `/modes` 工作台与全部 13 个 `/api/modes/*` 接口；可选 `--data-dir <dir>` 指定隔离的方案存储目录（默认 `config/run-profiles/`）。
+- **纯离线自测模式（`--selftest-offline`）**：在无游戏客户端、无管理员权限环境下执行纯离线 Modes / Mechanics / RunProfile 与 HTTP 回归测试，严格断言 `RealBackendAccessCount == 0`。
 
 #### 快捷键与鼠标交互
 
@@ -108,6 +118,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `config/scripts/*.js` | JavaScript 自动过剧情/战斗脚本及持久化状态 `_state.json` |
 | `config/builds/*.json` | 外部自定义构筑流派 JSON 配置（启动自动加载，同 `Id` 覆盖内置流派；亦可通过 `POST /api/build/profile?persist=true` 写入） |
 | `config/passive-tree/<ver>/` | 外部官方被动天赋树版本覆盖目录（放入 `data.json` 或 `data.json.gz` 及可选 `manifest.json`，零重新编译升级未来游戏版本） |
+| `config/run-profiles/` | 离线运行方案目录（`<safeId>.json`、`active_selection.json`、`deleted_presets.json`；默认自动播种 4 个内置锐眼预设，原子落盘并原样保留损坏文件；`--modes-server` 下可由 `--data-dir` 覆盖） |
 
 ---
 
@@ -239,6 +250,7 @@ npm install
 |---|---|---|
 | `GET` | `/` | 返回内置单页 Web Dashboard HTML |
 | `GET` | `/passive-tree` | 返回独立离线 PixiJS v8 被动天赋树模拟器单页 HTML（`PassiveTreeHtml`） |
+| `GET` | `/modes` | 返回独立离线模式、赛季玩法与运行方案工作台单页 HTML（`ModesHtml`，含主控制台快捷链接） |
 | `GET` | `/assets/pixi.min.js` | 返回本地打包的 MIT 许可 PixiJS v8.6.6 脚本（100% 离线，零 CDN 依赖） |
 | `GET` | `/health` | 健康检查与在局状态 |
 | `GET` | `/state` | 当前游戏快照（区域、HP/Mana/ES、探索计数、NPC 对话框、任务列表、实体统计） |
@@ -289,6 +301,19 @@ npm install
 | `POST` | `/api/tree/plan` | 多目标候选节点规划（单目标最短路径 + 贪心联合分配顺序与总开销） |
 | `POST` | `/api/tree/import` | 解析 `POE2TREE1:...` 分享码或原始 `TreeBuildSnapshot` JSON 并返回规范化快照 |
 | `POST` | `/api/tree/export` | 将 `TreeBuildSnapshot` 序列化为格式化 JSON 与紧凑 `POE2TREE1:...` 分享码 |
+| `GET` | `/api/modes/catalog` | 获取只读离线目录：`modes`（4 种）、`mechanics`（8 种）、`campaignProfiles`（2 条显式路线）、`buildProfiles` 与 `scenarios`（10 个离线场景） |
+| `GET` | `/api/modes/profiles` | 列出所有已加载运行方案、当前激活方案 ID（`activeProfileId`）及保留未改写的磁盘损坏文件列表（`corruptedFiles`） |
+| `POST` | `/api/modes/profile` | 校验并原子创建/更新 `RunProfile`（支持 `?create=true` 强制防重 ID 检查）；校验失败返回 `400` 与双语 `FieldValidationError[]` |
+| `DELETE` | `/api/modes/profile` | 按 `?id=<safeId>` 删除指定运行方案（删除内置预设时记录至 `deleted_presets.json` 防复活） |
+| `POST` | `/api/modes/profile/duplicate` | 深度克隆指定方案 `{ id, newName? }`，生成唯一 `_copy_N` ID（`isPreset=false`）并原子落盘 |
+| `POST` | `/api/modes/profile/rename` | 按 `{ id, name }` 修改方案展示名称（保持安全 ID 与文件名不变） |
+| `GET` | `/api/modes/profile/export` | 按 `?id=<safeId>` 导出格式化 `RunProfile` JSON |
+| `POST` | `/api/modes/profile/import` | 校验 `schemaVersion` 与全部字段后导入原始 `RunProfile` JSON；ID 冲突时自动另存为 `_copy_N` 副本（返回 `savedAsCopy`, `originalId`） |
+| `POST` | `/api/modes/active` | 按 `{ id }` 切换并持久化当前激活方案至 `active_selection.json`，若存在其他方案的运行中会话则自动停止 |
+| `GET` | `/api/modes/session` | 获取当前 `ModeSessionManager` 会话状态（`session`）与最近运行历史（`history`，最多 20 条） |
+| `POST` | `/api/modes/run` | 按 `{ profileId, scenarioId, seed?, stepDelayMs? }` 执行确定性离线模拟（`RealBackendAccessCount == 0`），返回 `ModeRunResult` 与 `session` |
+| `POST` | `/api/modes/stop` | 取消当前运行中的离线模拟会话并返回最新 `RunSessionInfo` |
+| `POST` | `/api/modes/compare` | 对比两次离线运行 `{ runA, runB, labelA?, labelB? }`，返回玩法执行顺序、首个分歧 Tick 与双语差异明细 `ModeRunComparison` |
 
 ### 3.3 核心接口详情
 
@@ -562,6 +587,17 @@ Query 参数：
 - **`POST /api/tree/evaluate`** / **`POST /api/tree/compare`** / **`POST /api/tree/plan`**：输出三层确定性属性汇总、`unimplementedMechanics` 与诚实 DPS 政策声明（拒绝伪造 DPS），对比两套构筑差异，或规划多候选大点的贪心联合最短路线。
 - **`POST /api/tree/import`** / **`POST /api/tree/export`**：双向转换 `TreeBuildSnapshot` JSON 与 `POE2TREE1:`（GZip + Base64Url）紧凑分享码。
 
+#### `/modes` 与 `/api/modes/*`（离线模式、赛季玩法与运行方案，零内存/零键鼠交互）
+基于 `POE2Radar.Core.Modes` 提供 4 种运行模式（`campaign`、`endgame`、`ascendancy`、`boss`）、8 种赛季玩法（`expedition`、`breach`、`ritual`、`delirium`、`abyss` 与本地模拟规则 `essence`、`strongbox`、`vaal`）、4 个内置锐眼预设与 10 个确定性离线场景；严格离线运行（`StrictOfflineGuard` 断言 `RealBackendAccessCount == 0`），支持 `--modes-server <port> [--data-dir <dir>]` 回环独立启动。完整 Schema、仲裁规则与已知限制见 [MODES_AND_RUN_PROFILES.md](MODES_AND_RUN_PROFILES.md)。
+
+- **`GET /modes`**：返回中英双语运行方案管理、确定性仿真与双运行对比单页工作台（`ModesHtml`）；主控制台 `http://localhost:7777/` 亦提供入口链接。
+- **`GET /api/modes/catalog`** / **`GET /api/modes/profiles`**：拉取模式/玩法/剧情路线/构筑/场景只读目录，以及当前所有方案、`activeProfileId` 与 `corruptedFiles`。
+- **`POST /api/modes/profile[?create=true]`** / **`DELETE /api/modes/profile?id=<id>`**：创建、更新或删除运行方案（安全 ID 正则 `^[a-z0-9][a-z0-9_-]{1,63}$`、`schemaVersion == 1`、原子落盘）。
+- **`POST /api/modes/profile/duplicate`** / **`POST /api/modes/profile/rename`**：克隆生成 `_copy_N` 副本或仅修改展示名称。
+- **`GET /api/modes/profile/export?id=<id>`** / **`POST /api/modes/profile/import`**：导出或校验导入 `RunProfile` JSON（冲突 ID 自动存为副本，拒绝高版本与可执行代码片段）。
+- **`POST /api/modes/active`**：切换激活方案并写入 `active_selection.json`（自动中止前序不同方案的活跃模拟会话）。
+- **`GET /api/modes/session`** / **`POST /api/modes/run`** / **`POST /api/modes/stop`** / **`POST /api/modes/compare`**：查询会话与最近历史、运行离线场景（`{ profileId, scenarioId, seed? }`）、中止会话或对比两次 `ModeRunResult` 的执行顺序与首个分歧 Tick。
+
 ---
 
 ## 4. `POE2Radar.Core` C# 核心库接口
@@ -668,7 +704,16 @@ Query 参数：
 - **`PassiveTreeSimulator`**：提供 `CreateDefaultBuild`、`CreateDeadeyeLevelingPreset`、`ComputePointUsage`、`FindShortestPath`、`Allocate`、`Deallocate`（含 `cascade`）、`SetAscendancy`、`SetAttributeChoice`、`SetVariantChoice`、`ValidateConnectivity`、`CompareBuilds` 与 `PlanCandidateNodes`。
 - **`PassiveTreeStatAggregator` & `PassiveTreeSerializer`**：输出 Main / WeaponSet1 / WeaponSet2 三层 52 桶确定性属性与 `UnimplementedMechanics` 透明报告（附 `DefaultDpsPolicyEn`/`Zh`）；支持标准 JSON 与 `POE2TREE1:`（GZip + Base64Url）分享码双向序列化。
 
-### 4.8 Core 二次开发最小示例
+### 4.8 离线模式、赛季玩法与运行方案引擎（`POE2Radar.Core.Modes`）
+
+`POE2Radar.Core.Modes` 提供完全离线的运行方案管理、确定性单候选仲裁仿真与运行对比库，严禁访问游戏进程内存或 Win32 输入（详见 [MODES_AND_RUN_PROFILES.md](MODES_AND_RUN_PROFILES.md)）：
+
+- **`ModeRegistry` & `MechanicRegistry`**：注册 4 种模式（`campaign` 含 `act1_clearfell`/`act1_act2_route` 显式区域覆盖、`endgame`、`ascendancy`、`boss`）与 8 种玩法（含 `MappedLeagueMechanic` vs `IsSimulatedLocalRule` 区分与 `SettingSchema` 校验）。
+- **`RunProfileStore`**：线程安全读写 `config/run-profiles/`（`<safeId>.json`、`active_selection.json`、`deleted_presets.json`），提供 4 个内置锐眼预设、`WriteFileAtomic` 原子写入、损坏文件保留及 `CreateOrUpdate` / `Duplicate` / `Rename` / `Delete` / `ExportJson` / `ImportJson`。
+- **`IOfflineMechanicHandler` & `MechanicHandlerRegistry`**：`OfflineMechanicHandlerBase` 与 8 个玩法状态机实现（`Expedition` / `Breach` / `Ritual` / `Delirium` / `Abyss` / `Essence` / `Strongbox` / `Vaal`）。
+- **`OfflineModeRunner`、`ModeSessionManager`、`OfflineScenarioCatalog` & `StrictOfflineGuard`**：`VirtualClock` 驱动的确定性单候选仲裁执行（`Priority DESC`, `Id ASC`、`EventId` 去重、切图清理并保留剧情目标、SHA-256 `NormalizedDigest`）、`CompareRuns` 差异分析、10 个内置离线场景以及 `RealBackendAccessCount == 0` 运行时隔离断言。
+
+### 4.9 Core 二次开发最小示例
 
 ```csharp
 using POE2Radar.Core;
@@ -846,16 +891,22 @@ var status = runner.GetStatus();
 Console.WriteLine($"Ticks={status.Ticks}, Area={status.AreaCode}, Kills={sim.GetMetrics().Kills}, Traces={status.TraceCount}");
 ```
 
-### 5.6 自动化测试套件（`--selftest`）
+### 5.6 自动化测试套件（`--selftest` 与 `--selftest-offline`）
 
-`Overlay.dll --selftest` 内置完整离线自动化测试套件（涵盖核心规则/脚本/仿真/策略 30 项回归测试以及 `BuildEngine` 离线构筑引擎与 `/api/build/*` 专项测试），无需启动 UI 窗口，且不触碰 PoE2 内存、不发送真实操作系统键鼠输入：
+`Overlay.dll` 提供两套自动化自测入口：
 
 ```powershell
 dotnet build POE2Radar.slnx
+
+# 1. 纯离线自动化测试（零进程枚举/内存读取/键鼠输入，重点覆盖 Modes / Mechanics / RunProfile 与离线 HTTP 接口）
+dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selftest-offline
+
+# 2. 完整自测套件（涵盖规则/脚本/仿真/策略 30 项回归、BuildEngine、PassiveTree 及离线 Modes 校验）
 dotnet exec src\POE2Radar.Overlay\bin\Debug\net10.0-windows\Overlay.dll --selftest
 ```
 
-测试覆盖范围：
+- **`--selftest-offline`（纯离线模式）**：无需 PoE2 客户端与管理员权限，跳过任何实机进程探查，专注验证 `POE2Radar.Core.Modes`（4 模式 × 8 玩法、安全 ID 与前向版本拒绝、原子落盘与损坏文件保留、10 场景确定性回放与优先级翻转、`StrictOfflineGuard` 断言 `RealBackendAccessCount == 0`）以及 `/modes` 与全部 13 个 `/api/modes/*` 端点的隔离回环端到端行为。
+- **`--selftest`（完整套件）**测试覆盖范围：
 - **Tests 01-16（核心规则、脚本引擎、API 与实机 Dry-Run）**：`AutoRuleEngine` 条件/冷却/WaitSec、`ScriptStorage` 路径穿越防护、活动剧情闭环、Dry-Run 零输入安全、死循环强制中止、JS 异常行号捕获、`waitUntil`/`sleep`、`ApiServer` 端到端 HTTP 接口、`SendInputNative` 键码解析、多区域探索与 Boss 战、交互式单步调试器、语法校验与 REPL、实机 PoE2 内存 Dry-Run（游戏未运行时跳过或自动处理）、任务 NPC/休眠 Boss/对话与任务 API、高 DPI 画布缩放与 `04_verify_underlying_apis.js`。
 - **Tests 17-24（重构回归、离线物理仿真与快照回放）**：`ScriptSession` 状态机与循环断点/暂停求值防死锁、`DryRunInputGuard` 动作记录与计数、`VirtualClock` 确定性推进与 `CameraProjection` 正反投影精度、`OfflineSimulatorRuntime` 全部 4 个场景（`ClearfellCampaign`, `MultiPhaseBoss`, `NarrowCorridorMaze`, `HighDpiTownDialog`）、`SnapshotRecorder` / `SessionReplayRuntime` JSONL+RLE 往返压缩与回放、异步 `ApiServer` 并发请求及线程安全配置存储。
 - **Tests 25-30（领域模型、寻路升级、输入仲裁与策略运行时）**：

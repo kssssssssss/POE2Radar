@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Modes;
 using POE2Radar.Core.PassiveTree;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Modules;
@@ -31,10 +32,19 @@ public sealed class ApiServer : IDisposable
     private readonly BuildProfileRegistry _buildRegistry;
     private readonly BuildAdvisor _buildAdvisor = new();
     private readonly PassiveTreeRepository _treeRepo;
+    private readonly RunProfileStore _runProfileStore;
+    private readonly ModeSessionManager _modeSessions;
+    private readonly AutoLoginService _autoLogin;
+    private readonly bool _ownsAutoLogin;
     private readonly ConcurrentDictionary<string, CachedCompressedPayload> _treeDataCache = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _running;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions AutoLoginJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
     private static readonly JsonSerializerOptions BuildJson = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -55,7 +65,9 @@ public sealed class ApiServer : IDisposable
         int port = 7777,
         StrategyRunner? strategy = null,
         BuildProfileRegistry? buildRegistry = null,
-        PassiveTreeRepository? treeRepository = null)
+        PassiveTreeRepository? treeRepository = null,
+        RunProfileStore? runProfileStore = null,
+        AutoLoginService? autoLogin = null)
     {
         _state = state;
         _watched = watched;
@@ -66,6 +78,18 @@ public sealed class ApiServer : IDisposable
         _settings = settings;
         _buildRegistry = buildRegistry ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
         _treeRepo = treeRepository ?? new PassiveTreeRepository(Path.Combine(AppContext.BaseDirectory, "config", "passive-tree"));
+        _runProfileStore = runProfileStore ?? new RunProfileStore(Path.Combine(AppContext.BaseDirectory, "config", "run-profiles"), _buildRegistry);
+        _modeSessions = new ModeSessionManager(_buildRegistry);
+        if (autoLogin is not null)
+        {
+            _autoLogin = autoLogin;
+            _ownsAutoLogin = false;
+        }
+        else
+        {
+            _autoLogin = new AutoLoginService(AutoLoginConfig.Load(Path.Combine(AppContext.BaseDirectory, "config", "auto_login.json")));
+            _ownsAutoLogin = true;
+        }
         _listener.Prefixes.Add($"http://localhost:{port}/");
     }
 
@@ -161,6 +185,30 @@ public sealed class ApiServer : IDisposable
 
         if (path.StartsWith("/api/tree/", StringComparison.Ordinal)
             && TryHandleTreeEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
+        if (string.Equals(path, "/modes", StringComparison.Ordinal))
+        {
+            if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                return;
+            }
+
+            WriteHtml(ctx, ModesHtml.Page);
+            return;
+        }
+
+        if (path.StartsWith("/api/modes/", StringComparison.Ordinal)
+            && TryHandleModesEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
+        if (path.StartsWith("/api/autologin/", StringComparison.Ordinal)
+            && TryHandleAutoLoginEndpoint(ctx, path, method))
         {
             return;
         }
@@ -1768,6 +1816,513 @@ public sealed class ApiServer : IDisposable
         public TreeBuildSnapshot? Build { get; set; }
     }
 
+    private bool TryHandleModesEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        switch (path)
+        {
+            case "/api/modes/catalog":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    modes = ModeRegistry.All,
+                    mechanics = MechanicRegistry.All,
+                    campaignProfiles = ModeRegistry.CampaignProfiles,
+                    buildProfiles = _buildRegistry.ListProfiles().Select(p => new
+                    {
+                        id = p.Id,
+                        name = p.Name,
+                        nameZh = p.NameZh,
+                        className = p.ClassName,
+                        classNameZh = p.ClassNameZh,
+                        ascendancy = p.Ascendancy,
+                        ascendancyZh = p.AscendancyZh
+                    }),
+                    scenarios = OfflineScenarioCatalog.All,
+                    offlineOnly = true
+                });
+                return true;
+            }
+
+            case "/api/modes/profiles":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    activeProfileId = _runProfileStore.GetActiveProfileId(),
+                    profiles = _runProfileStore.List(),
+                    corruptedFiles = _runProfileStore.GetCorruptedFiles()
+                });
+                return true;
+            }
+
+            case "/api/modes/profile":
+            {
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    var id = q["id"];
+                    var profile = string.IsNullOrWhiteSpace(id) ? null : _runProfileStore.Get(id.Trim());
+                    if (profile is null)
+                    {
+                        WriteBuildJson(ctx, new { error = "profile not found" }, 404);
+                        return true;
+                    }
+
+                    WriteBuildJson(ctx, profile);
+                    return true;
+                }
+
+                if (string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    var createParam = q["create"];
+                    var isCreate = !string.IsNullOrWhiteSpace(createParam)
+                        && ((bool.TryParse(createParam, out var parsedCreate) && parsedCreate)
+                            || string.Equals(createParam, "1", StringComparison.Ordinal));
+
+                    var body = ReadBody(ctx);
+                    if (string.IsNullOrWhiteSpace(body))
+                    {
+                        WriteBuildJson(ctx, new
+                        {
+                            ok = false,
+                            errors = new[]
+                            {
+                                new FieldValidationError("profile", "empty_body", "Request body is empty.", "请求体不能为空。")
+                            }
+                        }, 400);
+                        return true;
+                    }
+
+                    RunProfile? profile;
+                    try
+                    {
+                        profile = JsonSerializer.Deserialize<RunProfile>(body, ModeJson.SerializerOptions);
+                    }
+                    catch (JsonException ex)
+                    {
+                        WriteBuildJson(ctx, new
+                        {
+                            ok = false,
+                            errors = new[]
+                            {
+                                new FieldValidationError("profile", "invalid_json", $"Invalid JSON: {ex.Message}", $"无效的 JSON：{ex.Message}")
+                            }
+                        }, 400);
+                        return true;
+                    }
+
+                    if (profile is null)
+                    {
+                        WriteBuildJson(ctx, new
+                        {
+                            ok = false,
+                            errors = new[]
+                            {
+                                new FieldValidationError("profile", "null_profile", "Profile JSON deserialized to null.", "方案 JSON 解析为空。")
+                            }
+                        }, 400);
+                        return true;
+                    }
+
+                    var (validation, saved) = _runProfileStore.CreateOrUpdate(profile, isCreate);
+                    if (!validation.Valid || saved is null)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, errors = validation.Errors }, 400);
+                        return true;
+                    }
+
+                    WriteBuildJson(ctx, new
+                    {
+                        ok = true,
+                        profile = saved,
+                        activeProfileId = _runProfileStore.GetActiveProfileId()
+                    });
+                    return true;
+                }
+
+                if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var id = q["id"];
+                    if (string.IsNullOrWhiteSpace(id) || !_runProfileStore.Delete(id.Trim()))
+                    {
+                        WriteBuildJson(ctx, new { ok = false, error = "profile not found" }, 404);
+                        return true;
+                    }
+
+                    var nextActiveId = _runProfileStore.GetActiveProfileId();
+                    _modeSessions.OnActiveProfileSwitched(nextActiveId ?? "");
+                    WriteBuildJson(ctx, new { ok = true, activeProfileId = nextActiveId });
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new { error = "GET, POST, or DELETE required" }, 405);
+                return true;
+            }
+
+            case "/api/modes/profile/duplicate":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeModeRequest<ModeDuplicateRequest>(ctx, out var req))
+                    return true;
+
+                var (validation, profile) = _runProfileStore.Duplicate(req.Id ?? "", req.NewName);
+                if (!validation.Valid || profile is null)
+                {
+                    var status = validation.Errors.Any(e => string.Equals(e.Code, "not_found", StringComparison.OrdinalIgnoreCase)) ? 404 : 400;
+                    WriteBuildJson(ctx, new { ok = false, errors = validation.Errors }, status);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    profile,
+                    activeProfileId = _runProfileStore.GetActiveProfileId()
+                });
+                return true;
+            }
+
+            case "/api/modes/profile/rename":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeModeRequest<ModeRenameRequest>(ctx, out var req))
+                    return true;
+
+                var (validation, profile) = _runProfileStore.Rename(req.Id ?? "", req.Name ?? "");
+                if (!validation.Valid || profile is null)
+                {
+                    var status = validation.Errors.Any(e => string.Equals(e.Code, "not_found", StringComparison.OrdinalIgnoreCase)) ? 404 : 400;
+                    WriteBuildJson(ctx, new { ok = false, errors = validation.Errors }, status);
+                    return true;
+                }
+
+                WriteBuildJson(ctx, new { ok = true, profile });
+                return true;
+            }
+
+            case "/api/modes/active":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeModeRequest<ModeActiveRequest>(ctx, out var req))
+                    return true;
+
+                var id = req.Id?.Trim() ?? "";
+                var res = _runProfileStore.SetActiveProfileId(id);
+                if (!res.Valid)
+                {
+                    WriteBuildJson(ctx, new
+                    {
+                        ok = false,
+                        error = res.Errors.FirstOrDefault()?.MessageEn ?? "profile not found",
+                        errors = res.Errors
+                    }, 404);
+                    return true;
+                }
+
+                var activeId = _runProfileStore.GetActiveProfileId() ?? id;
+                _modeSessions.OnActiveProfileSwitched(activeId);
+                WriteBuildJson(ctx, new { ok = true, activeProfileId = activeId });
+                return true;
+            }
+
+            case "/api/modes/profile/export":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                var id = q["id"];
+                var json = string.IsNullOrWhiteSpace(id) ? null : _runProfileStore.ExportJson(id.Trim());
+                if (json is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "profile not found" }, 404);
+                    return true;
+                }
+
+                TryWrite(ctx, 200, "application/json; charset=utf-8", json);
+                return true;
+            }
+
+            case "/api/modes/profile/import":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                var rawJson = body;
+
+                if (!string.IsNullOrWhiteSpace(body))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(body, new JsonDocumentOptions
+                        {
+                            AllowTrailingCommas = true,
+                            CommentHandling = JsonCommentHandling.Skip
+                        });
+
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object
+                            && TryGetJsonPropertyIgnoreCase(doc.RootElement, "json", out var jsonEl))
+                        {
+                            if (jsonEl.ValueKind == JsonValueKind.String)
+                            {
+                                rawJson = jsonEl.GetString() ?? "";
+                            }
+                            else if (jsonEl.ValueKind == JsonValueKind.Object)
+                            {
+                                rawJson = jsonEl.GetRawText();
+                            }
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Pass raw body through so RunProfileStore.ImportJson returns structured bilingual validation errors.
+                        rawJson = body;
+                    }
+                }
+
+                var importResult = _runProfileStore.ImportJson(rawJson);
+                WriteBuildJson(ctx, importResult, importResult.Ok ? 200 : 400);
+                return true;
+            }
+
+            case "/api/modes/run":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeModeRequest<ModeRunRequest>(ctx, out var req))
+                    return true;
+
+                RunProfile? profile;
+                if (req.Profile is not null)
+                {
+                    profile = req.Profile;
+                }
+                else
+                {
+                    var resolvedId = FirstNonEmptyOrDefault("", req.ProfileId, _runProfileStore.GetActiveProfileId());
+                    profile = string.IsNullOrWhiteSpace(resolvedId) ? null : _runProfileStore.Get(resolvedId);
+                }
+
+                if (profile is null)
+                {
+                    WriteBuildJson(ctx, new
+                    {
+                        ok = false,
+                        error = "profile not found",
+                        errors = new[]
+                        {
+                            new FieldValidationError("profileId", "not_found", "Run profile was not found.", "未找到指定的运行方案。")
+                        }
+                    }, 404);
+                    return true;
+                }
+
+                var validation = _runProfileStore.Validate(profile);
+                if (!validation.Valid)
+                {
+                    WriteBuildJson(ctx, new { ok = false, errors = validation.Errors }, 400);
+                    return true;
+                }
+
+                var scenario = OfflineScenarioCatalog.Get(req.ScenarioId);
+                if (scenario is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "scenario not found" }, 404);
+                    return true;
+                }
+
+                var stepDelayMs = req.StepDelayMs.HasValue ? Math.Clamp(req.StepDelayMs.Value, 0, 500) : 0;
+                var result = _modeSessions.RunSynchronously(profile, scenario, req.Seed, stepDelayMs);
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    session = _modeSessions.GetSessionInfo(),
+                    result
+                });
+                return true;
+            }
+
+            case "/api/modes/stop":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                var session = _modeSessions.Stop("user_stop");
+                WriteBuildJson(ctx, new { ok = true, session });
+                return true;
+            }
+
+            case "/api/modes/session":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+
+                var limit = int.TryParse(q["limit"], out var parsedLimit) ? Math.Clamp(parsedLimit, 1, 50) : 10;
+                WriteBuildJson(ctx, new
+                {
+                    session = _modeSessions.GetSessionInfo(),
+                    history = _modeSessions.GetRecentHistory(limit)
+                });
+                return true;
+            }
+
+            case "/api/modes/compare":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+
+                if (!TryDeserializeModeRequest<ModeCompareRequest>(ctx, out var req))
+                    return true;
+
+                if (req.RunA is null || req.RunB is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "runA and runB are required" }, 400);
+                    return true;
+                }
+
+                var comparison = OfflineModeRunner.CompareRuns(req.RunA, req.RunB, req.LabelA, req.LabelB);
+                WriteBuildJson(ctx, comparison);
+                return true;
+            }
+
+            default:
+                WriteBuildJson(ctx, new { error = "not found", path }, 404);
+                return true;
+        }
+    }
+
+    private static bool TryDeserializeModeRequest<T>(HttpListenerContext ctx, [NotNullWhen(true)] out T? request) where T : class
+    {
+        var body = ReadBody(ctx);
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            request = null;
+            WriteBuildJson(ctx, new
+            {
+                ok = false,
+                error = "Request body is empty.",
+                errors = new[]
+                {
+                    new FieldValidationError("body", "empty_body", "Request body is empty.", "请求体不能为空。")
+                }
+            }, 400);
+            return false;
+        }
+
+        try
+        {
+            request = JsonSerializer.Deserialize<T>(body, ModeJson.SerializerOptions);
+        }
+        catch (JsonException ex)
+        {
+            request = null;
+            WriteBuildJson(ctx, new
+            {
+                ok = false,
+                error = $"Invalid JSON: {ex.Message}",
+                errors = new[]
+                {
+                    new FieldValidationError("body", "invalid_json", $"Invalid JSON: {ex.Message}", $"无效的 JSON：{ex.Message}")
+                }
+            }, 400);
+            return false;
+        }
+
+        if (request is null)
+        {
+            WriteBuildJson(ctx, new
+            {
+                ok = false,
+                error = "Request JSON deserialized to null.",
+                errors = new[]
+                {
+                    new FieldValidationError("body", "null_body", "Request JSON deserialized to null.", "请求 JSON 解析为空。")
+                }
+            }, 400);
+            return false;
+        }
+
+        return true;
+    }
+
+    private sealed class ModeDuplicateRequest
+    {
+        public string? Id { get; set; }
+        public string? NewName { get; set; }
+    }
+
+    private sealed class ModeRenameRequest
+    {
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private sealed class ModeActiveRequest
+    {
+        public string? Id { get; set; }
+    }
+
+    private sealed class ModeRunRequest
+    {
+        public string? ProfileId { get; set; }
+        public RunProfile? Profile { get; set; }
+        public string? ScenarioId { get; set; }
+        public int? Seed { get; set; }
+        public int? StepDelayMs { get; set; }
+    }
+
+    private sealed class ModeCompareRequest
+    {
+        public ModeRunResult? RunA { get; set; }
+        public ModeRunResult? RunB { get; set; }
+        public string? LabelA { get; set; }
+        public string? LabelB { get; set; }
+    }
+
     private sealed class NullableStringTupleConverter : JsonConverter<(string? Before, string? After)>
     {
         public override (string? Before, string? After) Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -1997,9 +2552,284 @@ public sealed class ApiServer : IDisposable
         catch { }
     }
 
+    private sealed class AutoLoginStartRequest
+    {
+        public bool? DryRun { get; set; }
+    }
+
+    private sealed class AutoLoginPickPointRequest
+    {
+        public string? Target { get; set; }
+        public int? TimeoutSec { get; set; }
+    }
+
+    private sealed class AutoLoginTestPointRequest
+    {
+        public string? Target { get; set; }
+    }
+
+    private bool TryHandleAutoLoginEndpoint(HttpListenerContext ctx, string path, string method)
+    {
+        switch (path)
+        {
+            case "/api/autologin/config":
+            {
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, _autoLogin.GetSafeConfig());
+                    return true;
+                }
+
+                if (string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    var body = ReadBody(ctx);
+                    if (string.IsNullOrWhiteSpace(body))
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                        return true;
+                    }
+
+                    AutoLoginConfigUpdate? update;
+                    try
+                    {
+                        update = JsonSerializer.Deserialize<AutoLoginConfigUpdate>(body, AutoLoginJson);
+                    }
+                    catch (JsonException)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                        return true;
+                    }
+
+                    if (update is null)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                        return true;
+                    }
+
+                    var (ok, error, config) = _autoLogin.UpdateConfig(update);
+                    if (!ok)
+                    {
+                        WriteJson(ctx, new { ok = false, error = error ?? "Failed to update auto-login config." }, 400);
+                        return true;
+                    }
+
+                    WriteJson(ctx, new { ok = true, config });
+                    return true;
+                }
+
+                WriteJson(ctx, new { ok = false, error = "GET or POST required" }, 405);
+                return true;
+            }
+
+            case "/api/autologin/detect-exe":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    return true;
+                }
+
+                var (found, exePath) = _autoLogin.DetectGameExe();
+                WriteJson(ctx, new { found, path = exePath });
+                return true;
+            }
+
+            case "/api/autologin/start":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var dryRun = false;
+                var body = ReadBody(ctx);
+                if (!string.IsNullOrWhiteSpace(body))
+                {
+                    AutoLoginStartRequest? req;
+                    try
+                    {
+                        req = JsonSerializer.Deserialize<AutoLoginStartRequest>(body, AutoLoginJson);
+                    }
+                    catch (JsonException)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                        return true;
+                    }
+
+                    if (req is null)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                        return true;
+                    }
+
+                    dryRun = req.DryRun ?? false;
+                }
+
+                var (ok, error, status) = _autoLogin.Start(dryRun);
+                if (!ok)
+                {
+                    WriteJson(ctx, new { ok = false, error = error ?? "Failed to start auto-login.", status }, 400);
+                    return true;
+                }
+
+                WriteJson(ctx, new { ok = true, status });
+                return true;
+            }
+
+            case "/api/autologin/stop":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var status = _autoLogin.Stop();
+                WriteJson(ctx, new { ok = true, status });
+                return true;
+            }
+
+            case "/api/autologin/status":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    return true;
+                }
+
+                WriteJson(ctx, _autoLogin.GetStatus());
+                return true;
+            }
+
+            case "/api/autologin/window-check":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    return true;
+                }
+
+                WriteJson(ctx, _autoLogin.GetWindowCheck(forceRefresh: true));
+                return true;
+            }
+
+            case "/api/autologin/resize-window":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var (ok, error, windowCheck) = _autoLogin.ResizeGameWindowToRequired();
+                if (!ok)
+                {
+                    WriteJson(ctx, new { ok = false, error = error ?? "Failed to resize game window.", windowCheck }, 400);
+                    return true;
+                }
+
+                WriteJson(ctx, new { ok = true, windowCheck });
+                return true;
+            }
+
+            case "/api/autologin/pick-point":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                AutoLoginPickPointRequest? req;
+                try
+                {
+                    req = JsonSerializer.Deserialize<AutoLoginPickPointRequest>(body, AutoLoginJson);
+                }
+                catch (JsonException)
+                {
+                    WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                    return true;
+                }
+
+                var target = req?.Target?.Trim();
+                if (string.IsNullOrEmpty(target))
+                {
+                    WriteJson(ctx, new { ok = false, error = "target is required." }, 400);
+                    return true;
+                }
+
+                var timeoutSec = req!.TimeoutSec is > 0 ? req.TimeoutSec.Value : 15;
+                var res = _autoLogin.PickCoordinate(target, timeoutSec);
+                var statusCode = (res.Ok || res.Cancelled) ? 200 : 400;
+                WriteJson(ctx, res, statusCode);
+                return true;
+            }
+
+            case "/api/autologin/test-point":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                AutoLoginTestPointRequest? req;
+                try
+                {
+                    req = JsonSerializer.Deserialize<AutoLoginTestPointRequest>(body, AutoLoginJson);
+                }
+                catch (JsonException)
+                {
+                    WriteJson(ctx, new { ok = false, error = "Invalid JSON request body." }, 400);
+                    return true;
+                }
+
+                var target = req?.Target?.Trim();
+                if (string.IsNullOrEmpty(target))
+                {
+                    WriteJson(ctx, new { ok = false, error = "target is required." }, 400);
+                    return true;
+                }
+
+                var (ok, error, screenX, screenY, localX, localY) = _autoLogin.TestPoint(target);
+                if (!ok)
+                {
+                    WriteJson(ctx, new { ok = false, error = error ?? "Failed to test point." }, 400);
+                    return true;
+                }
+
+                WriteJson(ctx, new { ok = true, screenX, screenY, localX, localY });
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
     public void Dispose()
     {
         _running = false;
+        if (_ownsAutoLogin)
+        {
+            try { _autoLogin.Dispose(); } catch { }
+        }
+        try { _modeSessions.Dispose(); } catch { }
         try { _listener.Stop(); } catch { }
         _listener.Close();
     }

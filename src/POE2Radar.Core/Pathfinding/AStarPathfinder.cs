@@ -162,6 +162,156 @@ public static class AStarPathfinder
         return true;
     }
 
+    /// <summary>
+    /// Computes a soft per-cell wall-proximity penalty (ring 1 = 10, ring 2 = 4, ring 3 = 1, else 0).
+    /// Passing this into <see cref="FindPath(byte[], int, int, int, int, int, int, byte[]?, float, int)"/>
+    /// keeps paths centered away from wall corners and pillars without ever blocking narrow doorways.
+    /// </summary>
+    public static byte[] ComputeWallClearanceCost(byte[] walkable, int width, int height)
+    {
+        if (walkable is null || width <= 0 || height <= 0)
+            return Array.Empty<byte>();
+        var totalLong = (long)width * height;
+        if (totalLong <= 0 || totalLong > walkable.Length || totalLong > int.MaxValue)
+            return Array.Empty<byte>();
+
+        var total = (int)totalLong;
+        var dist = ArrayPool<byte>.Shared.Rent(total);
+        var cost = new byte[total];
+        try
+        {
+            // dist: 0 = wall, 1 = ring 1, 2 = ring 2, 3 = ring 3, 4 = open
+            for (var i = 0; i < total; i++)
+                dist[i] = walkable[i] == 0 ? (byte)0 : (byte)4;
+
+            for (var ring = 1; ring <= 3; ring++)
+            {
+                var prev = (byte)(ring - 1);
+                var cur = (byte)ring;
+                for (var y = 0; y < height; y++)
+                {
+                    var row = y * width;
+                    var yMin = Math.Max(0, y - 1);
+                    var yMax = Math.Min(height - 1, y + 1);
+                    for (var x = 0; x < width; x++)
+                    {
+                        var idx = row + x;
+                        if (dist[idx] != 4) continue;
+
+                        var xMin = Math.Max(0, x - 1);
+                        var xMax = Math.Min(width - 1, x + 1);
+                        var nearPrev = false;
+                        for (var ny = yMin; ny <= yMax && !nearPrev; ny++)
+                        {
+                            var nRow = ny * width;
+                            for (var nx = xMin; nx <= xMax; nx++)
+                            {
+                                if (dist[nRow + nx] == prev)
+                                {
+                                    nearPrev = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (nearPrev)
+                            dist[idx] = cur;
+                    }
+                }
+            }
+
+            for (var i = 0; i < total; i++)
+            {
+                cost[i] = dist[i] switch
+                {
+                    1 => 10,
+                    2 => 4,
+                    3 => 1,
+                    _ => 0,
+                };
+            }
+
+            return cost;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(dist);
+        }
+    }
+
+    /// <summary>
+    /// Line-of-sight check that also verifies intermediate cells keep at least <paramref name="clearanceRadius"/>
+    /// walkable cells of margin from walls so clicking a lookahead point does not clip wall corners.
+    /// </summary>
+    public static bool HasClearLineOfSight(
+        byte[] walkable,
+        int width,
+        int height,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        int clearanceRadius = 1)
+    {
+        if (!HasLineOfSight(walkable, width, height, x0, y0, x1, y1))
+            return false;
+        if (clearanceRadius <= 0)
+            return true;
+
+        var dx = Math.Abs(x1 - x0);
+        var dy = Math.Abs(y1 - y0);
+        var sx = x0 < x1 ? 1 : -1;
+        var sy = y0 < y1 ? 1 : -1;
+        var err = dx - dy;
+
+        var x = x0;
+        var y = y0;
+        while (x != x1 || y != y1)
+        {
+            var e2 = err * 2;
+            var moveX = e2 > -dy;
+            var moveY = e2 < dx;
+
+            if (moveX && moveY)
+            {
+                err -= dy;
+                x += sx;
+                err += dx;
+                y += sy;
+            }
+            else if (moveX)
+            {
+                err -= dy;
+                x += sx;
+            }
+            else if (moveY)
+            {
+                err += dx;
+                y += sy;
+            }
+
+            // Skip start/end points so starting near a wall doesn't reject every ray
+            if ((x == x1 && y == y1) || (Math.Abs(x - x0) <= 1 && Math.Abs(y - y0) <= 1))
+                continue;
+
+            var yMin = Math.Max(0, y - clearanceRadius);
+            var yMax = Math.Min(height - 1, y + clearanceRadius);
+            var xMin = Math.Max(0, x - clearanceRadius);
+            var xMax = Math.Min(width - 1, x + clearanceRadius);
+            for (var ny = yMin; ny <= yMax; ny++)
+            {
+                var nRow = ny * width;
+                for (var nx = xMin; nx <= xMax; nx++)
+                {
+                    if (walkable[nRow + nx] == 0)
+                        return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     public static List<(int X, int Y)> SimplifyLos(byte[] walkable, int width, int height,
         List<(int X, int Y)> points, int maxSegmentGrid = 28)
     {

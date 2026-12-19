@@ -18,9 +18,14 @@ public sealed class NavApi
     private readonly PlayerApi _player;
     private readonly WorldApi _world;
     private readonly InputApi _input;
+    private readonly UiApi _ui;
     private readonly Func<IDictionary<string, object?>?, object> _clearNearby;
+    private readonly Func<object> _dodgeHazard;
 
     private uint _cachedAreaHash;
+    private byte[]? _wallClearanceCost;
+    private int _wallClearanceW;
+    private int _wallClearanceH;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPoints;
@@ -31,14 +36,18 @@ public sealed class NavApi
         PlayerApi player,
         WorldApi world,
         InputApi input,
-        Func<IDictionary<string, object?>?, object> clearNearby)
+        UiApi ui,
+        Func<IDictionary<string, object?>?, object> clearNearby,
+        Func<object> dodgeHazard)
     {
         _ctx = ctx;
         _game = game;
         _player = player;
         _world = world;
         _input = input;
+        _ui = ui;
         _clearNearby = clearNearby;
+        _dodgeHazard = dodgeHazard;
     }
 
     public object findPath(double destX, double destY, int maxNodes = 400_000)
@@ -47,10 +56,12 @@ public sealed class NavApi
         if (s.Terrain is not { } t)
             return new { found = false, distance = 0.0, points = Array.Empty<object>() };
 
+        var clearance = GetOrBuildWallClearance(s.AreaHash, t);
         var res = AStarPathfinder.FindPath(
             t.Walkable, t.Width, t.Height,
             (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
-            (int)destX, (int)destY, maxNodes);
+            (int)destX, (int)destY,
+            dangerCost: clearance, dangerWeight: 1.5f, maxNodes: maxNodes);
 
         if (res is not { } pr)
             return new { found = false, distance = 0.0, points = Array.Empty<object>() };
@@ -68,8 +79,10 @@ public sealed class NavApi
     {
         var s = _ctx.Snap();
         if (s.Terrain is not { } t) { _ctx.Runtime.SetScriptPathHighlight(null, label); return; }
+        var clearance = GetOrBuildWallClearance(s.AreaHash, t);
         var res = AStarPathfinder.FindPath(t.Walkable, t.Width, t.Height,
-            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y, (int)destX, (int)destY, 400_000);
+            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y, (int)destX, (int)destY,
+            dangerCost: clearance, dangerWeight: 1.5f, maxNodes: 400_000);
         _ctx.Runtime.SetScriptPathHighlight(
             res is { } pr ? SimplifyPath(t, pr.Points) : null,
             label);
@@ -102,13 +115,7 @@ public sealed class NavApi
                     : points;
                 _ctx.Runtime.SetScriptPathHighlight(SimplifyPath(t, remaining), label);
 
-                var chosen = points[^1];
-                for (int i = startIdx; i < points.Count; i++)
-                {
-                    var pt = points[i];
-                    var d = (new NumVec2(pt.X, pt.Y) - s.PlayerGrid).Length();
-                    if (d >= stepGrid) { chosen = pt; break; }
-                }
+                var chosen = SelectCornerSafeWaypoint(t, points, startIdx, s.PlayerGrid, (float)stepGrid);
                 nextX = chosen.X;
                 nextY = chosen.Y;
             }
@@ -138,14 +145,17 @@ public sealed class NavApi
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 12);
         var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 45000);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 0);
-        var stuckMs = ScriptHostContext.OptInt(opts, "stuckTimeoutMs", 3000);
+        var stuckMs = ScriptHostContext.OptInt(opts, "stuckTimeoutMs", 2200);
         var stepDelayMs = ScriptHostContext.OptInt(opts, "stepDelayMs", 120);
+        var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
+        var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
 
         var startAreaHash = _ctx.Snap().AreaHash;
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var lastProgressAt = _ctx.Clock.UtcNow;
         var lastPos = _ctx.Snap().PlayerGrid;
         int steps = 0;
+        int stuckRecoveries = 0;
 
         while (_ctx.Clock.UtcNow <= deadline)
         {
@@ -153,6 +163,23 @@ public sealed class NavApi
             var s = _ctx.Snap();
             if (!s.InGame) return new { arrived = false, reason = "not_in_game", dist = 0.0, steps };
             if (s.AreaHash != startAreaHash) return new { arrived = false, reason = "zone_changed", dist = 0.0, steps };
+
+            if (_player.isDead() || _ui.isResurrectOpen())
+            {
+                if (autoResurrect)
+                {
+                    _ctx.Log("[NAV] 检测到角色死亡，尝试点击重生");
+                    _ui.clickResurrect();
+                }
+                return new { arrived = false, reason = "player_died", dist = Math.Round((new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length(), 1), steps };
+            }
+
+            if (dodgeHazards && _world.inHazard())
+            {
+                _dodgeHazard();
+                _ctx.Sleep(120);
+                continue;
+            }
 
             var dist = (new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length();
             if (dist <= arriveDist)
@@ -172,11 +199,13 @@ public sealed class NavApi
             {
                 lastPos = s.PlayerGrid;
                 lastProgressAt = _ctx.Clock.UtcNow;
+                stuckRecoveries = 0;
             }
             else if (!_ctx.DryRun && (_ctx.Clock.UtcNow - lastProgressAt).TotalMilliseconds >= stuckMs)
             {
-                _ctx.Log("[NAV] 检测到卡位，尝试翻滚/偏航脱困");
-                _input.tap("Space", 40);
+                stuckRecoveries++;
+                _ctx.Log($"[NAV] 检测到墙角卡位 (#{stuckRecoveries})，寻找开阔方向偏航脱困");
+                PerformCornerUnstuck(s, destX, destY, stuckRecoveries);
                 InvalidateCache();
                 lastProgressAt = _ctx.Clock.UtcNow;
             }
@@ -375,10 +404,12 @@ public sealed class NavApi
             }
         }
 
+        var clearance = GetOrBuildWallClearance(s.AreaHash, t);
         var path = AStarPathfinder.FindPath(
             t.Walkable, t.Width, t.Height,
             (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
-            (int)destVec.X, (int)destVec.Y, 400_000);
+            (int)destVec.X, (int)destVec.Y,
+            dangerCost: clearance, dangerWeight: 1.5f, maxNodes: 400_000);
 
         startIdx = 0;
         if (path is { } pr && pr.Points.Count > 1)
@@ -398,6 +429,126 @@ public sealed class NavApi
         => points.Count <= 2
             ? points
             : AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 24);
+
+    private byte[]? GetOrBuildWallClearance(uint areaHash, Poe2Live.TerrainData t)
+    {
+        if (_wallClearanceCost is not null
+            && _cachedAreaHash == areaHash
+            && _wallClearanceW == t.Width
+            && _wallClearanceH == t.Height)
+            return _wallClearanceCost;
+
+        _wallClearanceCost = AStarPathfinder.ComputeWallClearanceCost(t.Walkable, t.Width, t.Height);
+        _wallClearanceW = t.Width;
+        _wallClearanceH = t.Height;
+        return _wallClearanceCost;
+    }
+
+    private static (int X, int Y) SelectCornerSafeWaypoint(
+        Poe2Live.TerrainData t,
+        List<(int X, int Y)> points,
+        int startIdx,
+        NumVec2 playerGrid,
+        float stepGrid)
+    {
+        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
+        var start = Math.Clamp(startIdx, 0, points.Count - 1);
+        var chosen = points[Math.Min(start + 1, points.Count - 1)];
+        var foundClear = false;
+        var foundLos = false;
+
+        for (int i = start + 1; i < points.Count; i++)
+        {
+            var pt = points[i];
+            var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
+            if (d < 2.0f && i < points.Count - 1) continue;
+            if (d > stepGrid && (foundClear || foundLos)) break;
+
+            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y, clearanceRadius: 1))
+            {
+                chosen = pt;
+                if (d >= 2.0f) foundClear = true;
+                if (d >= stepGrid) break;
+            }
+            else if (!foundClear && AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y))
+            {
+                chosen = pt;
+                if (d >= 2.0f) foundLos = true;
+                if (d >= stepGrid * 0.65f) break;
+            }
+            else if (foundClear || foundLos)
+            {
+                break;
+            }
+        }
+        return chosen;
+    }
+
+    private void PerformCornerUnstuck(ScriptGameSnapshot s, double destX, double destY, int attempt)
+    {
+        double escapeX = s.PlayerGrid.X;
+        double escapeY = s.PlayerGrid.Y;
+        var foundOpen = false;
+
+        if (s.Terrain is { } t)
+        {
+            var clearance = GetOrBuildWallClearance(s.AreaHash, t);
+            var blockedDir = new NumVec2((float)(destX - s.PlayerGrid.X), (float)(destY - s.PlayerGrid.Y));
+            var blen = blockedDir.Length();
+            blockedDir = blen > 0.01f ? blockedDir / blen : NumVec2.UnitX;
+
+            var bestScore = float.NegativeInfinity;
+            var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+            var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+            var sideSign = (attempt % 2 == 1) ? 1f : -1f;
+
+            for (int k = 0; k < 12; k++)
+            {
+                var angle = k * (MathF.PI * 2f / 12f);
+                var dir = new NumVec2(MathF.Cos(angle), MathF.Sin(angle));
+                foreach (var dist in new[] { 14f, 9f })
+                {
+                    var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * dist);
+                    var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * dist);
+                    if ((uint)cx >= (uint)t.Width || (uint)cy >= (uint)t.Height) continue;
+                    var idx = cy * t.Width + cx;
+                    if (t.Walkable[idx] == 0) continue;
+                    if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, cx, cy)) continue;
+
+                    var wallPenalty = clearance is not null && idx < clearance.Length ? clearance[idx] : 0;
+                    // Prefer open cells (low wall penalty) and perpendicular/away from blocked direction
+                    var dotBlocked = NumVec2.Dot(dir, blockedDir);
+                    var cross = blockedDir.X * dir.Y - blockedDir.Y * dir.X;
+                    var score = (12f - wallPenalty) * 3f + (1f - MathF.Abs(dotBlocked)) * 6f + cross * sideSign * 2f - MathF.Max(0f, dotBlocked) * 8f;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        escapeX = cx;
+                        escapeY = cy;
+                        foundOpen = true;
+                    }
+                }
+            }
+        }
+
+        if (foundOpen)
+        {
+            var (sx, sy) = ComputeSafeMoveScreenPoint(s, escapeX, escapeY);
+            if (_ctx.EnsureForegroundOrDryRun($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})"))
+            {
+                _ctx.EffectiveInput.MouseMove(sx, sy);
+                if (attempt >= 2)
+                    _ctx.EffectiveInput.Tap(0x20, 40, _ctx.CancellationToken); // Space roll toward open cell
+                else
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 180, _ctx.CancellationToken);
+            }
+        }
+        else
+        {
+            _input.tap("Space", 40);
+        }
+    }
 
     private void InvalidateCache()
     {

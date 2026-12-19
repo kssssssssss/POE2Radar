@@ -92,7 +92,8 @@ public sealed class StrategyRunner : IDisposable
             Landmarks: snap.Landmarks,
             Terrain: snap.Terrain,
             NpcDialog: snap.NpcDialog,
-            Quests: snap.Quests));
+            Quests: snap.Quests,
+            ResurrectDialog: snap.ResurrectDialog));
 
         var zoneChanged = false;
         for (var i = 0; i < events.Count; i++)

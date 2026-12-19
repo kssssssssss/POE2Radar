@@ -12,6 +12,7 @@ using POE2Radar.Core;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Modes;
 using POE2Radar.Core.PassiveTree;
 using POE2Radar.Core.Pathfinding;
 using POE2Radar.Core.Time;
@@ -33,12 +34,25 @@ internal static class ScriptSelfTest
 {
     public static int RunAll()
     {
+        return RunSuite(offlineOnly: false);
+    }
+
+    public static int RunOfflineAll()
+    {
+        return RunSuite(offlineOnly: true);
+    }
+
+    private static int RunSuite(bool offlineOnly)
+    {
         Console.WriteLine("==========================================");
-        Console.WriteLine("  POE2Radar 自动化测试套件 (--selftest)");
+        Console.WriteLine(offlineOnly
+            ? "  POE2Radar 纯离线自动化测试套件 (--selftest-offline)"
+            : "  POE2Radar 自动化测试套件 (--selftest)");
         Console.WriteLine("==========================================\n");
 
         var passed = 0;
         var failed = 0;
+        var skipped = 0;
 
         void RunTest(string name, Action body)
         {
@@ -58,6 +72,12 @@ internal static class ScriptSelfTest
             }
         }
 
+        void SkipTest(string message)
+        {
+            skipped++;
+            Console.WriteLine($"  [SKIP] {message}");
+        }
+
         RunTest("01. AutoRuleEngine: HP/Mana/ES/Cooldown/Enabled", TestAutoRuleBasic);
         RunTest("02. AutoRuleEngine: EnemiesRadius/Boss/WaitSec/KeyHeld/Moving", TestAutoRuleAdvanced);
         RunTest("03. ScriptStorage: Built-ins, CRUD, State & Path-Traversal Guard", TestScriptStorage);
@@ -71,7 +91,14 @@ internal static class ScriptSelfTest
         RunTest("11. ScriptEngine: Multi-Zone Explore -> Boss -> Quest Campaign", TestMultiZoneCampaignWithExplore);
         RunTest("12. ScriptEngine: Step Debugger (Breakpoints, StepOver, Vars, Paused REPL)", TestStepDebugger);
         RunTest("13. ScriptEngine: Syntax Validation & Live REPL Eval", TestSyntaxAndLiveRepl);
-        RunTest("14. Live PoE2 Process: Real Memory + Self-Test + Campaign Dry-Run", TestLivePoE2Process);
+        if (offlineOnly)
+        {
+            SkipTest("14. Live PoE2 Process (excluded in --selftest-offline — zero process/Win32 access)");
+        }
+        else
+        {
+            RunTest("14. Live PoE2 Process: Real Memory + Self-Test + Campaign Dry-Run", TestLivePoE2Process);
+        }
         RunTest("15. ScriptEngine: Quest NPC Marker, Dormant Boss, UI Dialog & Quest API E2E", TestQuestNpcBossDialogQuestApi);
         RunTest("16. ScriptEngine: High-DPI UI Canvas Scaling, Targetable NPC Filter & Verify Script", TestHighDpiUiScalingAndVerifyScript);
         RunTest("17. ScriptSession: Lifecycle, Monotonic IDs & Rapid Restart Isolation", TestScriptSessionLifecycleAndRapidRestart);
@@ -102,8 +129,20 @@ internal static class ScriptSelfTest
         RunTest("42. PassiveTree: Performance Benchmark & ApiServer /passive-tree + /api/tree/* HTTP E2E", TestPassiveTreeBenchmarkAndApiServerE2E);
         RunTest("43. Campaign Scripts: All 8 Built-in Campaign Scripts Deployment, Jint Syntax Validation & Bilingual Coverage", TestCampaignScriptsDeploymentSyntaxAndBilingual);
         RunTest("44. Campaign Scripts: Offline Simulator Dry-Run E2E across Acts 1-6, Interludes & Full Runner", TestCampaignScriptsOfflineSimulatorDryRunE2E);
+        RunTest("45. Modes: All 4 Modes (Campaign, Endgame, Ascendancy, Boss) Completable & Non-Completable Paths", TestModesAllFourCompletableAndNonCompletablePaths);
+        RunTest("46. Mechanics: All 8 Mechanics Independent Success, Hazard/Setting-Filtered Skip, Expire & Failure Paths", TestMechanicsAllEightSuccessSkipExpireAndSettingFlips);
+        RunTest("47. Arbitration: Disabled, Incompatible, Duplicate Events, Priority Swap & Deterministic Tie-Break", TestArbitrationDisabledIncompatibleDuplicatesPriorityAndTieBreak);
+        RunTest("48. Determinism: 3x Identical Replay Produces Byte-Identical NormalizedDigest & Decision Sequence", TestDeterminismThreeIdenticalReplays);
+        RunTest("49. RunProfileStore: 4 Deadeye Presets, CRUD, Duplicate, Restart Recovery, Import/Export, Corrupt File & Atomic Guard", TestRunProfileStorePresetsCrudRecoveryImportExportAndValidation);
+        RunTest("50. Session Isolation, Mid-Run Edit Copy, Cancellation, Exception Cleanup & Zero Real-Backend Guard", TestSessionIsolationCancellationMidRunEditAndOfflineGuard);
+        RunTest("51. ApiServer: /modes Page & All 13 /api/modes/* Offline HTTP Endpoints E2E", TestModesApiServerOfflineEndpointsE2E);
+        RunTest("52. Existing Core Regressions Sanity Check (BuildEngine, SnapshotReplay, PassiveTree under Zero-Real-Backend Isolation)", TestCoreRegressionsCoexistenceUnderOfflineIsolation);
+        RunTest("53. Combat Safety: Ground-Hazard Dodge, Death Respawn, Wall-Corner Clearance & User Mouse Yield", TestCombatHazardDodgeDeathRespawnCornerNavAndMouseYield);
+        RunTest("54. AutoLogin: DPAPI Encryption, Zero Plaintext Leak, State-Machine Flow, CAPTCHA Pause & /api/autologin/* E2E", TestAutoLoginDpapiStateMachineAndApiE2E);
 
-        Console.WriteLine($"\n测试汇总: {passed} 通过, {failed} 失败");
+        Console.WriteLine(offlineOnly
+            ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
+            : $"\n测试汇总: {passed} 通过, {failed} 失败");
         return failed == 0 ? 0 : 1;
     }
 
@@ -4586,6 +4625,1449 @@ internal static class ScriptSelfTest
         finally { Directory.Delete(dir, true); }
     }
 
+    private static MechanicRunOutcome RequireMechanicOutcome(ModeRunResult result, string mechanicId)
+    {
+        var found = result.MechanicOutcomes.FirstOrDefault(
+            m => string.Equals(m.MechanicId, mechanicId, StringComparison.OrdinalIgnoreCase));
+        Assert(found is not null, $"Missing mechanic outcome '{mechanicId}' in run '{result.ScenarioId}'");
+        return found!;
+    }
+
+    private static RunMechanicConfig BuildMechanicConfig(
+        string id,
+        bool enabled,
+        int priority,
+        params (string Key, JsonElement Value)[] overrides)
+    {
+        var settings = MechanicRegistry.GetDefaultSettings(id);
+        foreach (var (key, value) in overrides)
+            settings[key] = value.Clone();
+
+        return new RunMechanicConfig
+        {
+            Id = id,
+            Enabled = enabled,
+            Priority = priority,
+            Settings = settings
+        };
+    }
+
+    private static RunProfile BuildEndgameAllMechanicsProfile(
+        string id = "test_endgame_all8",
+        string name = "Test Endgame All 8",
+        bool requireAllEnabled = false,
+        params RunMechanicConfig[] overrides)
+    {
+        var overrideMap = overrides.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+        var mechanics = new List<RunMechanicConfig>();
+        foreach (var def in MechanicRegistry.All)
+        {
+            if (overrideMap.TryGetValue(def.Id, out var custom))
+                mechanics.Add(custom.Clone());
+            else
+                mechanics.Add(BuildMechanicConfig(def.Id, enabled: true, priority: def.DefaultPriority));
+        }
+
+        var modeSettings = ModeRegistry.GetDefaultSettings("endgame");
+        modeSettings["requireAllEnabledMechanics"] = ModeJson.Bool(requireAllEnabled);
+
+        return new RunProfile
+        {
+            SchemaVersion = RunProfile.CurrentSchemaVersion,
+            Id = id,
+            Name = name,
+            ModeId = "endgame",
+            BuildProfileId = "deadeye_leveling",
+            CampaignProfileId = null,
+            ModeSettings = modeSettings,
+            Mechanics = mechanics
+        };
+    }
+
+    private static void TestModesAllFourCompletableAndNonCompletablePaths()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var guard = new StrictOfflineGuard();
+
+            Assert(ModeRegistry.All.Count == 4, $"Expected 4 registered modes, got {ModeRegistry.All.Count}");
+            Assert(OfflineScenarioCatalog.All.Count == 10, $"Expected 10 offline scenarios, got {OfflineScenarioCatalog.All.Count}");
+
+            // 1. Campaign covered route -> Completed, campaign goals preserved across G1_town -> G1_2, duplicate ignored
+            var campaignProfile = new RunProfile
+            {
+                Id = "test_campaign_clearfell",
+                Name = "Test Campaign Clearfell",
+                ModeId = "campaign",
+                BuildProfileId = "deadeye_leveling",
+                CampaignProfileId = "act1_clearfell",
+                ModeSettings = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["campaignProfileId"] = ModeJson.String("act1_clearfell"),
+                    ["allowOptionalMechanics"] = ModeJson.Bool(false),
+                    ["stopOnUnknownZone"] = ModeJson.Bool(true),
+                    ["maxZoneTicks"] = ModeJson.Int(40)
+                }
+            };
+
+            var campCovered = OfflineModeRunner.Run(
+                campaignProfile,
+                OfflineScenarioCatalog.Get("campaign_clearfell_covered")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(campCovered.Status == ModeRunStatus.Completed,
+                $"Campaign covered route expected Completed, got {campCovered.Status} ({campCovered.EndReasonEn})");
+            Assert(campCovered.ZoneTransitions == 1,
+                $"Campaign covered route expected 1 zone transition (G1_town -> G1_2), got {campCovered.ZoneTransitions}");
+            Assert(campCovered.PreservedCampaignGoals.Count == 3
+                && campCovered.PreservedCampaignGoals.Any(g => g.Contains("Una", StringComparison.OrdinalIgnoreCase)),
+                $"PreservedCampaignGoals should persist across G1_town -> G1_2 (count={campCovered.PreservedCampaignGoals.Count})");
+            Assert(campCovered.DuplicateEventsIgnored >= 1,
+                $"Expected DuplicateEventsIgnored >= 1, got {campCovered.DuplicateEventsIgnored}");
+            Assert(campCovered.RealBackendAccessCount == 0, "Campaign covered run must have zero real backend access");
+
+            // 2. Campaign unknown zone -> BlockedUnknownZone (honest unknown-zone stop, never fakes 6-act completion)
+            var campUnknown = OfflineModeRunner.Run(
+                campaignProfile,
+                OfflineScenarioCatalog.Get("campaign_unknown_zone_blocked")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(campUnknown.Status == ModeRunStatus.BlockedUnknownZone,
+                $"Campaign unknown zone expected BlockedUnknownZone, got {campUnknown.Status}");
+            Assert(campUnknown.EndReasonCode == "unknown_zone_blocked",
+                $"Expected unknown_zone_blocked reason code, got '{campUnknown.EndReasonCode}'");
+            Assert(campUnknown.PreservedCampaignGoals.Count == 1,
+                $"Unreachable objective in unknown zone must not execute (goals={campUnknown.PreservedCampaignGoals.Count})");
+            Assert(campUnknown.RealBackendAccessCount == 0, "Campaign unknown-zone run must have zero real backend access");
+
+            // 3. Endgame clean map with Expedition & Breach enabled, requireAllEnabledMechanics=false -> Completed
+            var endgameOptional = new RunProfile
+            {
+                Id = "test_endgame_opt_false",
+                Name = "Test Endgame Optional False",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["minMapClearPct"] = ModeJson.Int(80),
+                    ["bossRequired"] = ModeJson.Bool(true),
+                    ["requireAllEnabledMechanics"] = ModeJson.Bool(false),
+                    ["maxMapTicks"] = ModeJson.Int(60)
+                },
+                Mechanics =
+                [
+                    BuildMechanicConfig("expedition", enabled: true, priority: 90),
+                    BuildMechanicConfig("breach", enabled: true, priority: 70)
+                ]
+            };
+
+            var cleanScenario = OfflineScenarioCatalog.Get("endgame_map_no_optional_events")!;
+            var egPass = OfflineModeRunner.Run(endgameOptional, cleanScenario, buildRegistry: buildRegistry, guard: guard);
+            Assert(egPass.Status == ModeRunStatus.Completed,
+                $"Endgame without optional events expected Completed when requireAllEnabledMechanics=false, got {egPass.Status}");
+            Assert(RequireMechanicOutcome(egPass, "expedition").Status == MechanicOutcomeStatus.NotEncountered,
+                "Absent Expedition must report NotEncountered");
+            Assert(RequireMechanicOutcome(egPass, "breach").Status == MechanicOutcomeStatus.NotEncountered,
+                "Absent Breach must report NotEncountered");
+            Assert(egPass.RealBackendAccessCount == 0, "Endgame optional run must have zero real backend access");
+
+            // 4. Endgame clean map with requireAllEnabledMechanics=true and Expedition enabled -> does NOT complete
+            var endgameStrict = endgameOptional.Clone();
+            endgameStrict.Id = "test_endgame_opt_true";
+            endgameStrict.ModeSettings["requireAllEnabledMechanics"] = ModeJson.Bool(true);
+            var egFail = OfflineModeRunner.Run(endgameStrict, cleanScenario, buildRegistry: buildRegistry, guard: guard);
+            Assert(egFail.Status is ModeRunStatus.Failed or ModeRunStatus.Timeout,
+                $"Endgame with requireAllEnabledMechanics=true must not complete on absent mechanics, got {egFail.Status}");
+            Assert(egFail.UnmetModeObjectives.Count > 0
+                && egFail.UnmetModeObjectives.Any(u => u.Contains("expedition", StringComparison.OrdinalIgnoreCase)),
+                "UnmetModeObjectives must identify unmet Expedition mechanic");
+            Assert(egFail.RealBackendAccessCount == 0, "Endgame strict run must have zero real backend access");
+
+            // 5. Ascendancy Sekhemas pass & honour-budget fail
+            var ascProfile = new RunProfile
+            {
+                Id = "test_ascendancy_sekhemas",
+                Name = "Test Ascendancy Sekhemas",
+                ModeId = "ascendancy",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("ascendancy")
+            };
+
+            var ascPass = OfflineModeRunner.Run(
+                ascProfile,
+                OfflineScenarioCatalog.Get("ascendancy_sekhemas_pass")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(ascPass.Status == ModeRunStatus.Completed && ascPass.ModeProgressPct >= 100.0,
+                $"Ascendancy pass expected Completed 100%, got {ascPass.Status} ({ascPass.ModeProgressPct}%)");
+
+            var ascFail = OfflineModeRunner.Run(
+                ascProfile,
+                OfflineScenarioCatalog.Get("ascendancy_sekhemas_honour_fail")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(ascFail.Status == ModeRunStatus.Failed && ascFail.EndReasonCode == "honour_budget_exceeded",
+                $"Ascendancy honour fail expected Failed/honour_budget_exceeded, got {ascFail.Status}/{ascFail.EndReasonCode}");
+
+            // 6. Boss Geonor pass & maxDeaths fail
+            var bossProfile = new RunProfile
+            {
+                Id = "test_boss_geonor",
+                Name = "Test Boss Geonor",
+                ModeId = "boss",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("boss")
+            };
+
+            var bossPass = OfflineModeRunner.Run(
+                bossProfile,
+                OfflineScenarioCatalog.Get("boss_geonor_pass")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(bossPass.Status == ModeRunStatus.Completed && bossPass.ModeProgressPct >= 100.0,
+                $"Boss pass expected Completed 100%, got {bossPass.Status} ({bossPass.ModeProgressPct}%)");
+
+            var bossFail = OfflineModeRunner.Run(
+                bossProfile,
+                OfflineScenarioCatalog.Get("boss_geonor_fail_deaths")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(bossFail.Status == ModeRunStatus.Failed && bossFail.EndReasonCode == "max_deaths_exceeded",
+                $"Boss deaths fail expected Failed/max_deaths_exceeded, got {bossFail.Status}/{bossFail.EndReasonCode}");
+
+            Assert(guard.RealBackendAccessCount == 0, "StrictOfflineGuard must remain at 0 across all 4 modes");
+            guard.AssertZeroRealBackendAccess();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestMechanicsAllEightSuccessSkipExpireAndSettingFlips()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var guard = new StrictOfflineGuard();
+
+            // 1. Verify registry metadata for all 8 mechanics
+            Assert(MechanicRegistry.All.Count == 8, $"Expected 8 mechanics, got {MechanicRegistry.All.Count}");
+            (string Id, Poe2Live.LeagueMechanic ExpectedEnum)[] mappedMechanics =
+            [
+                ("expedition", Poe2Live.LeagueMechanic.Expedition),
+                ("breach", Poe2Live.LeagueMechanic.Breach),
+                ("ritual", Poe2Live.LeagueMechanic.Ritual),
+                ("delirium", Poe2Live.LeagueMechanic.Delirium),
+                ("abyss", Poe2Live.LeagueMechanic.Abyss)
+            ];
+            foreach (var (id, expectedEnum) in mappedMechanics)
+            {
+                var def = MechanicRegistry.Get(id);
+                Assert(def is not null, $"Missing mechanic '{id}'");
+                Assert(def!.MappedLeagueMechanic == expectedEnum && !def.IsSimulatedLocalRule,
+                    $"Mechanic '{id}' should map to {expectedEnum} with IsSimulatedLocalRule=false");
+            }
+
+            foreach (var localId in new[] { "essence", "strongbox", "vaal" })
+            {
+                var def = MechanicRegistry.Get(localId);
+                Assert(def is not null, $"Missing local-rule mechanic '{localId}'");
+                Assert(def!.MappedLeagueMechanic is null && def.IsSimulatedLocalRule,
+                    $"Mechanic '{localId}' must have MappedLeagueMechanic==null && IsSimulatedLocalRule==true");
+            }
+
+            Assert(MechanicRegistry.FindByAlias("炸坟")?.Id == "expedition", "Alias '炸坟' must resolve to expedition");
+            Assert(MechanicRegistry.FindByAlias("保险箱")?.Id == "strongbox", "Alias '保险箱' must resolve to strongbox");
+
+            // 2. Verify all 8 mechanics reach Completed with real metrics across the two pass scenarios
+            var allPassProfile = BuildEndgameAllMechanicsProfile(
+                "test_all8_pass",
+                "Test All 8 Pass",
+                requireAllEnabled: false,
+                BuildMechanicConfig("essence", enabled: true, priority: 50,
+                    ("useVaalCorruption", ModeJson.Bool(true))));
+
+            var hybridRes = OfflineModeRunner.Run(
+                allPassProfile,
+                OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(hybridRes.Status == ModeRunStatus.Completed, $"Hybrid pass scenario failed: {hybridRes.Status}");
+            var expOut = RequireMechanicOutcome(hybridRes, "expedition");
+            Assert(expOut.Status == MechanicOutcomeStatus.Completed && expOut.Metrics.GetValueOrDefault("logbooksSecured") >= 1,
+                $"Expedition expected Completed with logbooksSecured>=1, got {expOut.Status}");
+            var breachOut = RequireMechanicOutcome(hybridRes, "breach");
+            Assert(breachOut.Status == MechanicOutcomeStatus.Completed && breachOut.Metrics.GetValueOrDefault("splintersCollected") >= 10,
+                $"Breach expected Completed with splintersCollected>=10, got {breachOut.Status}");
+
+            var sixPassRes = OfflineModeRunner.Run(
+                allPassProfile,
+                OfflineScenarioCatalog.Get("endgame_all_six_remaining_mechanics_pass")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(sixPassRes.Status == ModeRunStatus.Completed, $"Six-remaining pass scenario failed: {sixPassRes.Status}");
+
+            var ritualOut = RequireMechanicOutcome(sixPassRes, "ritual");
+            Assert(ritualOut.Status == MechanicOutcomeStatus.Completed && ritualOut.Metrics.GetValueOrDefault("deferredReward") == 1,
+                $"Ritual expected Completed with deferredReward=1, got {ritualOut.Status}");
+
+            var deliOut = RequireMechanicOutcome(sixPassRes, "delirium");
+            Assert(deliOut.Status == MechanicOutcomeStatus.Completed && deliOut.Metrics.GetValueOrDefault("rewardStage") >= 4,
+                $"Delirium expected Completed with rewardStage>=4, got {deliOut.Status}");
+
+            var abyssOut = RequireMechanicOutcome(sixPassRes, "abyss");
+            Assert(abyssOut.Status == MechanicOutcomeStatus.Completed && abyssOut.Metrics.GetValueOrDefault("depthsCleared") == 1,
+                $"Abyss expected Completed with depthsCleared=1, got {abyssOut.Status}");
+
+            var essOut = RequireMechanicOutcome(sixPassRes, "essence");
+            Assert(essOut.Status == MechanicOutcomeStatus.Completed
+                && essOut.Metrics.GetValueOrDefault("corrupted") == 1
+                && essOut.Metrics.GetValueOrDefault("essenceTier") == 4,
+                $"Essence expected Completed with corrupted=1 & tier=4, got {essOut.Status}");
+
+            var boxOut = RequireMechanicOutcome(sixPassRes, "strongbox");
+            Assert(boxOut.Status == MechanicOutcomeStatus.Completed && boxOut.Metrics.GetValueOrDefault("ambushCleared") == 1,
+                $"Strongbox expected Completed with ambushCleared=1, got {boxOut.Status}");
+
+            var vaalOut = RequireMechanicOutcome(sixPassRes, "vaal");
+            Assert(vaalOut.Status == MechanicOutcomeStatus.Completed && vaalOut.Metrics.GetValueOrDefault("vesselsCleared") == 2,
+                $"Vaal expected Completed with vesselsCleared=2, got {vaalOut.Status}");
+
+            // 3. Hazard & expire scenario with default conservative settings -> all 8 filtered/skipped while map still completes
+            var hazardScenario = OfflineScenarioCatalog.Get("endgame_mechanics_hazard_and_expire")!;
+            var defaultProfile = BuildEndgameAllMechanicsProfile(
+                "test_hazard_defaults",
+                "Test Hazard Defaults",
+                requireAllEnabled: false,
+                BuildMechanicConfig("expedition", enabled: true, priority: 80,
+                    ("maxRemnantRisk", ModeJson.Int(5))));
+
+            var hazardDefaultRes = OfflineModeRunner.Run(defaultProfile, hazardScenario, buildRegistry: buildRegistry, guard: guard);
+            Assert(hazardDefaultRes.Status == ModeRunStatus.Completed,
+                $"Hazard scenario should still complete Endgame main objective, got {hazardDefaultRes.Status}");
+            foreach (var mechDef in MechanicRegistry.All)
+            {
+                var outcome = RequireMechanicOutcome(hazardDefaultRes, mechDef.Id);
+                Assert(outcome.Status is MechanicOutcomeStatus.Skipped or MechanicOutcomeStatus.Expired,
+                    $"Mechanic '{mechDef.Id}' expected Skipped/Expired on hazard gauntlet, got {outcome.Status}");
+            }
+
+            // 4. Flip settings across all 8 mechanics and prove each setting flip genuinely changes the outcome
+            // 4a. Expedition (maxRemnantRisk 5 -> 10), Ritual (skipChaosHazard=false), Delirium (maxFogDepthRisk=10, target=1, endEarly=true),
+            //     Abyss (maxChaseDistance=200), Essence (minEssenceTier=1), Strongbox (minRarity=Normal), Vaal (abortOnCurseHazard=false),
+            //     Breach (minTimeRemainingSec=5, targetSplinterThreshold=25 -> enters and hits Expired!)
+            var flippedHazardProfile = BuildEndgameAllMechanicsProfile(
+                "test_hazard_flipped",
+                "Test Hazard Flipped",
+                requireAllEnabled: false,
+                BuildMechanicConfig("expedition", enabled: true, priority: 80,
+                    ("maxRemnantRisk", ModeJson.Int(10))),
+                BuildMechanicConfig("breach", enabled: true, priority: 95,
+                    ("minTimeRemainingSec", ModeJson.Int(5)),
+                    ("targetSplinterThreshold", ModeJson.Int(25))),
+                BuildMechanicConfig("ritual", enabled: true, priority: 65,
+                    ("skipChaosHazard", ModeJson.Bool(false))),
+                BuildMechanicConfig("delirium", enabled: true, priority: 60,
+                    ("maxFogDepthRisk", ModeJson.Int(10)),
+                    ("targetRewardStage", ModeJson.Int(1)),
+                    ("endEarlyAtTarget", ModeJson.Bool(true))),
+                BuildMechanicConfig("abyss", enabled: true, priority: 55,
+                    ("maxChaseDistance", ModeJson.Int(200))),
+                BuildMechanicConfig("essence", enabled: true, priority: 50,
+                    ("minEssenceTier", ModeJson.Int(1))),
+                BuildMechanicConfig("strongbox", enabled: true, priority: 45,
+                    ("minRarity", ModeJson.String("Normal")),
+                    ("skipCorrupted", ModeJson.Bool(false))),
+                BuildMechanicConfig("vaal", enabled: true, priority: 40,
+                    ("abortOnCurseHazard", ModeJson.Bool(false))));
+
+            var hazardFlippedRes = OfflineModeRunner.Run(flippedHazardProfile, hazardScenario, buildRegistry: buildRegistry, guard: guard);
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "expedition").Status == MechanicOutcomeStatus.Completed,
+                "Raising maxRemnantRisk to 10 must flip Expedition from Skipped to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "breach").Status == MechanicOutcomeStatus.Expired,
+                "Lowering minTimeRemainingSec to 5 with high splinter target must let Breach enter and expire (Expired)");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "ritual").Status == MechanicOutcomeStatus.Completed,
+                "Setting skipChaosHazard=false must flip Ritual from Skipped to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "delirium").Status == MechanicOutcomeStatus.Completed,
+                "Raising maxFogDepthRisk to 10 with target=1 & endEarly=true must flip Delirium to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "abyss").Status == MechanicOutcomeStatus.Completed,
+                "Raising maxChaseDistance to 200 must flip Abyss from Skipped to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "essence").Status == MechanicOutcomeStatus.Completed,
+                "Lowering minEssenceTier to 1 must flip Essence from Skipped to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "strongbox").Status == MechanicOutcomeStatus.Completed,
+                "Lowering minRarity to Normal must flip Strongbox from Skipped to Completed");
+            Assert(RequireMechanicOutcome(hazardFlippedRes, "vaal").Status == MechanicOutcomeStatus.Completed,
+                "Setting abortOnCurseHazard=false must flip Vaal from Skipped to Completed");
+
+            // 4b. Additional setting flips: Delirium endEarlyAtTarget=true, Abyss enterAbyssalDepths=false, Vaal enterSideArea=false
+            var sixFlipProfile = BuildEndgameAllMechanicsProfile(
+                "test_six_flips",
+                "Test Six Setting Flips",
+                requireAllEnabled: false,
+                BuildMechanicConfig("delirium", enabled: true, priority: 60,
+                    ("targetRewardStage", ModeJson.Int(4)),
+                    ("endEarlyAtTarget", ModeJson.Bool(true))),
+                BuildMechanicConfig("abyss", enabled: true, priority: 55,
+                    ("enterAbyssalDepths", ModeJson.Bool(false))),
+                BuildMechanicConfig("vaal", enabled: true, priority: 40,
+                    ("enterSideArea", ModeJson.Bool(false))));
+
+            var sixFlipRes = OfflineModeRunner.Run(
+                sixFlipProfile,
+                OfflineScenarioCatalog.Get("endgame_all_six_remaining_mechanics_pass")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            var deliEarly = RequireMechanicOutcome(sixFlipRes, "delirium");
+            Assert(deliEarly.Status == MechanicOutcomeStatus.Completed
+                && deliEarly.Metrics.GetValueOrDefault("endedEarly") == 1
+                && deliEarly.Metrics.GetValueOrDefault("rewardStage") == 4,
+                "Delirium endEarlyAtTarget=true must end early at stage 4");
+            var abyssTrove = RequireMechanicOutcome(sixFlipRes, "abyss");
+            Assert(abyssTrove.Status == MechanicOutcomeStatus.Completed
+                && abyssTrove.Metrics.GetValueOrDefault("depthsCleared") == 0
+                && abyssTrove.Metrics.GetValueOrDefault("depthsSkipped") == 1,
+                "Abyss enterAbyssalDepths=false must finish at Trove and skip Depths");
+            Assert(RequireMechanicOutcome(sixFlipRes, "vaal").Status == MechanicOutcomeStatus.Skipped,
+                "Vaal enterSideArea=false must skip Vaal side area");
+
+            // 4c. Strongbox rollCurrency=true vs false on Normal uncorrupted box + Breach abortOnLowStability=true vs false
+            var customBoxAndBreachScenario = new OfflineScenario
+            {
+                Id = "custom_roll_and_stability",
+                NameEn = "Custom Strongbox Roll & Breach Stability",
+                NameZh = "自定义保险箱洗词缀与裂隙稳定度测试",
+                RecommendedModeId = "endgame",
+                InitialZoneCode = "Map_Custom_T5",
+                DefaultSeed = 777,
+                MaxTicks = 15,
+                TickStepMs = 1000,
+                Events =
+                [
+                    new ScenarioEvent
+                    {
+                        EventId = "ev_custom_box",
+                        Tick = 1,
+                        ZoneCode = "Map_Custom_T5",
+                        Kind = "mechanic_discover",
+                        MechanicId = "strongbox",
+                        Data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["rarity"] = ModeJson.String("Normal"),
+                            ["isCorrupted"] = ModeJson.Bool(false)
+                        }
+                    },
+                    new ScenarioEvent
+                    {
+                        EventId = "ev_custom_low_stab_breach",
+                        Tick = 1,
+                        ZoneCode = "Map_Custom_T5",
+                        Kind = "mechanic_discover",
+                        MechanicId = "breach",
+                        Data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["timeRemainingSec"] = ModeJson.Double(30),
+                            ["stabilityPct"] = ModeJson.Double(20),
+                            ["stabilityDecayPerWave"] = ModeJson.Double(25),
+                            ["splintersPerWave"] = ModeJson.Int(2)
+                        }
+                    },
+                    new ScenarioEvent
+                    {
+                        EventId = "ev_custom_clear",
+                        Tick = 3,
+                        ZoneCode = "Map_Custom_T5",
+                        Kind = "mode_objective",
+                        Data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["clearPct"] = ModeJson.Int(90)
+                        }
+                    },
+                    new ScenarioEvent
+                    {
+                        EventId = "ev_custom_boss",
+                        Tick = 4,
+                        ZoneCode = "Map_Custom_T5",
+                        Kind = "mode_boss"
+                    }
+                ]
+            };
+
+            var profileSafe = BuildEndgameAllMechanicsProfile(
+                "test_box_noroll_breach_abort",
+                "Box NoRoll Breach Abort",
+                requireAllEnabled: false,
+                BuildMechanicConfig("strongbox", enabled: true, priority: 60,
+                    ("minRarity", ModeJson.String("Rare")),
+                    ("rollCurrency", ModeJson.Bool(false))),
+                BuildMechanicConfig("breach", enabled: true, priority: 80,
+                    ("targetSplinterThreshold", ModeJson.Int(20)),
+                    ("abortOnLowStability", ModeJson.Bool(true))));
+            var resSafe = OfflineModeRunner.Run(profileSafe, customBoxAndBreachScenario, buildRegistry: buildRegistry, guard: guard);
+            Assert(RequireMechanicOutcome(resSafe, "strongbox").Status == MechanicOutcomeStatus.Skipped,
+                "Normal Strongbox with minRarity=Rare and rollCurrency=false must be Skipped");
+            Assert(RequireMechanicOutcome(resSafe, "breach").Status == MechanicOutcomeStatus.Skipped,
+                "Low-stability Breach with abortOnLowStability=true must abort safely (Skipped)");
+
+            var profileRisky = BuildEndgameAllMechanicsProfile(
+                "test_box_roll_breach_noabort",
+                "Box Roll Breach Collapse",
+                requireAllEnabled: false,
+                BuildMechanicConfig("strongbox", enabled: true, priority: 60,
+                    ("minRarity", ModeJson.String("Rare")),
+                    ("rollCurrency", ModeJson.Bool(true))),
+                BuildMechanicConfig("breach", enabled: true, priority: 80,
+                    ("targetSplinterThreshold", ModeJson.Int(20)),
+                    ("abortOnLowStability", ModeJson.Bool(false))));
+            var resRisky = OfflineModeRunner.Run(profileRisky, customBoxAndBreachScenario, buildRegistry: buildRegistry, guard: guard);
+            var rolledBox = RequireMechanicOutcome(resRisky, "strongbox");
+            Assert(rolledBox.Status == MechanicOutcomeStatus.Completed && rolledBox.Metrics.GetValueOrDefault("rolledCurrency") == 1,
+                "Normal Strongbox with rollCurrency=true must upgrade and complete with rolledCurrency=1");
+            Assert(RequireMechanicOutcome(resRisky, "breach").Status == MechanicOutcomeStatus.Failed,
+                "Low-stability Breach with abortOnLowStability=false hitting 0% stability must result in Failed");
+
+            Assert(guard.RealBackendAccessCount == 0, "Zero real backend access expected across all mechanic tests");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestArbitrationDisabledIncompatibleDuplicatesPriorityAndTieBreak()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var store = new RunProfileStore(Path.Combine(dir, "profiles"), buildRegistry);
+            var guard = new StrictOfflineGuard();
+            var hybridScenario = OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!;
+
+            // 1. Disabled mechanic -> MechanicOutcomeStatus.Disabled & skipped with reasonCode="disabled"
+            var disabledBreachProfile = new RunProfile
+            {
+                Id = "test_disabled_breach",
+                Name = "Disabled Breach",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("endgame"),
+                Mechanics =
+                [
+                    BuildMechanicConfig("expedition", enabled: true, priority: 90),
+                    BuildMechanicConfig("breach", enabled: false, priority: 40)
+                ]
+            };
+            var disabledRes = OfflineModeRunner.Run(disabledBreachProfile, hybridScenario, seedOverride: 202601, buildRegistry: buildRegistry, guard: guard);
+            Assert(RequireMechanicOutcome(disabledRes, "breach").Status == MechanicOutcomeStatus.Disabled,
+                "Disabled Breach must report Status=Disabled");
+            Assert(disabledRes.Timeline.Any(r => r.Skipped.Any(s => s.Id == "breach" && s.ReasonCode == "disabled")),
+                "Disabled Breach must appear in timeline Skipped with reasonCode='disabled'");
+
+            // 2. Incompatible combinations rejected by RunProfileStore.Validate with field-level Chinese error
+            var incompatCampaignDelirium = new RunProfile
+            {
+                Id = "test_incompat_camp_deli",
+                Name = "Incompatible Campaign Delirium",
+                ModeId = "campaign",
+                BuildProfileId = "deadeye_leveling",
+                CampaignProfileId = "act1_clearfell",
+                ModeSettings = ModeRegistry.GetDefaultSettings("campaign"),
+                Mechanics = [BuildMechanicConfig("delirium", enabled: true, priority: 60)]
+            };
+            var v1 = store.Validate(incompatCampaignDelirium);
+            Assert(!v1.Valid && v1.Errors.Any(e => e.Field == "mechanics[delirium].enabled" && e.Code == "incompatible_mode" && !string.IsNullOrWhiteSpace(e.MessageZh)),
+                "Campaign + Delirium must be rejected with mechanics[delirium].enabled Chinese validation error");
+
+            var incompatAscExp = new RunProfile
+            {
+                Id = "test_incompat_asc_exp",
+                Name = "Incompatible Ascendancy Expedition",
+                ModeId = "ascendancy",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("ascendancy"),
+                Mechanics = [BuildMechanicConfig("expedition", enabled: true, priority: 80)]
+            };
+            var v2 = store.Validate(incompatAscExp);
+            Assert(!v2.Valid && v2.Errors.Any(e => e.Field == "mechanics[expedition].enabled" && e.Code == "incompatible_mode" && !string.IsNullOrWhiteSpace(e.MessageZh)),
+                "Ascendancy + Expedition must be rejected with mechanics[expedition].enabled Chinese validation error");
+
+            // 3. Priority swap: Run A (expedition 90 > breach 40) vs Run B (breach 90 > expedition 40)
+            var profileA = new RunProfile
+            {
+                Id = "test_prio_a",
+                Name = "Exp 90 > Breach 40",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("endgame"),
+                Mechanics =
+                [
+                    BuildMechanicConfig("expedition", enabled: true, priority: 90),
+                    BuildMechanicConfig("breach", enabled: true, priority: 40)
+                ]
+            };
+            var profileB = profileA.Clone();
+            profileB.Id = "test_prio_b";
+            profileB.Name = "Breach 90 > Exp 40";
+            profileB.Mechanics.First(m => m.Id == "expedition").Priority = 40;
+            profileB.Mechanics.First(m => m.Id == "breach").Priority = 90;
+
+            var runA = OfflineModeRunner.Run(profileA, hybridScenario, seedOverride: 202601, buildRegistry: buildRegistry, guard: guard);
+            var runB = OfflineModeRunner.Run(profileB, hybridScenario, seedOverride: 202601, buildRegistry: buildRegistry, guard: guard);
+            var cmp = OfflineModeRunner.CompareRuns(runA, runB, "RunA", "RunB");
+
+            Assert(cmp.MechanicOrderA.Count >= 2 && cmp.MechanicOrderA[0] == "expedition",
+                $"Expected MechanicOrderA[0]=='expedition', got [{string.Join(",", cmp.MechanicOrderA)}]");
+            Assert(cmp.MechanicOrderB.Count >= 2 && cmp.MechanicOrderB[0] == "breach",
+                $"Expected MechanicOrderB[0]=='breach', got [{string.Join(",", cmp.MechanicOrderB)}]");
+            Assert(cmp.FirstDivergentTick >= 0, $"Expected FirstDivergentTick >= 0, got {cmp.FirstDivergentTick}");
+            Assert(cmp.DifferencesZh.Count > 0 && cmp.DifferencesEn.Count > 0, "CompareRuns must report non-empty bilingual differences");
+
+            var firstRecA = runA.Timeline.First(r => r.SelectedKind == DecisionCandidateKind.Mechanic);
+            Assert(firstRecA.SelectedId == "expedition"
+                && firstRecA.Skipped.Any(s => s.Id == "breach" && s.ReasonCode == "lower_priority"),
+                "Run A must log breach as lower_priority when expedition wins");
+            var firstRecB = runB.Timeline.First(r => r.SelectedKind == DecisionCandidateKind.Mechanic);
+            Assert(firstRecB.SelectedId == "breach"
+                && firstRecB.Skipped.Any(s => s.Id == "expedition" && s.ReasonCode == "lower_priority"),
+                "Run B must log expedition as lower_priority when breach wins");
+
+            // 4. Equal-priority tie-break (70 == 70): "breach" < "expedition" alphabetically
+            var profileTie = profileA.Clone();
+            profileTie.Id = "test_prio_tie";
+            profileTie.Name = "Equal Priority 70";
+            profileTie.Mechanics.First(m => m.Id == "expedition").Priority = 70;
+            profileTie.Mechanics.First(m => m.Id == "breach").Priority = 70;
+
+            var runTie = OfflineModeRunner.Run(profileTie, hybridScenario, seedOverride: 202601, buildRegistry: buildRegistry, guard: guard);
+            var firstTie = runTie.Timeline.First(r => r.SelectedKind == DecisionCandidateKind.Mechanic);
+            Assert(firstTie.SelectedId == "breach",
+                $"Equal-priority tie-break must pick 'breach' before 'expedition', got '{firstTie.SelectedId}'");
+            Assert(firstTie.Skipped.Any(s => s.Id == "expedition" && s.ReasonCode == "tie_broken_by_id"),
+                "Equal-priority loser 'expedition' must be logged with reasonCode='tie_broken_by_id'");
+
+            // 5. Duplicate EventId deduplication
+            var dupScenario = OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!;
+            var origExpEv = dupScenario.Events.First(e => e.EventId == "ev_hybrid_exp_discover");
+            dupScenario.Events.Add(new ScenarioEvent
+            {
+                EventId = origExpEv.EventId,
+                Tick = origExpEv.Tick,
+                ZoneCode = origExpEv.ZoneCode,
+                Kind = origExpEv.Kind,
+                MechanicId = origExpEv.MechanicId,
+                LabelEn = "Duplicate expedition discover",
+                LabelZh = "重复发现先祖秘藏",
+                Data = origExpEv.Data
+            });
+            var dupRes = OfflineModeRunner.Run(profileA, dupScenario, seedOverride: 202601, buildRegistry: buildRegistry, guard: guard);
+            Assert(dupRes.DuplicateEventsIgnored == 1, $"Expected DuplicateEventsIgnored == 1, got {dupRes.DuplicateEventsIgnored}");
+            Assert(RequireMechanicOutcome(dupRes, "expedition").EventsProcessed == 1,
+                "Duplicate mechanic discover EventId must not be double-counted");
+            Assert(guard.RealBackendAccessCount == 0, "Zero real backend access expected");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestDeterminismThreeIdenticalReplays()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var guard = new StrictOfflineGuard();
+            var profile = new RunProfile
+            {
+                Id = "test_determinism_profile",
+                Name = "Determinism Replay Profile",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("endgame"),
+                Mechanics =
+                [
+                    BuildMechanicConfig("expedition", enabled: true, priority: 85),
+                    BuildMechanicConfig("breach", enabled: true, priority: 75)
+                ]
+            };
+
+            var r1 = OfflineModeRunner.Run(profile, OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!, seedOverride: 1337, buildRegistry: buildRegistry, guard: guard);
+            var r2 = OfflineModeRunner.Run(profile, OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!, seedOverride: 1337, buildRegistry: buildRegistry, guard: guard);
+            var r3 = OfflineModeRunner.Run(profile, OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!, seedOverride: 1337, buildRegistry: buildRegistry, guard: guard);
+
+            Assert(!string.IsNullOrWhiteSpace(r1.NormalizedDigest), "NormalizedDigest must be non-empty");
+            Assert(r1.NormalizedDigest == r2.NormalizedDigest && r2.NormalizedDigest == r3.NormalizedDigest,
+                $"NormalizedDigest mismatch across 3 identical replays: {r1.NormalizedDigest} / {r2.NormalizedDigest} / {r3.NormalizedDigest}");
+            Assert(r1.Status == r2.Status && r2.Status == r3.Status && r1.Status == ModeRunStatus.Completed,
+                "Status must be identically Completed across all 3 replays");
+            Assert(r1.EndReasonCode == r2.EndReasonCode && r2.EndReasonCode == r3.EndReasonCode,
+                "EndReasonCode must be identical across all 3 replays");
+            Assert(r1.Timeline.Count == r2.Timeline.Count && r2.Timeline.Count == r3.Timeline.Count && r1.Timeline.Count > 0,
+                "Timeline counts must match across all 3 replays");
+
+            for (int i = 0; i < r1.Timeline.Count; i++)
+            {
+                var a = r1.Timeline[i];
+                var b = r2.Timeline[i];
+                var c = r3.Timeline[i];
+                Assert(a.Tick == b.Tick && b.Tick == c.Tick
+                    && a.ZoneCode == b.ZoneCode && b.ZoneCode == c.ZoneCode
+                    && a.SelectedKind == b.SelectedKind && b.SelectedKind == c.SelectedKind
+                    && a.SelectedId == b.SelectedId && b.SelectedId == c.SelectedId
+                    && a.Action == b.Action && b.Action == c.Action
+                    && a.Outcome == b.Outcome && b.Outcome == c.Outcome,
+                    $"Timeline decision divergence at index {i}");
+            }
+
+            Assert(r1.MechanicOutcomes.Count == r2.MechanicOutcomes.Count && r2.MechanicOutcomes.Count == r3.MechanicOutcomes.Count,
+                "MechanicOutcomes count mismatch across replays");
+            for (int i = 0; i < r1.MechanicOutcomes.Count; i++)
+            {
+                var m1 = r1.MechanicOutcomes[i];
+                var m2 = r2.MechanicOutcomes[i];
+                var m3 = r3.MechanicOutcomes[i];
+                Assert(m1.MechanicId == m2.MechanicId && m2.MechanicId == m3.MechanicId
+                    && m1.Status == m2.Status && m2.Status == m3.Status
+                    && m1.EventsProcessed == m2.EventsProcessed && m2.EventsProcessed == m3.EventsProcessed
+                    && m1.ProgressCurrent == m2.ProgressCurrent && m2.ProgressCurrent == m3.ProgressCurrent
+                    && m1.ProgressTarget == m2.ProgressTarget && m2.ProgressTarget == m3.ProgressTarget
+                    && m1.Metrics.Count == m2.Metrics.Count && m2.Metrics.Count == m3.Metrics.Count,
+                    $"MechanicOutcome mismatch for '{m1.MechanicId}'");
+                foreach (var kv in m1.Metrics)
+                {
+                    Assert(m2.Metrics.TryGetValue(kv.Key, out var v2) && Math.Abs(kv.Value - v2) < 1e-6
+                        && m3.Metrics.TryGetValue(kv.Key, out var v3) && Math.Abs(kv.Value - v3) < 1e-6,
+                        $"Metric '{kv.Key}' mismatch for '{m1.MechanicId}'");
+                }
+            }
+
+            Assert(guard.RealBackendAccessCount == 0, "Determinism replay must have zero real backend access");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestRunProfileStorePresetsCrudRecoveryImportExportAndValidation()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var profilesDir = Path.Combine(dir, "run-profiles");
+            var store = new RunProfileStore(profilesDir, buildRegistry);
+
+            // 1. Verify all 4 Deadeye presets exist and reference verified deadeye_leveling
+            string[] expectedPresets =
+            [
+                RunProfileStore.PresetCampaignId,
+                RunProfileStore.PresetEndgameExpeditionId,
+                RunProfileStore.PresetEndgameBreachId,
+                RunProfileStore.PresetEndgameHybridId
+            ];
+            var listed = store.List();
+            Assert(listed.Count == 4, $"Expected 4 seeded presets, got {listed.Count}");
+            foreach (var presetId in expectedPresets)
+            {
+                var p = store.Get(presetId);
+                Assert(p is not null && p.IsPreset && p.BuildProfileId == "deadeye_leveling",
+                    $"Preset '{presetId}' missing or invalid BuildProfileId");
+            }
+            Assert(buildRegistry.GetProfile("deadeye_leveling") is not null, "deadeye_leveling build profile must exist");
+
+            // 2. Duplicate -> edit -> save -> set active -> simulate restart with fresh RunProfileStore
+            var (dupVal, dup) = store.Duplicate(RunProfileStore.PresetCampaignId, "锐眼终局方案");
+            Assert(dupVal.Valid && dup is not null && !dup.IsPreset && dup.Id != RunProfileStore.PresetCampaignId,
+                "Duplicate must create a non-preset deep copy with a unique ID");
+
+            dup!.ModeId = "endgame";
+            dup.CampaignProfileId = null;
+            dup.ModeSettings = ModeRegistry.GetDefaultSettings("endgame");
+            dup.Mechanics =
+            [
+                BuildMechanicConfig("expedition", enabled: true, priority: 92),
+                BuildMechanicConfig("breach", enabled: true, priority: 48)
+            ];
+            var (saveVal, saved) = store.CreateOrUpdate(dup);
+            Assert(saveVal.Valid && saved is not null, "Saving edited duplicated profile must succeed");
+            Assert(store.SetActiveProfileId(saved!.Id).Valid, "SetActiveProfileId must succeed");
+
+            var reloaded = new RunProfileStore(profilesDir, buildRegistry);
+            Assert(reloaded.GetActiveProfileId() == saved.Id,
+                $"Restart recovery active profile mismatch: expected '{saved.Id}', got '{reloaded.GetActiveProfileId()}'");
+            var recovered = reloaded.Get(saved.Id);
+            Assert(recovered is not null && recovered.ModeId == "endgame" && recovered.Name == "锐眼终局方案",
+                "Restart recovery lost saved profile fields");
+            Assert(recovered!.Mechanics.Any(m => m.Id == "expedition" && m.Enabled && m.Priority == 92)
+                && recovered.Mechanics.Any(m => m.Id == "breach" && m.Enabled && m.Priority == 48),
+                "Restart recovery lost mechanic enablement or priorities");
+
+            // 3. Rename & Delete (normal profile + built-in preset deletion persists across restart)
+            var (renVal, renamed) = reloaded.Rename(saved.Id, "锐眼终局已重命名");
+            Assert(renVal.Valid && renamed is not null && renamed.Name == "锐眼终局已重命名", "Rename must succeed");
+            Assert(reloaded.Delete(saved.Id), "Deleting custom profile must return true");
+            Assert(reloaded.Get(saved.Id) is null && reloaded.List().Count == 4,
+                "Deleting custom profile must not affect other profiles");
+
+            Assert(reloaded.Delete(RunProfileStore.PresetEndgameBreachId), "Deleting a built-in preset must succeed");
+            var afterPresetDel = new RunProfileStore(profilesDir, buildRegistry);
+            Assert(afterPresetDel.Get(RunProfileStore.PresetEndgameBreachId) is null && afterPresetDel.List().Count == 3,
+                "Deleted preset must stay deleted across store restart while other presets remain intact");
+
+            // 4. Export -> Import roundtrip (existing ID saved as copy, original preserved)
+            var exportedJson = afterPresetDel.ExportJson(RunProfileStore.PresetEndgameExpeditionId);
+            Assert(!string.IsNullOrWhiteSpace(exportedJson), "ExportJson must return valid JSON");
+            var importRes = afterPresetDel.ImportJson(exportedJson!);
+            Assert(importRes.Ok && importRes.SavedAsCopy
+                && importRes.OriginalId == RunProfileStore.PresetEndgameExpeditionId
+                && importRes.Profile is not null
+                && importRes.Profile.Id != RunProfileStore.PresetEndgameExpeditionId
+                && !importRes.Profile.IsPreset,
+                "Importing an existing profile ID must save as a non-preset copy with a new unique ID");
+            Assert(afterPresetDel.Get(RunProfileStore.PresetEndgameExpeditionId) is not null,
+                "Original profile must be preserved after conflict import");
+
+            // 5. Validation rejections with field-level Chinese errors
+            RunProfile MakeValidCustom(string id = "valid_check_profile") => new()
+            {
+                SchemaVersion = RunProfile.CurrentSchemaVersion,
+                Id = id,
+                Name = "Valid Check Profile",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("endgame"),
+                Mechanics = [BuildMechanicConfig("expedition", enabled: true, priority: 80)]
+            };
+
+            void AssertValidationError(RunProfile bad, string expectedField, string expectedCode, string desc)
+            {
+                var res = afterPresetDel.Validate(bad);
+                Assert(!res.Valid, $"Expected validation failure for {desc}");
+                var match = res.Errors.FirstOrDefault(e =>
+                    string.Equals(e.Field, expectedField, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(e.Code, expectedCode, StringComparison.OrdinalIgnoreCase));
+                Assert(match is not null && !string.IsNullOrWhiteSpace(match.MessageZh),
+                    $"Expected field '{expectedField}' code '{expectedCode}' with Chinese message for {desc}; got [{string.Join("; ", res.Errors.Select(e => $"{e.Field}:{e.Code}"))}]");
+            }
+
+            var badSchema = MakeValidCustom(); badSchema.SchemaVersion = 99;
+            AssertValidationError(badSchema, "schemaVersion", "unsupported_schema_version", "future schemaVersion");
+
+            var badBuild = MakeValidCustom(); badBuild.BuildProfileId = "unknown_build_xyz";
+            AssertValidationError(badBuild, "buildProfileId", "unknown_build_profile", "unknown buildProfileId");
+
+            var badMode = MakeValidCustom(); badMode.ModeId = "unknown_mode_xyz";
+            AssertValidationError(badMode, "modeId", "unknown_mode", "unknown modeId");
+
+            var badMech = MakeValidCustom(); badMech.Mechanics = [new RunMechanicConfig { Id = "fake_mechanic", Enabled = true, Priority = 50 }];
+            AssertValidationError(badMech, "mechanics[fake_mechanic].id", "unknown_mechanic", "unknown mechanicId");
+
+            var badPrio = MakeValidCustom(); badPrio.Mechanics = [BuildMechanicConfig("expedition", enabled: true, priority: 9999)];
+            AssertValidationError(badPrio, "mechanics[expedition].priority", "out_of_range", "out-of-range priority");
+
+            var badSetting = MakeValidCustom(); badSetting.Mechanics = [BuildMechanicConfig("expedition", enabled: true, priority: 80, ("maxRemnantRisk", ModeJson.Int(99)))];
+            AssertValidationError(badSetting, "mechanics[expedition].settings.maxRemnantRisk", "out_of_range", "out-of-range mechanic setting");
+
+            var badCompat = MakeValidCustom();
+            badCompat.ModeId = "campaign";
+            badCompat.CampaignProfileId = "act1_clearfell";
+            badCompat.ModeSettings = ModeRegistry.GetDefaultSettings("campaign");
+            badCompat.Mechanics = [BuildMechanicConfig("delirium", enabled: true, priority: 60)];
+            AssertValidationError(badCompat, "mechanics[delirium].enabled", "incompatible_mode", "incompatible mode+mechanic");
+
+            var badPathId = MakeValidCustom("../evil");
+            AssertValidationError(badPathId, "id", "invalid_id", "path-traversal ID");
+
+            var badScript = MakeValidCustom(); badScript.Name = "<script>alert(1)</script>";
+            AssertValidationError(badScript, "name", "forbidden_code_pattern", "executable code string");
+
+            // 6. Failed save must NOT overwrite previous valid file on disk
+            var atomicValid = MakeValidCustom("atomic_guard_sample");
+            atomicValid.Name = "Atomic Original Valid";
+            var (atomicOk, _) = afterPresetDel.CreateOrUpdate(atomicValid);
+            Assert(atomicOk.Valid, "Initial atomic guard profile save must succeed");
+            var atomicPath = Path.Combine(profilesDir, "atomic_guard_sample.json");
+            var beforeBytes = File.ReadAllText(atomicPath, Encoding.UTF8);
+
+            var atomicBad = atomicValid.Clone();
+            atomicBad.Name = "<script>alert(1)</script>";
+            var (atomicFailVal, atomicFailProfile) = afterPresetDel.CreateOrUpdate(atomicBad);
+            Assert(!atomicFailVal.Valid && atomicFailProfile is null, "Invalid update must be rejected");
+            var afterBytes = File.ReadAllText(atomicPath, Encoding.UTF8);
+            Assert(beforeBytes == afterBytes, "Failed save must not overwrite existing valid file on disk");
+
+            // 7. Corrupt JSON file preserved untouched & reported while valid profiles still load cleanly
+            var corruptPath = Path.Combine(profilesDir, "corrupt_sample.json");
+            const string corruptContent = "{ broken json";
+            File.WriteAllText(corruptPath, corruptContent, Encoding.UTF8);
+
+            var storeWithCorrupt = new RunProfileStore(profilesDir, buildRegistry);
+            Assert(File.Exists(corruptPath) && File.ReadAllText(corruptPath, Encoding.UTF8) == corruptContent,
+                "Corrupt JSON file must be preserved untouched on disk");
+            var corrupted = storeWithCorrupt.GetCorruptedFiles();
+            Assert(corrupted.Any(c => c.FileName == "corrupt_sample.json"
+                && !string.IsNullOrWhiteSpace(c.ErrorZh)
+                && !string.IsNullOrWhiteSpace(c.ErrorEn)),
+                "GetCorruptedFiles() must report corrupt_sample.json with recoverable bilingual error");
+            Assert(storeWithCorrupt.Get("atomic_guard_sample") is not null
+                && storeWithCorrupt.Get(RunProfileStore.PresetCampaignId) is not null,
+                "Valid profiles must still load cleanly alongside corrupt file");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSessionIsolationCancellationMidRunEditAndOfflineGuard()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "builds"));
+            var store = new RunProfileStore(Path.Combine(dir, "profiles"), buildRegistry);
+            var hybridScenario = OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!;
+            var cleanScenario = OfflineScenarioCatalog.Get("endgame_map_no_optional_events")!;
+
+            // 1. StrictOfflineGuard: 0 during valid run, throws & increments immediately on forbidden attempt
+            var probeGuard = new StrictOfflineGuard();
+            var profileA = store.Get(RunProfileStore.PresetEndgameExpeditionId)!;
+            var profileB = store.Get(RunProfileStore.PresetEndgameBreachId)!;
+
+            var baseline = OfflineModeRunner.Run(profileA, cleanScenario, buildRegistry: buildRegistry, guard: probeGuard);
+            Assert(baseline.RealBackendAccessCount == 0 && probeGuard.RealBackendAccessCount == 0,
+                "Valid offline run must report RealBackendAccessCount == 0");
+
+            var threwForbidden = false;
+            try
+            {
+                probeGuard.RecordForbiddenRealBackendAttempt("test_probe");
+            }
+            catch (InvalidOperationException)
+            {
+                threwForbidden = true;
+            }
+            Assert(threwForbidden && probeGuard.RealBackendAccessCount == 1,
+                "RecordForbiddenRealBackendAttempt must throw InvalidOperationException and increment counter");
+
+            var threwAssert = false;
+            try
+            {
+                probeGuard.AssertZeroRealBackendAccess();
+            }
+            catch (InvalidOperationException)
+            {
+                threwAssert = true;
+            }
+            Assert(threwAssert, "AssertZeroRealBackendAccess must throw once counter > 0");
+
+            // 2. ModeSessionManager async cancellation via Stop()
+            var guard = new StrictOfflineGuard();
+            using var mgr = new ModeSessionManager(buildRegistry, guard);
+
+            var task1 = mgr.StartAsync(profileA, hybridScenario, seed: 100, stepDelayMs: 40);
+            Thread.Sleep(35);
+            var stopInfo = mgr.Stop("manual_stop_test");
+            var res1 = task1.GetAwaiter().GetResult();
+            Assert(res1.Status == ModeRunStatus.Cancelled,
+                $"Stopped Session 1 expected Cancelled, got {res1.Status}");
+            Assert(!stopInfo.Running && !mgr.GetSessionInfo().Running,
+                "Session manager must mark Running=false and release resources after Stop()");
+
+            // 3. Active profile switch cancels Session 2 and NEVER overwrites Session 3
+            var task2 = mgr.StartAsync(profileA, hybridScenario, seed: 101, stepDelayMs: 40);
+            Thread.Sleep(35);
+            var switched = mgr.OnActiveProfileSwitched(profileB.Id);
+            Assert(switched, "OnActiveProfileSwitched should stop running session for different profile");
+            var res3 = mgr.RunSynchronously(profileB, cleanScenario, seed: 102, stepDelayMs: 0);
+            var res2 = task2.GetAwaiter().GetResult();
+
+            Assert(res2.Status == ModeRunStatus.Cancelled,
+                $"Preempted Session 2 expected Cancelled, got {res2.Status}");
+            Assert(res3.Status == ModeRunStatus.Completed && res3.RunProfileId == profileB.Id,
+                $"Session 3 for Profile B expected Completed, got {res3.Status}");
+            var postSwitchInfo = mgr.GetSessionInfo();
+            Assert(postSwitchInfo.LastResult is not null
+                && postSwitchInfo.LastResult.SessionId == res3.SessionId
+                && postSwitchInfo.LastResult.RunProfileId == profileB.Id,
+                "Cancelled Session 2 must never overwrite Session 3's result");
+
+            // 4. Mid-run profile mutation isolation: clone snapshot protects in-flight run; edits apply on next run
+            var editable = new RunProfile
+            {
+                Id = "mid_run_edit_profile",
+                Name = "Mid-Run Edit Profile",
+                ModeId = "endgame",
+                BuildProfileId = "deadeye_leveling",
+                ModeSettings = ModeRegistry.GetDefaultSettings("endgame"),
+                Mechanics =
+                [
+                    BuildMechanicConfig("expedition", enabled: true, priority: 90),
+                    BuildMechanicConfig("breach", enabled: true, priority: 40)
+                ]
+            };
+            Assert(store.CreateOrUpdate(editable).Validation.Valid, "Saving mid_run_edit_profile must succeed");
+
+            var liveRef = store.Get("mid_run_edit_profile")!;
+            var task4 = mgr.StartAsync(liveRef, hybridScenario, seed: 202601, stepDelayMs: 25);
+
+            // Mutate BOTH the in-memory object passed in AND the persisted profile in store while Session 4 is running
+            liveRef.Mechanics.First(m => m.Id == "expedition").Priority = 20;
+            liveRef.Mechanics.First(m => m.Id == "breach").Priority = 95;
+            Assert(store.CreateOrUpdate(liveRef).Validation.Valid, "Updating profile in store mid-run must succeed");
+
+            var res4 = task4.GetAwaiter().GetResult();
+            Assert(res4.Status == ModeRunStatus.Completed, $"Mid-run Session 4 expected Completed, got {res4.Status}");
+            var firstMech4 = res4.Timeline.First(r => r.SelectedKind == DecisionCandidateKind.Mechanic).SelectedId;
+            Assert(firstMech4 == "expedition",
+                $"In-flight Session 4 must use original cloned snapshot (expedition first), got '{firstMech4}'");
+
+            var res5 = mgr.RunSynchronously(store.Get("mid_run_edit_profile")!, hybridScenario, seed: 202601);
+            Assert(res5.Status == ModeRunStatus.Completed, $"Next-run Session 5 expected Completed, got {res5.Status}");
+            var firstMech5 = res5.Timeline.First(r => r.SelectedKind == DecisionCandidateKind.Mechanic).SelectedId;
+            Assert(firstMech5 == "breach",
+                $"Next run after edit must apply new priorities (breach first), got '{firstMech5}'");
+
+            // 5. Exception cleanup: invalid run fails cleanly without leaving Running=true stuck
+            var invalidProfile = profileA.Clone();
+            invalidProfile.ModeId = "invalid_mode_crash";
+            var threwInvalid = false;
+            try
+            {
+                mgr.RunSynchronously(invalidProfile, cleanScenario);
+            }
+            catch (ArgumentException)
+            {
+                threwInvalid = true;
+            }
+            Assert(threwInvalid, "Invalid profile run must throw ArgumentException");
+            var errInfo = mgr.GetSessionInfo();
+            Assert(!errInfo.Running && !string.IsNullOrWhiteSpace(errInfo.Error),
+                "Exception cleanup must reset Running=false and record error");
+            var recoveryRun = mgr.RunSynchronously(profileB, cleanScenario, seed: 103);
+            Assert(recoveryRun.Status == ModeRunStatus.Completed, "Session manager must recover cleanly after exception");
+
+            // 6. Zone transition clears zone-scoped mechanic state while preserving campaign goals
+            var campOptProfile = new RunProfile
+            {
+                Id = "test_zone_clear_camp",
+                Name = "Campaign Zone Cleanup",
+                ModeId = "campaign",
+                BuildProfileId = "deadeye_leveling",
+                CampaignProfileId = "act1_clearfell",
+                ModeSettings = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["campaignProfileId"] = ModeJson.String("act1_clearfell"),
+                    ["allowOptionalMechanics"] = ModeJson.Bool(true),
+                    ["stopOnUnknownZone"] = ModeJson.Bool(true),
+                    ["maxZoneTicks"] = ModeJson.Int(40)
+                },
+                Mechanics = [BuildMechanicConfig("expedition", enabled: true, priority: 80)]
+            };
+            var zoneCleanupScenario = new OfflineScenario
+            {
+                Id = "custom_zone_cleanup_campaign",
+                NameEn = "Zone Cleanup Campaign",
+                NameZh = "区域切换状态清理剧情",
+                RecommendedModeId = "campaign",
+                InitialZoneCode = "G1_town",
+                DefaultSeed = 505,
+                MaxTicks = 15,
+                TickStepMs = 1000,
+                Events =
+                [
+                    new ScenarioEvent { EventId = "zc_1", Tick = 1, ZoneCode = "G1_town", Kind = "mode_objective", TargetId = "town_goal", LabelEn = "Town Goal 1", LabelZh = "营地目标 1" },
+                    new ScenarioEvent
+                    {
+                        EventId = "zc_2",
+                        Tick = 2,
+                        ZoneCode = "G1_town",
+                        Kind = "mechanic_discover",
+                        MechanicId = "expedition",
+                        Data = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["explosivesAvailable"] = ModeJson.Int(3),
+                            ["blastStages"] = ModeJson.Int(3),
+                            ["remnantRisk"] = ModeJson.Int(3),
+                            ["hasLogbook"] = ModeJson.Bool(true)
+                        }
+                    },
+                    new ScenarioEvent { EventId = "zc_3", Tick = 3, ZoneCode = "G1_2", Kind = "zone_enter", LabelEn = "Entered G1_2", LabelZh = "进入 G1_2" },
+                    new ScenarioEvent { EventId = "zc_4", Tick = 4, ZoneCode = "G1_2", Kind = "mode_objective", TargetId = "g1_2_goal", LabelEn = "Clearfell Goal 2", LabelZh = "清林目标 2" }
+                ]
+            };
+            var zoneRes = mgr.RunSynchronously(campOptProfile, zoneCleanupScenario, seed: 505);
+            Assert(zoneRes.Status == ModeRunStatus.Completed && zoneRes.ZoneTransitions == 1,
+                $"Zone cleanup campaign expected Completed with 1 transition, got {zoneRes.Status} ({zoneRes.ZoneTransitions})");
+            Assert(zoneRes.PreservedCampaignGoals.Count == 2 && zoneRes.PreservedCampaignGoals.Contains("Town Goal 1"),
+                "Campaign goals from previous zone must be preserved across zone transition");
+            var abortedExp = RequireMechanicOutcome(zoneRes, "expedition");
+            Assert(abortedExp.Status == MechanicOutcomeStatus.Skipped && abortedExp.Metrics.GetValueOrDefault("zoneAbortedCount") == 1,
+                $"In-progress Expedition must be cleared on zone exit (status={abortedExp.Status})");
+            Assert(guard.RealBackendAccessCount == 0, "Zero real backend access expected");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestModesApiServerOfflineEndpointsE2E()
+    {
+        var apiDir = CreateTempDir();
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var settings = RadarSettings.Load(Path.Combine(apiDir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(apiDir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(apiDir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(apiDir, "rules.json"));
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(apiDir, "config", "builds"));
+            var treeRepo = new PassiveTreeRepository(Path.Combine(apiDir, "config", "passive-tree"));
+            var runProfileStore = new RunProfileStore(Path.Combine(apiDir, "config", "run-profiles"), buildRegistry);
+
+            using var api = new ApiServer(
+                () => RadarState.Empty,
+                watched,
+                settings,
+                pathing,
+                rules,
+                scripts: null,
+                port: port,
+                strategy: null,
+                buildRegistry: buildRegistry,
+                treeRepository: treeRepo,
+                runProfileStore: runProfileStore);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            // 1. GET /modes HTML
+            var modesHtmlResp = http.GetAsync("/modes").GetAwaiter().GetResult();
+            Assert(modesHtmlResp.IsSuccessStatusCode, $"GET /modes failed: {(int)modesHtmlResp.StatusCode}");
+            var modesHtml = modesHtmlResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(modesHtml.Contains("离线模拟", StringComparison.Ordinal)
+                && modesHtml.Contains("/api/modes/catalog", StringComparison.Ordinal),
+                "GET /modes HTML must contain '离线模拟' and '/api/modes/catalog'");
+
+            // 2. GET /api/modes/catalog
+            var catJson = http.GetStringAsync("/api/modes/catalog").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(catJson))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("modes").GetArrayLength() == 4, "Catalog must return 4 modes");
+                Assert(r.GetProperty("mechanics").GetArrayLength() == 8, "Catalog must return 8 mechanics");
+                Assert(r.GetProperty("scenarios").GetArrayLength() == 10, "Catalog must return 10 scenarios");
+                Assert(r.GetProperty("offlineOnly").GetBoolean(), "Catalog must assert offlineOnly=true");
+                var hasDeadeye = r.GetProperty("buildProfiles").EnumerateArray()
+                    .Any(b => string.Equals(b.GetProperty("id").GetString(), "deadeye_leveling", StringComparison.OrdinalIgnoreCase));
+                Assert(hasDeadeye, "Catalog buildProfiles must include deadeye_leveling");
+            }
+
+            // 3. GET /api/modes/profiles -> 4 presets
+            var profsJson = http.GetStringAsync("/api/modes/profiles").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(profsJson))
+            {
+                Assert(doc.RootElement.GetProperty("profiles").GetArrayLength() == 4,
+                    "GET /api/modes/profiles must return 4 Deadeye presets");
+            }
+
+            // 4. Full First Acceptance Path via HTTP API:
+            //    Step 1: POST /api/modes/profile/duplicate
+            var dupResp = http.PostAsync("/api/modes/profile/duplicate",
+                new StringContent("{\"id\":\"preset_deadeye_campaign\",\"newName\":\"锐眼终局\"}", Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(dupResp.IsSuccessStatusCode, $"POST /api/modes/profile/duplicate failed: {(int)dupResp.StatusCode}");
+            string dupId;
+            using (var doc = JsonDocument.Parse(dupResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "Duplicate response ok must be true");
+                var p = r.GetProperty("profile");
+                dupId = p.GetProperty("id").GetString()!;
+                Assert(!string.IsNullOrWhiteSpace(dupId) && p.GetProperty("name").GetString() == "锐眼终局" && !p.GetProperty("isPreset").GetBoolean(),
+                    "Duplicated profile metadata mismatch");
+            }
+
+            string BuildEndgameProfilePayload(string id, string name, int expPrio, int breachPrio) =>
+                JsonSerializer.Serialize(new
+                {
+                    schemaVersion = 1,
+                    id,
+                    name,
+                    modeId = "endgame",
+                    buildProfileId = "deadeye_leveling",
+                    campaignProfileId = (string?)null,
+                    modeSettings = new
+                    {
+                        minMapClearPct = 80,
+                        bossRequired = true,
+                        requireAllEnabledMechanics = false,
+                        maxMapTicks = 60
+                    },
+                    mechanics = new object[]
+                    {
+                        new
+                        {
+                            id = "expedition",
+                            enabled = true,
+                            priority = expPrio,
+                            settings = new { maxRemnantRisk = 6, prioritizeLogbooks = true, minExplosivesToCommit = 2 }
+                        },
+                        new
+                        {
+                            id = "breach",
+                            enabled = true,
+                            priority = breachPrio,
+                            settings = new { minTimeRemainingSec = 15, targetSplinterThreshold = 10, abortOnLowStability = true }
+                        }
+                    }
+                });
+
+            //    Step 2: POST /api/modes/profile (endgame, expedition 90 > breach 40)
+            var saveAResp = http.PostAsync("/api/modes/profile",
+                new StringContent(BuildEndgameProfilePayload(dupId, "锐眼终局", 90, 40), Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(saveAResp.IsSuccessStatusCode, $"POST /api/modes/profile (A) failed: {(int)saveAResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(saveAResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean()
+                    && doc.RootElement.GetProperty("profile").GetProperty("modeId").GetString() == "endgame",
+                    "POST /api/modes/profile (A) did not persist endgame mode");
+            }
+
+            //    Step 3: POST /api/modes/active
+            var actResp = http.PostAsync("/api/modes/active",
+                new StringContent($"{{\"id\":\"{dupId}\"}}", Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(actResp.IsSuccessStatusCode, $"POST /api/modes/active failed: {(int)actResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(actResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean()
+                    && doc.RootElement.GetProperty("activeProfileId").GetString() == dupId,
+                    "POST /api/modes/active did not set activeProfileId");
+            }
+
+            //    Step 4: POST /api/modes/run -> Run A (expedition first, realBackendAccessCount == 0)
+            var runReqJson = $"{{\"profileId\":\"{dupId}\",\"scenarioId\":\"endgame_expedition_breach_hybrid\",\"seed\":202601}}";
+            var runAResp = http.PostAsync("/api/modes/run",
+                new StringContent(runReqJson, Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(runAResp.IsSuccessStatusCode, $"POST /api/modes/run (A) failed: {(int)runAResp.StatusCode}");
+            string runAJson;
+            using (var doc = JsonDocument.Parse(runAResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "Run A ok must be true");
+                var res = r.GetProperty("result");
+                Assert(res.GetProperty("status").GetString() == "Completed", $"Run A status mismatch: {res.GetProperty("status")}");
+                Assert(res.GetProperty("realBackendAccessCount").GetInt32() == 0, "Run A realBackendAccessCount must be 0");
+                var firstMechA = res.GetProperty("timeline").EnumerateArray()
+                    .First(t => string.Equals(t.GetProperty("selectedKind").GetString(), "Mechanic", StringComparison.OrdinalIgnoreCase))
+                    .GetProperty("selectedId").GetString();
+                Assert(firstMechA == "expedition", $"Run A expected expedition first, got '{firstMechA}'");
+                runAJson = res.GetRawText();
+            }
+
+            //    Step 5: POST /api/modes/profile swapping priority (breach 90 > expedition 40)
+            var saveBResp = http.PostAsync("/api/modes/profile",
+                new StringContent(BuildEndgameProfilePayload(dupId, "锐眼终局", 40, 90), Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(saveBResp.IsSuccessStatusCode, $"POST /api/modes/profile (B) failed: {(int)saveBResp.StatusCode}");
+
+            //    Step 6: POST /api/modes/run -> Run B (breach first, realBackendAccessCount == 0)
+            var runBResp = http.PostAsync("/api/modes/run",
+                new StringContent(runReqJson, Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(runBResp.IsSuccessStatusCode, $"POST /api/modes/run (B) failed: {(int)runBResp.StatusCode}");
+            string runBJson;
+            using (var doc = JsonDocument.Parse(runBResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "Run B ok must be true");
+                var res = r.GetProperty("result");
+                Assert(res.GetProperty("status").GetString() == "Completed", $"Run B status mismatch: {res.GetProperty("status")}");
+                Assert(res.GetProperty("realBackendAccessCount").GetInt32() == 0, "Run B realBackendAccessCount must be 0");
+                var firstMechB = res.GetProperty("timeline").EnumerateArray()
+                    .First(t => string.Equals(t.GetProperty("selectedKind").GetString(), "Mechanic", StringComparison.OrdinalIgnoreCase))
+                    .GetProperty("selectedId").GetString();
+                Assert(firstMechB == "breach", $"Run B expected breach first, got '{firstMechB}'");
+                runBJson = res.GetRawText();
+            }
+
+            //    Step 7: POST /api/modes/compare comparing Run A vs Run B
+            var compareBody = $"{{\"runA\":{runAJson},\"runB\":{runBJson},\"labelA\":\"Exp>Breach\",\"labelB\":\"Breach>Exp\"}}";
+            var cmpResp = http.PostAsync("/api/modes/compare",
+                new StringContent(compareBody, Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(cmpResp.IsSuccessStatusCode, $"POST /api/modes/compare failed: {(int)cmpResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(cmpResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var c = doc.RootElement.TryGetProperty("comparison", out var wrapped) ? wrapped : doc.RootElement;
+                Assert(c.GetProperty("firstDivergentTick").GetInt32() >= 0, "Compare must detect firstDivergentTick >= 0");
+                var orderA = c.GetProperty("mechanicOrderA").EnumerateArray().Select(e => e.GetString()!).ToList();
+                var orderB = c.GetProperty("mechanicOrderB").EnumerateArray().Select(e => e.GetString()!).ToList();
+                Assert(orderA.Count >= 2 && orderB.Count >= 2 && orderA[0] == "expedition" && orderB[0] == "breach" && !orderA.SequenceEqual(orderB),
+                    $"Compare mechanic orders must diverge: [{string.Join(",", orderA)}] vs [{string.Join(",", orderB)}]");
+                Assert(c.GetProperty("differencesZh").GetArrayLength() > 0, "Compare differencesZh must be non-empty");
+            }
+
+            // 5. Rename, Export, Import (conflict saves as copy), Stop, Session, Delete & 400 validation errors
+            var renResp = http.PostAsync("/api/modes/profile/rename",
+                new StringContent($"{{\"id\":\"{dupId}\",\"name\":\"锐眼终局改名\"}}", Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(renResp.IsSuccessStatusCode, $"POST /api/modes/profile/rename failed: {(int)renResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(renResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean()
+                    && doc.RootElement.GetProperty("profile").GetProperty("name").GetString() == "锐眼终局改名",
+                    "Rename response mismatch");
+            }
+
+            var exportResp = http.GetAsync($"/api/modes/profile/export?id={Uri.EscapeDataString(dupId)}").GetAwaiter().GetResult();
+            Assert(exportResp.IsSuccessStatusCode, $"GET /api/modes/profile/export failed: {(int)exportResp.StatusCode}");
+            var exportedRaw = exportResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(exportedRaw.Contains(dupId, StringComparison.Ordinal), "Exported JSON must contain profile id");
+
+            var importResp = http.PostAsync("/api/modes/profile/import",
+                new StringContent(exportedRaw, Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(importResp.IsSuccessStatusCode, $"POST /api/modes/profile/import failed: {(int)importResp.StatusCode}");
+            string importedCopyId;
+            using (var doc = JsonDocument.Parse(importResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean() && r.GetProperty("savedAsCopy").GetBoolean(),
+                    "Conflict import must return ok=true & savedAsCopy=true");
+                importedCopyId = r.GetProperty("profile").GetProperty("id").GetString()!;
+                Assert(importedCopyId != dupId, "Conflict import must assign a new unique id");
+            }
+
+            var stopResp = http.PostAsync("/api/modes/stop", new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(stopResp.IsSuccessStatusCode, $"POST /api/modes/stop failed: {(int)stopResp.StatusCode}");
+
+            var sessJson = http.GetStringAsync("/api/modes/session").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(sessJson))
+            {
+                var r = doc.RootElement;
+                Assert(!r.GetProperty("session").GetProperty("running").GetBoolean(), "Session should not be running");
+                Assert(r.GetProperty("history").GetArrayLength() >= 2, "Session history should contain at least 2 runs");
+            }
+
+            var delCopyResp = http.DeleteAsync($"/api/modes/profile?id={Uri.EscapeDataString(importedCopyId)}").GetAwaiter().GetResult();
+            Assert(delCopyResp.IsSuccessStatusCode, $"DELETE imported copy failed: {(int)delCopyResp.StatusCode}");
+            var delDupResp = http.DeleteAsync($"/api/modes/profile?id={Uri.EscapeDataString(dupId)}").GetAwaiter().GetResult();
+            Assert(delDupResp.IsSuccessStatusCode, $"DELETE duplicated profile failed: {(int)delDupResp.StatusCode}");
+
+            // 400 validation errors: unsupported schemaVersion & incompatible mechanic
+            var badSchemaResp = http.PostAsync("/api/modes/profile",
+                new StringContent("{\"schemaVersion\":99,\"id\":\"bad_schema_http\",\"name\":\"Bad Schema\",\"modeId\":\"endgame\",\"buildProfileId\":\"deadeye_leveling\"}", Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(badSchemaResp.StatusCode == HttpStatusCode.BadRequest,
+                $"Expected 400 on schemaVersion=99, got {(int)badSchemaResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(badSchemaResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(!r.GetProperty("ok").GetBoolean()
+                    && r.GetProperty("errors").EnumerateArray().Any(e => e.GetProperty("field").GetString() == "schemaVersion" && !string.IsNullOrWhiteSpace(e.GetProperty("messageZh").GetString())),
+                    "400 response must include field-level schemaVersion Chinese error");
+            }
+
+            var badCompatResp = http.PostAsync("/api/modes/profile",
+                new StringContent("{\"schemaVersion\":1,\"id\":\"bad_compat_http\",\"name\":\"Bad Compat\",\"modeId\":\"campaign\",\"buildProfileId\":\"deadeye_leveling\",\"campaignProfileId\":\"act1_clearfell\",\"mechanics\":[{\"id\":\"delirium\",\"enabled\":true,\"priority\":60}]}", Encoding.UTF8, "application/json"))
+                .GetAwaiter().GetResult();
+            Assert(badCompatResp.StatusCode == HttpStatusCode.BadRequest,
+                $"Expected 400 on incompatible campaign+delirium, got {(int)badCompatResp.StatusCode}");
+            using (var doc = JsonDocument.Parse(badCompatResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var r = doc.RootElement;
+                Assert(!r.GetProperty("ok").GetBoolean()
+                    && r.GetProperty("errors").EnumerateArray().Any(e => e.GetProperty("field").GetString() == "mechanics[delirium].enabled" && !string.IsNullOrWhiteSpace(e.GetProperty("messageZh").GetString())),
+                    "400 response must include field-level mechanics[delirium].enabled Chinese error");
+            }
+        }
+        finally { Directory.Delete(apiDir, true); }
+    }
+
+    private static void TestCoreRegressionsCoexistenceUnderOfflineIsolation()
+    {
+        var dir = CreateTempDir();
+        var port = GetFreeLoopbackPort();
+        try
+        {
+            var guard = new StrictOfflineGuard();
+            var buildsDir = Path.Combine(dir, "config", "builds");
+            var treeDir = Path.Combine(dir, "config", "passive-tree");
+            var runProfilesDir = Path.Combine(dir, "config", "run-profiles");
+
+            // 1. BuildEngine: deadeye_leveling evaluation
+            var buildRegistry = new BuildProfileRegistry(buildsDir);
+            var deadeye = buildRegistry.GetProfile("deadeye_leveling");
+            Assert(deadeye is not null && BuildProfileRegistry.ValidateProfile(deadeye).Count == 0,
+                "deadeye_leveling build profile must load and validate cleanly");
+            var advisor = new BuildAdvisor();
+            var starter = SimulatedCharacterFactory.CreateDeadeyeScenario(deadeye!, "act1_starter");
+            var plan = advisor.Evaluate(deadeye!, starter);
+            Assert(plan.AvailableNow.Any(r => r.GemId == "lightning_rod"),
+                "BuildAdvisor must recommend lightning_rod for deadeye act1_starter");
+
+            // 2. RunProfileStore + OfflineModeRunner coexistence under StrictOfflineGuard
+            var runProfileStore = new RunProfileStore(runProfilesDir, buildRegistry);
+            var expPreset = runProfileStore.Get(RunProfileStore.PresetEndgameExpeditionId)!;
+            var modeRun = OfflineModeRunner.Run(
+                expPreset,
+                OfflineScenarioCatalog.Get("endgame_expedition_breach_hybrid")!,
+                buildRegistry: buildRegistry,
+                guard: guard);
+            Assert(modeRun.Status == ModeRunStatus.Completed && modeRun.RealBackendAccessCount == 0,
+                "OfflineModeRunner must complete preset run with zero real backend access");
+
+            // 3. OfflineSimulatorRuntime + SnapshotRecorder + SessionReplayRuntime roundtrip
+            var fixedUtc = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+            var jsonlPath = Path.Combine(dir, "coexist_replay.jsonl");
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+            using (var recorder = new SnapshotRecorder(jsonlPath, "coexist_sanity"))
+            {
+                recorder.Record(sim.GetSnapshot(), 0);
+                sim.StepTime(200);
+                recorder.Record(sim.GetSnapshot(), 200);
+            }
+            var replay = SessionReplayRuntime.LoadFromFile(jsonlPath, initialUtc: fixedUtc);
+            Assert(replay.GetSnapshot().AreaCode == "G1_town" && replay.GetSummary().TotalFrames == 2,
+                "SnapshotReplay roundtrip must restore G1_town with 2 recorded frames");
+
+            // 4. PassiveTree 1.0.0 + Deadeye preset + ApiServer coexistence (/passive-tree, /modes, /api/build/profiles)
+            var treeRepo = new PassiveTreeRepository(treeDir);
+            var tree = treeRepo.GetTree("1.0.0");
+            Assert(tree.Nodes.Count == 5593, $"Expected 5593 PassiveTree 1.0.0 nodes, got {tree.Nodes.Count}");
+            var treePreset = PassiveTreeSimulator.CreateDeadeyeLevelingPreset(tree);
+            var treeReport = PassiveTreeStatAggregator.Evaluate(tree, treePreset);
+            Assert(treeReport.Validation.Valid && treeReport.Points.AscendancyUsed == 6,
+                "Deadeye PassiveTree preset must validate cleanly with 6 ascendancy points");
+
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            using var api = new ApiServer(
+                () => RadarState.Empty,
+                watched,
+                settings,
+                pathing,
+                rules,
+                scripts: null,
+                port: port,
+                strategy: null,
+                buildRegistry: buildRegistry,
+                treeRepository: treeRepo,
+                runProfileStore: runProfileStore);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+            var treeHtml = http.GetStringAsync("/passive-tree").GetAwaiter().GetResult();
+            Assert(treeHtml.Contains("/api/tree/data", StringComparison.OrdinalIgnoreCase),
+                "/passive-tree HTML must remain intact");
+            var modesHtml = http.GetStringAsync("/modes").GetAwaiter().GetResult();
+            Assert(modesHtml.Contains("/api/modes/catalog", StringComparison.OrdinalIgnoreCase),
+                "/modes HTML must coexist with /passive-tree");
+            var buildProfilesJson = http.GetStringAsync("/api/build/profiles").GetAwaiter().GetResult();
+            Assert(buildProfilesJson.Contains("deadeye_leveling", StringComparison.OrdinalIgnoreCase),
+                "/api/build/profiles must coexist cleanly");
+
+            Assert(guard.RealBackendAccessCount == 0, "Zero real backend access expected in coexistence sanity check");
+            guard.AssertZeroRealBackendAccess();
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot) : IScriptRuntime
     {
         public RecordingScriptInput MockInput { get; } = new();
@@ -4659,5 +6141,1134 @@ internal static class ScriptSelfTest
 
         public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label)
             => inner.SetScriptPathHighlight(path, label);
+    }
+
+    private static void TestCombatHazardDodgeDeathRespawnCornerNavAndMouseYield()
+    {
+        var clock = new VirtualClock(new DateTime(2026, 12, 19, 10, 0, 0, DateTimeKind.Utc));
+
+        // ── 1. Ground Hazard Classification & Safe Walkable Dodge Target ──
+        var w = 80;
+        var h = 80;
+        var walkable = new byte[w * h];
+        Array.Fill(walkable, (byte)1);
+        // Put a solid wall right behind the player on the west (x <= 18) so dodge MUST pick walkable open ground
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x <= 18; x++)
+                walkable[y * w + x] = 0;
+        var terrain = new Poe2Live.TerrainData(walkable, w, h);
+
+        var hazardDot = new Poe2Live.EntityDot(
+            Id: 9001, Address: 0x1001, Grid: new NumVec2(24f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Monsters/BossMeteorSlam",
+            HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false,
+            Scale: 1.2f);
+        var friendlyDot = new Poe2Live.EntityDot(
+            Id: 9002, Address: 0x1002, Grid: new NumVec2(22f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Spells/LightningArrow",
+            HpCur: 0, HpMax: 0, Poi: false, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+        var benignDot = new Poe2Live.EntityDot(
+            Id: 9003, Address: 0x1003, Grid: new NumVec2(22f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/MiscellaneousObjects/Waypoint",
+            HpCur: 0, HpMax: 0, Poi: true, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+        var monsterDot = new Poe2Live.EntityDot(
+            Id: 9004, Address: 0x1004, Grid: new NumVec2(32f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Monster, Metadata: "Metadata/Monsters/Bosses/CountGeonor",
+            HpCur: 1000, HpMax: 1000, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+            IsBoss: true, IsTargetable: true);
+
+        Assert(WorldModel.TryClassifyGroundHazard(hazardDot, out var hRad, out var hWeight) && hRad >= 10f && hWeight >= 2.5f,
+            "BossMeteorSlam should be classified as a high-threat ground hazard");
+        Assert(!WorldModel.TryClassifyGroundHazard(friendlyDot, out _, out _),
+            "Friendly player effect must NOT be classified as a ground hazard");
+        Assert(!WorldModel.TryClassifyGroundHazard(benignDot, out _, out _),
+            "Waypoint must NOT be classified as a ground hazard");
+
+        var world = new WorldModel(clock);
+        var liveSnap = new ScriptGameSnapshot(
+            InGame: true, IsFocused: true, AreaCode: "G1_15", AreaLevel: 16, AreaHash: 0xA115,
+            MapVisible: false, PlayerGrid: new NumVec2(22f, 40f), PlayerWorld: default,
+            PlayerName: "DeadeyeTest", PlayerLevel: 16,
+            Vitals: new Poe2Live.Vitals(500, 500, 200, 200, 0, 0),
+            Entities: [hazardDot, friendlyDot, benignDot, monsterDot],
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: terrain, ExploredCount: 100, IsCellExplored: (_, _) => true,
+            CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+        world.Update(new WorldFrameInput(
+            true, new AreaIdentity("G1_15", 0xA115), 16, liveSnap.PlayerGrid, liveSnap.Vitals,
+            liveSnap.Entities, liveSnap.Landmarks, liveSnap.Terrain, null, null));
+
+        Assert(world.IsStandingInHazard(3.5f, out var worst) && worst.EntityId == 9001,
+            "Player standing 2 units from BossMeteorSlam must be flagged in hazard");
+        var dodgePlan = world.ComputeSafeDodgeTarget(18f, 3.5f);
+        Assert(dodgePlan is not null, "ComputeSafeDodgeTarget must find a safe escape point");
+        var tx = (int)MathF.Round(dodgePlan!.Value.TargetGrid.X);
+        var ty = (int)MathF.Round(dodgePlan.Value.TargetGrid.Y);
+        Assert(tx > 18 && terrain.IsWalkable(tx, ty),
+            $"Dodge target ({tx},{ty}) must be walkable and not roll into the west wall");
+        Assert((dodgePlan.Value.TargetGrid - hazardDot.Grid).Length() > hRad + 3.0f,
+            "Dodge target must escape outside the hazard radius");
+
+        // Verify HazardDodgePlugin preempts Combat in StrategyRunner (Band 2 > Band 4)
+        var mockInput = new RecordingScriptInput();
+        var arbiter = new InputArbiter(mockInput, clock);
+        var hazardPlugin = new HazardDodgePlugin(clock);
+        var dodgeRes = hazardPlugin.OnTick(liveSnap, world, arbiter, CancellationToken.None);
+        Assert(dodgeRes.Handled && dodgeRes.Band == DecisionBand.HazardDodge && hazardPlugin.DodgeCount == 1,
+            $"HazardDodgePlugin should dodge roll out of BossMeteorSlam: {dodgeRes.Summary}");
+        Assert(mockInput.Actions.Any(e => e.Contains("Tap:0x20")),
+            "HazardDodgePlugin should press Space (0x20) dodge roll");
+
+        // ── 2. Death Detection & Resurrect Button Clicking (High-DPI Bilingual) ──
+        var deadVitals = new Poe2Live.Vitals(0, 500, 200, 200, 0, 0);
+        Assert(deadVitals.IsDead, "HpCur=0 with HpUnreserved=500 must report IsDead=true");
+        Assert(!(new Poe2Live.Vitals(0, 0, 0, 0, 0, 0).IsDead), "Loading screen HpUnreserved=0 must NOT report IsDead");
+
+        var resurrectDlg = new Poe2Live.ResurrectDialogInfo(
+            IsOpen: true,
+            Buttons:
+            [
+                new Poe2Live.UiNode(0x2001, "在城鎮復活", 980f, 1180f, 300f, 60f, true, 2),
+                new Poe2Live.UiNode(0x2002, "在檢查點復活", 1280f, 1180f, 300f, 60f, true, 2),
+            ],
+            CanvasWidth: 2560f,
+            CanvasHeight: 1600f);
+
+        var deadSnap = liveSnap with { Vitals = deadVitals, ResurrectDialog = resurrectDlg };
+        var deadEvents = world.Update(new WorldFrameInput(
+            true, new AreaIdentity("G1_15", 0xA115), 16, deadSnap.PlayerGrid, deadSnap.Vitals,
+            deadSnap.Entities, deadSnap.Landmarks, deadSnap.Terrain, null, null, resurrectDlg));
+        Assert(deadEvents.Any(e => e.Kind == WorldEventKind.PlayerDied), "WorldModel must emit PlayerDied event");
+        Assert(world.IsPlayerDead, "WorldModel.IsPlayerDead must be true");
+
+        // AutoFlaskPlugin & DefaultArpgCombatRoutine must NOT fire while dead
+        var flaskRules = new AutoRuleEngine(Path.Combine(CreateTempDir(), "rules_dead.json"));
+        flaskRules.Enabled = true;
+        var flaskPlugin = new AutoFlaskPlugin(flaskRules, clock);
+        var flaskWhileDead = flaskPlugin.OnTick(deadSnap, world, arbiter, CancellationToken.None);
+        Assert(!flaskWhileDead.Handled, "AutoFlaskPlugin must NOT drink flasks while dead");
+
+        var combatRoutine = new DefaultArpgCombatRoutine();
+        var navSvc = new NavigatorService(clock);
+        var combatWhileDead = combatRoutine.EvaluateTick(deadSnap, world, arbiter, navSvc, CancellationToken.None);
+        Assert(!combatWhileDead.Handled && combatWhileDead.Summary == "player_dead",
+            $"CombatRoutine must abort while dead, got: {combatWhileDead.Summary}");
+
+        // DeathRecoveryPlugin clicks Checkpoint button with exact High-DPI scaling (2560x1600 -> 1920x1080)
+        var deathInput = new RecordingScriptInput();
+        var deathArbiter = new InputArbiter(deathInput, clock);
+        var deathPlugin = new DeathRecoveryPlugin(clock) { PreferCheckpoint = true };
+        var resTick = deathPlugin.OnTick(deadSnap, world, deathArbiter, CancellationToken.None);
+        Assert(resTick.Handled && resTick.Summary.Contains("在檢查點復活") && deathPlugin.ResurrectAttempts == 1,
+            $"DeathRecoveryPlugin must click Checkpoint button: {resTick.Summary}");
+        // Expected scaled center: (1280 + 150) * (1920 / 2560) = 1072.5 -> 1072 (Math.Round ToEven); (1180 + 30) * (1080 / 1600) = 816.75 -> 817
+        Assert(deathInput.Actions.Any(e => e.Contains("Click:Left@1072,817")),
+            $"Expected High-DPI scaled checkpoint click at (1072,817), got: {string.Join(" | ", deathInput.Actions)}");
+
+        // Cooldown prevents click spam on immediate next tick
+        var resCooldown = deathPlugin.OnTick(deadSnap, world, deathArbiter, CancellationToken.None);
+        Assert(resCooldown.Handled && resCooldown.Summary == "waiting_resurrect_cooldown" && deathPlugin.ResurrectAttempts == 1,
+            "DeathRecoveryPlugin must honor click cooldown while preempting lower bands");
+
+        // Fallback click after 2.5s when Resurrect UI text is unavailable
+        var fallbackInput = new RecordingScriptInput();
+        var fallbackArbiter = new InputArbiter(fallbackInput, clock);
+        var fallbackPlugin = new DeathRecoveryPlugin(clock);
+        var deadNoUiSnap = liveSnap with { Vitals = deadVitals, ResurrectDialog = Poe2Live.ResurrectDialogInfo.Closed };
+        var waitUi = fallbackPlugin.OnTick(deadNoUiSnap, world, fallbackArbiter, CancellationToken.None);
+        Assert(waitUi.Handled && waitUi.Summary == "waiting_resurrect_ui" && fallbackPlugin.ResurrectAttempts == 0,
+            "Should wait before fallback click");
+        clock.Advance(TimeSpan.FromMilliseconds(2600));
+        var fbClick = fallbackPlugin.OnTick(deadNoUiSnap, world, fallbackArbiter, CancellationToken.None);
+        Assert(fbClick.Handled && fbClick.Summary.StartsWith("resurrect_fallback_click") && fallbackPlugin.ResurrectAttempts == 1,
+            $"Should perform fallback center click after delay: {fbClick.Summary}");
+
+        // ── 3. Wall-Corner Clearance in A* & Corner-Safe Lookahead ──
+        // Build an L-shaped corridor with a protruding 90° wall corner at (20..40, 20..40)
+        var cw = 60;
+        var ch = 60;
+        var cornerMap = new byte[cw * ch];
+        Array.Fill(cornerMap, (byte)1);
+        for (int y = 20; y <= 45; y++)
+            for (int x = 20; x <= 45; x++)
+                cornerMap[y * cw + x] = 0;
+
+        var clearance = AStarPathfinder.ComputeWallClearanceCost(cornerMap, cw, ch);
+        Assert(clearance[19 * cw + 20] == 10, "Ring 1 wall-adjacent cell should have clearance cost 10");
+        Assert(clearance[18 * cw + 20] == 4, "Ring 2 cell should have clearance cost 4");
+        Assert(clearance[17 * cw + 20] == 1, "Ring 3 cell should have clearance cost 1");
+        Assert(clearance[10 * cw + 10] == 0, "Open cell >=4 away from wall should have clearance cost 0");
+
+        var clearedPath = AStarPathfinder.FindPath(cornerMap, cw, ch, 12, 30, 30, 12, clearance, dangerWeight: 1.5f);
+        Assert(clearedPath is not null && clearedPath.Value.Points.Count > 5, "Wall-clearance A* must find path around L-corner");
+        // Verify path does NOT hug the exact tight corner cell (19,19)
+        Assert(!clearedPath!.Value.Points.Any(p => p.X == 19 && p.Y == 19),
+            "Wall-clearance A* should route clear of the tight 90° wall corner (19,19)");
+        Assert(!AStarPathfinder.HasClearLineOfSight(cornerMap, cw, ch, 15, 25, 25, 15, clearanceRadius: 1),
+            "HasClearLineOfSight must reject diagonal line clipping the 90° wall corner");
+
+        // Verify narrow 1-cell doorway is STILL traversable (soft penalty never blocks narrow passages!)
+        var doorMap = new byte[30 * 30];
+        Array.Fill(doorMap, (byte)1);
+        for (int y = 0; y < 30; y++)
+            if (y != 15) doorMap[y * 30 + 15] = 0;
+        var doorClearance = AStarPathfinder.ComputeWallClearanceCost(doorMap, 30, 30);
+        var doorPath = AStarPathfinder.FindPath(doorMap, 30, 30, 5, 15, 25, 15, doorClearance, dangerWeight: 1.5f);
+        Assert(doorPath is not null && doorPath.Value.Points.Any(p => p.X == 15 && p.Y == 15),
+            "Wall clearance must be a soft penalty and still pass through a 1-cell doorway");
+
+        // ── 4. User Mouse Auto-Yield Tracker & InputArbiter Integration ──
+        var tracker = new UserInputYieldTracker { Enabled = true, YieldDurationMs = 1500, MoveThresholdPx = 28 };
+        var t0 = clock.UtcNow;
+        tracker.RecordBotCursorMove(500, 500, t0);
+        Assert(!tracker.Evaluate(505, 505, false, false, false, t0, out _, out _),
+            "Tiny 5px jitter should NOT trigger manual yield");
+
+        // User moves cursor 60px away -> immediate yield
+        Assert(tracker.Evaluate(560, 500, false, false, false, t0.AddMilliseconds(50), out var newly, out var rem) && newly && rem >= 1400,
+            "User moving mouse >= 28px must trigger immediate yield");
+
+        // InputArbiter hooked to tracker yields non-survival actions while allowing Survival through
+        var yieldClock = new VirtualClock(t0.AddMilliseconds(100));
+        var yieldInput = new RecordingScriptInput();
+        var yieldArbiter = new InputArbiter(
+            yieldInput,
+            yieldClock,
+            isUserYielding: now => tracker.Evaluate(560, 500, false, false, false, now, out _, out _));
+
+        Assert(!yieldArbiter.MouseClickWithPriority(800, 400, MouseButton.Left, 40, InputPriority.Navigation),
+            "Navigation mouse click must yield while user controls mouse");
+        Assert(!yieldArbiter.MouseClickWithPriority(800, 400, MouseButton.Right, 40, InputPriority.Combat),
+            "Combat mouse click must yield while user controls mouse");
+        Assert(yieldArbiter.TapWithPriority(0x31, 35, InputPriority.Survival),
+            "Emergency Survival (flask/respawn) must still work during user mouse yield");
+
+        // After 1600ms of user stillness, bot smoothly resumes
+        yieldClock.Advance(TimeSpan.FromMilliseconds(1600));
+        Assert(yieldArbiter.MouseClickWithPriority(800, 400, MouseButton.Left, 40, InputPriority.Navigation),
+            "Navigation must automatically resume once user mouse yield cooldown expires");
+
+        // Holding Alt immediately yields again even without mouse movement
+        Assert(tracker.Evaluate(560, 500, false, false, altHeld: true, yieldClock.UtcNow, out var altNew, out _) && altNew,
+            "Holding Alt must trigger instant manual override yield");
+
+        arbiter.Dispose();
+        deathArbiter.Dispose();
+        fallbackArbiter.Dispose();
+        yieldArbiter.Dispose();
+    }
+
+    private sealed class MockAutoLoginHost : IAutoLoginHost
+    {
+        private readonly object _lock = new();
+        private bool _processRunning;
+        private bool _charSelected;
+        private bool _inGame;
+
+        public bool SimulateCaptcha { get; set; }
+        public Func<Poe2Live.LoginUiSnapshot?>? LoginUiProvider { get; set; }
+        public int WindowX { get; set; } = 100;
+        public int WindowY { get; set; } = 50;
+        public int WindowWidth { get; set; } = 1920;
+        public int WindowHeight { get; set; } = 1080;
+        public int ResizeCalls { get; private set; }
+        public int MoveCalls { get; private set; }
+        public int LastMovedX { get; private set; }
+        public int LastMovedY { get; private set; }
+        public bool LaunchCalled { get; private set; }
+        public string? LaunchedExePath { get; private set; }
+        public string? LaunchedArgs { get; private set; }
+        public int FocusCount { get; private set; }
+        public int ClearCount { get; private set; }
+        public int EnterCount { get; private set; }
+        public List<(int X, int Y)> Clicks { get; } = [];
+        public List<string> TypedTexts { get; } = [];
+
+        public bool IsGameProcessRunning()
+        {
+            lock (_lock) return _processRunning;
+        }
+
+        public bool FileExists(string path) => !string.IsNullOrWhiteSpace(path);
+
+        public void LaunchGame(string exePath, string args)
+        {
+            lock (_lock)
+            {
+                LaunchCalled = true;
+                LaunchedExePath = exePath;
+                LaunchedArgs = args;
+                _processRunning = true;
+            }
+        }
+
+        public bool TryGetGameWindowRect(out nint hwnd, out int x, out int y, out int w, out int h)
+        {
+            lock (_lock)
+            {
+                if (!_processRunning)
+                {
+                    hwnd = 0;
+                    x = y = w = h = 0;
+                    return false;
+                }
+
+                hwnd = (nint)0x12345;
+                x = WindowX;
+                y = WindowY;
+                w = WindowWidth;
+                h = WindowHeight;
+                return true;
+            }
+        }
+
+        public bool ResizeWindow(nint hwnd, int clientWidth, int clientHeight)
+        {
+            lock (_lock)
+            {
+                if (hwnd == 0)
+                    return false;
+                ResizeCalls++;
+                WindowWidth = clientWidth;
+                WindowHeight = clientHeight;
+                return true;
+            }
+        }
+
+        public bool FocusWindow(nint hwnd)
+        {
+            lock (_lock)
+            {
+                FocusCount++;
+                return hwnd != 0;
+            }
+        }
+
+        public bool IsInGame()
+        {
+            lock (_lock) return _inGame;
+        }
+
+        public bool HasCaptchaOrTwoFactorPrompt() => SimulateCaptcha;
+
+        public Poe2Live.LoginUiSnapshot? ReadLoginUi() => LoginUiProvider?.Invoke();
+
+        public void MoveMouse(int screenX, int screenY)
+        {
+            lock (_lock)
+            {
+                MoveCalls++;
+                LastMovedX = screenX;
+                LastMovedY = screenY;
+            }
+        }
+
+        public void Click(int screenX, int screenY)
+        {
+            lock (_lock)
+            {
+                Clicks.Add((screenX, screenY));
+                var localX = screenX - WindowX;
+                var localY = screenY - WindowY;
+                if (localX >= 1200 && localY < 750)
+                    _charSelected = true;
+                if (_charSelected && localY >= 880)
+                    _inGame = true;
+            }
+        }
+
+        public void SelectAllAndClear(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_lock) ClearCount++;
+        }
+
+        public void TypeText(string text, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_lock) TypedTexts.Add(text);
+        }
+
+        public void PressEnter(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                EnterCount++;
+                if (_charSelected || Clicks.Count >= 4)
+                    _inGame = true;
+            }
+        }
+
+        public void Sleep(int ms, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    private static void AssertNoSecretInAutoLoginStatus(AutoLoginStatusSnapshot status, string secret, string context)
+    {
+        Assert(!(status.MessageEn ?? string.Empty).Contains(secret, StringComparison.Ordinal),
+            $"{context}: MessageEn leaked plaintext secret");
+        Assert(!(status.MessageZh ?? string.Empty).Contains(secret, StringComparison.Ordinal),
+            $"{context}: MessageZh leaked plaintext secret");
+        Assert(!(status.LastError ?? string.Empty).Contains(secret, StringComparison.Ordinal),
+            $"{context}: LastError leaked plaintext secret");
+
+        foreach (var entry in status.Logs)
+        {
+            Assert(!(entry ?? string.Empty).Contains(secret, StringComparison.Ordinal),
+                $"{context}: Logs entry leaked plaintext secret");
+        }
+
+        var serialized = JsonSerializer.Serialize(status);
+        Assert(!serialized.Contains(secret, StringComparison.Ordinal),
+            $"{context}: serialized AutoLoginStatusSnapshot leaked plaintext secret");
+    }
+
+    private static void TestAutoLoginDpapiStateMachineAndApiE2E()
+    {
+        const string secret = "SuperSecret!Poe2#2026_TestOnly";
+        const string testEmail = "deadeye.test@example.com";
+        const string fakeExePath = @"C:\FakeGames\Path of Exile 2\PathOfExile.exe";
+
+        var dir = CreateTempDir();
+        try
+        {
+            // ── 1. DPAPI Encryption & On-Disk Zero Plaintext Leak ──
+            var protectedSecret = DpapiSecretBox.Protect(secret);
+            Assert(protectedSecret.StartsWith("DPAPI:", StringComparison.Ordinal),
+                "DpapiSecretBox.Protect output must start with 'DPAPI:'");
+            Assert(!protectedSecret.Contains(secret, StringComparison.Ordinal),
+                "DpapiSecretBox.Protect output must not contain plaintext secret");
+            var roundtripped = DpapiSecretBox.Unprotect(protectedSecret);
+            Assert(roundtripped == secret, "DpapiSecretBox.Unprotect must roundtrip exact plaintext");
+
+            var tempConfigPath = Path.Combine(dir, "auto_login.json");
+            var cfg = AutoLoginConfig.Load(tempConfigPath);
+            cfg.GameExePath = fakeExePath;
+            cfg.AccountEmail = testEmail;
+            cfg.CharacterName = "TestDeadeye";
+            cfg.CharacterSlotIndex = 1;
+            cfg.AutoLaunchIfNotRunning = true;
+            cfg.AutoSelectCharacter = true;
+            cfg.SetPassword(secret);
+            cfg.Save();
+
+            var rawJson = File.ReadAllText(tempConfigPath, Encoding.UTF8);
+            Assert(!rawJson.Contains(secret, StringComparison.Ordinal),
+                "Persisted auto_login.json must NEVER contain plaintext password");
+            Assert(rawJson.Contains("DPAPI:", StringComparison.Ordinal),
+                "Persisted auto_login.json must contain DPAPI-encrypted password");
+
+            var reloaded = AutoLoginConfig.Load(tempConfigPath);
+            Assert(reloaded.HasPassword, "Reloaded AutoLoginConfig must report HasPassword=true");
+            Assert(reloaded.TryGetDecryptedPassword(out var decoded) && decoded == secret,
+                "Reloaded AutoLoginConfig must decrypt back to exact plaintext secret");
+            var safeDto = reloaded.ToSafeDto();
+            Assert(safeDto.HasPassword && !string.IsNullOrWhiteSpace(safeDto.PasswordMask),
+                "ToSafeDto must expose HasPassword=true and non-empty PasswordMask");
+            Assert(!JsonSerializer.Serialize(safeDto).Contains(secret, StringComparison.Ordinal),
+                "Serialized AutoLoginConfigDto must never contain plaintext secret");
+
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            // ── 2. Full State Machine with Mock IAutoLoginHost ──
+            var mockHost = new MockAutoLoginHost();
+            using (var svc = new AutoLoginService(reloaded, mockHost))
+            {
+                var flowSw = Stopwatch.StartNew();
+                var (started, startErr, _) = svc.Start(dryRun: false);
+                Assert(started, $"AutoLoginService.Start(dryRun: false) failed: {startErr}");
+
+                svc.WaitForCompletionAsync(timeoutCts.Token).GetAwaiter().GetResult();
+                flowSw.Stop();
+                Assert(flowSw.ElapsedMilliseconds < 1500,
+                    $"Full mocked AutoLoginService flow must complete under 1500ms, took {flowSw.ElapsedMilliseconds}ms");
+                var status = svc.GetStatus();
+
+                Assert(status.State == nameof(AutoLoginState.InGame),
+                    $"Expected final state InGame, got '{status.State}' (err='{status.LastError}')");
+                Assert(status.ProgressPct == 100,
+                    $"Expected ProgressPct=100, got {status.ProgressPct}");
+                Assert(!status.Running, "Completed auto-login must report Running=false");
+
+                Assert(mockHost.LaunchCalled && mockHost.LaunchedExePath == fakeExePath,
+                    "Mock host must have observed LaunchGame with configured exe path");
+                Assert(mockHost.FocusCount >= 1, "Mock host must have observed FocusWindow");
+                Assert(mockHost.TypedTexts.Contains(testEmail),
+                    "Mock host must have typed account email");
+                Assert(mockHost.TypedTexts.Contains(secret),
+                    "Mock host must have typed decrypted password");
+                Assert(mockHost.Clicks.Any(c => c.X >= 800 && c.X <= 1120 && c.Y >= 680 && c.Y <= 780),
+                    $"Mock host must have clicked Login button; clicks: {string.Join(", ", mockHost.Clicks)}");
+                Assert(mockHost.Clicks.Any(c => c.X >= 1300 && c.Y >= 150 && c.Y <= 800),
+                    $"Mock host must have clicked Character slot; clicks: {string.Join(", ", mockHost.Clicks)}");
+                Assert(mockHost.Clicks.Any(c => c.X >= 1300 && c.Y >= 850) || mockHost.EnterCount > 0,
+                    "Mock host must have clicked Play button or pressed Enter");
+
+                AssertNoSecretInAutoLoginStatus(status, secret, "FullMockFlow");
+            }
+
+            // ── 3. CAPTCHA / 2FA Safety Pause ──
+            var captchaHost = new MockAutoLoginHost { SimulateCaptcha = true };
+            using (var captchaSvc = new AutoLoginService(reloaded, captchaHost))
+            {
+                var (started, startErr, _) = captchaSvc.Start(dryRun: false);
+                Assert(started, $"CAPTCHA AutoLoginService.Start failed: {startErr}");
+
+                captchaSvc.WaitForCompletionAsync(timeoutCts.Token).GetAwaiter().GetResult();
+                var captchaStatus = captchaSvc.GetStatus();
+
+                Assert(captchaStatus.State == nameof(AutoLoginState.PausedForCaptchaOr2FA),
+                    $"Expected PausedForCaptchaOr2FA, got '{captchaStatus.State}' (err='{captchaStatus.LastError}')");
+                Assert(!captchaStatus.Running, "CAPTCHA pause must leave Running=false");
+                Assert(!captchaHost.IsInGame(), "CAPTCHA pause must stop without entering the game");
+                AssertNoSecretInAutoLoginStatus(captchaStatus, secret, "CaptchaPause");
+            }
+
+            // ── 4. Dry-Run Isolation ──
+            var dryGuardHost = new MockAutoLoginHost();
+            using (var drySvc = new AutoLoginService(reloaded, dryGuardHost))
+            {
+                var (started, startErr, _) = drySvc.Start(dryRun: true);
+                Assert(started, $"Dry-run AutoLoginService.Start failed: {startErr}");
+
+                drySvc.WaitForCompletionAsync(timeoutCts.Token).GetAwaiter().GetResult();
+                var dryStatus = drySvc.GetStatus();
+
+                Assert(dryStatus.DryRun, "Dry-run status must report DryRun=true");
+                Assert(dryStatus.State == nameof(AutoLoginState.InGame),
+                    $"Expected dry-run final state InGame, got '{dryStatus.State}' (err='{dryStatus.LastError}')");
+                Assert(!dryGuardHost.LaunchCalled && dryGuardHost.Clicks.Count == 0 && dryGuardHost.TypedTexts.Count == 0,
+                    "Dry-run must remain isolated and never invoke live host actions");
+                AssertNoSecretInAutoLoginStatus(dryStatus, secret, "DryRun");
+            }
+
+            // ── 4b. Window Size Mismatch Guard ──
+            var guardConfigPath = Path.Combine(dir, "window_guard_auto_login.json");
+            var guardCfg = AutoLoginConfig.Load(guardConfigPath);
+            Assert(guardCfg.RequiredWindowWidth == 1920 && guardCfg.RequiredWindowHeight == 1080
+                && guardCfg.WindowSizeTolerancePx == 8 && guardCfg.EnforceWindowSize && !guardCfg.AutoResizeWindow,
+                "AutoLoginConfig default window size guard settings mismatch");
+            guardCfg.GameExePath = fakeExePath;
+            guardCfg.AccountEmail = testEmail;
+            guardCfg.CharacterName = "TestDeadeye";
+            guardCfg.CharacterSlotIndex = 1;
+            guardCfg.AutoLaunchIfNotRunning = true;
+            guardCfg.AutoSelectCharacter = true;
+            guardCfg.RequiredWindowWidth = 1920;
+            guardCfg.RequiredWindowHeight = 1080;
+            guardCfg.EnforceWindowSize = true;
+            guardCfg.AutoResizeWindow = false;
+            guardCfg.SetPassword(secret);
+            guardCfg.Save();
+
+            var mismatchHost = new MockAutoLoginHost { WindowWidth = 1280, WindowHeight = 800 };
+            using (var guardSvc = new AutoLoginService(guardCfg, mismatchHost))
+            {
+                var (started, startErr, _) = guardSvc.Start(dryRun: false);
+                Assert(started, $"Window size guard AutoLoginService.Start failed: {startErr}");
+
+                guardSvc.WaitForCompletionAsync(timeoutCts.Token).GetAwaiter().GetResult();
+                var guardStatus = guardSvc.GetStatus();
+
+                Assert(guardStatus.State == nameof(AutoLoginState.Failed),
+                    $"Expected window size mismatch final state Failed, got '{guardStatus.State}' (err='{guardStatus.LastError}')");
+                Assert(!guardStatus.Running, "Window size mismatch failure must leave Running=false");
+                Assert(mismatchHost.Clicks.Count == 0,
+                    $"Window size mismatch guard must perform zero clicks; clicks={mismatchHost.Clicks.Count}");
+                Assert(mismatchHost.TypedTexts.Count == 0,
+                    $"Window size mismatch guard must perform zero TypeText calls; typed={mismatchHost.TypedTexts.Count}");
+                Assert(mismatchHost.ResizeCalls == 0,
+                    $"Window size mismatch guard with AutoResizeWindow=false must not resize; resizeCalls={mismatchHost.ResizeCalls}");
+
+                var msgEn = guardStatus.MessageEn ?? string.Empty;
+                var msgZh = guardStatus.MessageZh ?? string.Empty;
+                Assert(msgEn.Contains("1280x800", StringComparison.Ordinal) && msgEn.Contains("1920x1080", StringComparison.Ordinal),
+                    $"Window size mismatch MessageEn must mention '1280x800' and '1920x1080', got: '{msgEn}'");
+                Assert(msgZh.Contains("1280×800", StringComparison.Ordinal) && msgZh.Contains("1920×1080", StringComparison.Ordinal),
+                    $"Window size mismatch MessageZh must mention '1280×800' and '1920×1080', got: '{msgZh}'");
+                AssertNoSecretInAutoLoginStatus(guardStatus, secret, "WindowSizeMismatchGuard");
+            }
+
+            // ── 4c. Auto-Resize Window Recovery ──
+            guardCfg.AutoResizeWindow = true;
+            using (var resizeSvc = new AutoLoginService(guardCfg, mismatchHost))
+            {
+                var (started, startErr, _) = resizeSvc.Start(dryRun: false);
+                Assert(started, $"Auto-resize AutoLoginService.Start failed: {startErr}");
+
+                resizeSvc.WaitForCompletionAsync(timeoutCts.Token).GetAwaiter().GetResult();
+                var resizeStatus = resizeSvc.GetStatus();
+
+                Assert(mismatchHost.ResizeCalls >= 1,
+                    $"Expected ResizeWindow to be invoked at least once, got {mismatchHost.ResizeCalls}");
+                Assert(mismatchHost.WindowWidth == 1920 && mismatchHost.WindowHeight == 1080,
+                    $"Expected mock window to be resized to 1920x1080, got {mismatchHost.WindowWidth}x{mismatchHost.WindowHeight}");
+                Assert(resizeStatus.State == nameof(AutoLoginState.InGame),
+                    $"Expected auto-resize recovery final state InGame, got '{resizeStatus.State}' (err='{resizeStatus.LastError}')");
+                Assert(resizeStatus.ProgressPct == 100,
+                    $"Expected auto-resize recovery ProgressPct=100, got {resizeStatus.ProgressPct}");
+                Assert(!resizeStatus.Running, "Auto-resize recovery must leave Running=false");
+                Assert(mismatchHost.IsInGame(), "Auto-resize recovery must enter the game");
+                AssertNoSecretInAutoLoginStatus(resizeStatus, secret, "AutoResizeRecovery");
+            }
+
+            // ── 4d. Interactive Calibration & Visual Cursor Test ──
+            var calibConfigPath = Path.Combine(dir, "calib_auto_login.json");
+            var calibCfg = AutoLoginConfig.Load(calibConfigPath);
+            var calibHost = new MockAutoLoginHost
+            {
+                WindowX = 100,
+                WindowY = 50,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+            };
+            calibHost.LaunchGame(fakeExePath, string.Empty);
+
+            using (var calibSvc = new AutoLoginService(calibCfg, calibHost))
+            {
+                var emailPick = calibSvc.CaptureCursorForTarget("email", 100 + 960, 50 + 702);
+                Assert(emailPick.Ok, $"CaptureCursorForTarget('email') failed: {emailPick.Error}");
+                Assert(emailPick.PixelX == 960 && emailPick.PixelY == 702,
+                    $"CaptureCursorForTarget('email') expected Pixel=(960, 702), got ({emailPick.PixelX}, {emailPick.PixelY})");
+                Assert(Math.Abs(emailPick.RatioX - 0.50) < 0.001 && Math.Abs(emailPick.RatioY - 0.65) < 0.001,
+                    $"CaptureCursorForTarget('email') expected Ratio=(0.50, 0.65), got ({emailPick.RatioX:F4}, {emailPick.RatioY:F4})");
+
+                var char1Pick = calibSvc.CaptureCursorForTarget("char1", 100 + 1536, 50 + 270);
+                Assert(char1Pick.Ok, $"CaptureCursorForTarget('char1') failed: {char1Pick.Error}");
+                var char2Pick = calibSvc.CaptureCursorForTarget("char2", 100 + 1536, 50 + 378);
+                Assert(char2Pick.Ok, $"CaptureCursorForTarget('char2') failed: {char2Pick.Error}");
+                Assert(Math.Abs(calibCfg.CharRowStepY - 0.10) < 0.001,
+                    $"CaptureCursorForTarget('char1'/'char2') expected CharRowStepY ~0.10, got {calibCfg.CharRowStepY:F4}");
+                if (char2Pick.Config is not null)
+                {
+                    Assert(Math.Abs(char2Pick.Config.CharRowStepY - 0.10) < 0.001,
+                        $"CaptureCursorForTarget('char2') DTO expected CharRowStepY ~0.10, got {char2Pick.Config.CharRowStepY:F4}");
+                }
+
+                var outsidePick = calibSvc.CaptureCursorForTarget("email", 5, 5);
+                Assert(!outsidePick.Ok,
+                    "CaptureCursorForTarget('email', 5, 5) outside window must return Ok=false");
+
+                var clicksBeforeTest = calibHost.Clicks.Count;
+                var testPoint = calibSvc.TestPoint("email");
+                Assert(testPoint.Ok, $"TestPoint('email') failed: {testPoint.Error}");
+                Assert(testPoint.ScreenX == 1060 && testPoint.ScreenY == 752,
+                    $"TestPoint('email') expected Screen=(1060, 752), got ({testPoint.ScreenX}, {testPoint.ScreenY})");
+                Assert(testPoint.LocalX == 960 && testPoint.LocalY == 702,
+                    $"TestPoint('email') expected Local=(960, 702), got ({testPoint.LocalX}, {testPoint.LocalY})");
+                Assert(calibHost.MoveCalls >= 1 && calibHost.LastMovedX == 1060 && calibHost.LastMovedY == 752,
+                    $"TestPoint('email') expected MoveMouse(1060, 752), calls={calibHost.MoveCalls}, last=({calibHost.LastMovedX}, {calibHost.LastMovedY})");
+                Assert(calibHost.Clicks.Count == clicksBeforeTest,
+                    $"TestPoint('email') must not click; before={clicksBeforeTest}, after={calibHost.Clicks.Count}");
+            }
+
+            // ── 4e. Live Memory UI Coordinate Resolution, Legacy Migration, Error Fast-Fail & Unlock 2FA Pause ──
+            var liveEmailNode = new Poe2Live.UiNode(0x1001, "username_textbox", 1151f, 1019f, 542f, 62f, true, 2);
+            var livePassNode = new Poe2Live.UiNode(0x1002, "password_textbox", 1151f, 1109f, 542f, 62f, true, 2);
+            var liveLoginNode = new Poe2Live.UiNode(0x1003, "login_button", 1078f, 1280f, 689f, 145f, true, 2);
+            var (pxEmail, pyEmail) = Poe2Live.UiNodeToClientPixel(liveEmailNode, 1920, 1080, 1600f);
+            var (pxPass, pyPass) = Poe2Live.UiNodeToClientPixel(livePassNode, 1920, 1080, 1600f);
+            var (pxLogin, pyLogin) = Poe2Live.UiNodeToClientPixel(liveLoginNode, 1920, 1080, 1600f);
+            Assert(pxEmail == 960 && pyEmail == 709, $"UiNodeToClientPixel email expected (960,709), got ({pxEmail},{pyEmail})");
+            Assert(pxPass == 960 && pyPass == 770, $"UiNodeToClientPixel password expected (960,770), got ({pxPass},{pyPass})");
+            Assert(pxLogin == 960 && pyLogin == 913, $"UiNodeToClientPixel login expected (960,913), got ({pxLogin},{pyLogin})");
+
+            // Legacy uncalibrated (0.53 / 0.60 / 0.67) file migrates automatically to live-measured PoE2 ratios
+            var legacyCfgPath = Path.Combine(dir, "legacy_auto_login.json");
+            File.WriteAllText(legacyCfgPath,
+                "{\"emailFieldX\":0.5,\"emailFieldY\":0.53,\"passwordFieldX\":0.5,\"passwordFieldY\":0.6,\"loginButtonX\":0.5,\"loginButtonY\":0.67}");
+            var migratedCfg = AutoLoginConfig.Load(legacyCfgPath);
+            Assert(Math.Abs(migratedCfg.EmailFieldY - 0.6563) < 0.001 &&
+                   Math.Abs(migratedCfg.PasswordFieldY - 0.7125) < 0.001 &&
+                   Math.Abs(migratedCfg.LoginButtonY - 0.8453) < 0.001,
+                $"Legacy guessed defaults must auto-migrate to measured PoE2 ratios; got ({migratedCfg.EmailFieldY},{migratedCfg.PasswordFieldY},{migratedCfg.LoginButtonY})");
+
+            // Memory UI overrides ratios on arbitrary window sizes AND fast-fails on PoE2 error dialog
+            var memErrCfg = AutoLoginConfig.Load(Path.Combine(dir, "mem_err_login.json"));
+            memErrCfg.GameExePath = fakeExePath;
+            memErrCfg.AccountEmail = testEmail;
+            memErrCfg.SetPassword(secret);
+            memErrCfg.EnforceWindowSize = true;
+            memErrCfg.AutoResizeWindow = false;
+            var memErrHost = new MockAutoLoginHost
+            {
+                WindowX = 100,
+                WindowY = 50,
+                WindowWidth = 2560, // Non-1920x1080 ultrawide — allowed because live memory UI is present!
+                WindowHeight = 1080,
+            };
+            memErrHost.LoginUiProvider = () =>
+            {
+                if (memErrHost.Clicks.Count < 3)
+                    return new Poe2Live.LoginUiSnapshot(true, false, liveEmailNode, livePassNode, liveLoginNode, false, false, null, null, null, null, Array.Empty<Poe2Live.UiNode>());
+                return new Poe2Live.LoginUiSnapshot(true, false, liveEmailNode, livePassNode, liveLoginNode, false, false, "登入錯誤", "該帳號不存在。", null, null, Array.Empty<Poe2Live.UiNode>());
+            };
+            using (var memErrSvc = new AutoLoginService(memErrCfg, memErrHost))
+            {
+                var errSw = Stopwatch.StartNew();
+                var res = memErrSvc.Start(dryRun: false);
+                Assert(res.Ok, $"Memory-UI error-dialog test Start failed: {res.Error}");
+                memErrSvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                errSw.Stop();
+                var st = memErrSvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.Failed), $"Expected Failed on PoE2 login error modal, got {st.State}");
+                Assert(st.MessageZh.Contains("該帳號不存在") && st.MessageEn.Contains("登入錯誤"),
+                    $"Expected PoE2 modal error text in status; got en='{st.MessageEn}' zh='{st.MessageZh}'");
+                Assert(memErrHost.Clicks.Count == 3, $"Should stop immediately after login click without clicking character select; clicks={memErrHost.Clicks.Count}");
+                Assert(memErrHost.Clicks[0] == (100 + 960, 50 + 709) &&
+                       memErrHost.Clicks[1] == (100 + 960, 50 + 770) &&
+                       memErrHost.Clicks[2] == (100 + 960, 50 + 913),
+                    $"Memory UI must click exact PoE2 login controls; got {string.Join(", ", memErrHost.Clicks)}");
+                Assert(errSw.ElapsedMilliseconds < 2000, $"Error modal must fast-fail (<2s), took {errSw.ElapsedMilliseconds}ms");
+                AssertNoSecretInAutoLoginStatus(st, secret, "memory-ui error modal");
+            }
+
+            // PoE2 unlock_interface triggers immediate PausedForCaptchaOr2FA
+            var unlockHost = new MockAutoLoginHost
+            {
+                LoginUiProvider = () => new Poe2Live.LoginUiSnapshot(true, false, liveEmailNode, livePassNode, liveLoginNode, false, true, null, null, null, null, Array.Empty<Poe2Live.UiNode>())
+            };
+            using (var unlockSvc = new AutoLoginService(memErrCfg, unlockHost))
+            {
+                var res = unlockSvc.Start(dryRun: false);
+                Assert(res.Ok, $"Unlock-2FA test Start failed: {res.Error}");
+                unlockSvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                var st = unlockSvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.PausedForCaptchaOr2FA),
+                    $"unlock_interface must pause immediately in PausedForCaptchaOr2FA, got {st.State}");
+                Assert(unlockHost.Clicks.Count == 0, $"unlock_interface must pause before clicking; clicks={unlockHost.Clicks.Count}");
+            }
+
+            // Window dragged / offset anywhere on desktop (e.g. second monitor X=2150, Y=310) + stale modal dismissal
+            var confirmBtn = new Poe2Live.UiNode(0x1004, "action_button", 1322f, 820f, 200f, 58f, true, 4);
+            var offsetHost = new MockAutoLoginHost
+            {
+                WindowX = 2150,
+                WindowY = 310,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+            };
+            offsetHost.LoginUiProvider = () =>
+            {
+                // First read shows stale modal; once clicked (Clicks >= 1) modal clears; after login click (Clicks >= 4) left login screen
+                if (offsetHost.Clicks.Count == 0)
+                    return new Poe2Live.LoginUiSnapshot(true, false, liveEmailNode, livePassNode, liveLoginNode, false, false, "登入錯誤", "舊錯誤", confirmBtn, null, Array.Empty<Poe2Live.UiNode>());
+                if (offsetHost.Clicks.Count < 4)
+                    return new Poe2Live.LoginUiSnapshot(true, false, liveEmailNode, livePassNode, liveLoginNode, false, false, null, null, null, null, Array.Empty<Poe2Live.UiNode>());
+                return new Poe2Live.LoginUiSnapshot(false, true, null, null, null, false, false, null, null, null, null, Array.Empty<Poe2Live.UiNode>());
+            };
+            using (var offsetSvc = new AutoLoginService(memErrCfg, offsetHost))
+            {
+                var res = offsetSvc.Start(dryRun: false);
+                Assert(res.Ok, $"Window-offset + modal-dismissal test Start failed: {res.Error}");
+                offsetSvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                var st = offsetSvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.InGame), $"Expected InGame after modal dismissal on offset window, got {st.State} ({st.MessageEn})");
+                Assert(offsetHost.Clicks.Count >= 4, $"Expected confirm click + email/pass/login clicks, got {offsetHost.Clicks.Count}");
+                Assert(offsetHost.Clicks[1] == (2150 + 960, 310 + 709) &&
+                       offsetHost.Clicks[2] == (2150 + 960, 310 + 770) &&
+                       offsetHost.Clicks[3] == (2150 + 960, 310 + 913),
+                    $"Offset window (2150,310) must shift every click cleanly by (wx,wy); got {string.Join(", ", offsetHost.Clicks)}");
+            }
+
+            // ── 4f. State-Driven Reconciler: Mid-State Entry & Zero Redundant Credential Typing ──
+            // 4f-1: Already on CharacterSelectScreen (with NO email/password configured!) -> skips login completely!
+            var playBtnNode = new Poe2Live.UiNode(0x2001, "play_button", 2050f, 1380f, 340f, 88f, true, 2);
+            var charEntryNode = new Poe2Live.UiNode(0x2002, "character_entry", 2050f, 340f, 420f, 96f, true, 2);
+            var charOnlyCfg = AutoLoginConfig.Load(Path.Combine(dir, "char_only_login.json"));
+            charOnlyCfg.AccountEmail = ""; // intentionally blank — already logged in!
+            charOnlyCfg.SetPassword(null);
+            charOnlyCfg.AutoSelectCharacter = true;
+            var charOnlyHost = new MockAutoLoginHost
+            {
+                WindowX = 100,
+                WindowY = 50,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+                LoginUiProvider = () => new Poe2Live.LoginUiSnapshot(
+                    IsLoginScreen: false,
+                    IsCharacterSelectScreen: true,
+                    UsernameBox: null,
+                    PasswordBox: null,
+                    LoginButton: null,
+                    IsConnectingOrQueue: false,
+                    HasUnlockOrVerificationPrompt: false,
+                    DialogTitle: null,
+                    DialogMessage: null,
+                    DialogConfirmButton: null,
+                    PlayButton: playBtnNode,
+                    CharacterEntries: new[] { charEntryNode }),
+            };
+            charOnlyHost.LaunchGame(fakeExePath, string.Empty);
+            using (var charOnlySvc = new AutoLoginService(charOnlyCfg, charOnlyHost))
+            {
+                var idleObs = charOnlySvc.GetStatus().Observation;
+                Assert(idleObs is not null && idleObs.Screen == nameof(ObservedGameScreen.CharacterSelectScreen),
+                    $"Idle observation must detect CharacterSelectScreen, got {idleObs?.Screen}");
+                var res = charOnlySvc.Start(dryRun: false);
+                Assert(res.Ok, $"Start on CharacterSelectScreen must succeed without credentials: {res.Error}");
+                charOnlySvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                var st = charOnlySvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.InGame), $"Expected InGame from CharacterSelectScreen, got {st.State} ({st.MessageEn})");
+                Assert(charOnlyHost.TypedTexts.Count == 0,
+                    $"Must NOT type email/password when already on CharacterSelectScreen; typed={charOnlyHost.TypedTexts.Count}");
+                Assert(charOnlyHost.Clicks.Count == 2,
+                    $"Expected only 2 clicks (character + Play), got {charOnlyHost.Clicks.Count}");
+            }
+
+            // 4f-2: Already ConnectingOrQueue -> waits calmly with 0 clicks, then selects character once ready!
+            var queuePolls = 0;
+            var queueHost = new MockAutoLoginHost
+            {
+                WindowX = 100,
+                WindowY = 50,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+                LoginUiProvider = () =>
+                {
+                    queuePolls++;
+                    if (queuePolls <= 2)
+                        return new Poe2Live.LoginUiSnapshot(true, false, null, null, null, true, false, null, null, null, null, Array.Empty<Poe2Live.UiNode>());
+                    return new Poe2Live.LoginUiSnapshot(false, true, null, null, null, false, false, null, null, null, playBtnNode, new[] { charEntryNode });
+                },
+            };
+            queueHost.LaunchGame(fakeExePath, string.Empty);
+            using (var queueSvc = new AutoLoginService(charOnlyCfg, queueHost))
+            {
+                var res = queueSvc.Start(dryRun: false);
+                Assert(res.Ok, $"Start during ConnectingOrQueue failed: {res.Error}");
+                queueSvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                var st = queueSvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.InGame), $"Expected InGame after queue->charSelect, got {st.State}");
+                Assert(queueHost.TypedTexts.Count == 0, $"Queue->CharSelect must NOT type credentials; typed={queueHost.TypedTexts.Count}");
+            }
+
+            // 4f-3: Live-verified PoE2 1.0.0c Character Select scaling (1080p/1440p/720p) + selection by CharacterName
+            var realPlayNode = new Poe2Live.UiNode(0x2100, "開始遊戲", 1028f, 1419f, 125f, 46f, true, 2);
+            var realChar0 = new Poe2Live.UiNode(0x2101, "MockRanger", 2262f, 356f, 166f, 46f, true, 10);
+            var realChar1 = new Poe2Live.UiNode(0x2102, "MockStormweaver", 2262f, 516f, 119f, 46f, true, 10);
+            var realChar2 = new Poe2Live.UiNode(0x2103, "MockWarrior", 2262f, 676f, 131f, 46f, true, 10);
+            Assert(Poe2Live.UiNodeToClientPixel(realPlayNode, 1920, 1080, 1600f) == (736, 973),
+                "Live-verified 開始遊戲 button must map to (736, 973) at 1920x1080");
+            Assert(Poe2Live.UiNodeToClientPixel(realPlayNode, 2560, 1440, 1600f) == (981, 1298),
+                "Live-verified 開始遊戲 button must scale proportionally to (981, 1298) at 2560x1440");
+            Assert(Poe2Live.UiNodeToClientPixel(realPlayNode, 1280, 720, 1600f) == (491, 649),
+                "Live-verified 開始遊戲 button must scale proportionally to (491, 649) at 1280x720");
+            Assert(Poe2Live.UiNodeToClientPixel(realChar1, 1920, 1080, 1600f) == (1567, 364),
+                "Live-verified depth-10 character name_label must map to (1567, 364) at 1920x1080");
+
+            var namedCharCfg = AutoLoginConfig.Load(Path.Combine(dir, "named_char_login.json"));
+            namedCharCfg.AccountEmail = "";
+            namedCharCfg.SetPassword(null);
+            namedCharCfg.CharacterName = "MockStormweaver";
+            namedCharCfg.CharacterSlotIndex = 0; // CharacterName must override slot index 0 -> pick Char[1]!
+            namedCharCfg.AutoSelectCharacter = true;
+            var namedCharHost = new MockAutoLoginHost
+            {
+                WindowX = 827,
+                WindowY = 180,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+                LoginUiProvider = () => new Poe2Live.LoginUiSnapshot(
+                    IsLoginScreen: false,
+                    IsCharacterSelectScreen: true,
+                    UsernameBox: null,
+                    PasswordBox: null,
+                    LoginButton: null,
+                    IsConnectingOrQueue: false,
+                    HasUnlockOrVerificationPrompt: false,
+                    DialogTitle: null,
+                    DialogMessage: null,
+                    DialogConfirmButton: null,
+                    PlayButton: realPlayNode,
+                    CharacterEntries: new[] { realChar0, realChar1, realChar2 }),
+            };
+            namedCharHost.LaunchGame(fakeExePath, string.Empty);
+            using (var namedCharSvc = new AutoLoginService(namedCharCfg, namedCharHost))
+            {
+                var res = namedCharSvc.Start(dryRun: false);
+                Assert(res.Ok, $"Start with CharacterName='MockStormweaver' on CharacterSelectScreen failed: {res.Error}");
+                namedCharSvc.WaitForCompletionAsync().GetAwaiter().GetResult();
+                var st = namedCharSvc.GetStatus();
+                Assert(st.State == nameof(AutoLoginState.InGame), $"Expected InGame selecting 'MockStormweaver', got {st.State}");
+                Assert(namedCharHost.TypedTexts.Count == 0, "CharacterName select must not type credentials");
+                Assert(namedCharHost.Clicks.Count == 2 &&
+                       namedCharHost.Clicks[0] == (827 + 1567, 180 + 364) &&
+                       namedCharHost.Clicks[1] == (827 + 736, 180 + 973),
+                    $"Expected clicks on MockStormweaver (2394,544) then 開始遊戲 (1563,1153), got {string.Join(", ", namedCharHost.Clicks)}");
+            }
+
+            // Legacy character-select guessed defaults (0.80/0.24/0.085 + Play 0.80/0.89) auto-migrate
+            var legacyCharCfgPath = Path.Combine(dir, "legacy_char_login.json");
+            File.WriteAllText(legacyCharCfgPath,
+                "{\"charListX\":0.8,\"charFirstRowY\":0.24,\"charRowStepY\":0.085,\"playButtonX\":0.8,\"playButtonY\":0.89}");
+            var migratedCharCfg = AutoLoginConfig.Load(legacyCharCfgPath);
+            Assert(Math.Abs(migratedCharCfg.PlayButtonX - 0.383) < 0.001 &&
+                   Math.Abs(migratedCharCfg.PlayButtonY - 0.901) < 0.001 &&
+                   Math.Abs(migratedCharCfg.CharRowStepY - 0.100) < 0.001,
+                $"Legacy character-select defaults must auto-migrate; got play=({migratedCharCfg.PlayButtonX},{migratedCharCfg.PlayButtonY}) step={migratedCharCfg.CharRowStepY}");
+
+            // ── 5. Loopback HTTP /api/autologin/* E2E ──
+            var apiConfigPath = Path.Combine(dir, "api_auto_login.json");
+            var apiAutoLoginConfig = AutoLoginConfig.Load(apiConfigPath);
+            var apiMockHost = new MockAutoLoginHost();
+            using var apiAutoLoginSvc = new AutoLoginService(apiAutoLoginConfig, apiMockHost);
+
+            var port = GetFreeLoopbackPort();
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            var buildRegistry = new BuildProfileRegistry(Path.Combine(dir, "config", "builds"));
+            var treeRepo = new PassiveTreeRepository(Path.Combine(dir, "config", "passive-tree"));
+            var runProfileStore = new RunProfileStore(Path.Combine(dir, "config", "run-profiles"), buildRegistry);
+
+            using var api = new ApiServer(
+                () => RadarState.Empty,
+                watched,
+                settings,
+                pathing,
+                rules,
+                scripts: null,
+                port: port,
+                strategy: null,
+                buildRegistry: buildRegistry,
+                treeRepository: treeRepo,
+                runProfileStore: runProfileStore,
+                autoLogin: apiAutoLoginSvc);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            // 5a. POST /api/autologin/config
+            var postCfgPayload = JsonSerializer.Serialize(new
+            {
+                gameExePath = fakeExePath,
+                accountEmail = testEmail,
+                password = secret,
+                characterName = "TestDeadeye",
+                characterSlotIndex = 1,
+                autoLaunchIfNotRunning = true,
+                autoSelectCharacter = true,
+            });
+            var postCfgResp = http.PostAsync("/api/autologin/config",
+                new StringContent(postCfgPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(postCfgResp.StatusCode == HttpStatusCode.OK,
+                $"POST /api/autologin/config failed: {(int)postCfgResp.StatusCode}");
+            var postCfgBody = postCfgResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(!postCfgBody.Contains(secret, StringComparison.Ordinal),
+                "POST /api/autologin/config response leaked plaintext secret");
+            using (var doc = JsonDocument.Parse(postCfgBody))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "POST /api/autologin/config expected ok=true");
+                var c = r.GetProperty("config");
+                Assert(c.GetProperty("hasPassword").GetBoolean(),
+                    "POST /api/autologin/config expected config.hasPassword=true");
+                Assert(!string.IsNullOrWhiteSpace(c.GetProperty("passwordMask").GetString()),
+                    "POST /api/autologin/config expected non-empty config.passwordMask");
+                Assert(c.GetProperty("accountEmail").GetString() == testEmail,
+                    "POST /api/autologin/config accountEmail mismatch");
+                Assert(c.GetProperty("characterName").GetString() == "TestDeadeye",
+                    "POST /api/autologin/config characterName mismatch");
+                Assert(c.GetProperty("characterSlotIndex").GetInt32() == 1,
+                    "POST /api/autologin/config characterSlotIndex mismatch");
+            }
+
+            var apiRawDiskJson = File.ReadAllText(apiConfigPath, Encoding.UTF8);
+            Assert(!apiRawDiskJson.Contains(secret, StringComparison.Ordinal)
+                && apiRawDiskJson.Contains("DPAPI:", StringComparison.Ordinal),
+                "HTTP-saved api_auto_login.json must store DPAPI ciphertext and zero plaintext");
+
+            // 5b. GET /api/autologin/config
+            var getCfgResp = http.GetAsync("/api/autologin/config").GetAwaiter().GetResult();
+            Assert(getCfgResp.StatusCode == HttpStatusCode.OK,
+                $"GET /api/autologin/config failed: {(int)getCfgResp.StatusCode}");
+            var getCfgBody = getCfgResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(!getCfgBody.Contains(secret, StringComparison.Ordinal),
+                "GET /api/autologin/config response leaked plaintext secret");
+            using (var doc = JsonDocument.Parse(getCfgBody))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("hasPassword").GetBoolean(),
+                    "GET /api/autologin/config expected hasPassword=true");
+                Assert(r.GetProperty("accountEmail").GetString() == testEmail,
+                    "GET /api/autologin/config accountEmail mismatch");
+                Assert(r.GetProperty("characterName").GetString() == "TestDeadeye",
+                    "GET /api/autologin/config characterName mismatch");
+                Assert(r.GetProperty("characterSlotIndex").GetInt32() == 1,
+                    "GET /api/autologin/config characterSlotIndex mismatch");
+            }
+
+            // 5c. GET /api/autologin/detect-exe
+            var detectResp = http.GetAsync("/api/autologin/detect-exe").GetAwaiter().GetResult();
+            Assert(detectResp.StatusCode == HttpStatusCode.OK,
+                $"GET /api/autologin/detect-exe failed: {(int)detectResp.StatusCode}");
+            var detectBody = detectResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(detectBody))
+            {
+                Assert(doc.RootElement.TryGetProperty("found", out var foundEl)
+                    && (foundEl.ValueKind == JsonValueKind.True || foundEl.ValueKind == JsonValueKind.False),
+                    $"GET /api/autologin/detect-exe expected boolean 'found', got: {detectBody}");
+            }
+
+            // 5d. POST /api/autologin/start (dryRun: true) -> poll GET /api/autologin/status -> POST /api/autologin/stop
+            var startResp = http.PostAsync("/api/autologin/start",
+                new StringContent("{\"dryRun\":true}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(startResp.StatusCode == HttpStatusCode.OK,
+                $"POST /api/autologin/start failed: {(int)startResp.StatusCode}");
+            var startBody = startResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(!startBody.Contains(secret, StringComparison.Ordinal),
+                "POST /api/autologin/start response leaked plaintext secret");
+            using (var doc = JsonDocument.Parse(startBody))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean(),
+                    "POST /api/autologin/start expected ok=true");
+            }
+
+            var statusBody = string.Empty;
+            var pollSw = Stopwatch.StartNew();
+            while (pollSw.ElapsedMilliseconds < 8000)
+            {
+                var stResp = http.GetAsync("/api/autologin/status").GetAwaiter().GetResult();
+                Assert(stResp.StatusCode == HttpStatusCode.OK,
+                    $"GET /api/autologin/status failed: {(int)stResp.StatusCode}");
+                statusBody = stResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(!statusBody.Contains(secret, StringComparison.Ordinal),
+                    "GET /api/autologin/status response leaked plaintext secret");
+
+                using var doc = JsonDocument.Parse(statusBody);
+                if (!doc.RootElement.GetProperty("running").GetBoolean())
+                {
+                    Assert(doc.RootElement.GetProperty("dryRun").GetBoolean(),
+                        "HTTP dry-run status must report dryRun=true");
+                    Assert(doc.RootElement.GetProperty("state").GetString() == nameof(AutoLoginState.InGame),
+                        $"HTTP dry-run expected state=InGame, got '{doc.RootElement.GetProperty("state").GetString()}'");
+                    break;
+                }
+
+                Thread.Sleep(25);
+            }
+
+            Assert(!string.IsNullOrEmpty(statusBody), "GET /api/autologin/status must return status payload");
+
+            var stopResp = http.PostAsync("/api/autologin/stop",
+                new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(stopResp.StatusCode == HttpStatusCode.OK,
+                $"POST /api/autologin/stop failed: {(int)stopResp.StatusCode}");
+            var stopBody = stopResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(!stopBody.Contains(secret, StringComparison.Ordinal),
+                "POST /api/autologin/stop response leaked plaintext secret");
+
+            // 5e. GET /api/autologin/window-check, POST /api/autologin/resize-window & POST /api/autologin/test-point
+            using (var winCheckResp = http.GetAsync("/api/autologin/window-check").GetAwaiter().GetResult())
+            {
+                Assert(winCheckResp.StatusCode == HttpStatusCode.OK,
+                    $"GET /api/autologin/window-check failed: {(int)winCheckResp.StatusCode}");
+                var winCheckBody = winCheckResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(!winCheckBody.Contains(secret, StringComparison.Ordinal),
+                    "GET /api/autologin/window-check response leaked plaintext secret");
+                using var doc = JsonDocument.Parse(winCheckBody);
+                var r = doc.RootElement;
+                Assert(r.GetProperty("requiredWidth").GetInt32() == 1920,
+                    $"GET /api/autologin/window-check expected requiredWidth=1920, got: {winCheckBody}");
+                Assert(r.GetProperty("requiredHeight").GetInt32() == 1080,
+                    $"GET /api/autologin/window-check expected requiredHeight=1080, got: {winCheckBody}");
+                Assert(!string.IsNullOrWhiteSpace(r.GetProperty("messageEn").GetString()),
+                    $"GET /api/autologin/window-check expected non-empty messageEn, got: {winCheckBody}");
+                Assert(!string.IsNullOrWhiteSpace(r.GetProperty("messageZh").GetString()),
+                    $"GET /api/autologin/window-check expected non-empty messageZh, got: {winCheckBody}");
+            }
+
+            using (var resizeResp = http.PostAsync("/api/autologin/resize-window",
+                new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult())
+            {
+                Assert((int)resizeResp.StatusCode >= 200 && (int)resizeResp.StatusCode < 500,
+                    $"POST /api/autologin/resize-window returned server error: {(int)resizeResp.StatusCode}");
+                var resizeBody = resizeResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(!resizeBody.Contains(secret, StringComparison.Ordinal),
+                    "POST /api/autologin/resize-window response leaked plaintext secret");
+                using var doc = JsonDocument.Parse(resizeBody);
+                var r = doc.RootElement;
+                Assert(r.TryGetProperty("windowCheck", out var wc) && wc.ValueKind == JsonValueKind.Object,
+                    $"POST /api/autologin/resize-window expected 'windowCheck' object, got: {resizeBody}");
+                Assert(wc.GetProperty("requiredWidth").GetInt32() == 1920
+                    && wc.GetProperty("requiredHeight").GetInt32() == 1080,
+                    $"POST /api/autologin/resize-window windowCheck required size mismatch: {resizeBody}");
+            }
+
+            apiMockHost.WindowWidth = 1280;
+            apiMockHost.WindowHeight = 800;
+            apiMockHost.LaunchGame(fakeExePath, string.Empty);
+
+            using (var winCheckMismatchResp = http.GetAsync("/api/autologin/window-check").GetAwaiter().GetResult())
+            {
+                Assert(winCheckMismatchResp.StatusCode == HttpStatusCode.OK,
+                    $"GET /api/autologin/window-check (running 1280x800) failed: {(int)winCheckMismatchResp.StatusCode}");
+                var winCheckMismatchBody = winCheckMismatchResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                using var doc = JsonDocument.Parse(winCheckMismatchBody);
+                var r = doc.RootElement;
+                Assert(r.GetProperty("windowFound").GetBoolean(),
+                    $"GET /api/autologin/window-check expected windowFound=true, got: {winCheckMismatchBody}");
+                Assert(r.GetProperty("currentWidth").GetInt32() == 1280
+                    && r.GetProperty("currentHeight").GetInt32() == 800,
+                    $"GET /api/autologin/window-check expected 1280x800, got: {winCheckMismatchBody}");
+                Assert(!r.GetProperty("sizeMatched").GetBoolean(),
+                    $"GET /api/autologin/window-check expected sizeMatched=false for 1280x800, got: {winCheckMismatchBody}");
+            }
+
+            using (var resizeOkResp = http.PostAsync("/api/autologin/resize-window",
+                new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult())
+            {
+                Assert(resizeOkResp.StatusCode == HttpStatusCode.OK,
+                    $"POST /api/autologin/resize-window (running 1280x800) failed: {(int)resizeOkResp.StatusCode}");
+                var resizeOkBody = resizeOkResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(!resizeOkBody.Contains(secret, StringComparison.Ordinal),
+                    "POST /api/autologin/resize-window (ok) response leaked plaintext secret");
+                using var doc = JsonDocument.Parse(resizeOkBody);
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(),
+                    $"POST /api/autologin/resize-window expected ok=true, got: {resizeOkBody}");
+                Assert(r.TryGetProperty("windowCheck", out var wc) && wc.ValueKind == JsonValueKind.Object,
+                    $"POST /api/autologin/resize-window expected 'windowCheck' object, got: {resizeOkBody}");
+                Assert(wc.GetProperty("sizeMatched").GetBoolean()
+                    && wc.GetProperty("currentWidth").GetInt32() == 1920
+                    && wc.GetProperty("currentHeight").GetInt32() == 1080,
+                    $"POST /api/autologin/resize-window expected resized 1920x1080 sizeMatched=true, got: {resizeOkBody}");
+            }
+            Assert(apiMockHost.ResizeCalls >= 1 && apiMockHost.WindowWidth == 1920 && apiMockHost.WindowHeight == 1080,
+                $"Expected apiMockHost to be resized to 1920x1080 via HTTP, calls={apiMockHost.ResizeCalls}, size={apiMockHost.WindowWidth}x{apiMockHost.WindowHeight}");
+
+            var apiClicksBeforeTestPoint = apiMockHost.Clicks.Count;
+            using (var testPointResp = http.PostAsync("/api/autologin/test-point",
+                new StringContent("{\"target\":\"email\"}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult())
+            {
+                Assert(testPointResp.StatusCode == HttpStatusCode.OK,
+                    $"POST /api/autologin/test-point failed: {(int)testPointResp.StatusCode}");
+                var testPointBody = testPointResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Assert(!testPointBody.Contains(secret, StringComparison.Ordinal),
+                    "POST /api/autologin/test-point response leaked plaintext secret");
+                using var doc = JsonDocument.Parse(testPointBody);
+                var r = doc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(),
+                    $"POST /api/autologin/test-point expected ok=true, got: {testPointBody}");
+                var sx = r.GetProperty("screenX").GetInt32();
+                var sy = r.GetProperty("screenY").GetInt32();
+                Assert(sx > 0 && sy > 0,
+                    $"POST /api/autologin/test-point expected screenX>0 && screenY>0, got: {testPointBody}");
+            }
+            Assert(apiMockHost.MoveCalls >= 1,
+                $"POST /api/autologin/test-point expected apiMockHost.MoveCalls>=1, got {apiMockHost.MoveCalls}");
+            Assert(apiMockHost.Clicks.Count == apiClicksBeforeTestPoint,
+                $"POST /api/autologin/test-point must not click; before={apiClicksBeforeTestPoint}, after={apiMockHost.Clicks.Count}");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

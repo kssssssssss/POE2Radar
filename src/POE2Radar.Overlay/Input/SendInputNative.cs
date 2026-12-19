@@ -22,8 +22,16 @@ internal static class SendInputNative
 
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
     private const uint KEYEVENTF_SCANCODE = 0x0008;
     private const uint MAPVK_VK_TO_VSC = 0;
+
+    private const int SW_RESTORE = 9;
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 
     private const uint MOUSEEVENTF_MOVE = 0x0001;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
@@ -111,7 +119,110 @@ internal static class SendInputNative
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
 
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetCursorPos(int X, int Y);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetWindowLong(nint hWnd, int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AdjustWindowRectEx(
+        ref RECT lpRect,
+        uint dwStyle,
+        [MarshalAs(UnmanagedType.Bool)] bool bMenu,
+        uint dwExStyle);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowPos(
+        nint hWnd,
+        nint hWndInsertAfter,
+        int X,
+        int Y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    public static bool FocusWindow(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        return SetForegroundWindow(hwnd);
+    }
+
+    public static bool ResizeClientWindow(nint hwnd, int clientWidth, int clientHeight)
+    {
+        if (hwnd == 0 || clientWidth < 320 || clientHeight < 240) return false;
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+
+        var style = unchecked((uint)GetWindowLong(hwnd, GWL_STYLE));
+        var exStyle = unchecked((uint)GetWindowLong(hwnd, GWL_EXSTYLE));
+        var rect = new RECT { Left = 0, Top = 0, Right = clientWidth, Bottom = clientHeight };
+        if (!AdjustWindowRectEx(ref rect, style, false, exStyle))
+            return false;
+
+        var outerW = rect.Right - rect.Left;
+        var outerH = rect.Bottom - rect.Top;
+        if (outerW <= 0 || outerH <= 0)
+            return false;
+
+        return SetWindowPos(hwnd, 0, 0, 0, outerW, outerH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     public static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    public static bool TryGetCursorPos(out int x, out int y)
+    {
+        if (GetCursorPos(out var pt))
+        {
+            x = pt.X;
+            y = pt.Y;
+            return true;
+        }
+        x = y = 0;
+        return false;
+    }
+
+    public static bool IsButtonHeldByBot(MouseButton button)
+    {
+        lock (StateLock) return HeldButtons.Contains(button);
+    }
+
+    /// <summary>
+    /// Global user-mouse takeover yield tracker so moving the mouse, clicking, or holding Alt
+    /// immediately pauses bot mouse hijacking and hands smooth control back to the user.
+    /// </summary>
+    public static UserInputYieldTracker UserYield { get; } = new();
+
+    public static bool CheckUserMouseYield(DateTime nowUtc, out bool newlyTriggered, out int remainingMs)
+    {
+        newlyTriggered = false;
+        remainingMs = 0;
+        if (!UserYield.Enabled) return false;
+
+        TryGetCursorPos(out var cx, out var cy);
+        var userLmb = IsKeyDown(0x01) && !IsButtonHeldByBot(MouseButton.Left);
+        var userRmb = IsKeyDown(0x02) && !IsButtonHeldByBot(MouseButton.Right);
+        var altHeld = IsKeyDown(0x12); // VK_MENU (Alt)
+        return UserYield.Evaluate(cx, cy, userLmb, userRmb, altHeld, nowUtc, out newlyTriggered, out remainingMs);
+    }
+
+    public static bool IsUserMouseYielding(DateTime nowUtc)
+        => CheckUserMouseYield(nowUtc, out _, out _);
 
     /// <summary>Get the game client rectangle in desktop screen coordinates.</summary>
     public static bool TryGetClientScreenRect(nint hwnd, out int x, out int y, out int width, out int height)
@@ -161,16 +272,144 @@ internal static class SendInputNative
         KeyDown(vk);
         try
         {
-            if (holdMs > 0)
-            {
-                if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(holdMs);
-                else Thread.Sleep(holdMs);
-            }
+            WaitInterruptible(holdMs, ct);
         }
         finally
         {
             KeyUp(vk);
         }
+    }
+
+    /// <summary>
+    /// Send a single Unicode character using <c>KEYEVENTF_UNICODE</c> (IME- and keyboard-layout-independent).
+    /// </summary>
+    public static void TypeUnicodeChar(char ch, int holdMs = 15, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var down = new INPUT[1];
+        down[0].type = INPUT_KEYBOARD;
+        down[0].U.ki = new KEYBDINPUT
+        {
+            wVk = 0,
+            wScan = ch,
+            dwFlags = KEYEVENTF_UNICODE,
+        };
+
+        var up = new INPUT[1];
+        up[0].type = INPUT_KEYBOARD;
+        up[0].U.ki = new KEYBDINPUT
+        {
+            wVk = 0,
+            wScan = ch,
+            dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+        };
+
+        SendInput(1, down, Marshal.SizeOf<INPUT>());
+        try
+        {
+            WaitInterruptible(holdMs, ct);
+        }
+        finally
+        {
+            SendInput(1, up, Marshal.SizeOf<INPUT>());
+        }
+    }
+
+    /// <summary>
+    /// Type an arbitrary Unicode string character-by-character with an inter-character delay.
+    /// </summary>
+    public static void TypeText(string text, int charDelayMs = 25, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(text)) return;
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            TypeUnicodeChar(text[i], holdMs: 15, ct: ct);
+
+            if (charDelayMs > 0 && i + 1 < text.Length)
+            {
+                WaitInterruptible(charDelayMs, ct);
+                ct.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Type an arbitrary Unicode string in atomic batches of up to 32 characters per <c>SendInput</c> call
+    /// without per-character timer sleeps.
+    /// </summary>
+    public static void TypeTextFast(string text, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(text)) return;
+
+        const int maxBatchChars = 32;
+        var inputSize = Marshal.SizeOf<INPUT>();
+
+        for (var offset = 0; offset < text.Length; offset += maxBatchChars)
+        {
+            ct.ThrowIfCancellationRequested();
+            var count = Math.Min(maxBatchChars, text.Length - offset);
+            var inputs = new INPUT[count * 2];
+
+            for (var i = 0; i < count; i++)
+            {
+                var ch = text[offset + i];
+                var idx = i * 2;
+
+                inputs[idx].type = INPUT_KEYBOARD;
+                inputs[idx].U.ki = new KEYBDINPUT
+                {
+                    wVk = 0,
+                    wScan = ch,
+                    dwFlags = KEYEVENTF_UNICODE,
+                };
+
+                inputs[idx + 1].type = INPUT_KEYBOARD;
+                inputs[idx + 1].U.ki = new KEYBDINPUT
+                {
+                    wVk = 0,
+                    wScan = ch,
+                    dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                };
+            }
+
+            SendInput((uint)inputs.Length, inputs, inputSize);
+        }
+    }
+
+    /// <summary>
+    /// Select all (<c>Ctrl+A</c>) and press <c>Backspace</c> to reliably clear pre-filled input fields.
+    /// </summary>
+    public static void SelectAllAndClear(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        KeyDown(0xA2); // VK_LCONTROL
+        try
+        {
+            WaitInterruptible(10, ct);
+            Tap(0x41, holdMs: 15, ct: ct); // 'A'
+            WaitInterruptible(10, ct);
+        }
+        finally
+        {
+            KeyUp(0xA2);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        WaitInterruptible(15, ct);
+        Tap(0x08, holdMs: 15, ct: ct); // VK_BACK
+    }
+
+    private static void WaitInterruptible(int ms, CancellationToken ct)
+    {
+        if (ms <= 0) return;
+        if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(ms);
+        else Thread.Sleep(ms);
     }
 
     /// <summary>
@@ -198,6 +437,21 @@ internal static class SendInputNative
 
     public static void MouseMove(int screenX, int screenY)
     {
+        if (SetCursorPos(screenX, screenY))
+        {
+            var movePing = new INPUT[1];
+            movePing[0].type = INPUT_MOUSE;
+            movePing[0].U.mi = new MOUSEINPUT
+            {
+                dx = 0,
+                dy = 0,
+                dwFlags = MOUSEEVENTF_MOVE,
+            };
+            SendInput(1, movePing, Marshal.SizeOf<INPUT>());
+            UserYield.RecordBotCursorMove(screenX, screenY, DateTime.UtcNow);
+            return;
+        }
+
         var vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         var vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         var vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
@@ -217,6 +471,7 @@ internal static class SendInputNative
             dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         };
         SendInput(1, inputs, Marshal.SizeOf<INPUT>());
+        UserYield.RecordBotCursorMove(screenX, screenY, DateTime.UtcNow);
     }
 
     public static void MouseDown(MouseButton button)
@@ -339,4 +594,116 @@ internal static class SendInputNative
         0x25 or 0x26 or 0x27 or 0x28 or // Arrows
         0x2D or 0x2E or                 // Insert, Delete
         0xA1 or 0xA3 or 0xA5;           // RShift, RCtrl, RAlt
+}
+
+/// <summary>
+/// Pure, testable detector for manual user mouse takeover so scripts and combat routines
+/// automatically yield control whenever the user moves the cursor, clicks, or holds Alt.
+/// </summary>
+public sealed class UserInputYieldTracker
+{
+    private readonly object _lock = new();
+    private bool _hasBotPos;
+    private int _botX;
+    private int _botY;
+    private bool _hasLastUserPos;
+    private int _lastUserX;
+    private int _lastUserY;
+    private DateTime _yieldUntilUtc = DateTime.MinValue;
+
+    public bool Enabled { get; set; } = true;
+    public int YieldDurationMs { get; set; } = 1500;
+    public int MoveThresholdPx { get; set; } = 28;
+
+    public void RecordBotCursorMove(int screenX, int screenY, DateTime nowUtc)
+    {
+        lock (_lock)
+        {
+            _hasBotPos = true;
+            _botX = screenX;
+            _botY = screenY;
+            _hasLastUserPos = true;
+            _lastUserX = screenX;
+            _lastUserY = screenY;
+            _ = nowUtc;
+        }
+    }
+
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            _hasBotPos = false;
+            _hasLastUserPos = false;
+            _yieldUntilUtc = DateTime.MinValue;
+        }
+    }
+
+    public bool Evaluate(
+        int cursorX,
+        int cursorY,
+        bool userPressedLeft,
+        bool userPressedRight,
+        bool altHeld,
+        DateTime nowUtc,
+        out bool newlyTriggered,
+        out int remainingMs)
+    {
+        newlyTriggered = false;
+        remainingMs = 0;
+
+        lock (_lock)
+        {
+            if (!Enabled)
+                return false;
+
+            var threshold = Math.Max(8, MoveThresholdPx);
+            var thresholdSq = (long)threshold * threshold;
+            var wasYielding = nowUtc < _yieldUntilUtc;
+
+            var userMoved = false;
+            if (wasYielding)
+            {
+                if (_hasLastUserPos)
+                {
+                    long dx = cursorX - _lastUserX;
+                    long dy = cursorY - _lastUserY;
+                    if (dx * dx + dy * dy >= 64) // >= 8px continued motion keeps extending yield smoothly
+                        userMoved = true;
+                }
+            }
+            else if (_hasBotPos)
+            {
+                long dx = cursorX - _botX;
+                long dy = cursorY - _botY;
+                if (dx * dx + dy * dy >= thresholdSq)
+                    userMoved = true;
+            }
+
+            _hasLastUserPos = true;
+            _lastUserX = cursorX;
+            _lastUserY = cursorY;
+
+            if (userMoved || userPressedLeft || userPressedRight || altHeld)
+            {
+                var holdMs = Math.Clamp(YieldDurationMs, 200, 15000);
+                _yieldUntilUtc = nowUtc.AddMilliseconds(holdMs);
+                // Re-anchor baseline to the user's current cursor position so once the user
+                // stops moving and the cooldown expires, the bot resumes instead of re-triggering
+                // indefinitely against a stale pre-yield bot coordinate.
+                _botX = cursorX;
+                _botY = cursorY;
+                if (!wasYielding)
+                    newlyTriggered = true;
+            }
+
+            if (nowUtc < _yieldUntilUtc)
+            {
+                remainingMs = Math.Max(1, (int)Math.Ceiling((_yieldUntilUtc - nowUtc).TotalMilliseconds));
+                return true;
+            }
+
+            return false;
+        }
+    }
 }

@@ -37,6 +37,7 @@ public sealed class DefaultArpgCombatRoutine : ICombatRoutine
     private static readonly string[] DefaultSkills = ["Q", "RMB"];
 
     private int _skillIndex;
+    private DateTime _lastHazardDodgeUtc = DateTime.MinValue;
 
     public string Name => "DefaultArpgCombat";
     public CombatConfig Config { get; }
@@ -76,6 +77,28 @@ public sealed class DefaultArpgCombatRoutine : ICombatRoutine
         ArgumentNullException.ThrowIfNull(arbiter);
         ArgumentNullException.ThrowIfNull(navigator);
         ct.ThrowIfCancellationRequested();
+
+        if (snap.Vitals is { IsDead: true })
+            return new CombatActionResult(false, "player_dead");
+
+        if (world.ComputeSafeDodgeTarget(dodgeDistance: 18f, safetyMargin: 3.5f) is { } hazardPlan)
+        {
+            var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, hazardPlan.TargetGrid.X, hazardPlan.TargetGrid.Y);
+            var now = DateTime.UtcNow;
+            if ((now - _lastHazardDodgeUtc).TotalMilliseconds >= 450)
+            {
+                _lastHazardDodgeUtc = now;
+                arbiter.Execute(InputPriority.HazardDodge, inp =>
+                {
+                    inp.MouseMove(hx, hy);
+                    inp.Tap(DodgeRollVk, 40, ct);
+                }, ct);
+                return new CombatActionResult(true, $"dodge_hazard:{hazardPlan.TriggerHazard.ShortName} d={hazardPlan.TriggerHazard.DistanceFromPlayer:F1}");
+            }
+
+            arbiter.MouseClickWithPriority(hx, hy, MouseButton.Left, 90, InputPriority.HazardDodge, ct);
+            return new CombatActionResult(true, $"step_out_hazard:{hazardPlan.TriggerHazard.ShortName} d={hazardPlan.TriggerHazard.DistanceFromPlayer:F1}");
+        }
 
         var hpPct = snap.Vitals?.HpPct ?? 100f;
         if (Config.KiteHpPct > 0f && hpPct < Config.KiteHpPct && world.FindHostileMonsters(KiteDangerRadius).Count > 0)

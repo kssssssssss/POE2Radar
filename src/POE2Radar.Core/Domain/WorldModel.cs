@@ -14,6 +14,8 @@ public enum WorldEventKind
     DialogOpened,
     DialogClosed,
     QuestCompleted,
+    PlayerDied,
+    PlayerRespawned,
 }
 
 public readonly record struct WorldEvent(
@@ -41,6 +43,15 @@ public sealed record EntityTrack(
 
 public sealed record BlacklistEntry(uint EntityId, DateTime ExpiresAtUtc, string Reason);
 
+public readonly record struct GroundHazard(
+    uint EntityId,
+    string Metadata,
+    string ShortName,
+    Vector2 Grid,
+    float Radius,
+    float ThreatWeight,
+    float DistanceFromPlayer);
+
 public sealed record WorldFrameInput(
     bool InGame,
     AreaIdentity Area,
@@ -51,7 +62,8 @@ public sealed record WorldFrameInput(
     IReadOnlyList<Poe2Live.Landmark> Landmarks,
     Poe2Live.TerrainData? Terrain,
     Poe2Live.NpcDialogInfo? NpcDialog,
-    IReadOnlyList<Poe2Live.QuestEntry>? Quests);
+    IReadOnlyList<Poe2Live.QuestEntry>? Quests,
+    Poe2Live.ResurrectDialogInfo? ResurrectDialog = null);
 
 public sealed class WorldModel
 {
@@ -69,6 +81,7 @@ public sealed class WorldModel
     private bool _dialogWasOpen;
     private string _dialogTitle = "";
     private bool _questsInitialized;
+    private bool _playerWasDead;
 
     public WorldModel(IClock? clock = null)
     {
@@ -102,6 +115,15 @@ public sealed class WorldModel
         }
     }
 
+    public bool IsPlayerDead
+    {
+        get
+        {
+            lock (_lock)
+                return _currentFrame?.Vitals?.IsDead ?? false;
+        }
+    }
+
     public IReadOnlyList<WorldEvent> Update(WorldFrameInput frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -131,6 +153,30 @@ public sealed class WorldModel
                     frame.Area.Code,
                     0,
                     $"hash=0x{frame.Area.Hash:X8} lvl={frame.AreaLevel}"));
+            }
+
+            if (frame.Vitals is { } vitals)
+            {
+                var isDead = vitals.IsDead;
+                if (isDead && !_playerWasDead)
+                {
+                    emitted.Add(new WorldEvent(
+                        now,
+                        WorldEventKind.PlayerDied,
+                        frame.Area.Code,
+                        0,
+                        $"pos=({frame.PlayerGrid.X:F0},{frame.PlayerGrid.Y:F0})"));
+                }
+                else if (!isDead && _playerWasDead)
+                {
+                    emitted.Add(new WorldEvent(
+                        now,
+                        WorldEventKind.PlayerRespawned,
+                        frame.Area.Code,
+                        0,
+                        $"hp={vitals.HpCur}/{vitals.HpUnreserved}"));
+                }
+                _playerWasDead = isDead;
             }
 
             if (frame.Entities is { Count: > 0 } entities)
@@ -521,6 +567,306 @@ public sealed class WorldModel
 
             return Vector2.UnitX;
         }
+    }
+
+    private static readonly string[] BenignHazardExclusions =
+    [
+        "Attachment", "Cosmetic", "Microtransaction", "Environment", "Decoration",
+        "Torch", "Campfire", "WorldItem", "MinimapIcon", "HealingWell",
+        "Bench", "Stash", "Waypoint", "Portal", "Hairstyle", "Hairtsyle",
+        "Outfit", "Audio", "Camera", "DrawCircle", "Landmark"
+    ];
+
+    private static readonly string[] HighThreatHazardKeywords =
+    [
+        "Meteor", "Slam", "Detonate", "Explosion", "Volatile", "Blast", "Beam",
+        "Laser", "Eruption", "Bomb", "Telegraph", "Strike", "Nova", "Shatter",
+        "Cataclysm", "Fissure", "Sunder", "Shockwave"
+    ];
+
+    private static readonly string[] GroundEffectHazardKeywords =
+    [
+        "Ground", "Burning", "Caustic", "Desecrated", "ChilledGround", "ShockedGround",
+        "Pool", "Puddle", "Vortex", "Tornado", "Storm", "Daemon", "Hazard",
+        "Effects/Monsters", "Effects/Spells", "AoE", "Trap", "Mine", "Wave",
+        "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood"
+    ];
+
+    private static readonly string[] ProjectileHazardKeywords =
+    [
+        "Projectile", "Arrow", "Bolt", "Fireball", "IceSpear",
+        "BallLightning", "MagmaOrb", "Mortar"
+    ];
+
+    public static bool TryClassifyGroundHazard(Poe2Live.EntityDot e, out float radius, out float threatWeight)
+    {
+        radius = 0f;
+        threatWeight = 0f;
+
+        if (e.IsFriendly) return false;
+        if (e.Category is Poe2Live.EntityCategory.Npc
+            or Poe2Live.EntityCategory.Chest
+            or Poe2Live.EntityCategory.Transition
+            or Poe2Live.EntityCategory.Player)
+            return false;
+
+        var meta = e.Metadata;
+        if (string.IsNullOrEmpty(meta)) return false;
+
+        if (e.Category == Poe2Live.EntityCategory.Monster && !e.IsAlive)
+            return false;
+
+        if (ContainsAnyIgnoreCase(meta, BenignHazardExclusions) || ContainsBenignLight(meta))
+            return false;
+
+        var isOther = e.Category == Poe2Live.EntityCategory.Other;
+        var isUntargetableMonster = e.Category == Poe2Live.EntityCategory.Monster && !e.IsTargetable;
+        var isVolatileMonster = e.Category == Poe2Live.EntityCategory.Monster
+            && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
+
+        float baseRadius;
+        if ((isOther || isUntargetableMonster || isVolatileMonster)
+            && ContainsAnyIgnoreCase(meta, HighThreatHazardKeywords))
+        {
+            baseRadius = 11f;
+            threatWeight = 3.0f;
+        }
+        else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
+        {
+            baseRadius = 5.5f;
+            threatWeight = 1.5f;
+        }
+        else if ((isOther || (isUntargetableMonster && !IsBossLike(e)))
+            && ContainsAnyIgnoreCase(meta, GroundEffectHazardKeywords))
+        {
+            baseRadius = 8.5f;
+            threatWeight = 2.0f;
+        }
+        else
+        {
+            return false;
+        }
+
+        var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.7f, 3.0f);
+        radius = baseRadius * scale;
+        return true;
+    }
+
+    public IReadOnlyList<GroundHazard> FindGroundHazards(float maxDist = 45f)
+    {
+        lock (_lock)
+            return FindGroundHazardsLocked(maxDist);
+    }
+
+    public bool IsStandingInHazard(out GroundHazard worstHazard)
+        => IsStandingInHazard(3.0f, out worstHazard);
+
+    public bool IsStandingInHazard(float safetyMargin, out GroundHazard worstHazard)
+    {
+        lock (_lock)
+            return IsStandingInHazardLocked(safetyMargin, out worstHazard);
+    }
+
+    public (Vector2 TargetGrid, GroundHazard TriggerHazard)? ComputeSafeDodgeTarget(
+        float dodgeDistance = 18f,
+        float safetyMargin = 4.0f)
+    {
+        lock (_lock)
+        {
+            if (!IsStandingInHazardLocked(safetyMargin, out var trigger))
+                return null;
+
+            var frame = _currentFrame!;
+            var player = frame.PlayerGrid;
+            var terrain = frame.Terrain;
+
+            var hazardSearchDist = MathF.Max(45f, dodgeDistance + 35f);
+            var hazards = FindGroundHazardsLocked(hazardSearchDist);
+
+            EvictExpiredBlacklistLocked(_clock.UtcNow);
+            var monsters = new List<Vector2>();
+            if (frame.Entities is { Count: > 0 } entities)
+            {
+                var monsterMaxDistSq = (dodgeDistance + 16f) * (dodgeDistance + 16f);
+                for (var i = 0; i < entities.Count; i++)
+                {
+                    var e = entities[i];
+                    if (!IsHostileMonster(e) || _blacklist.ContainsKey(e.Id)) continue;
+                    if (Vector2.DistanceSquared(e.Grid, player) <= monsterMaxDistSq)
+                        monsters.Add(e.Grid);
+                }
+            }
+
+            var awayFromTrigger = player - trigger.Grid;
+            var awayLen = awayFromTrigger.Length();
+            var awayDir = awayLen > 1e-4f ? awayFromTrigger / awayLen : Vector2.UnitX;
+
+            const int AngleCount = 16;
+            const float AngleStep = 2f * MathF.PI / AngleCount;
+            ReadOnlySpan<float> stepDistances = [dodgeDistance, dodgeDistance * 0.65f];
+
+            var hasBest = false;
+            var bestScore = float.NegativeInfinity;
+            var bestTarget = Vector2.Zero;
+
+            for (var s = 0; s < stepDistances.Length; s++)
+            {
+                var stepDist = stepDistances[s];
+                if (stepDist <= 0f) continue;
+
+                for (var a = 0; a < AngleCount; a++)
+                {
+                    var angle = a * AngleStep;
+                    var dir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                    var cand = player + dir * stepDist;
+
+                    if (terrain is not null)
+                    {
+                        var cx = (int)MathF.Round(cand.X);
+                        var cy = (int)MathF.Round(cand.Y);
+                        if (!terrain.IsWalkable(cx, cy)) continue;
+
+                        var mid = (player + cand) * 0.5f;
+                        var mx = (int)MathF.Round(mid.X);
+                        var my = (int)MathF.Round(mid.Y);
+                        if (!terrain.IsWalkable(mx, my)) continue;
+                    }
+
+                    var score = 0f;
+                    var minHazardClearance = float.PositiveInfinity;
+                    for (var hIdx = 0; hIdx < hazards.Count; hIdx++)
+                    {
+                        var h = hazards[hIdx];
+                        var clearance = Vector2.Distance(cand, h.Grid) - (h.Radius + safetyMargin);
+                        if (clearance < minHazardClearance)
+                            minHazardClearance = clearance;
+                        if (clearance <= 0f)
+                            score -= 1000f * h.ThreatWeight;
+                    }
+
+                    if (float.IsFinite(minHazardClearance))
+                        score += MathF.Min(minHazardClearance, 25f) * 4f;
+
+                    for (var mIdx = 0; mIdx < monsters.Count; mIdx++)
+                    {
+                        var mDist = Vector2.Distance(cand, monsters[mIdx]);
+                        if (mDist < 14f)
+                            score -= (14f - mDist) * 1.5f;
+                    }
+
+                    score += Vector2.Dot(dir, awayDir) * 8f;
+
+                    if (!hasBest || score > bestScore)
+                    {
+                        hasBest = true;
+                        bestScore = score;
+                        bestTarget = cand;
+                    }
+                }
+            }
+
+            if (hasBest)
+                return (bestTarget, trigger);
+
+            if (terrain is null)
+                return (player + awayDir * MathF.Max(dodgeDistance, 1f), trigger);
+
+            return null;
+        }
+    }
+
+    private IReadOnlyList<GroundHazard> FindGroundHazardsLocked(float maxDist)
+    {
+        if (_currentFrame is not { InGame: true, Entities: { Count: > 0 } entities })
+            return Array.Empty<GroundHazard>();
+
+        var player = _currentFrame.PlayerGrid;
+        var maxDistSq = maxDist < 0f ? 0f : maxDist * maxDist;
+        var result = new List<GroundHazard>();
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (!TryClassifyGroundHazard(e, out var radius, out var threatWeight)) continue;
+            var distSq = Vector2.DistanceSquared(e.Grid, player);
+            if (distSq > maxDistSq) continue;
+
+            result.Add(new GroundHazard(
+                e.Id,
+                e.Metadata,
+                ExtractShortName(e.Metadata),
+                e.Grid,
+                radius,
+                threatWeight,
+                MathF.Sqrt(distSq)));
+        }
+
+        if (result.Count == 0)
+            return Array.Empty<GroundHazard>();
+
+        result.Sort((a, b) => a.DistanceFromPlayer.CompareTo(b.DistanceFromPlayer));
+        return result;
+    }
+
+    private bool IsStandingInHazardLocked(float safetyMargin, out GroundHazard worstHazard)
+    {
+        worstHazard = default;
+        if (_currentFrame is not { InGame: true, Entities: { Count: > 0 } entities })
+            return false;
+
+        var player = _currentFrame.PlayerGrid;
+        var found = false;
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (!TryClassifyGroundHazard(e, out var radius, out var threatWeight)) continue;
+            var dist = Vector2.Distance(e.Grid, player);
+            if (dist > radius + safetyMargin) continue;
+
+            if (!found
+                || threatWeight > worstHazard.ThreatWeight
+                || (threatWeight == worstHazard.ThreatWeight && dist < worstHazard.DistanceFromPlayer))
+            {
+                worstHazard = new GroundHazard(
+                    e.Id,
+                    e.Metadata,
+                    ExtractShortName(e.Metadata),
+                    e.Grid,
+                    radius,
+                    threatWeight,
+                    dist);
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private static bool ContainsAnyIgnoreCase(string value, string[] keywords)
+    {
+        for (var i = 0; i < keywords.Length; i++)
+        {
+            if (value.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsBenignLight(string value)
+    {
+        var idx = 0;
+        while ((idx = value.IndexOf("Light", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var after = idx + 5;
+            if (after + 4 > value.Length
+                || !value.AsSpan(after, 4).Equals("ning".AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            idx = after;
+        }
+        return false;
     }
 
     private void EvictExpiredBlacklistLocked(DateTime now)

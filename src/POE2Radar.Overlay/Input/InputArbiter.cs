@@ -11,6 +11,7 @@ public enum InputPriority
     Objective = 30,
     Combat = 40,
     Dialog = 50,
+    HazardDodge = 80,
     Survival = 100,
 }
 
@@ -35,6 +36,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
     private readonly IClock _clock;
     private readonly int _maxActionsPerSecond;
     private readonly InputPriority _defaultPriority;
+    private readonly Func<DateTime, bool>? _isUserYielding;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Queue<DateTime> _actionTimestamps = new();
 
@@ -50,7 +52,8 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         IScriptInput backend,
         IClock? clock = null,
         int maxActionsPerSecond = 60,
-        InputPriority defaultPriority = InputPriority.Navigation)
+        InputPriority defaultPriority = InputPriority.Navigation,
+        Func<DateTime, bool>? isUserYielding = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
 
@@ -58,6 +61,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         _clock = clock ?? SystemClock.Instance;
         _maxActionsPerSecond = Math.Max(1, maxActionsPerSecond);
         _defaultPriority = defaultPriority;
+        _isUserYielding = isUserYielding ?? (backend is NativeScriptInput ? SendInputNative.IsUserMouseYielding : null);
     }
 
     public bool IsSurvivalActive =>
@@ -96,6 +100,12 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         }
 
         if (IsSurvivalActive)
+        {
+            Interlocked.Increment(ref _rejectedByPriority);
+            return false;
+        }
+
+        if (_isUserYielding is not null && _isUserYielding(_clock.UtcNow))
         {
             Interlocked.Increment(ref _rejectedByPriority);
             return false;

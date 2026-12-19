@@ -1,4 +1,6 @@
+using POE2Radar.Core.Domain;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Modules;
 
 #pragma warning disable IDE1006 // camelCase method names are intentional for JavaScript API ergonomics
 
@@ -10,13 +12,64 @@ public sealed class CombatApi
     private readonly PlayerApi _player;
     private readonly WorldApi _world;
     private readonly InputApi _input;
+    private readonly UiApi _ui;
+    private DateTime _lastHazardDodgeUtc = DateTime.MinValue;
 
-    internal CombatApi(ScriptHostContext ctx, PlayerApi player, WorldApi world, InputApi input)
+    internal CombatApi(ScriptHostContext ctx, PlayerApi player, WorldApi world, InputApi input, UiApi ui)
     {
         _ctx = ctx;
         _player = player;
         _world = world;
         _input = input;
+        _ui = ui;
+    }
+
+    public object dodgeHazard(IDictionary<string, object?>? opts = null)
+    {
+        var dodgeDist = (float)ScriptHostContext.OptDouble(opts, "dodgeDistance", 18);
+        var safetyMargin = (float)ScriptHostContext.OptDouble(opts, "safetyMargin", 3.5);
+        var cooldownMs = ScriptHostContext.OptInt(opts, "dodgeCooldownMs", 450);
+
+        var s = _ctx.Snap();
+        if (!s.InGame || (s.Vitals?.IsDead ?? false))
+            return new { dodged = false, reason = "not_alive", hazard = "", targetX = 0.0, targetY = 0.0 };
+
+        var wm = new WorldModel(_ctx.Clock);
+        wm.Update(new WorldFrameInput(
+            InGame: s.InGame,
+            Area: new AreaIdentity(s.AreaCode ?? "", s.AreaHash),
+            AreaLevel: s.AreaLevel,
+            PlayerGrid: s.PlayerGrid,
+            Vitals: s.Vitals,
+            Entities: s.Entities,
+            Landmarks: s.Landmarks,
+            Terrain: s.Terrain,
+            NpcDialog: s.NpcDialog,
+            Quests: s.Quests,
+            ResurrectDialog: s.ResurrectDialog));
+
+        var plan = wm.ComputeSafeDodgeTarget(dodgeDist, safetyMargin);
+        if (plan is not { } p)
+            return new { dodged = false, reason = "safe", hazard = "", targetX = 0.0, targetY = 0.0 };
+
+        var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(s, p.TargetGrid.X, p.TargetGrid.Y);
+        if (!_ctx.EnsureForegroundOrDryRun($"dodgeHazard:{p.TriggerHazard.ShortName} -> ({sx},{sy})"))
+            return new { dodged = false, reason = "not_focused", hazard = p.TriggerHazard.ShortName, targetX = Math.Round(p.TargetGrid.X, 1), targetY = Math.Round(p.TargetGrid.Y, 1) };
+
+        var now = _ctx.Clock.UtcNow;
+        var canRoll = _lastHazardDodgeUtc == DateTime.MinValue
+            || (now - _lastHazardDodgeUtc).TotalMilliseconds >= Math.Max(150, cooldownMs);
+
+        if (canRoll)
+        {
+            _lastHazardDodgeUtc = now;
+            _ctx.EffectiveInput.MouseMove(sx, sy);
+            _ctx.EffectiveInput.Tap(0x20, 40, _ctx.CancellationToken); // Space dodge roll
+            return new { dodged = true, reason = "dodge_roll", hazard = p.TriggerHazard.ShortName, targetX = Math.Round(p.TargetGrid.X, 1), targetY = Math.Round(p.TargetGrid.Y, 1) };
+        }
+
+        _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 90, _ctx.CancellationToken);
+        return new { dodged = true, reason = "dodge_step", hazard = p.TriggerHazard.ShortName, targetX = Math.Round(p.TargetGrid.X, 1), targetY = Math.Round(p.TargetGrid.Y, 1) };
     }
 
     public bool aimAt(object? entity)
@@ -56,6 +109,8 @@ public sealed class CombatApi
         var skills = ScriptHostContext.OptStringArray(opts, "skills", ["Q", "RMB"]);
         var holdMs = ScriptHostContext.OptInt(opts, "attackHoldMs", 90);
         var kiteHpPct = ScriptHostContext.OptDouble(opts, "kiteHpPct", 35);
+        var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
+        var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
 
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var startHash = _ctx.Snap().AreaHash;
@@ -69,6 +124,23 @@ public sealed class CombatApi
             var s = _ctx.Snap();
             if (!s.InGame || s.AreaHash != startHash)
                 return new { cleared = false, killed = seenIds.Count, remaining = 0, reason = "zone_changed" };
+
+            if (_player.isDead() || _ui.isResurrectOpen())
+            {
+                if (autoResurrect)
+                {
+                    _ctx.Log("[COMBAT] 检测到角色死亡，尝试点击重生");
+                    _ui.clickResurrect();
+                }
+                return new { cleared = false, killed = seenIds.Count, remaining = _world.findMonsters(radius).Length, reason = "player_died" };
+            }
+
+            if (dodgeHazards && _world.inHazard())
+            {
+                dodgeHazard(opts);
+                _ctx.Sleep(140);
+                continue;
+            }
 
             var monsters = _world.findMonsters(radius);
             if (monsters.Length == 0)

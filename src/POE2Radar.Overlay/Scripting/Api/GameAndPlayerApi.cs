@@ -85,6 +85,7 @@ public sealed class PlayerApi
     public double hpPct() => Math.Round(_ctx.Snap().Vitals?.HpPct ?? 100.0, 1);
     public double manaPct() => Math.Round(_ctx.Snap().Vitals?.ManaPct ?? 100.0, 1);
     public double esPct() => Math.Round(_ctx.Snap().Vitals?.EsPct ?? 0.0, 1);
+    public bool isDead() => _ctx.Snap().Vitals?.IsDead ?? false;
     public string name() => _ctx.Snap().PlayerName;
     public int level() => _ctx.Snap().PlayerLevel;
 

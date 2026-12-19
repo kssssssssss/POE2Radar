@@ -35,7 +35,11 @@ public sealed class RadarApp : IDisposable
     private readonly AutoRuleEngine _autoRules;
     private readonly InputArbiter _inputArbiter;
     private readonly ScriptEngine _scripts;
+    private readonly DeathRecoveryPlugin _deathRecovery;
+    private readonly HazardDodgePlugin _hazardDodge;
     private readonly StrategyRunner _strategy;
+    private readonly AutoLoginService _autoLogin;
+    private readonly bool _ownsAutoLogin;
     private readonly ApiServer _api;
     private readonly RadarSettings _radarSettings;
     private SettingsForm? _settingsForm;
@@ -54,10 +58,11 @@ public sealed class RadarApp : IDisposable
     private IReadOnlyList<Poe2Live.Landmark> _landmarks = Array.Empty<Poe2Live.Landmark>();
     private Poe2Live.TerrainData? _terrain;
     private Poe2Live.NpcDialogInfo _npcDialog = Poe2Live.NpcDialogInfo.Closed;
+    private Poe2Live.ResurrectDialogInfo _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
     private uint _areaHash;
     private nint _lastAreaInstance;
-    private nint _gameHwnd;
+    private volatile nint _gameHwnd;
     private volatile bool _shutdown;
 
     private DateTime _nextKeyAt = DateTime.MinValue;
@@ -101,15 +106,23 @@ public sealed class RadarApp : IDisposable
 
     public void RequestShutdown() => _shutdown = true;
 
-    public RadarApp(ProcessHandle process, MemoryReader reader, nint gameStateSlot)
+    private void SyncSafetySettings()
+    {
+        _deathRecovery.Enabled = _radarSettings.EnableAutoResurrect;
+        _deathRecovery.PreferCheckpoint = _radarSettings.ResurrectPreferCheckpoint;
+        _hazardDodge.Enabled = _radarSettings.EnableHazardDodge;
+        SendInputNative.UserYield.Enabled = _radarSettings.YieldOnUserMouse;
+        SendInputNative.UserYield.YieldDurationMs = _radarSettings.UserMouseYieldMs;
+        SendInputNative.UserYield.MoveThresholdPx = _radarSettings.UserMouseThresholdPx;
+    }
+
+    public RadarApp(ProcessHandle process, MemoryReader reader, nint gameStateSlot, AutoLoginService? sharedAutoLogin = null)
     {
         _process = process;
         _reader = reader;
         _live = new Poe2Live(reader, gameStateSlot);
         _cheats = new CheatManager(process, reader);
-        Console.WriteLine("\nScanning cheat patterns...");
-        _cheats.ScanAndResolve();
-        Console.WriteLine("Hotkeys: F1-F5 cheats, F6 script start/stop, F7 pathing, F8 auto-rules, F9 settings, F10 overlay, F11 web dashboard\n");
+        Console.WriteLine("Hotkeys: F1-F5 cheats, F6 script start/stop, F7 pathing, F8 auto-rules, F9 settings, F10 overlay, F11 web dashboard");
         _window = OverlayWindow.Create();
         _renderer = new OverlayRenderer(_window);
         var configDir = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? ".", "config");
@@ -121,16 +134,52 @@ public sealed class RadarApp : IDisposable
         _inputArbiter = new InputArbiter(NativeScriptInput.Instance);
         var scriptRuntime = new RadarScriptRuntime(this);
         _scripts = new ScriptEngine(scriptRuntime, scriptStorage);
+        _deathRecovery = new DeathRecoveryPlugin();
+        _hazardDodge = new HazardDodgePlugin();
+        SyncSafetySettings();
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
             new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
             new DefaultArpgCombatRoutine(),
-            new IPlugin[] { new AutoFlaskPlugin(_autoRules), new SessionRecorderPlugin() },
+            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, new SessionRecorderPlugin() },
             _inputArbiter);
-        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts, strategy: _strategy);
+        if (sharedAutoLogin is not null)
+        {
+            _autoLogin = sharedAutoLogin;
+            _ownsAutoLogin = false;
+            _autoLogin.AttachLiveProviders(
+                isInGame: () => _state.InGame,
+                getGameHwnd: () => _gameHwnd,
+                readLoginUi: () => _live.ReadLoginUiSnapshot());
+        }
+        else
+        {
+            _autoLogin = new AutoLoginService(
+                AutoLoginConfig.Load(Path.Combine(configDir, "auto_login.json")),
+                new LiveAutoLoginHost(
+                    isInGame: () => _state.InGame,
+                    getGameHwnd: () => _gameHwnd,
+                    readLoginUi: () => _live.ReadLoginUiSnapshot()));
+            _ownsAutoLogin = true;
+        }
+        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts, strategy: _strategy, autoLogin: _autoLogin);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
+
+        // Scan cheat AOB patterns asynchronously so the Web Dashboard is responsive in <0.2s.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Console.WriteLine("Scanning cheat patterns in background...");
+                _cheats.ScanAndResolve();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Background cheat scan error: {ex.Message}");
+            }
+        });
     }
 
     public void Run()
@@ -190,7 +239,9 @@ public sealed class RadarApp : IDisposable
                 _entities = _live.Entities(areaInstance);
                 _landmarks = _live.Landmarks(areaInstance);
                 _npcDialog = _live.ReadNpcDialog(inGameState);
+                _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
+                SyncSafetySettings();
                 UpdatePath(player);
             }
             TickAutoFlask(localPlayer, player);
@@ -198,6 +249,7 @@ public sealed class RadarApp : IDisposable
         else
         {
             _npcDialog = Poe2Live.NpcDialogInfo.Closed;
+            _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
             _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
 
@@ -227,7 +279,8 @@ public sealed class RadarApp : IDisposable
             WindowWidth: ww > 0 ? ww : _window.Width,
             WindowHeight: wh > 0 ? wh : _window.Height,
             NpcDialog: _npcDialog,
-            Quests: _quests);
+            Quests: _quests,
+            ResurrectDialog: _resurrectDialog);
 
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
             _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
@@ -367,6 +420,7 @@ public sealed class RadarApp : IDisposable
         _hasEs = v.EsUnreserved > 0;
 
         if (!_autoRules.Enabled) { _flaskNote = "OFF (F8)"; return; }
+        if (v.IsDead) { _flaskNote = "dead"; return; }
         if (GetForegroundWindow() != _gameHwnd) { _flaskNote = "paused"; return; }
         _flaskNote = "armed";
 
@@ -688,6 +742,7 @@ public sealed class RadarApp : IDisposable
     public void Dispose()
     {
         _api.Dispose();
+        if (_ownsAutoLogin) _autoLogin.Dispose();
         _strategy.Dispose();
         _scripts.Dispose();
         _inputArbiter.Dispose();

@@ -3,6 +3,7 @@ using Jint.Native;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Input;
 
 namespace POE2Radar.Overlay.Scripting;
 
@@ -91,10 +92,25 @@ internal sealed class ScriptHostContext
             while (Clock.UtcNow < waitUntil)
             {
                 Sleep(150);
-                if (Snap().IsFocused) return true;
+                if (Snap().IsFocused) break;
             }
-            return false;
+            if (!Snap().IsFocused) return false;
         }
+
+        // Auto-yield whenever the user manually moves the mouse, clicks, or holds Alt
+        if (Runtime.Input is NativeScriptInput
+            && SendInputNative.CheckUserMouseYield(Clock.UtcNow, out var newlyYielded, out var remainingMs))
+        {
+            if (newlyYielded)
+                Log($"[YIELD] 检测到手动鼠标操作，暂停脚本输入 {remainingMs}ms（停止操作后自动恢复，按 F6 停止脚本）");
+            while (SendInputNative.CheckUserMouseYield(Clock.UtcNow, out _, out _))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
+                Sleep(80);
+            }
+            if (!Snap().IsFocused) return false;
+        }
+
         return true;
     }
 

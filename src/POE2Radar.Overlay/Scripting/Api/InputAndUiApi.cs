@@ -177,6 +177,89 @@ public sealed class UiApi
         if (!_ctx.DryRun && waitAfterMs > 0) _ctx.Sleep(waitAfterMs);
         return true;
     }
+
+    public bool isResurrectOpen() => _ctx.Snap().ResurrectDialog?.IsOpen ?? false;
+
+    public ScriptUiOption[] resurrectButtons()
+    {
+        var s = _ctx.Snap();
+        var dlg = s.ResurrectDialog;
+        if (dlg == null || !dlg.IsOpen || dlg.Buttons.Count == 0)
+            return Array.Empty<ScriptUiOption>();
+
+        var scaleX = dlg.CanvasWidth > 0f && s.WindowWidth > 0 ? s.WindowWidth / (double)dlg.CanvasWidth : 1.0;
+        var scaleY = dlg.CanvasHeight > 0f && s.WindowHeight > 0 ? s.WindowHeight / (double)dlg.CanvasHeight : 1.0;
+
+        var result = new ScriptUiOption[dlg.Buttons.Count];
+        for (int i = 0; i < dlg.Buttons.Count; i++)
+        {
+            var n = dlg.Buttons[i];
+            var cx = n.X * scaleX;
+            var cy = n.Y * scaleY;
+            var cw = n.Width * scaleX;
+            var ch = n.Height * scaleY;
+            var sx = s.WindowX + (int)Math.Round(cx + cw * 0.5);
+            var sy = s.WindowY + (int)Math.Round(cy + ch * 0.5);
+            result[i] = new ScriptUiOption(
+                index: i,
+                text: n.Text,
+                x: Math.Round(cx, 1),
+                y: Math.Round(cy, 1),
+                width: Math.Round(cw, 1),
+                height: Math.Round(ch, 1),
+                screenX: sx,
+                screenY: sy,
+                visible: n.Visible);
+        }
+        return result;
+    }
+
+    public object clickResurrect(string preferPattern = "Checkpoint|檢查點|检查点|Hideout|藏身處|藏身处|Town|城鎮|城镇|Resurrect|Respawn|復活|复活", int waitAfterMs = 1200, bool allowFallbackCenter = true)
+    {
+        var s = _ctx.Snap();
+        var isDead = s.Vitals?.IsDead ?? false;
+        if (!isDead && !isResurrectOpen())
+            return new { ok = false, reason = "not_dead", button = (ScriptUiOption?)null };
+
+        var buttons = resurrectButtons();
+        ScriptUiOption? match = null;
+        if (buttons.Length > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(preferPattern))
+            {
+                foreach (var seg in preferPattern.Split('|'))
+                {
+                    var trimmed = seg.Trim();
+                    if (trimmed.Length == 0) continue;
+                    match = buttons.FirstOrDefault(b => b.visible && ScriptHostContext.MatchesPattern(b.text, trimmed));
+                    if (match != null) break;
+                }
+            }
+            match ??= buttons.FirstOrDefault(b => b.visible) ?? buttons[0];
+        }
+
+        if (match != null)
+        {
+            _input.click(match.screenX, match.screenY, "LMB", 50);
+            if (_ctx.DryRun)
+                return new { ok = true, reason = "dry_run_clicked", button = match };
+            if (waitAfterMs > 0) _ctx.Sleep(waitAfterMs);
+            return new { ok = true, reason = "clicked", button = match };
+        }
+
+        if (allowFallbackCenter && s.WindowWidth > 0 && s.WindowHeight > 0)
+        {
+            var fx = s.WindowX + (int)Math.Round(s.WindowWidth * 0.50);
+            var fy = s.WindowY + (int)Math.Round(s.WindowHeight * 0.72);
+            _input.click(fx, fy, "LMB", 50);
+            if (_ctx.DryRun)
+                return new { ok = true, reason = "dry_run_fallback_clicked", button = (ScriptUiOption?)null };
+            if (waitAfterMs > 0) _ctx.Sleep(waitAfterMs);
+            return new { ok = true, reason = "fallback_clicked", button = (ScriptUiOption?)null };
+        }
+
+        return new { ok = false, reason = "resurrect_button_not_found", button = (ScriptUiOption?)null };
+    }
 }
 
 public sealed class QuestApi
