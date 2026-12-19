@@ -54,10 +54,45 @@ public sealed class ApiServer : IDisposable
         {
             HttpListenerContext ctx;
             try { ctx = _listener.GetContext(); }
-            catch { return; }
-            try { Handle(ctx); }
-            catch (Exception ex) { TryWrite(ctx, 500, "application/json", JsonSerializer.Serialize(new { error = ex.Message }, Json)); }
+            catch (HttpListenerException) { return; }
+            catch (ObjectDisposedException) { return; }
+            catch
+            {
+                if (!_running) return;
+                continue;
+            }
+
+            if (!_running)
+            {
+                try { ctx.Response.Abort(); } catch { }
+                return;
+            }
+
+            _ = Task.Run(() => HandleSafe(ctx));
         }
+    }
+
+    private void HandleSafe(HttpListenerContext ctx)
+    {
+        try
+        {
+            if (string.Equals(ctx.Request.HttpMethod, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.AddHeader("Access-Control-Allow-Origin", "*");
+                ctx.Response.AddHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+                ctx.Response.AddHeader("Access-Control-Allow-Headers", "Content-Type");
+                ctx.Response.StatusCode = 204;
+                ctx.Response.Close();
+                return;
+            }
+            Handle(ctx);
+            if (ctx.Response.OutputStream.CanWrite && ctx.Response.ContentLength64 == 0)
+                TryWrite(ctx, 405, "application/json", JsonSerializer.Serialize(new { error = "method not allowed" }, Json));
+        }
+        catch (ObjectDisposedException) { }
+        catch (HttpListenerException) { }
+        catch (JsonException jex) { TryWrite(ctx, 400, "application/json", JsonSerializer.Serialize(new { error = $"bad json: {jex.Message}" }, Json)); }
+        catch (Exception ex) { TryWrite(ctx, 500, "application/json", JsonSerializer.Serialize(new { error = ex.Message }, Json)); }
     }
 
     private void Handle(HttpListenerContext ctx)
@@ -84,9 +119,31 @@ public sealed class ApiServer : IDisposable
                 {
                     s.InGame, areaCode = s.AreaCode, areaHash = s.AreaHash, areaLevel = s.AreaLevel,
                     mapVisible = s.MapVisible, zoom = s.Zoom,
-                    hpPct = s.HpPct, manaPct = s.ManaPct, autoFlask = s.AutoFlask, flask = s.FlaskNote,
+                    hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct, autoFlask = s.AutoFlask, flask = s.FlaskNote,
                     player = new { x = s.Player.X, y = s.Player.Y },
                     entityCount = s.Entities.Count, counts,
+                    exploredCount = s.ExploredCount,
+                    npcDialog = s.NpcDialog is { } dlg
+                        ? new
+                        {
+                            isOpen = dlg.IsOpen,
+                            title = dlg.Title,
+                            canvasWidth = dlg.CanvasWidth,
+                            canvasHeight = dlg.CanvasHeight,
+                            options = dlg.Options.Select(o => new
+                            {
+                                address = $"0x{o.Address:X}",
+                                text = o.Text,
+                                x = o.X,
+                                y = o.Y,
+                                width = o.Width,
+                                height = o.Height,
+                                visible = o.Visible,
+                                depth = o.Depth,
+                            }).ToArray(),
+                        }
+                        : null,
+                    quests = s.Quests,
                 });
                 break;
             }
@@ -172,14 +229,23 @@ public sealed class ApiServer : IDisposable
             case "/api/settings":
             {
                 if (method == "GET")
-                    WriteJson(ctx, _settings);
+                    TryWrite(ctx, 200, "application/json", _settings.ToJsonSnapshot());
                 else if (method == "POST")
                 {
                     var body = ReadBody(ctx);
                     var patch = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
                     if (patch != null) ApplySettings(patch);
-                    WriteJson(ctx, _settings);
+                    TryWrite(ctx, 200, "application/json", _settings.ToJsonSnapshot());
                 }
+                break;
+            }
+
+            case "/api/settings/reset":
+            {
+                if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
+                _settings.ResetToDefaults();
+                _settings.Save();
+                TryWrite(ctx, 200, "application/json", _settings.ToJsonSnapshot());
                 break;
             }
 
@@ -348,13 +414,18 @@ public sealed class ApiServer : IDisposable
                 var body = ReadBody(ctx);
                 var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
                 var dryRun = doc != null && doc.TryGetValue("dryRun", out var drEl) && drEl.ValueKind == JsonValueKind.True;
+                var debugMode = doc != null && doc.TryGetValue("debugMode", out var dbEl) && dbEl.ValueKind == JsonValueKind.True;
+                var pauseOnEntry = doc != null && doc.TryGetValue("pauseOnEntry", out var peEl) && peEl.ValueKind == JsonValueKind.True;
                 var name = doc != null && doc.TryGetValue("name", out var nEl) ? nEl.GetString() : null;
                 var code = doc != null && doc.TryGetValue("code", out var cEl) ? cEl.GetString() : null;
+                int[]? breakpoints = null;
+                if (doc != null && doc.TryGetValue("breakpoints", out var bpEl) && bpEl.ValueKind == JsonValueKind.Array)
+                    breakpoints = bpEl.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt32()).ToArray();
                 bool ok;
                 if (!string.IsNullOrEmpty(code))
-                    ok = _scripts.RunCode(code, string.IsNullOrEmpty(name) ? "<inline>" : name, dryRun);
+                    ok = _scripts.RunCode(code, string.IsNullOrEmpty(name) ? "<inline>" : name, dryRun, debugMode, breakpoints, pauseOnEntry);
                 else if (!string.IsNullOrEmpty(name))
-                    ok = _scripts.RunFile(name, dryRun);
+                    ok = _scripts.RunFile(name, dryRun, debugMode, breakpoints, pauseOnEntry);
                 else
                 { WriteJson(ctx, new { error = "missing name or code" }, 400); break; }
                 WriteJson(ctx, new { ok, status = _scripts.GetStatus() }, ok ? 200 : 404);
@@ -369,10 +440,94 @@ public sealed class ApiServer : IDisposable
                 break;
             }
 
+            case "/api/scripts/debug/breakpoints":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var bps = doc != null && doc.TryGetValue("breakpoints", out var bpEl) && bpEl.ValueKind == JsonValueKind.Array
+                    ? bpEl.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt32()).ToArray()
+                    : Array.Empty<int>();
+                _scripts.SetBreakpoints(bps);
+                WriteJson(ctx, new { ok = true, breakpoints = _scripts.GetStatus().Breakpoints });
+                break;
+            }
+
+            case "/api/scripts/debug/pause":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.Pause();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/debug/continue":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.Continue();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/debug/step-over":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.StepOver();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/debug/step-into":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.StepInto();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/debug/step-out":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                _scripts.StepOut();
+                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                break;
+            }
+
+            case "/api/scripts/validate":
+            {
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var code = doc != null && doc.TryGetValue("code", out var cEl) ? cEl.GetString() ?? "" : "";
+                WriteJson(ctx, ScriptEngine.ValidateSyntax(code));
+                break;
+            }
+
+            case "/api/scripts/eval":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                var body = ReadBody(ctx);
+                var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var expr = doc != null && doc.TryGetValue("expression", out var eEl) ? eEl.GetString() ?? "" : "";
+                var allowInput = doc != null && doc.TryGetValue("allowInput", out var aiEl) && aiEl.ValueKind == JsonValueKind.True;
+                WriteJson(ctx, _scripts.Evaluate(expr, allowInput));
+                break;
+            }
+
             case "/api/scripts/status":
             {
                 if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
                 WriteJson(ctx, _scripts.GetStatus());
+                break;
+            }
+
+            case "/api/scripts/sessions":
+            {
+                if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
+                WriteJson(ctx, new
+                {
+                    sessions = _scripts.GetRecentSessions(),
+                    dryRunActions = _scripts.GetLastDryRunActions(),
+                });
                 break;
             }
 
@@ -392,25 +547,28 @@ public sealed class ApiServer : IDisposable
 
     private void ApplySettings(Dictionary<string, JsonElement> patch)
     {
-        foreach (var (key, val) in patch)
+        _settings.WithLock(settings =>
         {
-            var prop = typeof(RadarSettings).GetProperties()
-                .FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase));
-            if (prop == null) continue;
-            try
+            foreach (var (key, val) in patch)
             {
-                if (prop.PropertyType == typeof(float))
-                    prop.SetValue(_settings, val.GetSingle());
-                else if (prop.PropertyType == typeof(bool))
-                    prop.SetValue(_settings, val.GetBoolean());
-                else if (prop.PropertyType == typeof(string))
-                    prop.SetValue(_settings, val.GetString());
-                else if (prop.PropertyType == typeof(int))
-                    prop.SetValue(_settings, val.GetInt32());
+                var prop = typeof(RadarSettings).GetProperties()
+                    .FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase));
+                if (prop == null || !prop.CanWrite) continue;
+                try
+                {
+                    if (prop.PropertyType == typeof(float))
+                        prop.SetValue(settings, val.GetSingle());
+                    else if (prop.PropertyType == typeof(bool))
+                        prop.SetValue(settings, val.GetBoolean());
+                    else if (prop.PropertyType == typeof(string))
+                        prop.SetValue(settings, val.GetString());
+                    else if (prop.PropertyType == typeof(int))
+                        prop.SetValue(settings, val.GetInt32());
+                }
+                catch { }
             }
-            catch { }
-        }
-        _settings.Save();
+            settings.Save();
+        });
     }
 
     private static string[]? _dbCache;
@@ -472,7 +630,11 @@ public sealed record RadarState(
     IReadOnlyList<Poe2Live.EntityDot> Entities,
     IReadOnlyList<Poe2Live.Landmark> Landmarks,
     float HpPct, float ManaPct, bool AutoFlask, string FlaskNote,
-    string AreaCode, string CharName, int CharLevel)
+    string AreaCode, string CharName, int CharLevel,
+    float EsPct = 0f,
+    int ExploredCount = 0,
+    Poe2Live.NpcDialogInfo? NpcDialog = null,
+    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

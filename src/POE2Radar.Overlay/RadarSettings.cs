@@ -265,29 +265,58 @@ public sealed class RadarSettings
     // Persistence
     private string? _filePath;
 
-    public void SetPath(string path) => _filePath = path;
+    [JsonIgnore]
+    public object SyncRoot { get; } = new();
+
+    public void WithLock(Action<RadarSettings> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (SyncRoot)
+        {
+            action(this);
+        }
+    }
+
+    public string ToJsonSnapshot()
+    {
+        lock (SyncRoot)
+        {
+            return JsonSerializer.Serialize(this, JsonOpts);
+        }
+    }
+
+    public void SetPath(string path)
+    {
+        lock (SyncRoot) _filePath = path;
+    }
 
     public void ResetToDefaults()
     {
-        var defaults = new RadarSettings();
-        foreach (var prop in typeof(RadarSettings).GetProperties())
+        lock (SyncRoot)
         {
-            if (!prop.CanWrite || prop.Name == "FilePath") continue;
-            try { prop.SetValue(this, prop.GetValue(defaults)); } catch { }
+            var defaults = new RadarSettings();
+            foreach (var prop in typeof(RadarSettings).GetProperties())
+            {
+                if (!prop.CanWrite || prop.Name == "FilePath") continue;
+                try { prop.SetValue(this, prop.GetValue(defaults)); } catch { }
+            }
+            Save();
         }
-        Save();
     }
 
     public void Save()
     {
-        if (_filePath == null) return;
-        try
+        lock (SyncRoot)
         {
-            var dir = Path.GetDirectoryName(_filePath);
-            if (dir != null) Directory.CreateDirectory(dir);
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(this, JsonOpts));
+            if (_filePath == null) return;
+            try
+            {
+                var dir = Path.GetDirectoryName(_filePath);
+                if (dir != null) Directory.CreateDirectory(dir);
+                File.WriteAllText(_filePath, JsonSerializer.Serialize(this, JsonOpts));
+            }
+            catch { }
         }
-        catch { }
     }
 
     public static RadarSettings Load(string path)

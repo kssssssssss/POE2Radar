@@ -1,5 +1,6 @@
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Input;
 
 namespace POE2Radar.Overlay.Scripting;
@@ -28,7 +29,9 @@ public sealed record ScriptGameSnapshot(
     int WindowX,
     int WindowY,
     int WindowWidth,
-    int WindowHeight);
+    int WindowHeight,
+    Poe2Live.NpcDialogInfo? NpcDialog = null,
+    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production
@@ -67,6 +70,7 @@ public interface IScriptRuntime
 {
     ScriptGameSnapshot GetSnapshot();
     IScriptInput Input { get; }
+    IClock Clock => SystemClock.Instance;
     bool AutoRulesEnabled { get; set; }
     void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label);
 }

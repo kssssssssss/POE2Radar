@@ -1,46 +1,87 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Jint;
+using Jint.Native;
 using Jint.Runtime;
+using Jint.Runtime.Debugger;
 
 namespace POE2Radar.Overlay.Scripting;
 
 public sealed record ScriptLogEntry(string Time, string Message);
+
+public sealed record DebugVariable(string Scope, string Name, string Type, string Value);
+
+public sealed record DebugFrame(string FunctionName, int Line, int Column);
+
+public sealed record DebugEvalResult(bool Ok, string Value, string? Error);
+
+public sealed record ScriptSyntaxCheck(bool Ok, int Line, int Column, string? Error);
 
 public sealed record ScriptStatus(
     bool Running,
     string ScriptName,
     string Step,
     bool DryRun,
+    bool DebugMode,
+    bool Paused,
+    int CurrentLine,
+    int ErrorLine,
     double ElapsedSec,
     string? LastError,
-    IReadOnlyList<ScriptLogEntry> Logs);
+    IReadOnlyList<int> Breakpoints,
+    IReadOnlyList<DebugVariable> Variables,
+    IReadOnlyList<DebugFrame> CallStack,
+    IReadOnlyList<ScriptLogEntry> Logs,
+    long SessionId = 0,
+    string State = "Idle",
+    int DryRunActionCount = 0);
 
 /// <summary>
-/// Manages execution of JavaScript campaign/automation scripts on a dedicated cancellable
-/// background thread using Jint. Guarantees immediate cancellation (even for infinite loops)
-/// and full key/mouse release on stop or failure.
+/// Manages execution &amp; interactive step-debugging of JavaScript campaign/automation scripts
+/// on a dedicated cancellable background thread using Jint 4, backed by isolated <see cref="ScriptSession"/>s.
+/// Supports line breakpoints, <c>debugger;</c>, Pause/Continue/StepOver/StepInto/StepOut,
+/// live local variable + call-stack inspection, syntax validation, and REPL expression evaluation.
 /// </summary>
 public sealed class ScriptEngine : IDisposable
 {
     private const int MaxLogs = 250;
+    private const int MaxRecentSessions = 20;
 
     private readonly IScriptRuntime _runtime;
     private readonly ScriptStorage _storage;
     private readonly object _lock = new();
+    private readonly object _lifecycleLock = new();
     private readonly Queue<ScriptLogEntry> _logs = new();
+    private readonly HashSet<int> _breakpoints = new();
+    private readonly Queue<ScriptSessionSummary> _recentSessions = new();
 
-    private CancellationTokenSource? _cts;
-    private Thread? _worker;
-    private volatile bool _running;
-    private string _scriptName = "";
-    private string _step = "";
-    private bool _dryRun;
-    private DateTime _startedAt;
-    private string? _lastError;
+    private long _nextSessionId;
+    private ScriptSession? _activeSession;
+    private ScriptSessionSummary? _lastSummary;
+    private string? _lastPreStartError;
+    private IReadOnlyList<DryRunAction> _lastDryRunActions = Array.Empty<DryRunAction>();
 
     public ScriptStorage Storage => _storage;
-    public bool IsRunning => _running;
-    public string CurrentScriptName => _scriptName;
-    public string CurrentStep => _step;
+
+    public bool IsRunning
+    {
+        get { lock (_lock) return _activeSession is { IsActive: true }; }
+    }
+
+    public bool IsPaused
+    {
+        get { lock (_lock) return _activeSession?.State == ScriptSessionState.Paused; }
+    }
+
+    public string CurrentScriptName
+    {
+        get { lock (_lock) return _activeSession?.ScriptName ?? _lastSummary?.ScriptName ?? ""; }
+    }
+
+    public string CurrentStep
+    {
+        get { lock (_lock) return _activeSession?.Step ?? _lastSummary?.LastStep ?? ""; }
+    }
 
     public ScriptEngine(IScriptRuntime runtime, ScriptStorage storage)
     {
@@ -48,70 +89,229 @@ public sealed class ScriptEngine : IDisposable
         _storage = storage;
     }
 
-    public bool RunFile(string name, bool dryRun = false)
+    public void SetBreakpoints(IEnumerable<int> lines)
+    {
+        lock (_lock)
+        {
+            _breakpoints.Clear();
+            foreach (var l in lines)
+                if (l > 0) _breakpoints.Add(l);
+        }
+    }
+
+    public bool RunFile(string name, bool dryRun = false, bool debugMode = false, IEnumerable<int>? breakpoints = null, bool pauseOnEntry = false)
     {
         var code = _storage.Read(name);
         if (code == null)
         {
             AppendLog($"[ERROR] 未找到脚本文件: {name}");
-            _lastError = $"Script not found: {name}";
+            lock (_lock) _lastPreStartError = $"Script not found: {name}";
             return false;
         }
-        return RunCode(code, name, dryRun);
+        return RunCode(code, name, dryRun, debugMode, breakpoints, pauseOnEntry);
     }
 
-    public bool RunCode(string code, string name = "<inline>", bool dryRun = false)
+    public bool RunCode(
+        string code,
+        string name = "<inline>",
+        bool dryRun = false,
+        bool debugMode = false,
+        IEnumerable<int>? breakpoints = null,
+        bool pauseOnEntry = false)
     {
-        Stop();
+        lock (_lifecycleLock)
+        {
+            Stop();
 
+            if (breakpoints != null) SetBreakpoints(breakpoints);
+
+            var sessionId = Interlocked.Increment(ref _nextSessionId);
+            var session = new ScriptSession(
+                sessionId: sessionId,
+                scriptName: name,
+                dryRun: dryRun,
+                debugMode: debugMode,
+                pauseOnEntry: pauseOnEntry,
+                dryRunLog: AppendLog,
+                startedAtUtc: _runtime.Clock.UtcNow,
+                utcNow: () => _runtime.Clock.UtcNow);
+
+            var worker = new Thread(() => ExecuteWorker(session, code))
+            {
+                IsBackground = true,
+                Name = $"ScriptWorker:{name}#{sessionId}",
+            };
+            session.Worker = worker;
+
+            lock (_lock)
+            {
+                _lastPreStartError = null;
+                _activeSession = session;
+            }
+
+            var modeTag = (debugMode, dryRun) switch
+            {
+                (true, true)   => " (DEBUG + DRY-RUN 模拟调试)",
+                (true, false)  => " (DEBUG 实时调试)",
+                (false, true)  => " (DRY-RUN 模拟模式)",
+                (false, false) => "",
+            };
+            AppendLog($"=== 启动脚本 [{name}]{modeTag} ===");
+
+            worker.Start();
+            return true;
+        }
+    }
+
+    public void Pause()
+    {
         lock (_lock)
         {
-            _cts = new CancellationTokenSource();
-            _running = true;
-            _scriptName = name;
-            _step = dryRun ? "模拟运行中..." : "启动中...";
-            _dryRun = dryRun;
-            _startedAt = DateTime.UtcNow;
-            _lastError = null;
+            if (_activeSession is { IsActive: true, DebugMode: true } session)
+                session.PauseRequested = true;
+        }
+    }
+
+    public void Continue() => SignalDebugCommand(ScriptDebugCommand.Continue);
+    public void StepOver() => SignalDebugCommand(ScriptDebugCommand.StepOver);
+    public void StepInto() => SignalDebugCommand(ScriptDebugCommand.StepInto);
+    public void StepOut()  => SignalDebugCommand(ScriptDebugCommand.StepOut);
+
+    private void SignalDebugCommand(ScriptDebugCommand cmd)
+    {
+        ScriptSession? session;
+        lock (_lock)
+        {
+            session = _activeSession;
+            if (session == null || !session.IsActive || !session.DebugMode) return;
+            session.PauseRequested = false;
+            session.NextCommand = cmd;
+            if (cmd == ScriptDebugCommand.Continue)
+            {
+                session.LastPausedLine = -1;
+                session.LastPausedColumn = -1;
+            }
+        }
+        session.WakeDebugger();
+    }
+
+    /// <summary>
+    /// Evaluate a JavaScript expression. When the debugger is paused, evaluates inside the paused
+    /// call frame (seeing all local/closure variables). Otherwise evaluates against live game APIs
+    /// in a safe short-lived sandbox (dry-run by default).
+    /// </summary>
+    public DebugEvalResult Evaluate(string expression, bool allowInput = false)
+    {
+        if (string.IsNullOrWhiteSpace(expression))
+            return new DebugEvalResult(false, "", "Empty expression");
+
+        // 1) If paused in debugger, dispatch evaluation onto the paused worker thread
+        ScriptEvalRequest? req = null;
+        lock (_lock)
+        {
+            if (_activeSession is { State: ScriptSessionState.Paused } session)
+                req = session.TryEnqueueEval(expression);
+        }
+        if (req != null)
+        {
+            return req.WaitResult(3000)
+                ?? new DebugEvalResult(false, "", "Evaluation timed out while paused");
         }
 
-        AppendLog($"=== 启动脚本 [{name}]{(dryRun ? " (DRY-RUN 模拟模式)" : "")} ===");
-
-        var ct = _cts.Token;
-        _worker = new Thread(() => ExecuteWorker(code, name, dryRun, ct))
+        // 2) Otherwise run a one-shot REPL evaluation against live game state
+        try
         {
-            IsBackground = true,
-            Name = $"ScriptWorker:{name}",
-        };
-        _worker.Start();
-        return true;
+            using var cts = new CancellationTokenSource(3000);
+            var logs = new List<string>();
+            var api = new ScriptHostApi(
+                _runtime, _storage,
+                m => logs.Add(m),
+                _ => { },
+                dryRun: !allowInput,
+                cts.Token);
+
+            var engine = new Engine(opts =>
+            {
+                opts.CancellationToken(cts.Token);
+                opts.LimitRecursion(32);
+                opts.LimitMemory(32_000_000);
+            });
+            BindHostApi(engine, api);
+
+            var val = engine.Evaluate(expression);
+            var formatted = FormatJsValue(engine, val);
+            if (logs.Count > 0)
+                formatted = string.Join("\n", logs) + (formatted == "undefined" ? "" : "\n=> " + formatted);
+            return new DebugEvalResult(true, formatted, null);
+        }
+        catch (JavaScriptException jsEx)
+        {
+            return new DebugEvalResult(false, "", $"JS 错误 (行 {jsEx.Location.Start.Line}): {jsEx.Message}");
+        }
+        catch (Exception ex)
+        {
+            return new DebugEvalResult(false, "", $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Validate JavaScript syntax without executing the script.</summary>
+    public static ScriptSyntaxCheck ValidateSyntax(string code)
+    {
+        try
+        {
+            Engine.PrepareScript(code ?? "");
+            return new ScriptSyntaxCheck(true, 0, 0, null);
+        }
+        catch (Acornima.ParseErrorException parseEx)
+        {
+            return new ScriptSyntaxCheck(false, parseEx.LineNumber, parseEx.Column, parseEx.Description ?? parseEx.Message);
+        }
+        catch (JavaScriptException jsEx)
+        {
+            return new ScriptSyntaxCheck(false, jsEx.Location.Start.Line, jsEx.Location.Start.Column, jsEx.Message);
+        }
+        catch (Exception ex)
+        {
+            if (ex.InnerException is Acornima.ParseErrorException innerParse)
+                return new ScriptSyntaxCheck(false, innerParse.LineNumber, innerParse.Column, innerParse.Description ?? innerParse.Message);
+            var m = System.Text.RegularExpressions.Regex.Match(ex.Message, @"\((\d+):(\d+)\)");
+            var ln = m.Success && int.TryParse(m.Groups[1].Value, out var l) ? l : 1;
+            var col = m.Success && int.TryParse(m.Groups[2].Value, out var c) ? c : 1;
+            return new ScriptSyntaxCheck(false, ln, col, ex.Message);
+        }
     }
 
     public void Stop()
     {
+        ScriptSession? session;
         Thread? workerToJoin;
         lock (_lock)
         {
-            if (_cts == null) return;
-            try { _cts.Cancel(); } catch { }
-            workerToJoin = _worker;
+            session = _activeSession;
+            if (session == null) return;
+            if (session.IsActive)
+                session.State = ScriptSessionState.Stopping;
+            workerToJoin = session.Worker;
         }
+
+        // Cancel token and wake any blocked paused-eval BEFORE joining worker to prevent deadlocks
+        session.CancelAndWakePendingEval();
 
         if (workerToJoin != null && workerToJoin != Thread.CurrentThread && workerToJoin.IsAlive)
             workerToJoin.Join(1500);
 
-        _runtime.Input.ReleaseAll();
+        if (!session.DryRun)
+            _runtime.Input.ReleaseAll();
         _runtime.SetScriptPathHighlight(null, null);
 
         lock (_lock)
         {
-            _cts?.Dispose();
-            _cts = null;
-            _worker = null;
-            if (_running)
+            if (ReferenceEquals(_activeSession, session))
             {
-                _running = false;
-                _step = "已停止";
+                session.Step = "已停止";
+                session.MarkEnded(ScriptSessionState.Cancelled, _runtime.Clock.UtcNow);
+                RecordFinishedSessionLocked(session);
+                _activeSession = null;
             }
         }
     }
@@ -120,23 +320,109 @@ public sealed class ScriptEngine : IDisposable
     public bool WaitForExit(int timeoutMs = 10000)
     {
         Thread? w;
-        lock (_lock) w = _worker;
+        lock (_lock) w = _activeSession?.Worker;
         return w == null || w.Join(timeoutMs);
+    }
+
+    /// <summary>Wait until the debugger pauses on a breakpoint or step (for tests).</summary>
+    public bool WaitUntilPaused(int timeoutMs = 5000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds <= timeoutMs)
+        {
+            if (IsPaused) return true;
+            if (!IsRunning) return false;
+            Thread.Sleep(15);
+        }
+        return IsPaused;
     }
 
     public ScriptStatus GetStatus()
     {
         lock (_lock)
         {
-            var elapsed = _running ? (DateTime.UtcNow - _startedAt).TotalSeconds : 0.0;
+            var bps = _breakpoints.OrderBy(x => x).ToArray();
+            var logs = _logs.ToArray();
+
+            if (_activeSession is { } active)
+            {
+                var elapsed = Math.Max(0.0, (_runtime.Clock.UtcNow - active.StartedAtUtc).TotalSeconds);
+                return new ScriptStatus(
+                    Running: active.IsActive,
+                    ScriptName: active.ScriptName,
+                    Step: active.Step,
+                    DryRun: active.DryRun,
+                    DebugMode: active.DebugMode,
+                    Paused: active.State == ScriptSessionState.Paused,
+                    CurrentLine: active.CurrentLine,
+                    ErrorLine: active.ErrorLine,
+                    ElapsedSec: Math.Round(elapsed, 1),
+                    LastError: active.LastError,
+                    Breakpoints: bps,
+                    Variables: active.Variables,
+                    CallStack: active.CallStack,
+                    Logs: logs,
+                    SessionId: active.SessionId,
+                    State: active.State.ToString(),
+                    DryRunActionCount: active.DryRunGuard?.ActionCount ?? 0);
+            }
+
+            if (_lastSummary is { } last)
+            {
+                return new ScriptStatus(
+                    Running: false,
+                    ScriptName: last.ScriptName,
+                    Step: last.LastStep,
+                    DryRun: last.DryRun,
+                    DebugMode: last.DebugMode,
+                    Paused: false,
+                    CurrentLine: 0,
+                    ErrorLine: last.ErrorLine,
+                    ElapsedSec: 0.0,
+                    LastError: _lastPreStartError ?? last.LastError,
+                    Breakpoints: bps,
+                    Variables: Array.Empty<DebugVariable>(),
+                    CallStack: Array.Empty<DebugFrame>(),
+                    Logs: logs,
+                    SessionId: last.SessionId,
+                    State: last.FinalState.ToString(),
+                    DryRunActionCount: last.DryRunActionCount);
+            }
+
             return new ScriptStatus(
-                Running: _running,
-                ScriptName: _scriptName,
-                Step: _step,
-                DryRun: _dryRun,
-                ElapsedSec: Math.Round(elapsed, 1),
-                LastError: _lastError,
-                Logs: _logs.ToArray());
+                Running: false,
+                ScriptName: "",
+                Step: "",
+                DryRun: false,
+                DebugMode: false,
+                Paused: false,
+                CurrentLine: 0,
+                ErrorLine: 0,
+                ElapsedSec: 0.0,
+                LastError: _lastPreStartError,
+                Breakpoints: bps,
+                Variables: Array.Empty<DebugVariable>(),
+                CallStack: Array.Empty<DebugFrame>(),
+                Logs: logs,
+                SessionId: 0,
+                State: ScriptSessionState.Idle.ToString(),
+                DryRunActionCount: 0);
+        }
+    }
+
+    public IReadOnlyList<ScriptSessionSummary> GetRecentSessions()
+    {
+        lock (_lock)
+            return _recentSessions.ToArray();
+    }
+
+    public IReadOnlyList<DryRunAction> GetLastDryRunActions()
+    {
+        lock (_lock)
+        {
+            if (_activeSession?.DryRunGuard is { } activeGuard)
+                return activeGuard.RecordedActions;
+            return _lastDryRunActions;
         }
     }
 
@@ -145,76 +431,292 @@ public sealed class ScriptEngine : IDisposable
         lock (_lock) _logs.Clear();
     }
 
-    private void ExecuteWorker(string code, string name, bool dryRun, CancellationToken ct)
+    private void RecordFinishedSessionLocked(ScriptSession session)
     {
+        var summary = session.ToSummary(_runtime.Clock.UtcNow);
+        _lastSummary = summary;
+        _recentSessions.Enqueue(summary);
+        while (_recentSessions.Count > MaxRecentSessions)
+            _recentSessions.Dequeue();
+        if (session.DryRunGuard != null)
+            _lastDryRunActions = session.DryRunGuard.RecordedActions;
+    }
+
+    private void ExecuteWorker(ScriptSession session, string code)
+    {
+        var ct = session.Cts.Token;
+        var finalState = ScriptSessionState.Completed;
         try
         {
+            session.State = ScriptSessionState.Running;
+
             var api = new ScriptHostApi(
                 _runtime,
                 _storage,
                 AppendLog,
-                step => { lock (_lock) _step = step; },
-                dryRun,
-                ct);
+                step => session.Step = step,
+                session.DryRun,
+                ct,
+                session.DryRunGuard);
 
             var engine = new Engine(opts =>
             {
                 opts.CancellationToken(ct);
                 opts.LimitRecursion(64);
                 opts.LimitMemory(64_000_000);
+                if (session.DebugMode)
+                {
+                    opts.DebugMode(true);
+                    opts.DebuggerStatementHandling(DebuggerStatementHandling.Script);
+                    opts.InitialStepMode(StepMode.Into);
+                }
             });
-            api.BindEngine(engine);
+            BindHostApi(engine, api);
 
-            engine.SetValue("log", new Action<object?>(api.Log));
-            engine.SetValue("sleep", new Action<int>(api.Sleep));
-            engine.SetValue("waitUntil", new Func<Jint.Native.JsValue, int, int, bool>(api.WaitUntil));
-            engine.SetValue("isRunning", new Func<bool>(api.IsRunning));
+            if (session.DebugMode)
+            {
+                engine.Debugger.Step += (_, info) => OnDebugHook(session, engine, info, isExplicitBreak: false);
+                engine.Debugger.Break += (_, info) => OnDebugHook(session, engine, info, isExplicitBreak: true);
+            }
 
-            engine.SetValue("game", api.Game);
-            engine.SetValue("player", api.Player);
-            engine.SetValue("world", api.World);
-            engine.SetValue("nav", api.Nav);
-            engine.SetValue("combat", api.Combat);
-            engine.SetValue("input", api.Input);
-            engine.SetValue("script", api.Script);
-
-            engine.Execute(code);
-            AppendLog($"=== 脚本 [{name}] 正常结束 ===");
-            lock (_lock) _step = "已完成";
+            engine.Execute(code, session.ScriptName);
+            AppendLog($"=== 脚本 [{session.ScriptName}] 正常结束 ===");
+            session.Step = "已完成";
+            session.CurrentLine = 0;
+            finalState = ScriptSessionState.Completed;
         }
         catch (OperationCanceledException)
         {
-            AppendLog($"=== 脚本 [{name}] 已中止 ===");
-            lock (_lock) _step = "已中止";
+            AppendLog($"=== 脚本 [{session.ScriptName}] 已中止 ===");
+            session.Step = "已中止";
+            finalState = ScriptSessionState.Cancelled;
         }
         catch (ExecutionCanceledException)
         {
-            AppendLog($"=== 脚本 [{name}] 已强制中止 ===");
-            lock (_lock) _step = "已中止";
+            AppendLog($"=== 脚本 [{session.ScriptName}] 已强制中止 ===");
+            session.Step = "已中止";
+            finalState = ScriptSessionState.Cancelled;
+        }
+        catch (Acornima.ParseErrorException synEx)
+        {
+            var msg = $"语法错误 (行 {synEx.LineNumber}, 列 {synEx.Column}): {synEx.Description ?? synEx.Message}";
+            AppendLog($"[ERROR] {msg}");
+            session.LastError = msg;
+            session.ErrorLine = synEx.LineNumber;
+            session.Step = "语法错误";
+            finalState = ScriptSessionState.Faulted;
         }
         catch (JavaScriptException jsEx)
         {
-            var msg = $"JS 错误 (行 {jsEx.Location.Start.Line}): {jsEx.Message}";
+            var line = jsEx.Location.Start.Line;
+            var msg = $"JS 错误 (行 {line}): {jsEx.Message}";
             AppendLog($"[ERROR] {msg}");
-            lock (_lock) { _lastError = msg; _step = "异常终止"; }
+            session.LastError = msg;
+            session.ErrorLine = line;
+            session.Step = "异常终止";
+            finalState = ScriptSessionState.Faulted;
         }
         catch (Exception ex)
         {
             var msg = $"{ex.GetType().Name}: {ex.Message}";
             AppendLog($"[ERROR] {msg}");
-            lock (_lock) { _lastError = msg; _step = "异常终止"; }
+            session.LastError = msg;
+            session.Step = "异常终止";
+            finalState = ScriptSessionState.Faulted;
         }
         finally
         {
-            if (!dryRun) _runtime.Input.ReleaseAll();
-            _runtime.SetScriptPathHighlight(null, null);
-            lock (_lock) _running = false;
+            session.MarkEnded(finalState, _runtime.Clock.UtcNow);
+            session.CancelAndWakePendingEval();
+
+            bool isCurrent;
+            lock (_lock)
+            {
+                isCurrent = ReferenceEquals(_activeSession, session);
+                if (isCurrent)
+                {
+                    RecordFinishedSessionLocked(session);
+                    _activeSession = null;
+                }
+            }
+
+            if (isCurrent)
+            {
+                if (!session.DryRun) _runtime.Input.ReleaseAll();
+                _runtime.SetScriptPathHighlight(null, null);
+            }
+
+            session.Dispose();
         }
+    }
+
+    private StepMode OnDebugHook(ScriptSession session, Engine engine, DebugInformation info, bool isExplicitBreak)
+    {
+        var ct = session.Cts.Token;
+        ct.ThrowIfCancellationRequested();
+
+        var line = info.Location.Start.Line;
+        var col = info.Location.Start.Column;
+        var depth = info.CallStack.Count;
+        session.CurrentLine = line;
+
+        bool shouldPause;
+        lock (_lock)
+        {
+            var samePoint = line == session.LastPausedLine && col == session.LastPausedColumn;
+            var hitBp = _breakpoints.Contains(line) && !samePoint;
+            shouldPause = isExplicitBreak
+                || session.PauseRequested
+                || hitBp
+                || (session.NextCommand == ScriptDebugCommand.StepInto && line != session.LastPausedLine)
+                || (session.NextCommand == ScriptDebugCommand.StepOver && depth <= session.StepTargetDepth && line != session.LastPausedLine)
+                || (session.NextCommand == ScriptDebugCommand.StepOut && depth < session.StepTargetDepth);
+        }
+
+        if (!shouldPause)
+            return StepMode.Into;
+
+        if (!session.DryRun) _runtime.Input.ReleaseAll();
+
+        var vars = SnapshotVariables(engine, info);
+        var stack = SnapshotCallStack(info);
+
+        lock (_lock)
+        {
+            session.PauseRequested = false;
+            session.NextCommand = ScriptDebugCommand.None;
+            session.LastPausedLine = line;
+            session.LastPausedColumn = col;
+            session.StepTargetDepth = depth;
+            session.Variables = vars;
+            session.CallStack = stack;
+            session.Step = $"已暂停于第 {line} 行";
+            session.State = ScriptSessionState.Paused;
+            session.DebugWake.Reset();
+        }
+        AppendLog($"[DEBUG] 暂停于第 {line} 行 ({stack.FirstOrDefault()?.FunctionName ?? "<top>"})");
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            session.DebugWake.Wait(100, ct);
+            session.DebugWake.Reset();
+
+            while (session.TryDequeueEval() is { } evalReq)
+            {
+                try
+                {
+                    var val = engine.Debugger.Evaluate(evalReq.Expression);
+                    evalReq.TryComplete(new DebugEvalResult(true, FormatJsValue(engine, val), null));
+                }
+                catch (Exception ex)
+                {
+                    evalReq.TryComplete(new DebugEvalResult(false, "", ex.Message));
+                }
+            }
+
+            bool resume;
+            lock (_lock)
+            {
+                resume = session.NextCommand != ScriptDebugCommand.None;
+                if (resume)
+                {
+                    session.State = ScriptSessionState.Running;
+                    session.Step = "调试运行中...";
+                }
+            }
+
+            if (resume)
+                return StepMode.Into;
+        }
+    }
+
+    private static IReadOnlyList<DebugFrame> SnapshotCallStack(DebugInformation info)
+    {
+        var list = new List<DebugFrame>();
+        foreach (var f in info.CallStack)
+        {
+            var fn = string.IsNullOrEmpty(f.FunctionName) ? "<global>" : f.FunctionName;
+            list.Add(new DebugFrame(fn, f.Location.Start.Line, f.Location.Start.Column));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<DebugVariable> SnapshotVariables(Engine engine, DebugInformation info)
+    {
+        var list = new List<DebugVariable>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var skipHosts = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "script",
+        };
+
+        foreach (var scope in info.CurrentScopeChain)
+        {
+            if (scope.ScopeType == DebugScopeType.Global) continue;
+            var scopeName = scope.ScopeType.ToString();
+            foreach (var name in scope.BindingNames)
+            {
+                if (skipHosts.Contains(name) || !seen.Add($"{scopeName}:{name}")) continue;
+                try
+                {
+                    var v = scope.GetBindingValue(name);
+                    if (v is null)
+                        list.Add(new DebugVariable(scopeName, name, "TDZ", "<uninitialized>"));
+                    else
+                        list.Add(new DebugVariable(scopeName, name, v.Type.ToString(), FormatJsValue(engine, v)));
+                }
+                catch { }
+                if (list.Count >= 60) return list;
+            }
+        }
+        return list;
+    }
+
+    private static string FormatJsValue(Engine engine, JsValue val)
+    {
+        if (val.IsUndefined()) return "undefined";
+        if (val.IsNull()) return "null";
+        if (val.IsBoolean() || val.IsNumber()) return val.ToString();
+        if (val.IsString()) return JsonSerializer.Serialize(val.AsString());
+        if (val.IsObject())
+        {
+            try
+            {
+                var obj = val.ToObject();
+                var json = JsonSerializer.Serialize(obj);
+                return json.Length > 400 ? json[..400] + "…" : json;
+            }
+            catch
+            {
+                return val.ToString();
+            }
+        }
+        return val.ToString();
+    }
+
+    private static void BindHostApi(Engine engine, ScriptHostApi api)
+    {
+        api.BindEngine(engine);
+        engine.SetValue("log", new Action<object?>(api.Log));
+        engine.SetValue("sleep", new Action<int>(api.Sleep));
+        engine.SetValue("waitUntil", new Func<JsValue, int, int, bool>(api.WaitUntil));
+        engine.SetValue("isRunning", new Func<bool>(api.IsRunning));
+
+        engine.SetValue("game", api.Game);
+        engine.SetValue("player", api.Player);
+        engine.SetValue("world", api.World);
+        engine.SetValue("nav", api.Nav);
+        engine.SetValue("combat", api.Combat);
+        engine.SetValue("input", api.Input);
+        engine.SetValue("ui", api.Ui);
+        engine.SetValue("quest", api.Quest);
+        engine.SetValue("script", api.Script);
     }
 
     private void AppendLog(string message)
     {
-        var ts = DateTime.Now.ToString("HH:mm:ss");
+        var ts = _runtime.Clock.UtcNow.ToLocalTime().ToString("HH:mm:ss");
         Console.WriteLine($"[Script {ts}] {message}");
         lock (_lock)
         {

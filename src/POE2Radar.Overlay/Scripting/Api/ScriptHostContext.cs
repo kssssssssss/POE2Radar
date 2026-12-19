@@ -1,0 +1,188 @@
+using Jint;
+using Jint.Native;
+using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Game;
+using POE2Radar.Core.Time;
+
+namespace POE2Radar.Overlay.Scripting;
+
+internal sealed class ScriptHostContext
+{
+    private readonly Action<string> _log;
+    private readonly Action<string> _setStep;
+
+    public IScriptRuntime Runtime { get; }
+    public IScriptInput EffectiveInput { get; }
+    public DryRunInputGuard? DryRunGuard { get; }
+    public ScriptStorage Storage { get; }
+    public IClock Clock { get; }
+    public CancellationToken CancellationToken { get; }
+    public bool DryRun { get; }
+    public Engine? Engine { get; set; }
+
+    public ScriptHostContext(
+        IScriptRuntime runtime,
+        ScriptStorage storage,
+        Action<string> log,
+        Action<string> setStep,
+        bool dryRun,
+        CancellationToken ct,
+        DryRunInputGuard? dryRunGuard = null)
+    {
+        Runtime = runtime;
+        Storage = storage;
+        _log = log;
+        _setStep = setStep;
+        DryRun = dryRun;
+        CancellationToken = ct;
+        Clock = runtime.Clock;
+        DryRunGuard = dryRun
+            ? (dryRunGuard ?? new DryRunInputGuard(log, () => Clock.UtcNow))
+            : null;
+        EffectiveInput = DryRunGuard ?? runtime.Input;
+    }
+
+    public ScriptGameSnapshot Snap() => Runtime.GetSnapshot();
+
+    public void Log(object? msg) => _log(msg?.ToString() ?? "null");
+
+    public void SetStep(string step) => _setStep(step ?? "");
+
+    public bool IsRunning() => !CancellationToken.IsCancellationRequested;
+
+    public void Sleep(int ms)
+    {
+        if (ms <= 0)
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
+        Clock.Sleep(ms, CancellationToken);
+    }
+
+    public bool WaitUntil(JsValue predicate, int timeoutMs = 15000, int pollMs = 100)
+    {
+        if (Engine == null || predicate.IsNull() || predicate.IsUndefined()) return false;
+        pollMs = Math.Clamp(pollMs, 20, 1000);
+        var deadline = Clock.UtcNow.AddMilliseconds(Math.Max(0, timeoutMs));
+        while (Clock.UtcNow <= deadline)
+        {
+            CancellationToken.ThrowIfCancellationRequested();
+            var res = Engine.Invoke(predicate);
+            if (!res.IsNull() && !res.IsUndefined() && res.AsBoolean())
+                return true;
+            Sleep(pollMs);
+        }
+        return false;
+    }
+
+    public bool EnsureForegroundOrDryRun(string actionDesc)
+    {
+        CancellationToken.ThrowIfCancellationRequested();
+        if (DryRun)
+            return true;
+
+        var s = Snap();
+        if (!s.IsFocused)
+        {
+            // Never send OS input to non-game windows; pause briefly until user refocuses PoE2.
+            Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
+            var waitUntil = Clock.UtcNow.AddSeconds(3);
+            while (Clock.UtcNow < waitUntil)
+            {
+                Sleep(150);
+                if (Snap().IsFocused) return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public static string ShortName(string meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return "";
+        var slash = meta.LastIndexOf('/');
+        var name = slash >= 0 ? meta[(slash + 1)..] : meta;
+        var at = name.IndexOf('@');
+        return at >= 0 ? name[..at] : name;
+    }
+
+    public static bool MatchesPattern(string text, string pattern)
+    {
+        if (string.IsNullOrEmpty(pattern)) return true;
+        if (pattern.Contains('*') || pattern.Contains('?'))
+        {
+            var regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern)
+                .Replace("\\*", ".*").Replace("\\?", ".") + "$";
+            return System.Text.RegularExpressions.Regex.IsMatch(text, regex,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+        return text.Contains(pattern, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static ScriptEntity ToScriptEntity(Poe2Live.EntityDot e, NumVec2 playerGrid)
+    {
+        var dist = (e.Grid - playerGrid).Length();
+        return new ScriptEntity(
+            id: e.Id,
+            address: $"0x{e.Address:X}",
+            category: e.Category.ToString(),
+            metadata: e.Metadata,
+            shortName: ShortName(e.Metadata),
+            x: Math.Round(e.Grid.X, 1),
+            y: Math.Round(e.Grid.Y, 1),
+            worldX: Math.Round(e.World.X, 1),
+            worldY: Math.Round(e.World.Y, 1),
+            worldZ: Math.Round(e.World.Z, 1),
+            dist: Math.Round(dist, 1),
+            hpCur: e.HpCur,
+            hpMax: e.HpMax,
+            hpPct: Math.Round(e.HpFraction * 100.0, 1),
+            alive: e.IsAlive,
+            friendly: e.IsFriendly,
+            rarity: e.Rarity.ToString(),
+            isBoss: e.IsBoss,
+            opened: e.Opened,
+            locked: e.IsLocked,
+            targetable: e.IsTargetable,
+            poi: e.Poi,
+            iconComplete: e.IconComplete,
+            league: e.League.ToString(),
+            hasQuestMarker: e.HasQuestMarker);
+    }
+
+    public static double OptDouble(IDictionary<string, object?>? opts, string key, double def)
+    {
+        if (opts == null || !opts.TryGetValue(key, out var v) || v == null) return def;
+        return Convert.ToDouble(v);
+    }
+
+    public static int OptInt(IDictionary<string, object?>? opts, string key, int def)
+    {
+        if (opts == null || !opts.TryGetValue(key, out var v) || v == null) return def;
+        return Convert.ToInt32(v);
+    }
+
+    public static bool OptBool(IDictionary<string, object?>? opts, string key, bool def)
+    {
+        if (opts == null || !opts.TryGetValue(key, out var v) || v == null) return def;
+        return Convert.ToBoolean(v);
+    }
+
+    public static string OptString(IDictionary<string, object?>? opts, string key, string def)
+    {
+        if (opts == null || !opts.TryGetValue(key, out var v) || v == null) return def;
+        return v.ToString() ?? def;
+    }
+
+    public static string[] OptStringArray(IDictionary<string, object?>? opts, string key, string[] def)
+    {
+        if (opts == null || !opts.TryGetValue(key, out var v) || v == null) return def;
+        if (v is IEnumerable<object?> en)
+        {
+            var list = en.Select(x => x?.ToString() ?? "").Where(s => s.Length > 0).ToArray();
+            return list.Length > 0 ? list : def;
+        }
+        return def;
+    }
+}

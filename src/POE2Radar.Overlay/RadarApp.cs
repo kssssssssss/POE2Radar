@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core;
 using POE2Radar.Core.Cheats;
+using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Geometry;
 using POE2Radar.Core.Pathfinding;
 using static POE2Radar.Core.Pathfinding.ExplorationTracker;
 using POE2Radar.Overlay.Input;
@@ -47,6 +49,8 @@ public sealed class RadarApp : IDisposable
     private List<Poe2Live.EntityDot> _entities = new();
     private IReadOnlyList<Poe2Live.Landmark> _landmarks = Array.Empty<Poe2Live.Landmark>();
     private Poe2Live.TerrainData? _terrain;
+    private Poe2Live.NpcDialogInfo _npcDialog = Poe2Live.NpcDialogInfo.Closed;
+    private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
     private uint _areaHash;
     private nint _lastAreaInstance;
     private nint _gameHwnd;
@@ -148,12 +152,12 @@ public sealed class RadarApp : IDisposable
             if (areaInstance != _lastAreaInstance) { _terrain = null; _lastAreaInstance = areaInstance; }
             _areaHash = _live.AreaHash(areaInstance);
             areaLevel = _live.AreaLevel(areaInstance);
+            _areaCode = _live.AreaCode(areaInstance);
 
             player = _live.PlayerGrid(localPlayer) ?? NumVec2.Zero;
             _lastPlayerWorld = _live.PlayerWorld(localPlayer) ?? default;
-            _exploration.Update(player.X, player.Y, areaInstance);
+            _exploration.Update(player.X, player.Y, new AreaIdentity(_areaCode, _areaHash));
             map = _live.ReadMap(inGameState, areaInstance);
-            _areaCode = _live.AreaCode(areaInstance);
             _charName = _live.PlayerName(localPlayer);
             _charLevel = _live.PlayerLevel(localPlayer);
             _cameraMatrix = _live.CameraMatrix(inGameState);
@@ -172,9 +176,16 @@ public sealed class RadarApp : IDisposable
                 _terrain ??= _live.Terrain(areaInstance);
                 _entities = _live.Entities(areaInstance);
                 _landmarks = _live.Landmarks(areaInstance);
+                _npcDialog = _live.ReadNpcDialog(inGameState);
+                _quests = _live.ReadQuests(inGameState, areaInstance);
                 UpdatePath(player);
             }
             TickAutoFlask(localPlayer, player);
+        }
+        else
+        {
+            _npcDialog = Poe2Live.NpcDialogInfo.Closed;
+            _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
 
         var isFocused = _gameHwnd != 0 && GetForegroundWindow() == _gameHwnd;
@@ -201,10 +212,13 @@ public sealed class RadarApp : IDisposable
             WindowX: wx,
             WindowY: wy,
             WindowWidth: ww > 0 ? ww : _window.Width,
-            WindowHeight: wh > 0 ? wh : _window.Height);
+            WindowHeight: wh > 0 ? wh : _window.Height,
+            NpcDialog: _npcDialog,
+            Quests: _quests);
 
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
-            _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel);
+            _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
+            EsPct: _esPct, ExploredCount: expRef.ExploredCount, NpcDialog: _npcDialog, Quests: _quests);
 
         var scriptRunning = _scripts.IsRunning;
         var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;
@@ -404,8 +418,8 @@ public sealed class RadarApp : IDisposable
 
         var cx = _window.ClickX;
         var cy = _window.ClickY;
-        var W = (float)_window.Width;
-        var H = (float)_window.Height;
+        var winW = _window.Width;
+        var winH = _window.Height;
         var m = _cameraMatrix;
 
         string? bestMeta = null;
@@ -415,15 +429,11 @@ public sealed class RadarApp : IDisposable
         foreach (var e in _entities)
         {
             var w = e.World;
-            var cw = w.X * m[3] + w.Y * m[7] + w.Z * m[11] + m[15];
-            if (cw <= 0.001f) continue;
-            var px = w.X * m[0] + w.Y * m[4] + w.Z * m[8] + m[12];
-            var py = w.X * m[1] + w.Y * m[5] + w.Z * m[9] + m[13];
-            var sx = (px / cw / 2f + 0.5f) * W;
-            var sy = (0.5f - py / cw / 2f) * H;
+            var proj = CameraProjection.WorldToScreen(w.X, w.Y, w.Z, m, 0, 0, winW, winH);
+            if (!proj.OnScreen) continue;
 
-            var dx = sx - cx;
-            var dy = sy - cy;
+            var dx = proj.ClientX - cx;
+            var dy = proj.ClientY - cy;
             var d2 = dx * dx + dy * dy;
             if (d2 < bestDist)
             {
@@ -603,15 +613,17 @@ public sealed class RadarApp : IDisposable
             Console.WriteLine($"\nAuto-rules: {(_autoRules.Enabled ? "ON" : "OFF")}");
         }
         if (DateTime.UtcNow < _nextKeyAt) return;
-        var changed = true;
-        if (Down(0x21)) _radarSettings.ScaleMul *= 1.03f;
-        else if (Down(0x22)) _radarSettings.ScaleMul /= 1.03f;
-        else if (Down(0x25)) _radarSettings.OffsetX -= 4;
-        else if (Down(0x27)) _radarSettings.OffsetX += 4;
-        else if (Down(0x26)) _radarSettings.OffsetY -= 4;
-        else if (Down(0x28)) _radarSettings.OffsetY += 4;
-        else if (Down(0x24)) { _radarSettings.ScaleMul = 1f; _radarSettings.OffsetX = 0; _radarSettings.OffsetY = 0; }
-        else changed = false;
+        var changed = false;
+        _radarSettings.WithLock(s =>
+        {
+            if (Down(0x21)) { s.ScaleMul *= 1.03f; changed = true; }
+            else if (Down(0x22)) { s.ScaleMul /= 1.03f; changed = true; }
+            else if (Down(0x25)) { s.OffsetX -= 4; changed = true; }
+            else if (Down(0x27)) { s.OffsetX += 4; changed = true; }
+            else if (Down(0x26)) { s.OffsetY -= 4; changed = true; }
+            else if (Down(0x28)) { s.OffsetY += 4; changed = true; }
+            else if (Down(0x24)) { s.ScaleMul = 1f; s.OffsetX = 0; s.OffsetY = 0; changed = true; }
+        });
         if (changed)
         {
             _nextKeyAt = DateTime.UtcNow.AddMilliseconds(40);

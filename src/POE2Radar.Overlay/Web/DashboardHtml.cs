@@ -7,7 +7,7 @@ public static class DashboardHtml
 <html lang="zh-CN"><head><meta charset="utf-8"><title>雷达控制台</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#1a1a24;color:#e0e0e0;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;padding:16px;max-width:960px;margin:0 auto}
+body{background:#1a1a24;color:#e0e0e0;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;padding:16px;max-width:1180px;margin:0 auto}
 .topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 h1{font-size:18px;color:#78b4ff;margin:0}
 .lang-btn{padding:4px 12px;background:#2a3a5a;border:1px solid #5577aa;color:#cfe4ff;border-radius:5px;cursor:pointer;font-size:12px}
@@ -62,19 +62,46 @@ tr.watched{background:#2a3a2a}
 .saved{color:#5f5;font-size:12px;opacity:0;transition:opacity 0.3s}
 .saved.show{opacity:1}
 .script-layout{display:flex;gap:12px;align-items:flex-start}
-.script-sidebar{width:220px;flex-shrink:0;background:#22222e;border-radius:6px;padding:8px}
+.script-sidebar{width:210px;flex-shrink:0;background:#22222e;border-radius:6px;padding:8px}
 .script-item{padding:6px 8px;border-radius:4px;cursor:pointer;margin-bottom:4px;background:#2a2a38;border-left:3px solid transparent}
 .script-item:hover{background:#343448}
 .script-item.active{background:#304060;border-left-color:#78b4ff}
 .script-item .sname{font-size:12px;font-weight:bold;color:#e8f0ff;word-break:break-all}
 .script-item .sdesc{font-size:10px;color:#889;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .script-main{flex:1;min-width:0}
-.script-editor{width:100%;height:300px;background:#14141c;color:#d8e8ff;border:1px solid #444;border-radius:6px;padding:10px;font-family:Consolas,'Cascadia Code',monospace;font-size:12px;line-height:1.45;resize:vertical;tab-size:2}
-.script-logs{height:160px;overflow-y:auto;background:#121218;border:1px solid #333;border-radius:6px;padding:8px;font-family:Consolas,monospace;font-size:11px;color:#bcd;white-space:pre-wrap}
+.ide-wrap{display:flex;border:1px solid #444;border-radius:6px;background:#12121a;overflow:hidden;height:360px;position:relative}
+.ide-gutter{width:48px;background:#181822;border-right:1px solid #2e2e3e;color:#667;font-family:Consolas,'Cascadia Code',monospace;font-size:12px;line-height:20px;padding:8px 0;overflow:hidden;user-select:none;flex-shrink:0}
+.ide-ln{height:20px;padding:0 6px 0 4px;display:flex;align-items:center;justify-content:space-between;cursor:pointer}
+.ide-ln:hover{background:#252536;color:#aac}
+.ide-ln.bp .bp-dot{background:#f44;box-shadow:0 0 4px #f44}
+.ide-ln.cur{background:#4a3d14;color:#ffea80;font-weight:bold}
+.ide-ln.err{background:#551c1c;color:#ff8888;font-weight:bold}
+.bp-dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:transparent}
+.ide-code-box{position:relative;flex:1;overflow:hidden}
+.ide-highlight,.ide-textarea{position:absolute;inset:0;margin:0;padding:8px 10px;font-family:Consolas,'Cascadia Code',monospace;font-size:12px;line-height:20px;tab-size:2;white-space:pre;overflow:auto;border:none;outline:none;width:100%;height:100%}
+.ide-highlight{pointer-events:none;color:#d8e4f8;z-index:1}
+.ide-textarea{background:transparent;color:transparent;caret-color:#fff;resize:none;z-index:2}
+.ide-textarea::selection{background:rgba(90,140,255,0.35)}
+.tok-com{color:#6a9955}.tok-str{color:#ce9178}.tok-kw{color:#c586c0;font-weight:bold}.tok-api{color:#4ec9b0;font-weight:bold}.tok-num{color:#b5cea8}.tok-dbg{background:#5a2222;color:#ff9999;border-radius:2px;padding:0 2px}
+.hl-line-cur{display:inline-block;min-width:100%;background:rgba(255,210,60,0.16)}
+.hl-line-err{display:inline-block;min-width:100%;background:rgba(255,60,60,0.20)}
+.ide-statusbar{display:flex;gap:14px;align-items:center;background:#181822;border:1px solid #333;border-top:none;border-radius:0 0 6px 6px;padding:3px 10px;font-size:11px;color:#889;margin-bottom:8px}
+.snippet-bar{display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-bottom:6px;padding:6px 8px;background:#20202c;border-radius:6px;font-size:11px}
+.snippet-bar .btn{padding:2px 8px;font-size:11px;background:#2c3246;color:#bcd}
+.snippet-bar .btn:hover{background:#3c4666;color:#fff}
+.dbg-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.dbg-card{background:#181822;border:1px solid #333;border-radius:6px;padding:8px}
+.dbg-card h4{font-size:12px;color:#78b4ff;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between}
+.script-logs{height:150px;overflow-y:auto;background:#121218;border:1px solid #2a2a38;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;color:#bcd;white-space:pre-wrap}
+.repl-out{height:110px;overflow-y:auto;background:#121218;border:1px solid #2a2a38;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;color:#9fd;white-space:pre-wrap;margin-bottom:6px}
 .script-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:bold}
 .badge-run{background:#1f5a2e;color:#7f9}
 .badge-dry{background:#5a481a;color:#fd6}
+.badge-pause{background:#664400;color:#ffdd55}
 .badge-stop{background:#3a3a48;color:#aaa}
+.btn-dbg{background:#4a3a70;color:#dcf}.btn-dbg:hover{background:#5e4a8c}
+.btn-step{background:#2d4a66;color:#9df}.btn-step:hover{background:#3b6085}
+.btn-step:disabled{opacity:0.4;cursor:not-allowed}
 </style></head><body>
 <div class="topbar">
   <h1 data-i18n="title">雷达控制台</h1>
@@ -196,11 +223,11 @@ tr.watched{background:#2a3a2a}
 
 <!-- SCRIPTS -->
 <div class="panel" id="tab-scripts">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap">
-    <h2 style="margin:0" data-i18n="scripts_title">脚本模式 (JavaScript 自动过剧情 / 战斗)</h2>
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+    <h2 style="margin:0" data-i18n="scripts_title">脚本编辑器与调试器 (JavaScript 自动过剧情)</h2>
     <span id="scriptBadge" class="script-badge badge-stop" data-i18n="script_stopped">已停止</span>
     <span id="scriptStepText" style="font-size:12px;color:#9cf"></span>
-    <span style="font-size:11px;color:#888;margin-left:auto" data-i18n="script_f6_hint">游戏内按 F6 启停脚本</span>
+    <span style="font-size:11px;color:#888;margin-left:auto" data-i18n="script_f6_hint">F6 启停 · 点击行号设断点 · Ctrl+S 保存 · F5 继续 · F10 单步</span>
   </div>
   <div class="script-layout">
     <div class="script-sidebar">
@@ -208,32 +235,108 @@ tr.watched{background:#2a3a2a}
         <button class="btn btn-add" style="flex:1" data-i18n="btn_new_script" onclick="newScript()">+ 新建</button>
         <button class="btn btn-rm" data-i18n="btn_del_script" onclick="deleteCurrentScript()">删除</button>
       </div>
-      <div id="scriptList"></div>
+      <div id="scriptList" style="max-height:240px;overflow-y:auto"></div>
+      <div style="margin-top:10px;padding-top:8px;border-top:1px solid #333;font-size:11px">
+        <div style="color:#78b4ff;font-weight:bold;margin-bottom:6px" data-i18n="live_picker_title">实时游戏数据拾取</div>
+        <div id="pickerInfo" style="color:#9ab;margin-bottom:6px;line-height:1.4">-</div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <button class="btn" style="background:#2a3a52;color:#aef;text-align:left" data-i18n="pick_area" onclick="insertLiveArea()">+ 插入当前区域判断</button>
+          <button class="btn" style="background:#2a3a52;color:#aef;text-align:left" data-i18n="pick_pos" onclick="insertLivePos()">+ 插入当前坐标寻路</button>
+          <select id="pickerEntity" style="background:#181822;color:#ddd;border:1px solid #444;border-radius:4px;padding:3px;font-size:11px"></select>
+          <button class="btn" style="background:#2a4a3a;color:#9f9;text-align:left" data-i18n="pick_interact" onclick="insertSelectedEntity()">+ 插入选中实体交互</button>
+        </div>
+      </div>
     </div>
     <div class="script-main">
-      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
-        <input type="text" id="scriptName" data-i18n-ph="ph_script_name" placeholder="脚本名 (如 act1_quest.js)" style="width:200px">
+      <!-- Primary toolbar -->
+      <div style="display:flex;gap:5px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+        <input type="text" id="scriptName" data-i18n-ph="ph_script_name" placeholder="脚本名 (如 act1_quest.js)" style="width:170px">
         <button class="btn btn-save" data-i18n="btn_save" onclick="saveCurrentScript()">保存</button>
-        <button class="btn btn-add" data-i18n="btn_run_script" onclick="runCurrentScript(false)">▶ 运行</button>
-        <button class="btn" style="background:#5a4a1a;color:#fd6" data-i18n="btn_dry_run" onclick="runCurrentScript(true)">🧪 模拟测试</button>
+        <button class="btn" style="background:#2b3e4f;color:#9df" data-i18n="btn_validate" onclick="validateCurrentScript()">✓ 语法检查</button>
+        <button class="btn btn-add" data-i18n="btn_run_script" onclick="runCurrentScript(false,false)">▶ 运行</button>
+        <button class="btn" style="background:#5a4a1a;color:#fd6" data-i18n="btn_dry_run" onclick="runCurrentScript(true,false)">🧪 模拟运行</button>
+        <button class="btn btn-dbg" data-i18n="btn_debug_run" onclick="runCurrentScript($('dbgDryCheck').checked,true)">🐞 调试运行</button>
         <button class="btn btn-rm" data-i18n="btn_stop_script" onclick="stopScript()">■ 停止</button>
         <span class="saved" id="scriptSavedMsg" data-i18n="msg_saved">已保存！</span>
       </div>
-      <textarea id="scriptEditor" class="script-editor" spellcheck="false"></textarea>
-      <div style="display:flex;align-items:center;margin:8px 0 4px">
-        <h3 style="margin:0;font-size:12px;color:#78b4ff" data-i18n="script_logs_title">运行日志</h3>
-        <span id="scriptErrorText" style="font-size:11px;color:#f77;margin-left:10px"></span>
-        <button class="btn" style="background:#333;color:#ccc;margin-left:auto" data-i18n="btn_clear_logs" onclick="clearScriptLogs()">清空</button>
+      <!-- Debugger step controls -->
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;padding:5px 8px;background:#1f1f2c;border-radius:6px;flex-wrap:wrap;font-size:11px">
+        <label style="color:#ccc"><input type="checkbox" id="dbgDryCheck" checked> <span data-i18n="dbg_dry_opt">调试时模拟输入(安全)</span></label>
+        <label style="color:#ccc"><input type="checkbox" id="dbgPauseEntry"> <span data-i18n="dbg_pause_entry">首行暂停</span></label>
+        <span style="color:#445">|</span>
+        <button class="btn btn-step" id="btnDbgPause" onclick="dbgAction('pause')" disabled>⏸ <span data-i18n="dbg_pause">暂停</span></button>
+        <button class="btn btn-step" id="btnDbgCont" onclick="dbgAction('continue')" disabled>▶ <span data-i18n="dbg_cont">继续</span></button>
+        <button class="btn btn-step" id="btnDbgOver" onclick="dbgAction('step-over')" disabled>⤵ <span data-i18n="dbg_over">单步跳过</span></button>
+        <button class="btn btn-step" id="btnDbgInto" onclick="dbgAction('step-into')" disabled>↘ <span data-i18n="dbg_into">单步进入</span></button>
+        <button class="btn btn-step" id="btnDbgOut" onclick="dbgAction('step-out')" disabled>↗ <span data-i18n="dbg_out">步出</span></button>
+        <button class="btn" style="background:#3a2828;color:#f99;margin-left:auto" data-i18n="btn_clear_bp" onclick="clearBreakpoints()">清除断点</button>
       </div>
-      <div id="scriptLogs" class="script-logs"></div>
+      <!-- Campaign snippet palette -->
+      <div class="snippet-bar">
+        <span style="color:#889" data-i18n="snippets_lbl">快捷插入:</span>
+        <button class="btn" onclick="insertSnippet('plan')">+ 区域剧情模板</button>
+        <button class="btn" onclick="insertSnippet('combat')">+ 清怪</button>
+        <button class="btn" onclick="insertSnippet('landmark')">+ 寻路地标</button>
+        <button class="btn" onclick="insertSnippet('interact')">+ 交互过图</button>
+        <button class="btn" onclick="insertSnippet('explore')">+ 探索未知</button>
+        <button class="btn" onclick="insertSnippet('wait')">+ 等待条件</button>
+        <button class="btn" style="color:#f99" onclick="insertSnippet('debugger')">+ debugger;</button>
+      </div>
+      <!-- Custom syntax-highlighted editor with line-number breakpoint gutter -->
+      <div class="ide-wrap">
+        <div id="scriptGutter" class="ide-gutter"></div>
+        <div class="ide-code-box">
+          <pre id="scriptHighlight" class="ide-highlight" aria-hidden="true"></pre>
+          <textarea id="scriptEditor" class="ide-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+      </div>
+      <div class="ide-statusbar">
+        <span id="ideCursor">Ln 1, Col 1</span>
+        <span id="ideBpCount">断点: 0</span>
+        <span id="ideSyntaxMsg" style="color:#7f9"></span>
+        <span id="scriptErrorText" style="color:#f77;margin-left:auto"></span>
+      </div>
+
+      <!-- Debugger workspace: Variables/CallStack + REPL Eval + Logs -->
+      <div class="dbg-grid">
+        <div class="dbg-card">
+          <h4><span data-i18n="dbg_vars_title">局部变量 &amp; 调用栈</span><span id="dbgLineBadge" style="color:#fd6;font-weight:normal"></span></h4>
+          <div id="dbgCallStack" style="font-size:11px;color:#9cf;margin-bottom:6px;font-family:Consolas,monospace"></div>
+          <div style="max-height:140px;overflow-y:auto">
+            <table><thead><tr><th data-i18n="dbg_col_var">变量</th><th data-i18n="dbg_col_type">类型</th><th data-i18n="dbg_col_val">值</th></tr></thead>
+            <tbody id="dbgVarsBody"></tbody></table>
+          </div>
+        </div>
+        <div class="dbg-card">
+          <h4><span data-i18n="repl_title">交互式调试控制台 (REPL)</span><button class="btn" style="background:#333;color:#ccc;padding:1px 6px;font-size:10px" onclick="$('replOut').textContent=''">清空</button></h4>
+          <div id="replOut" class="repl-out"></div>
+          <div style="display:flex;gap:4px">
+            <input type="text" id="replInput" data-i18n-ph="ph_repl" placeholder="输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)" style="flex:1;font-family:Consolas,monospace;font-size:11px">
+            <button class="btn btn-save" style="padding:3px 10px;font-size:11px" onclick="evalRepl()">求值</button>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('game.areaCode()')">areaCode</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('player.vitals()')">vitals</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.findMonsters(80)')">monsters</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.findTransitions()')">exits</button>
+            <button class="btn" style="background:#262a3a;color:#9cf;font-size:10px;padding:1px 6px" onclick="quickEval('world.landmarks()')">landmarks</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dbg-card" style="margin-top:8px">
+        <h4><span data-i18n="script_logs_title">运行日志</span><button class="btn" style="background:#333;color:#ccc;padding:1px 8px;font-size:11px" data-i18n="btn_clear_logs" onclick="clearScriptLogs()">清空</button></h4>
+        <div id="scriptLogs" class="script-logs"></div>
+      </div>
+
       <details style="margin-top:8px;background:#22222e;border-radius:6px;padding:8px;font-size:11px;color:#bbb">
         <summary style="cursor:pointer;color:#78b4ff;font-weight:bold" data-i18n="script_api_ref">脚本 API 速查（点击展开）</summary>
-        <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">全局函数: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning()
+        <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">全局函数: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning() | debugger;
 game:     inGame() | isFocused() | areaCode() | areaLevel() | areaHash() | isMapOpen() | windowRect()
           waitInGame(ms) | waitForZoneChange(fromHash, ms) | waitForArea(pattern, ms)
 player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | distanceTo(x, y)
 world:    entities(filter?) | findNearest(patOrFilter) | findMonsters(maxDist) | findTransitions(pat?)
-          findNpcs(pat?) | findChests(onlyClosed) | landmarks(pat?) | nearestLandmark(pat?) | terrainInfo()
+          findNpcs(pat?) | findQuestNpcs(pat?) | findBosses(maxDist) | findChests(onlyClosed) | landmarks(pat?) | nearestLandmark(pat?) | terrainInfo()
           worldToScreen(wx, wy, wz) | gridToScreen(gx, gy) | entityToScreen(ent)
 nav:      findPath(x, y) | stepToward(x, y, opts?) | moveTo(x, y, opts?) | moveToEntity(pat, opts?)
           moveToLandmark(pat, opts?) | findUnexploredPoint(minD, maxD) | exploreNext(opts?)
@@ -241,6 +344,8 @@ nav:      findPath(x, y) | stepToward(x, y, opts?) | moveTo(x, y, opts?) | moveT
 combat:   aimAt(ent) | attack(ent, skillKey, holdMs) | clearNearby({ radius, skills, kiteHpPct, timeoutMs })
           setAutoRules(bool) | isAutoRulesEnabled()
 input:    tap(key, holdMs) | keyDown(key) | keyUp(key) | moveMouse(sx, sy) | click(sx, sy, btn) | releaseAll()
+ui:       isDialogOpen() | dialogTitle() | dialogOptions() | selectDialog(patOrIdx, waitMs?) | closeDialog(force?, waitMs?)
+quest:    isAvailable() | list() | active() | find(pat) | has(pat) | isCompleted(pat)
 script:   setStep(text) | get(key, def) | set(key, val) | clearState() | isDryRun()</pre>
       </details>
     </div>
@@ -381,9 +486,13 @@ const I18N={
     prompt_hide_ent:'隐藏匹配规则（匹配该规则的实体将从雷达隐藏）：',
     prompt_hide_lm:'隐藏匹配规则（匹配该规则的地标将从雷达隐藏）：',
     key_prefix:'按键: ',cd_prefix:'冷却: ',boss_nearby:'附近有Boss',no_boss:'无Boss',moving:'移动中',standing:'静止中',
-    scripts_title:'脚本模式 (JavaScript 自动过剧情 / 战斗)',script_stopped:'已停止',script_running:'运行中',script_dry:'模拟运行中',
-    script_f6_hint:'游戏内按 F6 启停脚本',btn_new_script:'+ 新建',btn_del_script:'删除',ph_script_name:'脚本名 (如 act1_quest.js)',
-    btn_run_script:'▶ 运行',btn_dry_run:'🧪 模拟测试',btn_stop_script:'■ 停止',script_logs_title:'运行日志',btn_clear_logs:'清空',
+    scripts_title:'脚本编辑器与调试器 (JavaScript 自动过剧情)',script_stopped:'已停止',script_running:'运行中',script_dry:'模拟运行中',script_paused:'已暂停',
+    script_f6_hint:'F6 启停 · 点击行号设断点 · Ctrl+S 保存 · F5 继续 · F10 单步',btn_new_script:'+ 新建',btn_del_script:'删除',ph_script_name:'脚本名 (如 act1_quest.js)',
+    btn_validate:'✓ 语法检查',btn_run_script:'▶ 运行',btn_dry_run:'🧪 模拟运行',btn_debug_run:'🐞 调试运行',btn_stop_script:'■ 停止',script_logs_title:'运行日志',btn_clear_logs:'清空',
+    dbg_dry_opt:'调试时模拟输入(安全)',dbg_pause_entry:'首行暂停',dbg_pause:'暂停',dbg_cont:'继续',dbg_over:'单步跳过',dbg_into:'单步进入',dbg_out:'步出',btn_clear_bp:'清除断点',
+    snippets_lbl:'快捷插入:',live_picker_title:'实时游戏数据拾取',pick_area:'+ 插入当前区域判断',pick_pos:'+ 插入当前坐标寻路',pick_interact:'+ 插入选中实体交互',
+    dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
+    ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
     lang_btn:'Switch to EN',
   },
@@ -424,9 +533,13 @@ const I18N={
     prompt_hide_ent:'Hide pattern (entities matching this will be hidden from the radar):',
     prompt_hide_lm:'Hide pattern (landmarks matching this will be hidden from the radar):',
     key_prefix:'Key: ',cd_prefix:'CD: ',boss_nearby:'Boss nearby',no_boss:'No boss',moving:'Moving',standing:'Standing',
-    scripts_title:'Script Mode (JavaScript Campaign & Combat Automation)',script_stopped:'Stopped',script_running:'Running',script_dry:'Dry-Run',
-    script_f6_hint:'Press F6 in-game to start/stop',btn_new_script:'+ New',btn_del_script:'Delete',ph_script_name:'Script name (e.g. act1.js)',
-    btn_run_script:'▶ Run',btn_dry_run:'🧪 Dry-Run',btn_stop_script:'■ Stop',script_logs_title:'Execution Logs',btn_clear_logs:'Clear',
+    scripts_title:'Script Editor & Debugger (JS Campaign Automation)',script_stopped:'Stopped',script_running:'Running',script_dry:'Dry-Run',script_paused:'Paused',
+    script_f6_hint:'F6 start/stop · Click line# for breakpoint · Ctrl+S save · F5 continue · F10 step',btn_new_script:'+ New',btn_del_script:'Delete',ph_script_name:'Script name (e.g. act1.js)',
+    btn_validate:'✓ Check Syntax',btn_run_script:'▶ Run',btn_dry_run:'🧪 Dry-Run',btn_debug_run:'🐞 Debug',btn_stop_script:'■ Stop',script_logs_title:'Execution Logs',btn_clear_logs:'Clear',
+    dbg_dry_opt:'Dry-run input (safe)',dbg_pause_entry:'Pause on entry',dbg_pause:'Pause',dbg_cont:'Continue',dbg_over:'Step Over',dbg_into:'Step Into',dbg_out:'Step Out',btn_clear_bp:'Clear BPs',
+    snippets_lbl:'Snippets:',live_picker_title:'Live Game Picker',pick_area:'+ Insert Area Check',pick_pos:'+ Insert Current Grid',pick_interact:'+ Insert Entity Interact',
+    dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
+    ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
     lang_btn:'切换中文',
   }
@@ -563,6 +676,7 @@ function showTab(name){
 async function refresh(){
   try{
     const s=await(await fetch('/state')).json();
+    lastLiveState=s;
     const actStr=s.act?` · ${t('lbl_act').replace('{n}',s.act)}`:'';
     const townStr=s.isTown?` · ${t('lbl_town')}`:'';
     const wpStr=s.hasWaypoint?' · WP':'';
@@ -1339,14 +1453,136 @@ async function saveKeybinds(){
   $('kbSavedMsg').classList.add('show');setTimeout(()=>$('kbSavedMsg').classList.remove('show'),1500);
 }
 
-// ── SCRIPTS ──
-let scriptFiles=[], currentScript='';
+// ── SCRIPTS & CUSTOM IDE DEBUGGER ──
+let scriptFiles=[], currentScript='', breakpoints=new Set(), dbgCurrentLine=0, dbgErrorLine=0, lastLiveState=null;
+
+const JS_KW=new Set(['const','let','var','function','return','if','else','for','while','do','break','continue','switch','case','default','try','catch','finally','throw','new','typeof','instanceof','in','of','true','false','null','undefined','async','await']);
+const JS_API=new Set(['game','player','world','nav','combat','input','ui','quest','script','log','sleep','waitUntil','isRunning']);
+
+function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function highlightLine(raw){
+  let out='', i=0, n=raw.length;
+  while(i<n){
+    const ch=raw[i];
+    if(ch==='/' && raw[i+1]==='/'){ out+=`<span class="tok-com">${escHtml(raw.slice(i))}</span>`; break; }
+    if(ch==='"' || ch==="'" || ch==='`'){
+      let j=i+1; while(j<n && raw[j]!==ch){ if(raw[j]==='\\') j++; j++; }
+      out+=`<span class="tok-str">${escHtml(raw.slice(i,j+1))}</span>`; i=j+1; continue;
+    }
+    if(/[0-9]/.test(ch) && (i===0 || !/[A-Za-z0-9_$]/.test(raw[i-1]))){
+      let j=i; while(j<n && /[0-9a-fA-Fx.]/.test(raw[j])) j++;
+      out+=`<span class="tok-num">${escHtml(raw.slice(i,j))}</span>`; i=j; continue;
+    }
+    if(/[A-Za-z_$]/.test(ch)){
+      let j=i; while(j<n && /[A-Za-z0-9_$]/.test(raw[j])) j++;
+      const word=raw.slice(i,j);
+      if(word==='debugger') out+=`<span class="tok-dbg">debugger</span>`;
+      else if(JS_KW.has(word)) out+=`<span class="tok-kw">${word}</span>`;
+      else if(JS_API.has(word)) out+=`<span class="tok-api">${word}</span>`;
+      else out+=escHtml(word);
+      i=j; continue;
+    }
+    out+=escHtml(ch); i++;
+  }
+  return out || ' ';
+}
+function renderEditorOverlay(){
+  const ed=$('scriptEditor'), hl=$('scriptHighlight'), gt=$('scriptGutter');
+  if(!ed||!hl||!gt) return;
+  const lines=ed.value.split('\n');
+  let hlHtml='', gtHtml='';
+  for(let idx=0;idx<lines.length;idx++){
+    const ln=idx+1;
+    const isBp=breakpoints.has(ln);
+    const isCur=dbgCurrentLine===ln;
+    const isErr=dbgErrorLine===ln;
+    const cls=isCur?'hl-line-cur':(isErr?'hl-line-err':'');
+    const content=highlightLine(lines[idx]);
+    hlHtml+=(cls?`<span class="${cls}">${content}</span>`:content)+'\n';
+    gtHtml+=`<div class="ide-ln${isBp?' bp':''}${isCur?' cur':''}${isErr?' err':''}" onclick="toggleBp(${ln})" title="Line ${ln}"><span class="bp-dot"></span><span>${ln}</span></div>`;
+  }
+  hl.innerHTML=hlHtml;
+  gt.innerHTML=gtHtml;
+  syncEditorScroll();
+  $('ideBpCount').textContent=(lang==='zh'?'断点: ':'BPs: ')+breakpoints.size;
+}
+function syncEditorScroll(){
+  const ed=$('scriptEditor'), hl=$('scriptHighlight'), gt=$('scriptGutter');
+  if(!ed||!hl||!gt) return;
+  hl.scrollTop=ed.scrollTop; hl.scrollLeft=ed.scrollLeft;
+  gt.scrollTop=ed.scrollTop;
+}
+function updateCursorPos(){
+  const ed=$('scriptEditor'); if(!ed) return;
+  const before=ed.value.slice(0, ed.selectionStart);
+  const parts=before.split('\n');
+  $('ideCursor').textContent=`Ln ${parts.length}, Col ${parts[parts.length-1].length+1}`;
+}
+async function toggleBp(ln){
+  if(breakpoints.has(ln)) breakpoints.delete(ln); else breakpoints.add(ln);
+  renderEditorOverlay();
+  try{await fetch('/api/scripts/debug/breakpoints',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({breakpoints:[...breakpoints]})});}catch{}
+}
+async function clearBreakpoints(){
+  breakpoints.clear(); renderEditorOverlay();
+  try{await fetch('/api/scripts/debug/breakpoints',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({breakpoints:[]})});}catch{}
+}
+function insertAtCursor(snippet){
+  const ed=$('scriptEditor'); if(!ed) return;
+  const s=ed.selectionStart, e=ed.selectionEnd;
+  ed.value=ed.value.substring(0,s)+snippet+ed.value.substring(e);
+  ed.selectionStart=ed.selectionEnd=s+snippet.length;
+  ed.focus(); renderEditorOverlay(); updateCursorPos();
+}
+function insertSnippet(kind){
+  const map={
+    plan:`  "G1_1": {\n    step: "自定义区域推进",\n    goals: [\n      { type: "interact", pattern: "Waypoint", expectZoneChange: false },\n      { type: "interact", pattern: "AreaTransition", expectZoneChange: true },\n    ]\n  },\n`,
+    combat:`combat.clearNearby({ radius: 45, skills: ["Q", "RMB"], kiteHpPct: 35 });\n`,
+    landmark:`nav.moveToLandmark("Boss", { arriveDist: 16, combatRadius: 42, moveKey: "LMB" });\n`,
+    interact:`nav.interact("AreaTransition", { arriveDist: 18, expectZoneChange: true, combatRadius: 42 });\n`,
+    explore:`nav.exploreNext({ moveKey: "LMB", label: "探索未知区域" });\n`,
+    wait:`waitUntil(() => game.inGame() && world.findMonsters(40).length === 0, 10000, 100);\n`,
+    debugger:`debugger;\n`,
+  };
+  insertAtCursor(map[kind]||'');
+}
+function refreshLivePicker(){
+  if(activeTab!=='scripts') return;
+  const area=lastLiveState?.areaCode||'-';
+  const px=lastLiveState?.player?.x?.toFixed?.(1)??'-';
+  const py=lastLiveState?.player?.y?.toFixed?.(1)??'-';
+  $('pickerInfo').innerHTML=`区域: <b style="color:#fff">${area}</b><br>坐标: <b style="color:#9f9">(${px}, ${py})</b>`;
+  const sel=$('pickerEntity');
+  const prev=sel.value;
+  const opts=entities.filter(e=>e.category==='Transition'||e.category==='Npc'||e.poi).slice(0,40);
+  sel.innerHTML=opts.map(e=>{
+    const short=e.metadata.split('/').pop().replace(/@\d+$/,'');
+    return `<option value="${esc(short)}">[${tr(e.category)}] ${short} (${e.dist})</option>`;
+  }).join('')||`<option value="">-- 无出口/NPC --</option>`;
+  if(prev) sel.value=prev;
+}
+function insertLiveArea(){
+  const area=lastLiveState?.areaCode||'G1_1';
+  insertAtCursor(`if (game.areaCode() === "${area}") {\n  script.setStep("处理区域 ${area}");\n  \n}\n`);
+}
+function insertLivePos(){
+  const px=Math.round(lastLiveState?.player?.x||0), py=Math.round(lastLiveState?.player?.y||0);
+  insertAtCursor(`nav.moveTo(${px}, ${py}, { arriveDist: 12, combatRadius: 42, moveKey: "LMB" });\n`);
+}
+function insertSelectedEntity(){
+  const pat=$('pickerEntity')?.value; if(!pat) return;
+  const isTrans=entities.some(e=>e.category==='Transition'&&e.metadata.includes(pat));
+  insertAtCursor(`nav.interact("${pat}", { arriveDist: 18, expectZoneChange: ${isTrans}, combatRadius: 42 });\n`);
+}
+
 async function loadScriptsTab(){
   const res=await(await fetch('/api/scripts')).json();
   scriptFiles=res.scripts||[];
   renderScriptList();
   renderScriptStatus(res.status);
   if(!currentScript && scriptFiles.length>0) await selectScript(scriptFiles[0].name);
+  else renderEditorOverlay();
+  refreshLivePicker();
 }
 function renderScriptList(){
   $('scriptList').innerHTML=scriptFiles.map(s=>
@@ -1359,15 +1595,17 @@ function renderScriptList(){
 async function selectScript(name){
   currentScript=name;
   $('scriptName').value=name;
+  dbgErrorLine=0; dbgCurrentLine=0;
   renderScriptList();
   const res=await(await fetch('/api/scripts/file?name='+encodeURIComponent(name))).json();
-  if(res.code!==undefined) $('scriptEditor').value=res.code;
+  if(res.code!==undefined){ $('scriptEditor').value=res.code; renderEditorOverlay(); }
 }
 function newScript(){
   currentScript='';
+  dbgErrorLine=0; dbgCurrentLine=0;
   $('scriptName').value='custom_campaign.js';
-  $('scriptEditor').value='// 自定义过剧情脚本\nscript.setStep("启动中");\nlog("当前区域: " + game.areaCode());\n';
-  renderScriptList();
+  $('scriptEditor').value='// 自定义过剧情脚本\nscript.setStep("开始推进");\nconst area = game.areaCode();\nlog("当前区域: " + area + " 坐标=" + JSON.stringify(player.grid()));\n';
+  renderScriptList(); renderEditorOverlay();
   $('scriptName').focus();
 }
 async function saveCurrentScript(){
@@ -1383,6 +1621,21 @@ async function saveCurrentScript(){
     await loadScriptsTab();
   }else if(res.error) alert(res.error);
 }
+async function validateCurrentScript(){
+  const code=$('scriptEditor').value;
+  const res=await(await fetch('/api/scripts/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json();
+  if(res.ok){
+    dbgErrorLine=0;
+    $('ideSyntaxMsg').style.color='#7f9';
+    $('ideSyntaxMsg').textContent=lang==='zh'?'✓ 语法检查通过':'✓ Syntax OK';
+  }else{
+    dbgErrorLine=res.line||1;
+    $('ideSyntaxMsg').style.color='#f77';
+    $('ideSyntaxMsg').textContent=`✗ 行 ${res.line}:${res.column} ${res.error}`;
+  }
+  renderEditorOverlay();
+  return res.ok;
+}
 async function deleteCurrentScript(){
   const name=$('scriptName').value.trim();
   if(!name) return;
@@ -1391,13 +1644,21 @@ async function deleteCurrentScript(){
   currentScript='';
   $('scriptName').value='';
   $('scriptEditor').value='';
+  renderEditorOverlay();
   await loadScriptsTab();
 }
-async function runCurrentScript(dryRun){
+async function runCurrentScript(dryRun, debugMode){
+  if(!(await validateCurrentScript())) return;
   const name=$('scriptName').value.trim()||'<inline>';
   const code=$('scriptEditor').value;
   if(name!=='<inline>') await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})});
-  const res=await(await fetch('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code,dryRun:!!dryRun})})).json();
+  const pauseOnEntry=!!debugMode && !!$('dbgPauseEntry')?.checked;
+  const res=await(await fetch('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name,code,dryRun:!!dryRun,debugMode:!!debugMode,breakpoints:[...breakpoints],pauseOnEntry})})).json();
+  if(res.status) renderScriptStatus(res.status);
+}
+async function dbgAction(act){
+  const res=await(await fetch('/api/scripts/debug/'+act,{method:'POST'})).json();
   if(res.status) renderScriptStatus(res.status);
 }
 async function stopScript(){
@@ -1408,21 +1669,60 @@ async function clearScriptLogs(){
   await fetch('/api/scripts/logs/clear',{method:'POST'});
   $('scriptLogs').textContent='';
 }
+async function evalRepl(){
+  const inp=$('replInput'); const expr=inp.value.trim(); if(!expr) return;
+  inp.value='';
+  await quickEval(expr);
+}
+async function quickEval(expr){
+  const out=$('replOut');
+  out.textContent+=`> ${expr}\n`;
+  try{
+    const res=await(await fetch('/api/scripts/eval',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expression:expr,allowInput:false})})).json();
+    out.textContent+=(res.ok?res.value:`[ERR] ${res.error}`)+'\n';
+  }catch(e){ out.textContent+=`[ERR] ${e.message}\n`; }
+  out.scrollTop=out.scrollHeight;
+}
 function renderScriptStatus(st){
   if(!st) return;
   const badge=$('scriptBadge');
   if(st.running){
-    badge.className='script-badge '+(st.dryRun?'badge-dry':'badge-run');
-    badge.textContent=(st.dryRun?t('script_dry'):t('script_running'))+` (${st.elapsedSec}s)`;
+    if(st.paused){ badge.className='script-badge badge-pause'; badge.textContent=`${t('script_paused')} @ L${st.currentLine}`; }
+    else{ badge.className='script-badge '+(st.dryRun?'badge-dry':'badge-run'); badge.textContent=(st.dryRun?t('script_dry'):t('script_running'))+` (${st.elapsedSec}s)`; }
   }else{
-    badge.className='script-badge badge-stop';
-    badge.textContent=t('script_stopped');
+    badge.className='script-badge badge-stop'; badge.textContent=t('script_stopped');
   }
   $('scriptStepText').textContent=st.scriptName?`[${st.scriptName}] ${st.step||''}`:'';
   $('scriptErrorText').textContent=st.lastError||'';
+
+  const canPause=st.running && st.debugMode && !st.paused;
+  const canStep=st.running && st.debugMode && st.paused;
+  if($('btnDbgPause')) $('btnDbgPause').disabled=!canPause;
+  if($('btnDbgCont')) $('btnDbgCont').disabled=!canStep;
+  if($('btnDbgOver')) $('btnDbgOver').disabled=!canStep;
+  if($('btnDbgInto')) $('btnDbgInto').disabled=!canStep;
+  if($('btnDbgOut')) $('btnDbgOut').disabled=!canStep;
+
+  const prevCur=dbgCurrentLine, prevErr=dbgErrorLine;
+  dbgCurrentLine=st.running?(st.currentLine||0):0;
+  dbgErrorLine=st.errorLine||0;
+  if(dbgCurrentLine!==prevCur || dbgErrorLine!==prevErr) renderEditorOverlay();
+
+  $('dbgLineBadge').textContent=st.paused?`Line ${st.currentLine}`:'';
+  $('dbgCallStack').innerHTML=(st.callStack||[]).map(f=>`${f.functionName}:${f.line}`).join(' ← ');
+  $('dbgVarsBody').innerHTML=(st.variables||[]).map(v=>
+    `<tr><td style="color:#9df;font-family:monospace">${escHtml(v.name)}</td><td style="color:#889">${escHtml(v.type)}</td><td style="font-family:monospace;color:#dfd;word-break:break-all">${escHtml(v.value)}</td></tr>`
+  ).join('')||`<tr><td colspan=3 style="color:#667">-</td></tr>`;
+
   const logsEl=$('scriptLogs');
   const atBottom=logsEl.scrollTop+logsEl.clientHeight>=logsEl.scrollHeight-20;
-  logsEl.textContent=(st.logs||[]).map(l=>`[${l.time}] ${l.message}`).join('\n');
+  logsEl.innerHTML=(st.logs||[]).map(l=>{
+    const m=escHtml(`[${l.time}] ${l.message}`);
+    if(l.message.includes('[ERROR]')) return `<span style="color:#f77">${m}</span>`;
+    if(l.message.includes('[DRY-RUN]')) return `<span style="color:#fd6">${m}</span>`;
+    if(l.message.includes('[DEBUG]')) return `<span style="color:#7df">${m}</span>`;
+    return m;
+  }).join('\n');
   if(atBottom) logsEl.scrollTop=logsEl.scrollHeight;
 }
 async function pollScriptStatus(){
@@ -1430,16 +1730,47 @@ async function pollScriptStatus(){
   try{
     const st=await(await fetch('/api/scripts/status')).json();
     renderScriptStatus(st);
+    refreshLivePicker();
   }catch{}
 }
-$('scriptEditor')?.addEventListener('keydown',e=>{
-  if(e.key==='Tab'){
-    e.preventDefault();
-    const el=e.target, s=el.selectionStart, end=el.selectionEnd;
-    el.value=el.value.substring(0,s)+'  '+el.value.substring(end);
-    el.selectionStart=el.selectionEnd=s+2;
-  }
-});
+const _ed=$('scriptEditor');
+if(_ed){
+  _ed.addEventListener('input',()=>{dbgErrorLine=0;renderEditorOverlay();updateCursorPos();});
+  _ed.addEventListener('scroll',syncEditorScroll);
+  _ed.addEventListener('click',updateCursorPos);
+  _ed.addEventListener('keyup',updateCursorPos);
+  _ed.addEventListener('keydown',e=>{
+    if(e.key==='Tab'){
+      e.preventDefault();
+      const s=_ed.selectionStart, end=_ed.selectionEnd;
+      _ed.value=_ed.value.substring(0,s)+'  '+_ed.value.substring(end);
+      _ed.selectionStart=_ed.selectionEnd=s+2;
+      renderEditorOverlay(); updateCursorPos();
+    }else if(e.key==='Enter'){
+      e.preventDefault();
+      const s=_ed.selectionStart, end=_ed.selectionEnd;
+      const lineStart=_ed.value.lastIndexOf('\n', s-1)+1;
+      const curLine=_ed.value.slice(lineStart, s);
+      const indent=(curLine.match(/^\s*/)||[''])[0] + (curLine.trimEnd().endsWith('{')?'  ':'');
+      _ed.value=_ed.value.substring(0,s)+'\n'+indent+_ed.value.substring(end);
+      _ed.selectionStart=_ed.selectionEnd=s+1+indent.length;
+      renderEditorOverlay(); updateCursorPos();
+    }else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){
+      e.preventDefault(); saveCurrentScript();
+    }else if(e.key==='F9'){
+      e.preventDefault();
+      const ln=_ed.value.slice(0,_ed.selectionStart).split('\n').length;
+      toggleBp(ln);
+    }else if(e.key==='F5'){
+      e.preventDefault();
+      if(!$('btnDbgCont').disabled) dbgAction('continue'); else runCurrentScript($('dbgDryCheck').checked,true);
+    }else if(e.key==='F10'){
+      e.preventDefault();
+      if(!$('btnDbgOver').disabled) dbgAction('step-over');
+    }
+  });
+}
+$('replInput')?.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); evalRepl(); } });
 
 async function initApp(){
   try{
@@ -1448,7 +1779,7 @@ async function initApp(){
   }catch{}
   applyI18n();
   refresh();refreshWatched();
-  setInterval(refresh,2000);setInterval(inspAutoTick,2000);setInterval(pollScriptStatus,1000);
+  setInterval(refresh,2000);setInterval(inspAutoTick,2000);setInterval(pollScriptStatus,600);
 }
 initApp();
 </script></body></html>

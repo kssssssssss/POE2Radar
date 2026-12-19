@@ -10,6 +10,7 @@ internal static class BuiltInScripts
         ("01_campaign_auto.js", CampaignAutoScript),
         ("02_combat_farm.js", CombatFarmScript),
         ("03_self_test.js", SelfTestScript),
+        ("04_verify_underlying_apis.js", VerifyUnderlyingApisScript),
     ];
 
     private const string CampaignAutoScript = """
@@ -203,11 +204,18 @@ log(`角色状态: ${player.name()} Lv${player.level()} 坐标=(${pos.x},${pos.y
 script.setStep("2/5 查询实体与地标");
 const allEnts = world.entities();
 const monsters = world.findMonsters(150);
+const bosses = world.findBosses(250);
 const trans = world.findTransitions();
 const npcs = world.findNpcs();
+const questNpcs = world.findQuestNpcs();
+const quests = quest.list();
 const lms = world.landmarks();
 const terr = world.terrainInfo();
-log(`实体总数=${allEnts.length} (敌对怪物=${monsters.length}, 出口=${trans.length}, NPC=${npcs.length}) | 地标=${lms.length} | 地形=${terr.width}x${terr.height}(已探=${terr.exploredCount})`);
+log(`实体总数=${allEnts.length} (敌对怪物=${monsters.length}, Boss=${bosses.length}, 出口=${trans.length}, NPC=${npcs.length}, 任务NPC=${questNpcs.length}) | UI对话=${ui.isDialogOpen()} | 任务数=${quests.length} | 地标=${lms.length} | 地形=${terr.width}x${terr.height}(已探=${terr.exploredCount})`);
+if (quests.length > 0) log("当前任务: " + quests.map(q => q.title).join(" | "));
+if (ui.isDialogOpen()) log(`NPC对话[${ui.dialogTitle()}]: ` + ui.dialogOptions().map(o => `[${o.index}]${o.text}@(${o.x},${o.y},${o.width}x${o.height}->scr ${o.screenX},${o.screenY})`).join(" | "));
+if (questNpcs.length > 0) log("任务NPC: " + questNpcs.map(n => `${n.shortName}(d=${n.dist}, marker=${n.hasQuestMarker})`).join(", "));
+if (lms.length > 0) log("本图地标: " + lms.map(l => `${l.name}(${l.x},${l.y}, d=${l.dist})`).join(" | "));
 
 script.setStep("3/5 校验坐标投影 (WorldToScreen)");
 const pScreen = world.gridToScreen(pos.x, pos.y);
@@ -231,5 +239,143 @@ const count = (script.get("self_test_runs", 0) || 0) + 1;
 script.set("self_test_runs", count);
 log(`脚本状态持久化正常: self_test_runs=${script.get("self_test_runs")}`);
 log("ALL_SELF_TESTS_PASSED");
+""";
+
+    private const string VerifyUnderlyingApisScript = """
+// 底层接口实机测试套件：逐项验证地图/角色/实体过滤/任务NPC/Boss/任务追踪UI/NPC对话坐标缩放/寻路
+// 使用方法：
+//   1) 默认点击「模拟测试 (Dry-Run)」即可安全验证全部读取与坐标换算（不触发真实键鼠）
+//   2) 在游戏中打开任意 NPC 对话框后再跑一次模拟测试，即可核对 ui.dialogOptions() 屏幕坐标是否落在窗口内
+//   3) 若要实测真实点击关闭对话，可将下方 RUN_LIVE_DIALOG_CLICK 改为 true 后用「运行」模式执行
+
+const RUN_LIVE_DIALOG_CLICK = false;
+
+let passed = 0;
+let failed = 0;
+let skipped = 0;
+
+function check(name, cond, detail) {
+  if (cond) {
+    passed++;
+    log(`[PASS] ${name}${detail ? " | " + detail : ""}`);
+  } else {
+    failed++;
+    log(`[FAIL] ${name}${detail ? " | " + detail : ""}`);
+  }
+}
+
+function isList(v) {
+  return v != null && typeof v.length === "number";
+}
+
+function skip(name, reason) {
+  skipped++;
+  log(`[SKIP] ${name} | ${reason}`);
+}
+
+script.setStep("1/7 校验游戏状态与窗口 (game.*)");
+const inGame = game.inGame();
+const area = game.areaCode();
+const lvl = game.areaLevel();
+const hash = game.areaHash();
+const rect = game.windowRect();
+check("game.inGame", inGame === true, `area=${area} Lv${lvl} hash=0x${hash.toString(16)}`);
+check("game.areaCode", typeof area === "string" && area.length > 0, area);
+check("game.windowRect", rect.width > 100 && rect.height > 100, `${rect.width}x${rect.height}@(${rect.x},${rect.y})`);
+
+script.setStep("2/7 校验角色与生命法力 (player.*)");
+const pos = player.grid();
+const vit = player.vitals();
+check("player.name/level", player.name().length > 0 && player.level() >= 1, `${player.name()} Lv${player.level()}`);
+check("player.grid", Number.isFinite(pos.x) && Number.isFinite(pos.y), `(${pos.x}, ${pos.y})`);
+check("player.vitals", vit.hpPct >= 0 && vit.hpPct <= 100, `HP=${vit.hpCur}/${vit.hpMax}(${vit.hpPct}%) MP=${vit.manaCur}/${vit.manaMax}`);
+
+script.setStep("3/7 校验实体、任务NPC与Boss过滤 (world.*)");
+const allEnts = world.entities();
+const allNpcs = world.findNpcs();
+const questNpcs = world.findQuestNpcs();
+const bosses = world.findBosses(250);
+const monsters = world.findMonsters(150);
+const trans = world.findTransitions();
+check("world.entities", isList(allEnts) && allEnts.length > 0, `total=${allEnts.length} monsters=${monsters.length} trans=${trans.length}`);
+check("world.findQuestNpcs 仅返回可交互目标", questNpcs.every(n => n.targetable === true), `allNpc=${allNpcs.length} targetableQuestNpc=${questNpcs.length}`);
+if (questNpcs.length > 0) {
+  const sample = questNpcs.slice(0, 5).map(n => `${n.shortName}(d=${n.dist}, marker=${n.hasQuestMarker}, poi=${n.poi})`).join(", ");
+  log("  任务NPC样例: " + sample);
+}
+check("world.findBosses 返回列表(含无敌态)", isList(bosses), `bossCount=${bosses.length}`);
+if (bosses.length > 0) {
+  log("  Boss样例: " + bosses.map(b => `${b.shortName}(hp=${b.hpPct}%, targetable=${b.targetable}, d=${b.dist})`).join(", "));
+}
+const markedByFilter = world.entities({ hasQuestMarker: true });
+check("world.entities({ hasQuestMarker: true })", markedByFilter.every(e => e.hasQuestMarker === true), `count=${markedByFilter.length}`);
+
+script.setStep("4/7 校验右侧任务追踪 UI (quest.*)");
+const quests = quest.list();
+const activeQuests = quest.active();
+check("quest.list/active 类型合法", isList(quests) && isList(activeQuests), `available=${quest.isAvailable()} total=${quests.length} active=${activeQuests.length}`);
+if (quests.length > 0) {
+  const firstTitle = quests[0].title;
+  check("quest.has / quest.find", quest.has(firstTitle) && quest.find(firstTitle) !== null, `first="${firstTitle}"`);
+  log("  任务追踪内容: " + quests.map(q => q.title).join(" | "));
+} else {
+  skip("quest.has / quest.find", "当前界面未显示右侧任务追踪栏（或已隐藏）");
+}
+
+script.setStep("5/7 校验 NPC 对话 UI 与高DPI坐标换算 (ui.*)");
+const dlgOpen = ui.isDialogOpen();
+if (dlgOpen) {
+  const title = ui.dialogTitle();
+  const opts = ui.dialogOptions();
+  check("ui.dialogTitle", typeof title === "string" && title.length > 0, `NPC="${title}"`);
+  check("ui.dialogOptions 非空且不含标题", opts.length > 0 && opts[0].text !== title, `count=${opts.length}`);
+  const inBounds = opts.every(o =>
+    o.screenX >= rect.x && o.screenX <= rect.x + rect.width &&
+    o.screenY >= rect.y && o.screenY <= rect.y + rect.height
+  );
+  check("ui.dialogOptions 屏幕坐标落在窗口内", inBounds, opts.slice(0, 4).map(o => `[${o.index}]${o.text}@(${o.screenX},${o.screenY})`).join(" | "));
+
+  if (script.isDryRun()) {
+    const sel = ui.selectDialog(0);
+    check("ui.selectDialog(0) Dry-Run", sel.ok === true && sel.reason === "dry_run_clicked", `opt="${sel.option.text}" -> (${sel.option.screenX},${sel.option.screenY})`);
+  } else if (RUN_LIVE_DIALOG_CLICK) {
+    const bye = opts.find(o => o.text.toLowerCase().indexOf("goodbye") >= 0);
+    if (bye) {
+      const sel = ui.selectDialog(bye.index, 300);
+      check("ui.selectDialog(Goodbye) 实机点击", sel.ok === true, `clicked (${bye.screenX},${bye.screenY})`);
+    } else {
+      const closed = ui.closeDialog(false, 250);
+      check("ui.closeDialog() 实机关闭", closed === true, "Escape sent");
+    }
+  } else {
+    skip("ui.selectDialog 实机点击", "RUN_LIVE_DIALOG_CLICK=false，仅校验坐标不发送点击");
+  }
+} else {
+  skip("ui.dialogOptions / selectDialog", "未检测到打开的 NPC 对话框（打开任意 NPC 对话后再跑即可验证）");
+}
+
+script.setStep("6/7 校验地形、地标与 A* 寻路 (nav.*)");
+const terr = world.terrainInfo();
+const lms = world.landmarks();
+check("world.terrainInfo", terr.ready === true && terr.width > 0 && terr.height > 0, `${terr.width}x${terr.height} explored=${terr.exploredCount} landmarks=${lms.length}`);
+const navTarget = trans[0] || lms[0] || nav.findUnexploredPoint(20, 220);
+if (navTarget) {
+  const path = nav.findPath(navTarget.x, navTarget.y);
+  check("nav.findPath", path.found === true && path.points.length > 0, `dest=(${navTarget.x},${navTarget.y}) dist=${path.distance} pts=${path.points.length}`);
+  if (script.isDryRun()) {
+    const step = nav.stepToward(navTarget.x, navTarget.y, { label: "底层API测试路径" });
+    check("nav.stepToward Dry-Run", step.moved === true || step.arrived === true, `screen=(${step.screenX},${step.screenY})`);
+  }
+} else {
+  skip("nav.findPath", "当前图无可用寻路目标");
+}
+
+script.setStep("7/7 校验跨图持久化 (script.get/set)");
+const runs = (script.get("verify_api_runs", 0) || 0) + 1;
+script.set("verify_api_runs", runs);
+check("script.set/get", script.get("verify_api_runs", 0) === runs, `runs=${runs}`);
+
+log(`=== 底层接口校验汇总: ${passed} 通过, ${failed} 失败, ${skipped} 跳过 ===`);
+if (failed === 0) log("UNDERLYING_API_VERIFY_PASS");
 """;
 }

@@ -427,3 +427,8 @@ resources/
 publish*/
 release_build/
 *.zip
+
+# local credentials and working audit logs
+.env
+.env.*
+decisions.tsv
