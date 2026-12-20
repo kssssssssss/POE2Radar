@@ -430,11 +430,11 @@ public static class PassiveTreeEngine
         var simulated = character.Clone();
         var beforeStats = StatCalculator.Compute(profile, character);
 
-        var beforeIssues = new HashSet<string>(StringComparer.Ordinal);
+        var beforeIssues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var issue in RequirementChecker.CheckEquippedItems(profile, character, beforeStats))
-            beforeIssues.Add(issue.En);
+            beforeIssues.Add(RequirementChecker.NormalizeIssueKey(issue.En));
         foreach (var issue in RequirementChecker.CheckOwnedGems(profile, character, beforeStats))
-            beforeIssues.Add(issue.En);
+            beforeIssues.Add(RequirementChecker.NormalizeIssueKey(issue.En));
 
         var errors = new List<BilingualText>();
         var warnings = new List<BilingualText>();
@@ -648,13 +648,13 @@ public static class PassiveTreeEngine
         var brokenRequirements = new List<BilingualText>();
         foreach (var issue in RequirementChecker.CheckEquippedItems(profile, simulated, afterStats))
         {
-            if (!beforeIssues.Contains(issue.En))
+            if (!beforeIssues.Contains(RequirementChecker.NormalizeIssueKey(issue.En)))
                 brokenRequirements.Add(issue);
         }
 
         foreach (var issue in RequirementChecker.CheckOwnedGems(profile, simulated, afterStats))
         {
-            if (!beforeIssues.Contains(issue.En))
+            if (!beforeIssues.Contains(RequirementChecker.NormalizeIssueKey(issue.En)))
                 brokenRequirements.Add(issue);
         }
 
@@ -876,4 +876,398 @@ public static class PassiveTreeEngine
 
     private static string GetProfileZhName(BuildProfile profile) =>
         string.IsNullOrWhiteSpace(profile.NameZh) ? profile.Name : profile.NameZh;
+
+    public static PassiveBudgetPlan PlanPassiveStepsWithBudget(
+        BuildProfile profile,
+        CharacterState character,
+        BuildStage stage,
+        int unspentNormalPoints,
+        int unspentAscendancyPoints = 0,
+        int previewCount = 5,
+        POE2Radar.Core.PassiveTree.PassiveTreeData? officialTree = null)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(character);
+        ArgumentNullException.ThrowIfNull(stage);
+
+        var errors = new List<BilingualText>();
+        var warnings = new List<BilingualText>();
+        var actionable = new List<PlannedPassiveBudgetStep>();
+        var preview = new List<PlannedPassiveBudgetStep>();
+
+        // 1) Class compatibility check (NEVER silently allocate Ranger nodes onto a Monk or vice-versa!)
+        if (!string.IsNullOrWhiteSpace(character.ClassName)
+            && !string.IsNullOrWhiteSpace(profile.ClassName)
+            && !string.Equals(character.ClassName.Trim(), profile.ClassName.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add(new(
+                $"Class mismatch: character is '{character.ClassName}' but profile '{profile.Id}' requires '{profile.ClassName}'.",
+                $"职业不匹配：当前角色为「{character.ClassName}」，但流派「{profile.NameZh}」要求职业「{profile.ClassName}」。"));
+            return new PassiveBudgetPlan(
+                ProfileId: profile.Id,
+                TreeVersion: profile.PassiveTree.TreeVersion,
+                OfficialTreeVersion: officialTree?.VersionInfo.Version ?? profile.OfficialTreeVersion,
+                UnspentNormalPoints: Math.Max(0, unspentNormalPoints),
+                UnspentAscendancyPoints: Math.Max(0, unspentAscendancyPoints),
+                ActionableNow: actionable,
+                FuturePreview: preview,
+                Errors: errors,
+                Warnings: warnings);
+        }
+
+        // 2) Official tree version check
+        if (officialTree is not null
+            && !string.IsNullOrWhiteSpace(profile.OfficialTreeVersion)
+            && !string.Equals(officialTree.VersionInfo.Version, profile.OfficialTreeVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            warnings.Add(new(
+                $"Tree version mismatch: profile expects '{profile.OfficialTreeVersion}', loaded official tree is '{officialTree.VersionInfo.Version}'.",
+                $"天赋树版本不一致：配置期望「{profile.OfficialTreeVersion}」，当前已加载正式树为「{officialTree.VersionInfo.Version}」。"));
+        }
+
+        // 3) Cycle check in explicit prerequisites
+        var (nodeMap, _) = BuildGraph(profile.PassiveTree);
+        foreach (var node in profile.PassiveTree.Nodes)
+        {
+            if (HasPrerequisiteCycle(node.Id, nodeMap))
+            {
+                errors.Add(new(
+                    $"Cyclic prerequisite detected involving passive node '{node.Id}'.",
+                    $"检测到天赋节点「{node.Id}」存在环形前置依赖。"));
+            }
+        }
+
+        var working = character.Clone();
+        if (!string.IsNullOrWhiteSpace(profile.PassiveTree.ClassStartNodeId)
+            && !working.AllocatedPassiveIds.Contains(profile.PassiveTree.ClassStartNodeId, StringComparer.OrdinalIgnoreCase))
+        {
+            working.AllocatedPassiveIds.Add(profile.PassiveTree.ClassStartNodeId);
+        }
+        if (!string.IsNullOrWhiteSpace(profile.PassiveTree.AscendancyStartNodeId)
+            && !working.AllocatedAscendancyIds.Contains(profile.PassiveTree.AscendancyStartNodeId, StringComparer.OrdinalIgnoreCase))
+        {
+            working.AllocatedAscendancyIds.Add(profile.PassiveTree.AscendancyStartNodeId);
+        }
+
+        var preferredAttr = DetermineMostNeededAttribute(profile, working);
+
+        int normalRemaining = Math.Max(0, unspentNormalPoints);
+        int ascRemaining = Math.Max(0, unspentAscendancyPoints);
+        int maxPreviewSteps = Math.Clamp(previewCount, 1, 20);
+        var plannedSet = new HashSet<string>(
+            working.AllocatedPassiveIds.Concat(working.AllocatedAscendancyIds),
+            StringComparer.OrdinalIgnoreCase);
+
+        void ProcessTargets(IEnumerable<string> targetIds, bool isAsc)
+        {
+            foreach (var rawTarget in targetIds)
+            {
+                if (string.IsNullOrWhiteSpace(rawTarget)) continue;
+                if (!nodeMap.TryGetValue(rawTarget, out var targetNode))
+                {
+                    errors.Add(new(
+                        $"Target passive '{rawTarget}' not found in profile tree (refusing fuzzy name guess).",
+                        $"目标天赋「{rawTarget}」在配置树中不存在（禁止按相似名称猜测）。"));
+                    continue;
+                }
+                if (targetNode.IsAscendancy != isAsc)
+                {
+                    errors.Add(new(
+                        $"Point pool mismatch: node '{targetNode.Id}' is {(targetNode.IsAscendancy ? "Ascendancy" : "Normal")} and cannot use {(isAsc ? "Ascendancy" : "Normal")} points.",
+                        $"点数池混用拦截：节点「{targetNode.Id}」属于{(targetNode.IsAscendancy ? "升华" : "普通")}天赋，不能消耗{(isAsc ? "升华" : "普通")}点数。"));
+                    continue;
+                }
+                if (plannedSet.Contains(targetNode.Id)) continue;
+
+                var path = FindShortestPathToTarget(profile, working, targetNode.Id);
+                if (!path.Reachable || !path.Verified)
+                {
+                    warnings.Add(new(path.Notes, path.NotesZh));
+                    continue;
+                }
+
+                if (officialTree is not null && !string.IsNullOrWhiteSpace(targetNode.OfficialTreeNodeId))
+                {
+                    if (officialTree.GetNode(targetNode.OfficialTreeNodeId) is null)
+                    {
+                        warnings.Add(new(
+                            $"Official tree ID '{targetNode.OfficialTreeNodeId}' for '{targetNode.Id}' not found in tree '{officialTree.VersionInfo.Version}'.",
+                            $"节点「{targetNode.Id}」映射的正式树 ID「{targetNode.OfficialTreeNodeId}」在版本「{officialTree.VersionInfo.Version}」中不存在。"));
+                    }
+                }
+
+                foreach (var stepNodeId in path.NodesToAllocate)
+                {
+                    if (!nodeMap.TryGetValue(stepNodeId, out var stepNode)) continue;
+                    if (stepNode.Kind is PassiveNodeKind.Start or PassiveNodeKind.AscendancyStart) continue;
+                    if (!plannedSet.Add(stepNode.Id)) continue;
+
+                    var cost = Math.Max(1, stepNode.PointCost);
+                    var chosenAttr = stepNode.Kind == PassiveNodeKind.AttributeChoice
+                        ? (preferredAttr ?? stepNode.DefaultAttributeChoice ?? AttributeKind.Dexterity)
+                        : (AttributeKind?)null;
+
+                    var canAfford = isAsc ? ascRemaining >= cost : normalRemaining >= cost;
+                    var step = new PlannedPassiveBudgetStep(
+                        NodeId: stepNode.Id,
+                        OfficialTreeNodeId: stepNode.OfficialTreeNodeId ?? "",
+                        OfficialMapped: officialTree is not null && !string.IsNullOrWhiteSpace(stepNode.OfficialTreeNodeId) && officialTree.GetNode(stepNode.OfficialTreeNodeId) is not null,
+                        Name: stepNode.Name,
+                        NameZh: string.IsNullOrWhiteSpace(stepNode.NameZh) ? stepNode.Name : stepNode.NameZh,
+                        Kind: stepNode.Kind.ToString(),
+                        IsAscendancy: isAsc,
+                        PointCost: cost,
+                        TargetGoalId: targetNode.Id,
+                        PathTotalCost: path.PointCost,
+                        ChosenAttribute: chosenAttr?.ToString() ?? "",
+                        ReasonZh: $"通往「{(string.IsNullOrWhiteSpace(targetNode.NameZh) ? targetNode.Name : targetNode.NameZh)}」（路径总花费 {path.PointCost} 点）"
+                            + (chosenAttr.HasValue ? $"，属性选 {chosenAttr}" : ""));
+
+                    if (canAfford)
+                    {
+                        actionable.Add(step);
+                        if (isAsc) ascRemaining -= cost; else normalRemaining -= cost;
+                        if (isAsc) working.AllocatedAscendancyIds.Add(stepNode.Id);
+                        else working.AllocatedPassiveIds.Add(stepNode.Id);
+                        if (chosenAttr.HasValue) working.AttributeChoices[stepNode.Id] = chosenAttr.Value;
+                    }
+                    else if (preview.Count < maxPreviewSteps)
+                    {
+                        preview.Add(step);
+                    }
+                }
+            }
+        }
+
+        var normalTargets = character.Goal == BuildGoal.Survival && stage.SurvivalPriorityPassives.Count > 0
+            ? stage.SurvivalPriorityPassives.Concat(stage.PassiveTargets).Distinct(StringComparer.OrdinalIgnoreCase)
+            : stage.PassiveTargets;
+
+        ProcessTargets(normalTargets, isAsc: false);
+        ProcessTargets(stage.AscendancyTargets, isAsc: true);
+
+        return new PassiveBudgetPlan(
+            ProfileId: profile.Id,
+            TreeVersion: profile.PassiveTree.TreeVersion,
+            OfficialTreeVersion: officialTree?.VersionInfo.Version ?? profile.OfficialTreeVersion,
+            UnspentNormalPoints: Math.Max(0, unspentNormalPoints),
+            UnspentAscendancyPoints: Math.Max(0, unspentAscendancyPoints),
+            ActionableNow: actionable,
+            FuturePreview: preview,
+            Errors: errors,
+            Warnings: warnings);
+    }
+
+    public static PassiveBatchApplyResult ApplyPassiveStepsToClone(
+        BuildProfile profile,
+        CharacterState current,
+        IReadOnlyList<PlannedPassiveBudgetStep> steps,
+        int availableNormalPoints,
+        int availableAscendancyPoints = 0)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(steps);
+
+        var undoSnapshot = current.Clone();
+        var working = current.Clone();
+        var (nodeMap, _) = BuildGraph(profile.PassiveTree);
+        var stepResults = new List<PassiveApplyStepResult>();
+        var errors = new List<BilingualText>();
+        int normalRem = Math.Max(0, availableNormalPoints);
+        int ascRem = Math.Max(0, availableAscendancyPoints);
+        int appliedCount = 0;
+
+        if (!string.IsNullOrWhiteSpace(profile.PassiveTree.ClassStartNodeId)
+            && !working.AllocatedPassiveIds.Contains(profile.PassiveTree.ClassStartNodeId, StringComparer.OrdinalIgnoreCase))
+        {
+            working.AllocatedPassiveIds.Add(profile.PassiveTree.ClassStartNodeId);
+        }
+
+        foreach (var step in steps)
+        {
+            if (!nodeMap.TryGetValue(step.NodeId, out var node))
+            {
+                errors.Add(new($"Unknown node '{step.NodeId}'.", $"未知节点「{step.NodeId}」。"));
+                stepResults.Add(new(step.NodeId, step.NameZh, false, "unknown_node", 0, normalRem, ascRem, 0, 0, 0, 0, 0));
+                continue;
+            }
+
+            var list = node.IsAscendancy ? working.AllocatedAscendancyIds : working.AllocatedPassiveIds;
+            if (list.Contains(node.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                stepResults.Add(new(node.Id, step.NameZh, false, "already_allocated_idempotent", 0, normalRem, ascRem, 0, 0, 0, 0, 0));
+                continue;
+            }
+
+            if (node.IsAscendancy != step.IsAscendancy)
+            {
+                errors.Add(new($"Ascendancy/Normal pool mismatch for '{node.Id}'.", $"节点「{node.Id}」升华/普通点数池不匹配。"));
+                stepResults.Add(new(node.Id, step.NameZh, false, "point_pool_mismatch", 0, normalRem, ascRem, 0, 0, 0, 0, 0));
+                continue;
+            }
+
+            var cost = Math.Max(1, node.PointCost);
+            if ((node.IsAscendancy ? ascRem : normalRem) < cost)
+            {
+                stepResults.Add(new(node.Id, step.NameZh, false, "insufficient_points", 0, normalRem, ascRem, 0, 0, 0, 0, 0));
+                break;
+            }
+
+            var before = StatCalculator.Compute(profile, working);
+            var req = new PassiveSimulationRequest
+            {
+                AddNodeIds = [node.Id],
+                IgnoreGoldCost = true,
+                AttributeChoiceOverrides = Enum.TryParse<AttributeKind>(step.ChosenAttribute, true, out var attrOverride)
+                    ? new Dictionary<string, AttributeKind>(StringComparer.OrdinalIgnoreCase) { [node.Id] = attrOverride }
+                    : new Dictionary<string, AttributeKind>(StringComparer.OrdinalIgnoreCase),
+            };
+            working.AvailablePassivePoints = normalRem;
+            working.AvailableAscendancyPoints = ascRem;
+            var simRes = Simulate(profile, working, req);
+            if (!simRes.Allowed)
+            {
+                errors.AddRange(simRes.Errors);
+                stepResults.Add(new(node.Id, step.NameZh, false, simRes.Errors.FirstOrDefault()?.En ?? "disallowed", 0, normalRem, ascRem, 0, 0, 0, 0, 0));
+                continue;
+            }
+
+            working = simRes.SimulatedCharacter;
+            if (node.IsAscendancy) ascRem -= cost; else normalRem -= cost;
+            working.AvailablePassivePoints = normalRem;
+            working.AvailableAscendancyPoints = ascRem;
+            appliedCount++;
+
+            var after = simRes.AfterStats;
+            stepResults.Add(new(
+                NodeId: node.Id,
+                NameZh: step.NameZh,
+                Applied: true,
+                Status: "applied",
+                PointsSpent: cost,
+                RemainingNormalPoints: normalRem,
+                RemainingAscendancyPoints: ascRem,
+                DpsDelta: Math.Round(after.EstimatedDps - before.EstimatedDps, 1),
+                EhpDelta: Math.Round(after.EstimatedEhp - before.EstimatedEhp, 1),
+                StrengthDelta: after.Attributes.Strength - before.Attributes.Strength,
+                DexterityDelta: after.Attributes.Dexterity - before.Attributes.Dexterity,
+                IntelligenceDelta: after.Attributes.Intelligence - before.Attributes.Intelligence));
+        }
+
+        if (appliedCount > 0)
+            working.StateVersion++;
+
+        return new PassiveBatchApplyResult(
+            UpdatedCharacter: working,
+            UndoSnapshot: undoSnapshot,
+            AppliedCount: appliedCount,
+            RemainingNormalPoints: normalRem,
+            RemainingAscendancyPoints: ascRem,
+            Steps: stepResults,
+            Errors: errors);
+    }
+
+    private static bool HasPrerequisiteCycle(string startId, Dictionary<string, PassiveNode> nodeMap)
+    {
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stack = new Stack<string>();
+        stack.Push(startId);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            if (!nodeMap.TryGetValue(cur, out var n)) continue;
+            foreach (var pre in n.Prerequisites)
+            {
+                if (string.Equals(pre, startId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (visiting.Add(pre))
+                    stack.Push(pre);
+            }
+        }
+        return false;
+    }
+
+    private static AttributeKind? DetermineMostNeededAttribute(BuildProfile profile, CharacterState character)
+    {
+        var stats = StatCalculator.Compute(profile, character);
+        int strGap = 0, dexGap = 0, intGap = 0;
+        foreach (var item in character.EquippedItems.Values)
+        {
+            var sf = stats.Attributes.Shortfall(item.RequiredAttributes);
+            strGap = Math.Max(strGap, sf.Strength);
+            dexGap = Math.Max(dexGap, sf.Dexterity);
+            intGap = Math.Max(intGap, sf.Intelligence);
+        }
+        foreach (var owned in character.OwnedGems)
+        {
+            var spec = profile.FindGem(owned.GemId);
+            if (spec is null) continue;
+            var sf = stats.Attributes.Shortfall(spec.GetRequirementsForGemLevel(owned.Level));
+            strGap = Math.Max(strGap, sf.Strength);
+            dexGap = Math.Max(dexGap, sf.Dexterity);
+            intGap = Math.Max(intGap, sf.Intelligence);
+            foreach (var sid in owned.LinkedSupportIds)
+            {
+                var sSpec = profile.FindGem(sid);
+                if (sSpec is null) continue;
+                var ssf = stats.Attributes.Shortfall(sSpec.GetRequirementsForGemLevel(1));
+                strGap = Math.Max(strGap, ssf.Strength);
+                dexGap = Math.Max(dexGap, ssf.Dexterity);
+                intGap = Math.Max(intGap, ssf.Intelligence);
+            }
+        }
+        if (strGap == 0 && dexGap == 0 && intGap == 0) return null;
+        if (strGap >= dexGap && strGap >= intGap) return AttributeKind.Strength;
+        if (intGap >= dexGap && intGap >= strGap) return AttributeKind.Intelligence;
+        return AttributeKind.Dexterity;
+    }
 }
+
+public sealed record PlannedPassiveBudgetStep(
+    string NodeId,
+    string OfficialTreeNodeId,
+    bool OfficialMapped,
+    string Name,
+    string NameZh,
+    string Kind,
+    bool IsAscendancy,
+    int PointCost,
+    string TargetGoalId,
+    int PathTotalCost,
+    string ChosenAttribute,
+    string ReasonZh);
+
+public sealed record PassiveBudgetPlan(
+    string ProfileId,
+    string TreeVersion,
+    string OfficialTreeVersion,
+    int UnspentNormalPoints,
+    int UnspentAscendancyPoints,
+    IReadOnlyList<PlannedPassiveBudgetStep> ActionableNow,
+    IReadOnlyList<PlannedPassiveBudgetStep> FuturePreview,
+    IReadOnlyList<BilingualText> Errors,
+    IReadOnlyList<BilingualText> Warnings);
+
+public sealed record PassiveApplyStepResult(
+    string NodeId,
+    string NameZh,
+    bool Applied,
+    string Status,
+    int PointsSpent,
+    int RemainingNormalPoints,
+    int RemainingAscendancyPoints,
+    double DpsDelta,
+    double EhpDelta,
+    int StrengthDelta,
+    int DexterityDelta,
+    int IntelligenceDelta);
+
+public sealed record PassiveBatchApplyResult(
+    CharacterState UpdatedCharacter,
+    CharacterState UndoSnapshot,
+    int AppliedCount,
+    int RemainingNormalPoints,
+    int RemainingAscendancyPoints,
+    IReadOnlyList<PassiveApplyStepResult> Steps,
+    IReadOnlyList<BilingualText> Errors);

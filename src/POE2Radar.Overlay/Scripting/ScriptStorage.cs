@@ -83,6 +83,16 @@ public sealed class ScriptStorage
         }
     }
 
+    /// <summary>
+    /// Character-scoped state read. When <paramref name="characterScopeKey"/> is non-empty,
+    /// reads strictly from <c>char:&lt;scope&gt;:&lt;key&gt;</c> and NEVER inherits legacy unscoped keys
+    /// or another character's keys.
+    /// </summary>
+    public object? GetScopedState(string? characterScopeKey, string key, object? defaultValue = null)
+        => string.IsNullOrWhiteSpace(characterScopeKey)
+            ? GetState(key, defaultValue)
+            : GetState($"char:{characterScopeKey.Trim()}:{key}", defaultValue);
+
     public void SetState(string key, object? value)
     {
         if (string.IsNullOrWhiteSpace(key)) return;
@@ -90,6 +100,31 @@ public sealed class ScriptStorage
         {
             var json = JsonSerializer.Serialize(value);
             _state[key] = JsonDocument.Parse(json).RootElement.Clone();
+            SaveStateLocked();
+        }
+    }
+
+    public void SetScopedState(string? characterScopeKey, string key, object? value)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var fullKey = string.IsNullOrWhiteSpace(characterScopeKey)
+            ? key
+            : $"char:{characterScopeKey.Trim()}:{key}";
+        SetState(fullKey, value);
+    }
+
+    public void ClearScopedState(string? characterScopeKey)
+    {
+        if (string.IsNullOrWhiteSpace(characterScopeKey))
+        {
+            ClearState();
+            return;
+        }
+        var prefix = $"char:{characterScopeKey.Trim()}:";
+        lock (_stateLock)
+        {
+            var keys = _state.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+            foreach (var k in keys) _state.Remove(k);
             SaveStateLocked();
         }
     }

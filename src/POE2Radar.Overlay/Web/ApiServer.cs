@@ -8,10 +8,15 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using POE2Radar.Core.BuildEngine;
+using POE2Radar.Core.Combat;
+using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Modes;
 using POE2Radar.Core.PassiveTree;
+using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Combat;
+using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
@@ -34,8 +39,17 @@ public sealed class ApiServer : IDisposable
     private readonly PassiveTreeRepository _treeRepo;
     private readonly RunProfileStore _runProfileStore;
     private readonly ModeSessionManager _modeSessions;
+    private readonly CombatProfileStore _combatProfiles;
+    private readonly CombatPluginHost _combatPlugins;
+    private readonly CombatConfigHub _combatHub;
     private readonly AutoLoginService _autoLogin;
     private readonly bool _ownsAutoLogin;
+    private readonly QaHostOptions? _qaOptions;
+    private readonly Func<object>? _getInputStatus;
+    private readonly Func<InputExecutionOptions, object>? _updateInputOptions;
+    private readonly Func<object>? _getProgressionPluginStatus;
+    private readonly Func<bool, object>? _setProgressionPluginEnabled;
+    private readonly int _port;
     private readonly ConcurrentDictionary<string, CachedCompressedPayload> _treeDataCache = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _running;
 
@@ -67,7 +81,15 @@ public sealed class ApiServer : IDisposable
         BuildProfileRegistry? buildRegistry = null,
         PassiveTreeRepository? treeRepository = null,
         RunProfileStore? runProfileStore = null,
-        AutoLoginService? autoLogin = null)
+        AutoLoginService? autoLogin = null,
+        QaHostOptions? qaOptions = null,
+        CombatProfileStore? combatProfiles = null,
+        CombatPluginHost? combatPlugins = null,
+        CombatConfigHub? combatHub = null,
+        Func<object>? getInputStatus = null,
+        Func<InputExecutionOptions, object>? updateInputOptions = null,
+        Func<object>? getProgressionPluginStatus = null,
+        Func<bool, object>? setProgressionPluginEnabled = null)
     {
         _state = state;
         _watched = watched;
@@ -76,10 +98,19 @@ public sealed class ApiServer : IDisposable
         _scripts = scripts;
         _strategy = strategy;
         _settings = settings;
-        _buildRegistry = buildRegistry ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
+        _qaOptions = qaOptions;
+        _getInputStatus = getInputStatus;
+        _updateInputOptions = updateInputOptions;
+        _getProgressionPluginStatus = getProgressionPluginStatus;
+        _setProgressionPluginEnabled = setProgressionPluginEnabled;
+        _port = port;
+        _buildRegistry = buildRegistry ?? combatHub?.Builds ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
         _treeRepo = treeRepository ?? new PassiveTreeRepository(Path.Combine(AppContext.BaseDirectory, "config", "passive-tree"));
         _runProfileStore = runProfileStore ?? new RunProfileStore(Path.Combine(AppContext.BaseDirectory, "config", "run-profiles"), _buildRegistry);
         _modeSessions = new ModeSessionManager(_buildRegistry);
+        _combatProfiles = combatProfiles ?? combatHub?.Profiles ?? new CombatProfileStore(Path.Combine(AppContext.BaseDirectory, "config", "combat_profiles"));
+        _combatPlugins = combatPlugins ?? combatHub?.Plugins ?? new CombatPluginHost(Path.Combine(AppContext.BaseDirectory, "config", "combat_plugins"));
+        _combatHub = combatHub ?? scripts?.CombatHub ?? new CombatConfigHub(_combatProfiles, _combatPlugins, _buildRegistry, AppContext.BaseDirectory);
         if (autoLogin is not null)
         {
             _autoLogin = autoLogin;
@@ -207,8 +238,32 @@ public sealed class ApiServer : IDisposable
             return;
         }
 
+        if (string.Equals(path, "/combat", StringComparison.Ordinal))
+        {
+            if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteBuildJson(ctx, new { error = "GET required" }, 405);
+                return;
+            }
+            WriteHtml(ctx, CombatHtml.Page);
+            return;
+        }
+
+        if (path.StartsWith("/api/combat/", StringComparison.Ordinal)
+            && TryHandleCombatEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
         if (path.StartsWith("/api/autologin/", StringComparison.Ordinal)
             && TryHandleAutoLoginEndpoint(ctx, path, method))
+        {
+            return;
+        }
+
+        if ((path.StartsWith("/api/input/", StringComparison.Ordinal)
+             || path.StartsWith("/api/plugins/progression/", StringComparison.Ordinal))
+            && TryHandleInputAndPluginEndpoint(ctx, path, method))
         {
             return;
         }
@@ -540,12 +595,32 @@ public sealed class ApiServer : IDisposable
                 break;
             }
 
+            case "/api/qa/info":
+            {
+                var abortActive = !string.IsNullOrWhiteSpace(_qaOptions?.AbortFlagPath) && File.Exists(_qaOptions.AbortFlagPath);
+                WriteJson(ctx, new
+                {
+                    instanceId = _qaOptions?.InstanceId ?? "",
+                    pid = Environment.ProcessId,
+                    port = _port,
+                    qaTestMode = _qaOptions?.QaTestMode ?? false,
+                    offlineTestHost = _qaOptions?.OfflineTestHost ?? false,
+                    autoLoginDisabled = _qaOptions?.QaTestMode ?? false,
+                    autoRulesEnabled = _autoRules.Enabled,
+                    strategyRunning = _strategy?.IsRunning ?? false,
+                    abortFlagActive = abortActive,
+                    scriptWhitelist = _qaOptions?.ScriptWhitelist.ToArray() ?? Array.Empty<string>(),
+                });
+                break;
+            }
+
             case "/api/scripts/run":
             {
                 if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
                 if (method != "POST") { WriteJson(ctx, new { error = "POST required" }, 405); break; }
                 var body = ReadBody(ctx);
                 var doc = string.IsNullOrWhiteSpace(body) ? null : JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body);
+                var hasExplicitDryRun = doc != null && doc.ContainsKey("dryRun");
                 var dryRun = doc != null && doc.TryGetValue("dryRun", out var drEl) && drEl.ValueKind == JsonValueKind.True;
                 var debugMode = doc != null && doc.TryGetValue("debugMode", out var dbEl) && dbEl.ValueKind == JsonValueKind.True;
                 var pauseOnEntry = doc != null && doc.TryGetValue("pauseOnEntry", out var peEl) && peEl.ValueKind == JsonValueKind.True;
@@ -554,6 +629,31 @@ public sealed class ApiServer : IDisposable
                 int[]? breakpoints = null;
                 if (doc != null && doc.TryGetValue("breakpoints", out var bpEl) && bpEl.ValueKind == JsonValueKind.Array)
                     breakpoints = bpEl.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Number).Select(x => x.GetInt32()).ToArray();
+
+                if (_qaOptions is { QaTestMode: true })
+                {
+                    if (!string.IsNullOrWhiteSpace(_qaOptions.AbortFlagPath) && File.Exists(_qaOptions.AbortFlagPath))
+                    {
+                        WriteJson(ctx, new { ok = false, error = "qa_abort_locked" }, 423);
+                        break;
+                    }
+                    if (!string.IsNullOrEmpty(code))
+                    {
+                        WriteJson(ctx, new { ok = false, error = "inline_code_forbidden_in_qa_mode" }, 403);
+                        break;
+                    }
+                    if (!hasExplicitDryRun)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "explicit_dryRun_mode_required_in_qa_mode" }, 400);
+                        break;
+                    }
+                    if (string.IsNullOrWhiteSpace(name) || (_qaOptions.ScriptWhitelist.Count > 0 && !_qaOptions.ScriptWhitelist.Contains(name)))
+                    {
+                        WriteJson(ctx, new { ok = false, error = "script_not_whitelisted", name }, 403);
+                        break;
+                    }
+                }
+
                 bool ok;
                 if (!string.IsNullOrEmpty(code))
                     ok = _scripts.RunCode(code, string.IsNullOrEmpty(name) ? "<inline>" : name, dryRun, debugMode, breakpoints, pauseOnEntry);
@@ -568,8 +668,16 @@ public sealed class ApiServer : IDisposable
             case "/api/scripts/stop":
             {
                 if (_scripts == null) { WriteJson(ctx, new { error = "scripts unavailable" }, 503); break; }
-                _scripts.Stop();
-                WriteJson(ctx, new { ok = true, status = _scripts.GetStatus() });
+                var stopRes = _scripts.StopVerified(1500);
+                WriteJson(ctx, new
+                {
+                    ok = stopRes.WorkerExited,
+                    workerExited = stopRes.WorkerExited,
+                    timedOut = stopRes.TimedOut,
+                    workerStillAlive = stopRes.WorkerStillAlive,
+                    sessionId = stopRes.SessionId,
+                    status = _scripts.GetStatus(),
+                }, stopRes.WorkerExited ? 200 : 504);
                 break;
             }
 
@@ -1011,7 +1119,8 @@ public sealed class ApiServer : IDisposable
                     return true;
                 }
 
-                var resolvedProfileId = FirstNonEmptyOrDefault("deadeye_leveling", wrapperProfileId, q["profileId"], innerProfileId);
+                var inferredFallbackProfile = InferDefaultBuildProfileFromClass(TryPeekJsonStringField(rawJson, "className"));
+                var resolvedProfileId = FirstNonEmptyOrDefault(inferredFallbackProfile, wrapperProfileId, q["profileId"], innerProfileId);
                 var profile = _buildRegistry.GetProfile(resolvedProfileId);
                 if (profile is null)
                 {
@@ -1030,8 +1139,168 @@ public sealed class ApiServer : IDisposable
                     return true;
                 }
 
+                character.DataSource = "imported";
+                character.ObservedAtUtc ??= DateTimeOffset.UtcNow;
+                var stateVer = !string.IsNullOrWhiteSpace(character.CharacterId)
+                    ? _combatHub.SwitchCharacter(character, buildProfileId: profile.Id)
+                    : _combatHub.SetImportedCharacter(character);
                 var plan = _buildAdvisor.Evaluate(profile, character);
-                WriteBuildJson(ctx, new { ok = true, profileId = profile.Id, character, plan });
+                var scopeKey = !string.IsNullOrWhiteSpace(character.CharacterId)
+                    ? character.ResolveCharacterScopeKey()
+                    : _combatHub.ActiveCharacterScopeKey;
+                var activeCombat = _combatHub.ResolveActiveProfile(out var cfgVer, out _);
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    profileId = profile.Id,
+                    buildProfileId = profile.Id,
+                    combatProfileId = activeCombat.Id,
+                    characterScopeKey = scopeKey,
+                    stateVersion = stateVer,
+                    configVersion = cfgVer,
+                    minionRoster = character.MinionRoster,
+                    minionObservationState = character.MinionObservationState,
+                    character,
+                    plan
+                });
+                return true;
+            }
+
+            case "/api/build/switch-character":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(body, new JsonDocumentOptions
+                    {
+                        AllowTrailingCommas = true,
+                        CommentHandling = JsonCommentHandling.Skip
+                    });
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object)
+                    {
+                        WriteBuildJson(ctx, new { ok = false, error = "Payload must be a JSON object." }, 400);
+                        return true;
+                    }
+
+                    if (TryGetJsonPropertyIgnoreCase(root, "character", out var chEl) && chEl.ValueKind == JsonValueKind.Object)
+                    {
+                        var chRaw = chEl.GetRawText();
+                        var reqBuildId = TryGetJsonPropertyIgnoreCase(root, "buildProfileId", out var bpEl) && bpEl.ValueKind == JsonValueKind.String
+                            ? bpEl.GetString()
+                            : (TryGetJsonPropertyIgnoreCase(root, "profileId", out var pidEl) && pidEl.ValueKind == JsonValueKind.String ? pidEl.GetString() : null);
+                        var reqCombatId = TryGetJsonPropertyIgnoreCase(root, "combatProfileId", out var cpEl) && cpEl.ValueKind == JsonValueKind.String
+                            ? cpEl.GetString()
+                            : null;
+                        var lockManual = TryGetJsonPropertyIgnoreCase(root, "lockManual", out var lmEl) && lmEl.ValueKind == JsonValueKind.True;
+
+                        var fallbackId = InferDefaultBuildProfileFromClass(TryPeekJsonStringField(chRaw, "className"));
+                        var resolvedBuildId = FirstNonEmptyOrDefault(fallbackId, reqBuildId, q["profileId"], TryPeekProfileId(chRaw));
+                        var bp = _buildRegistry.GetProfile(resolvedBuildId) ?? _buildRegistry.ListProfiles().FirstOrDefault();
+
+                        var ch = BuildSerialization.ImportCharacterJson(chRaw, bp);
+                        if (string.IsNullOrWhiteSpace(ch.CharacterId))
+                        {
+                            WriteBuildJson(ctx, new { ok = false, error = "character.characterId is required for isolated character switching." }, 400);
+                            return true;
+                        }
+                        if (string.IsNullOrWhiteSpace(ch.DataSource) || ch.DataSource == "unknown")
+                            ch.DataSource = "imported";
+                        ch.ObservedAtUtc ??= DateTimeOffset.UtcNow;
+
+                        var stateVer = _combatHub.SwitchCharacter(ch, combatProfileId: reqCombatId, buildProfileId: bp?.Id, lockManual: lockManual);
+                        var eff = _combatHub.ResolveActiveProfile(out var cfgVer, out var src);
+                        var activeCh = _combatHub.GetImportedCharacterClone() ?? ch;
+                        WriteBuildJson(ctx, new
+                        {
+                            ok = true,
+                            characterScopeKey = _combatHub.ActiveCharacterScopeKey,
+                            combatProfileId = eff.Id,
+                            buildProfileId = FirstNonEmptyOrDefault(eff.BuildProfileId, _combatHub.ActiveCharacterBuildProfileId, activeCh.ProfileId),
+                            mode = _combatHub.Mode.ToString(),
+                            source = src.ToString(),
+                            activePluginName = _combatHub.ActivePluginName,
+                            stateVersion = stateVer,
+                            configVersion = cfgVer,
+                            minionRoster = activeCh.MinionRoster,
+                            minionObservationState = activeCh.MinionObservationState,
+                            character = activeCh,
+                        });
+                        return true;
+                    }
+
+                    if (TryGetJsonPropertyIgnoreCase(root, "scopeKey", out var skEl) && skEl.ValueKind == JsonValueKind.String)
+                    {
+                        var scopeKey = skEl.GetString()?.Trim() ?? "";
+                        if (string.IsNullOrWhiteSpace(scopeKey))
+                        {
+                            WriteBuildJson(ctx, new { ok = false, error = "scopeKey cannot be empty." }, 400);
+                            return true;
+                        }
+
+                        var switched = _combatHub.SwitchCharacterByScope(scopeKey);
+                        if (!switched)
+                        {
+                            WriteBuildJson(ctx, new
+                            {
+                                ok = false,
+                                error = $"character scope not found: {scopeKey}",
+                                characterScopeKey = _combatHub.ActiveCharacterScopeKey,
+                            }, 404);
+                            return true;
+                        }
+
+                        var eff = _combatHub.ResolveActiveProfile(out var cfgVer, out var src);
+                        var activeCh = _combatHub.GetImportedCharacterClone();
+                        WriteBuildJson(ctx, new
+                        {
+                            ok = true,
+                            characterScopeKey = _combatHub.ActiveCharacterScopeKey,
+                            combatProfileId = eff.Id,
+                            buildProfileId = FirstNonEmptyOrDefault(eff.BuildProfileId, _combatHub.ActiveCharacterBuildProfileId, activeCh?.ProfileId),
+                            mode = _combatHub.Mode.ToString(),
+                            source = src.ToString(),
+                            activePluginName = _combatHub.ActivePluginName,
+                            stateVersion = activeCh?.StateVersion ?? 0,
+                            configVersion = cfgVer,
+                            minionRoster = activeCh?.MinionRoster ?? [],
+                            minionObservationState = activeCh?.MinionObservationState ?? "Unknown",
+                            character = activeCh,
+                        });
+                        return true;
+                    }
+
+                    WriteBuildJson(ctx, new { ok = false, error = "scopeKey or character is required." }, 400);
+                    return true;
+                }
+                catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = ex.Message }, 400);
+                    return true;
+                }
+            }
+
+            case "/api/build/progression/plan":
+            {
+                HandleProgressionPlanEndpoint(ctx, q);
+                return true;
+            }
+
+            case "/api/build/boss-readiness":
+            {
+                HandleBossReadinessEndpoint(ctx, q);
                 return true;
             }
 
@@ -1193,7 +1462,6 @@ public sealed class ApiServer : IDisposable
                 return false;
         }
     }
-
     private sealed class BuildEvaluateRequest
     {
         public string? ProfileId { get; set; }
@@ -1600,7 +1868,6 @@ public sealed class ApiServer : IDisposable
                 return false;
         }
     }
-
     private bool TryGetTree(HttpListenerContext ctx, string? version, [NotNullWhen(true)] out PassiveTreeData? tree)
     {
         try
@@ -2399,24 +2666,44 @@ public sealed class ApiServer : IDisposable
     }
 
     private static string? TryPeekProfileId(string rawJson)
+        => TryPeekJsonStringField(rawJson, "profileId");
+
+    private static string? TryPeekJsonStringField(string rawJson, string fieldName)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
             return null;
 
-        using var innerDoc = JsonDocument.Parse(rawJson, new JsonDocumentOptions
+        try
         {
-            AllowTrailingCommas = true,
-            CommentHandling = JsonCommentHandling.Skip
-        });
+            using var innerDoc = JsonDocument.Parse(rawJson, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip
+            });
 
-        if (innerDoc.RootElement.ValueKind == JsonValueKind.Object
-            && TryGetJsonPropertyIgnoreCase(innerDoc.RootElement, "profileId", out var el)
-            && el.ValueKind == JsonValueKind.String)
+            if (innerDoc.RootElement.ValueKind == JsonValueKind.Object
+                && TryGetJsonPropertyIgnoreCase(innerDoc.RootElement, fieldName, out var el)
+                && el.ValueKind == JsonValueKind.String)
+            {
+                return el.GetString();
+            }
+        }
+        catch (JsonException)
         {
-            return el.GetString();
         }
 
         return null;
+    }
+
+    private string InferDefaultBuildProfileFromClass(string? className)
+    {
+        if (string.Equals(className, "Witch", StringComparison.OrdinalIgnoreCase)
+            && _buildRegistry.GetProfile("witch_minion_leveling") is not null)
+            return "witch_minion_leveling";
+        if (string.Equals(className, "Monk", StringComparison.OrdinalIgnoreCase)
+            && _buildRegistry.GetProfile("monk_hollow_palm_cold") is not null)
+            return "monk_hollow_palm_cold";
+        return "deadeye_leveling";
     }
 
     private void ApplySettings(Dictionary<string, JsonElement> patch)
@@ -2820,6 +3107,763 @@ public sealed class ApiServer : IDisposable
             default:
                 return false;
         }
+    }
+
+    private bool TryHandleCombatEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        switch (path)
+        {
+            case "/api/combat/profiles":
+            {
+                var eff = _combatHub.ResolveActiveProfile(out var ver, out var src);
+                WriteBuildJson(ctx, new
+                {
+                    activeId = eff.Id,
+                    characterScopeKey = _combatHub.ActiveCharacterScopeKey,
+                    activeBuildProfileId = _combatHub.ActiveCharacterBuildProfileId,
+                    mode = _combatHub.Mode.ToString(),
+                    source = src.ToString(),
+                    activePluginName = _combatHub.ActivePluginName,
+                    pluginDisabled = _combatHub.PluginDisabled,
+                    configVersion = ver,
+                    loadDiagnostic = _combatHub.LoadDiagnostic,
+                    effectiveTiming = "immediate_next_tick",
+                    profiles = _combatProfiles.List(),
+                });
+                return true;
+            }
+
+            case "/api/combat/mode":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var modeStr = doc != null && doc.TryGetValue("mode", out var el) ? el.GetString() ?? "" : "";
+                if (!Enum.TryParse<CombatConfigMode>(modeStr, ignoreCase: true, out var parsedMode))
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Invalid mode. Use AutoRecommend or ManualLocked." }, 400);
+                    return true;
+                }
+                _combatHub.SetMode(parsedMode);
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    mode = _combatHub.Mode.ToString(),
+                    source = _combatHub.ActiveSource.ToString(),
+                    activeId = _combatProfiles.ActiveId,
+                    activePluginName = _combatHub.ActivePluginName,
+                    configVersion = _combatHub.ConfigVersion,
+                    effectiveTiming = "immediate_next_tick",
+                });
+                return true;
+            }
+
+            case "/api/combat/profiles/active":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var id = doc != null && doc.TryGetValue("id", out var el) ? el.GetString() ?? "" : "";
+                var ok = _combatHub.SetManualProfile(id);
+                WriteBuildJson(ctx, new
+                {
+                    ok,
+                    activeId = _combatProfiles.ActiveId,
+                    mode = _combatHub.Mode.ToString(),
+                    source = _combatHub.ActiveSource.ToString(),
+                    activePluginName = _combatHub.ActivePluginName,
+                    configVersion = _combatHub.ConfigVersion,
+                    effectiveTiming = "immediate_next_tick",
+                }, ok ? 200 : 404);
+                return true;
+            }
+
+            case "/api/combat/plugins/active":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var fileName = doc != null && doc.TryGetValue("fileName", out var el) ? el.GetString() ?? "" : "";
+                var (ok, err, activeFile) = _combatHub.SetManualPlugin(fileName);
+                WriteBuildJson(ctx, new
+                {
+                    ok,
+                    error = err,
+                    activePluginName = activeFile,
+                    pluginDisabled = _combatHub.PluginDisabled,
+                    mode = _combatHub.Mode.ToString(),
+                    configVersion = _combatHub.ConfigVersion,
+                    effectiveTiming = "immediate_next_tick",
+                }, ok ? 200 : 400);
+                return true;
+            }
+
+            case "/api/combat/profiles/save":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var raw = ReadBody(ctx);
+                var profile = string.IsNullOrWhiteSpace(raw) ? null : JsonSerializer.Deserialize<CombatStrategyProfile>(raw, BuildJson);
+                if (profile is null) { WriteBuildJson(ctx, new { ok = false, error = "Invalid profile JSON" }, 400); return true; }
+                var saved = _combatProfiles.Save(profile);
+                _combatHub.NotifyProfileSaved(saved.Id);
+                WriteBuildJson(ctx, new { ok = true, profile = saved, configVersion = _combatHub.ConfigVersion });
+                return true;
+            }
+
+            case "/api/combat/profiles/delete":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var id = doc != null && doc.TryGetValue("id", out var el) ? el.GetString() ?? "" : "";
+                var ok = _combatProfiles.Delete(id);
+                WriteBuildJson(ctx, new { ok, error = ok ? null : "Cannot delete built-in or missing profile" }, ok ? 200 : 400);
+                return true;
+            }
+
+            case "/api/combat/plugins":
+                WriteBuildJson(ctx, new { directory = _combatPlugins.DirectoryPath, plugins = _combatPlugins.List() });
+                return true;
+
+            case "/api/combat/plugins/read":
+            {
+                var name = q["name"] ?? "";
+                var code = _combatPlugins.ReadCode(name);
+                if (code is null) { WriteBuildJson(ctx, new { ok = false, error = "Plugin not found" }, 404); return true; }
+                WriteBuildJson(ctx, new { ok = true, fileName = name, code });
+                return true;
+            }
+
+            case "/api/combat/plugins/save":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var name = doc != null && doc.TryGetValue("fileName", out var nEl) ? nEl.GetString() ?? "" : "";
+                var code = doc != null && doc.TryGetValue("code", out var cEl) ? cEl.GetString() ?? "" : "";
+                var (ok, err, info) = _combatPlugins.Save(name, code);
+                WriteBuildJson(ctx, new { ok, error = err, info }, ok ? 200 : 400);
+                return true;
+            }
+
+            case "/api/combat/plugins/delete":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var name = doc != null && doc.TryGetValue("fileName", out var nEl) ? nEl.GetString() ?? "" : "";
+                var ok = _combatPlugins.Delete(name);
+                WriteBuildJson(ctx, new { ok, error = ok ? null : "Cannot delete built-in or missing plugin" }, ok ? 200 : 400);
+                return true;
+            }
+
+            case "/api/combat/plugins/test":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) { WriteJson(ctx, new { error = "POST required" }, 405); return true; }
+                var doc = DeserializeBody(ctx);
+                var name = doc != null && doc.TryGetValue("fileName", out var nEl) ? nEl.GetString() ?? "" : "";
+                var sampleCtx = new
+                {
+                    hpPct = 72.0,
+                    manaPct = 65.0,
+                    esPct = 0.0,
+                    isTown = false,
+                    inHazard = false,
+                    nearestMonsterDist = 26.0,
+                    monsterCount = 3,
+                    playerX = 60.0,
+                    playerY = 70.0,
+                    primaryTarget = new { id = 1001, shortName = "HagWitch_Beira", x = 86.0, y = 70.0, dist = 26.0, isBoss = true, rarity = "Unique", hpPct = 85.0 },
+                    safeKitePoint = new { valid = true, x = 48.0, y = 70.0, kind = "WalkKite" },
+                    canCastQ = true,
+                    canCastW = true,
+                    canCastE = true,
+                    canCastR = true,
+                };
+                var (decide, dErr) = _combatPlugins.InvokeOnDecide(name, sampleCtx);
+                var (flask, fErr) = _combatPlugins.InvokeOnFlask(name, new { hpPct = 28.0, manaPct = 40.0, esPct = 0.0, isTown = false, inHazard = false, monsterCount = 3, hasBoss = true, nearestMonsterDist = 20.0 });
+                WriteBuildJson(ctx, new { ok = dErr is null && fErr is null, onDecide = decide, decideError = dErr, onFlask = flask, flaskError = fErr });
+                return true;
+            }
+
+            case "/api/combat/progression/plan":
+            {
+                HandleProgressionPlanEndpoint(ctx, q);
+                return true;
+            }
+
+            case "/api/combat/simulate":
+            {
+                var raw = ReadBody(ctx);
+                CombatStrategyProfile profile = _combatProfiles.GetActive();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    try
+                    {
+                        using var jd = JsonDocument.Parse(raw);
+                        if (jd.RootElement.TryGetProperty("profile", out var pEl))
+                            profile = JsonSerializer.Deserialize<CombatStrategyProfile>(pEl.GetRawText(), BuildJson) ?? profile;
+                    }
+                    catch { }
+                }
+
+                // 1) Tactical positioning test: monster pack on East (+X) + hazard under player -> MUST escape West/North/South, NEVER into East pack!
+                var arena = new byte[120 * 120];
+                for (int y = 2; y < 118; y++) for (int x = 2; x < 118; x++) arena[y * 120 + x] = 5;
+                var terrain = new Poe2Live.TerrainData(arena, 120, 120);
+                var playerPos = new System.Numerics.Vector2(60, 60);
+                var monsterPackEast = new System.Numerics.Vector2[] { new(70, 60), new(72, 62), new(71, 58), new(68, 60) };
+                var hazard = new GroundHazard(9001, "Metadata/Effects/Spells/ground_effects/IceExplosion", "IceExplosion", new System.Numerics.Vector2(57, 60), 8f, 1.5f, 3f);
+                var esc = TacticalPositioningEngine.PlanHazardEscape(playerPos, terrain, [hazard], hazard, monsterPackEast, profile.Range, profile.Evasion, canDodgeRoll: true);
+                var kite = TacticalPositioningEngine.PlanRangedKite(playerPos, terrain, Array.Empty<GroundHazard>(), monsterPackEast, monsterPackEast[0], profile.Range, profile.Evasion, emergencyLowHp: false, canDodgeRoll: true);
+
+                // 2) Smart flask savings test: 6 ticks of gradual recovery after a hit -> SmartFlask drinks 1x vs Naive static chugging 3x
+                var vClock = new VirtualClock();
+                var fm = new SmartFlaskManager(vClock);
+                int smartDrinks = 0;
+                float[] hpSeq = [100f, 52f, 56f, 60f, 64f, 68f];
+                for (int i = 0; i < hpSeq.Length; i++)
+                {
+                    if (i > 0) vClock.AdvanceMs(500);
+                    var d = fm.Evaluate(profile.Flasks, new SmartFlaskTelemetry(hpSeq[i], 80f, 0f, false, false, NearbyEnemies: 3, BossNearby: false, InHazard: false));
+                    if (d.ShouldUse && d.Kind.StartsWith("life", StringComparison.Ordinal)) smartDrinks++;
+                }
+
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    profileId = profile.Id,
+                    archetype = profile.Archetype.ToString(),
+                    hazardEscape = new
+                    {
+                        kind = esc.Kind.ToString(),
+                        targetX = Math.Round(esc.TargetGrid.X, 1),
+                        targetY = Math.Round(esc.TargetGrid.Y, 1),
+                        isHazardSafe = esc.IsHazardSafe,
+                        isMonsterSafe = esc.IsMonsterSafe,
+                        landingMinMonsterDist = Math.Round(esc.LandingMinMonsterDist, 1),
+                        landingNearbyEnemies = esc.LandingNearbyEnemies,
+                        reason = esc.Reason,
+                    },
+                    rangedKite = new
+                    {
+                        kind = kite.Kind.ToString(),
+                        targetX = Math.Round(kite.TargetGrid.X, 1),
+                        targetY = Math.Round(kite.TargetGrid.Y, 1),
+                        isMonsterSafe = kite.IsMonsterSafe,
+                        landingMinMonsterDist = Math.Round(kite.LandingMinMonsterDist, 1),
+                        reason = kite.Reason,
+                    },
+                    smartFlaskCheck = new
+                    {
+                        smartLifeFlasksUsed = smartDrinks,
+                        naiveStaticDrinksOnSameTrace = 3,
+                        chargesSaved = Math.Max(0, 3 - smartDrinks),
+                    },
+                });
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private BuildProfile? ResolveBuildProfileForRequest(
+        Dictionary<string, JsonElement>? doc,
+        NameValueCollection q,
+        CombatStrategyProfile activeCombat,
+        CharacterState? importedHubCharacter)
+    {
+        var reqBuildId = doc != null && doc.TryGetValue("buildProfileId", out var bEl) && bEl.ValueKind == JsonValueKind.String
+            ? bEl.GetString()
+            : (doc != null && doc.TryGetValue("profileId", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null);
+
+        string? payloadCharProfileId = null;
+        string? payloadCharClass = null;
+        if (doc != null && doc.TryGetValue("character", out var chEl) && chEl.ValueKind == JsonValueKind.Object)
+        {
+            var raw = chEl.GetRawText();
+            payloadCharProfileId = TryPeekJsonStringField(raw, "profileId");
+            payloadCharClass = TryPeekJsonStringField(raw, "className");
+        }
+
+        string?[] candidates =
+        [
+            reqBuildId,
+            q["buildProfileId"],
+            q["profileId"],
+            payloadCharProfileId,
+            !string.IsNullOrWhiteSpace(payloadCharClass) ? InferDefaultBuildProfileFromClass(payloadCharClass) : null,
+            _combatHub.ActiveCharacterBuildProfileId,
+            importedHubCharacter?.ProfileId,
+            !string.IsNullOrWhiteSpace(importedHubCharacter?.ClassName) ? InferDefaultBuildProfileFromClass(importedHubCharacter.ClassName) : null,
+            activeCombat.BuildProfileId,
+        ];
+
+        foreach (var id in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            var found = _buildRegistry.GetProfile(id.Trim());
+            if (found is not null) return found;
+        }
+
+        return _buildRegistry.ListProfiles().FirstOrDefault();
+    }
+
+    private void HandleProgressionPlanEndpoint(HttpListenerContext ctx, NameValueCollection q)
+    {
+        var doc = DeserializeBody(ctx);
+        var demoMode = doc != null && doc.TryGetValue("demoMode", out var dmEl) && dmEl.ValueKind == JsonValueKind.True;
+        var activeCombat = _combatHub.ResolveActiveProfile(out var cfgVer, out _);
+        var importedClone = _combatHub.GetImportedCharacterClone();
+        var bp = ResolveBuildProfileForRequest(doc, q, activeCombat, importedClone);
+        if (bp is null)
+        {
+            WriteBuildJson(ctx, new { ok = false, error = "No build profiles loaded" }, 404);
+            return;
+        }
+
+        CharacterState ch;
+        List<EquipmentItem> candidates = [];
+        int unspent;
+
+        if (doc != null && doc.TryGetValue("character", out var chEl) && chEl.ValueKind == JsonValueKind.Object)
+        {
+            ch = BuildSerialization.ImportCharacterJson(chEl.GetRawText(), bp);
+            if (string.IsNullOrWhiteSpace(ch.DataSource) || ch.DataSource == "unknown")
+                ch.DataSource = "request_payload";
+            ch.ObservedAtUtc ??= DateTimeOffset.UtcNow;
+            unspent = doc.TryGetValue("unspentPassivePoints", out var uEl) && uEl.TryGetInt32(out var up) ? Math.Clamp(up, 0, 120) : ch.AvailablePassivePoints;
+            if (doc.TryGetValue("bagCandidates", out var bagEl) && bagEl.ValueKind == JsonValueKind.Array)
+            {
+                var parsedBag = JsonSerializer.Deserialize<List<EquipmentItem>>(bagEl.GetRawText(), BuildJson);
+                if (parsedBag is not null) candidates = parsedBag;
+            }
+            else
+            {
+                candidates = ch.BagCandidates;
+            }
+        }
+        else if (demoMode)
+        {
+            // Explicit opt-in Demo Mode (NEVER used on normal requests!)
+            var level = doc != null && doc.TryGetValue("level", out var lEl) && lEl.TryGetInt32(out var lv) ? Math.Clamp(lv, 1, 100) : 8;
+            unspent = doc != null && doc.TryGetValue("unspentPassivePoints", out var uEl) && uEl.TryGetInt32(out var up) ? Math.Clamp(up, 0, 120) : 3;
+            ch = new CharacterState
+            {
+                Name = "DemoCharacter",
+                ProfileId = bp.Id,
+                ClassName = bp.ClassName,
+                Level = level,
+                Act = level <= 16 ? 1 : 2,
+                AreaCode = "G1_2",
+                BaseAttributes = new AttributeSet(Strength: 24, Dexterity: 42, Intelligence: 22),
+                AvailablePassivePoints = unspent,
+                DataSource = "demo",
+                ObservedAtUtc = DateTimeOffset.UtcNow,
+            };
+            if (!string.IsNullOrWhiteSpace(bp.PassiveTree.ClassStartNodeId))
+                ch.AllocatedPassiveIds.Add(bp.PassiveTree.ClassStartNodeId);
+            candidates =
+            [
+                new()
+                {
+                    Id = "demo_bow_upgrade",
+                    Name = "Shortbow of Lightning (Demo Sample)",
+                    Slot = EquipmentSlot.MainHand,
+                    ItemType = "Bow",
+                    ItemLevel = Math.Max(4, level),
+                    RequiredLevel = Math.Max(1, level - 2),
+                    RequiredAttributes = new AttributeSet(Dexterity: 20),
+                    Stats = new StatBlock { FlatAddedAttackDamage = 28, IncreasedDamagePct = 35, AttackSpeedPct = 12 },
+                },
+                new()
+                {
+                    Id = "demo_boots_ms",
+                    Name = "Rawhide Boots of Fleetness (Demo Sample)",
+                    Slot = EquipmentSlot.Boots,
+                    ItemType = "Boots",
+                    ItemLevel = Math.Max(4, level),
+                    RequiredLevel = Math.Max(1, level - 2),
+                    Stats = new StatBlock { Life = 32, ColdRes = 18, MovementSpeedPct = 15 },
+                },
+            ];
+        }
+        else if (importedClone is not null)
+        {
+            ch = importedClone;
+            unspent = doc != null && doc.TryGetValue("unspentPassivePoints", out var uEl) && uEl.TryGetInt32(out var up) ? Math.Clamp(up, 0, 120) : ch.AvailablePassivePoints;
+            candidates = ch.BagCandidates;
+        }
+        else
+        {
+            // Honest host-snapshot / minimal request state: NEVER fabricate demo items, gems, or inflated attributes!
+            var hostState = _state();
+            var level = doc != null && doc.TryGetValue("level", out var lEl) && lEl.TryGetInt32(out var lv)
+                ? Math.Clamp(lv, 1, 100)
+                : (hostState.AreaLevel > 0 ? hostState.AreaLevel : 1);
+            unspent = doc != null && doc.TryGetValue("unspentPassivePoints", out var uEl) && uEl.TryGetInt32(out var up) ? Math.Clamp(up, 0, 120) : 0;
+            ch = new CharacterState
+            {
+                Name = "",
+                ProfileId = bp.Id,
+                ClassName = bp.ClassName,
+                Level = level,
+                Act = level <= 16 ? 1 : 2,
+                AreaCode = hostState.AreaCode ?? "",
+                BaseAttributes = bp.BaseAttributes with { },
+                AvailablePassivePoints = unspent,
+                DataSource = hostState.InGame ? "host_snapshot" : "unknown",
+                ObservedAtUtc = hostState.InGame ? DateTimeOffset.UtcNow : null,
+                KnownMissingFields = new HashSet<string>(["EquippedItems", "OwnedGems", "CompletedMilestones"], StringComparer.OrdinalIgnoreCase),
+            };
+            if (!string.IsNullOrWhiteSpace(bp.PassiveTree.ClassStartNodeId))
+                ch.AllocatedPassiveIds.Add(bp.PassiveTree.ClassStartNodeId);
+        }
+
+        var computedStats = StatCalculator.Compute(bp, ch);
+        var plan = AutoProgressionPlanner.BuildPlan(bp, ch, candidates, activeCombat.Progression, unspent, ch.AvailableAscendancyPoints);
+        var bossCode = doc != null && doc.TryGetValue("bossPattern", out var bpEl) ? bpEl.GetString() ?? "" : "";
+        var bossProf = BossStrategyRegistry.Match(bossCode, ch.AreaCode);
+        var (execStage, _) = StageResolver.Resolve(bp, ch);
+        var readiness = CombatPowerAndBossEvaluator.EvaluateBossReadiness(
+            bp, ch, bossProf.Id, bossProf.NameZh, bossProf.PrimaryElement,
+            execStage.TargetLife, execStage.TargetColdRes, Math.Max(20.0, ch.Level * 6.0),
+            candidates, unspent);
+        var scopeKey = !string.IsNullOrWhiteSpace(ch.CharacterId)
+            ? ch.ResolveCharacterScopeKey()
+            : _combatHub.ActiveCharacterScopeKey;
+
+        WriteBuildJson(ctx, new
+        {
+            ok = true,
+            demoMode,
+            dataSource = ch.DataSource,
+            observedAtUtc = ch.ObservedAtUtc,
+            areaCode = ch.AreaCode,
+            characterName = ch.Name,
+            characterScopeKey = scopeKey,
+            combatProfileId = activeCombat.Id,
+            buildProfileId = bp.Id,
+            directDps = Math.Round(computedStats.DirectDps, 1),
+            minionDps = Math.Round(computedStats.MinionDps, 1),
+            activePersistentMinionCap = computedStats.ActivePersistentMinionCap,
+            minionObservationState = ch.MinionObservationState,
+            minionRoster = ch.MinionRoster,
+            stateVersion = ch.StateVersion,
+            configVersion = cfgVer,
+            missingFields = plan.MissingFields,
+            plan,
+            combatPower = plan.CombatPower,
+            bossReadiness = readiness,
+        });
+    }
+
+    private void HandleBossReadinessEndpoint(HttpListenerContext ctx, NameValueCollection q)
+    {
+        var doc = DeserializeBody(ctx);
+        var activeCombat = _combatHub.ResolveActiveProfile(out var cfgVer, out _);
+        var importedClone = _combatHub.GetImportedCharacterClone();
+        var bp = ResolveBuildProfileForRequest(doc, q, activeCombat, importedClone);
+        if (bp is null)
+        {
+            WriteBuildJson(ctx, new { ok = false, error = "No build profiles loaded" }, 404);
+            return;
+        }
+
+        CharacterState ch;
+        if (doc != null && doc.TryGetValue("character", out var chEl) && chEl.ValueKind == JsonValueKind.Object)
+            ch = BuildSerialization.ImportCharacterJson(chEl.GetRawText(), bp);
+        else if (importedClone is not null)
+            ch = importedClone;
+        else
+            ch = new CharacterState
+            {
+                ProfileId = bp.Id,
+                ClassName = bp.ClassName,
+                Level = 1,
+                Act = 1,
+                DataSource = "unknown",
+                KnownMissingFields = new HashSet<string>(["EquippedItems", "OwnedGems", "CompletedMilestones"], StringComparer.OrdinalIgnoreCase)
+            };
+
+        var bossPat = doc != null && doc.TryGetValue("bossPattern", out var bpEl) ? bpEl.GetString() ?? "" : "";
+        var bossProf = BossStrategyRegistry.Match(bossPat, ch.AreaCode);
+        var stageRes = StageResolver.ResolveDetailed(bp, ch);
+        var computedStats = StatCalculator.Compute(bp, ch);
+        var report = CombatPowerAndBossEvaluator.EvaluateBossReadiness(
+            bp, ch, bossProf.Id, bossProf.NameZh, bossProf.PrimaryElement,
+            stageRes.ExecutableStage.TargetLife, stageRes.ExecutableStage.TargetColdRes,
+            Math.Max(20.0, ch.Level * 6.0), ch.BagCandidates, ch.AvailablePassivePoints);
+        var scopeKey = !string.IsNullOrWhiteSpace(ch.CharacterId)
+            ? ch.ResolveCharacterScopeKey()
+            : _combatHub.ActiveCharacterScopeKey;
+
+        WriteBuildJson(ctx, new
+        {
+            ok = true,
+            demoMode = false,
+            characterScopeKey = scopeKey,
+            combatProfileId = activeCombat.Id,
+            buildProfileId = bp.Id,
+            directDps = Math.Round(computedStats.DirectDps, 1),
+            minionDps = Math.Round(computedStats.MinionDps, 1),
+            activePersistentMinionCap = computedStats.ActivePersistentMinionCap,
+            minionObservationState = ch.MinionObservationState,
+            stateVersion = ch.StateVersion,
+            configVersion = cfgVer,
+            report,
+        });
+    }
+
+    private bool TryHandleInputAndPluginEndpoint(HttpListenerContext ctx, string path, string method)
+    {
+        switch (path)
+        {
+            case "/api/input/status":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    return true;
+                }
+
+                var status = _getInputStatus is not null
+                    ? _getInputStatus()
+                    : BuildFallbackInputStatus();
+                WriteJson(ctx, status);
+                return true;
+            }
+
+            case "/api/input/mode":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var body = ReadBody(ctx);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    WriteJson(ctx, new { ok = false, error = "Request body is empty." }, 400);
+                    return true;
+                }
+
+                JsonDocument doc;
+                try
+                {
+                    doc = JsonDocument.Parse(body);
+                }
+                catch (JsonException ex)
+                {
+                    WriteJson(ctx, new { ok = false, error = $"Invalid JSON: {ex.Message}" }, 400);
+                    return true;
+                }
+
+                using (doc)
+                {
+                    if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "Payload must be a JSON object." }, 400);
+                        return true;
+                    }
+
+                    var root = doc.RootElement;
+                    var curMode = Enum.TryParse<InputExecutionMode>(_settings.InputExecutionMode, ignoreCase: true, out var parsedCur)
+                        ? parsedCur
+                        : InputExecutionMode.HybridBackgroundKeys;
+                    var mode = curMode;
+                    if (TryGetJsonPropertyIgnoreCase(root, "mode", out var modeEl) && modeEl.ValueKind == JsonValueKind.String)
+                    {
+                        var modeRaw = modeEl.GetString() ?? "";
+                        if (!Enum.TryParse<InputExecutionMode>(modeRaw, ignoreCase: true, out mode))
+                        {
+                            WriteJson(ctx, new
+                            {
+                                ok = false,
+                                error = $"Invalid input execution mode '{modeRaw}'. Use ForegroundShared, BackgroundMessage, HybridBackgroundKeys, or RemoteWorker."
+                            }, 400);
+                            return true;
+                        }
+                    }
+
+                    var autoFocus = _settings.AutoFocusOnStart;
+                    if (TryGetJsonPropertyIgnoreCase(root, "autoFocusOnStart", out var afEl)
+                        && (afEl.ValueKind == JsonValueKind.True || afEl.ValueKind == JsonValueKind.False))
+                    {
+                        autoFocus = afEl.GetBoolean();
+                    }
+
+                    var restoreCursor = _settings.RestoreCursorAfterClick;
+                    if (TryGetJsonPropertyIgnoreCase(root, "restoreCursorAfterClick", out var rcEl)
+                        && (rcEl.ValueKind == JsonValueKind.True || rcEl.ValueKind == JsonValueKind.False))
+                    {
+                        restoreCursor = rcEl.GetBoolean();
+                    }
+
+                    var remoteEndpoint = _settings.RemoteInputEndpoint;
+                    if (TryGetJsonPropertyIgnoreCase(root, "remoteEndpoint", out var epEl) && epEl.ValueKind == JsonValueKind.String)
+                    {
+                        var epVal = epEl.GetString()?.Trim();
+                        remoteEndpoint = string.IsNullOrWhiteSpace(epVal) ? "http://127.0.0.1:7788" : epVal;
+                    }
+
+                    var remoteToken = _settings.RemoteInputToken ?? "";
+                    if (TryGetJsonPropertyIgnoreCase(root, "remoteToken", out var tkEl) && tkEl.ValueKind == JsonValueKind.String)
+                    {
+                        remoteToken = tkEl.GetString() ?? "";
+                    }
+
+                    var opts = new InputExecutionOptions(
+                        Mode: mode,
+                        AutoFocusOnStart: autoFocus,
+                        RestoreCursorAfterClick: restoreCursor,
+                        RemoteEndpoint: string.IsNullOrWhiteSpace(remoteEndpoint) ? "http://127.0.0.1:7788" : remoteEndpoint.Trim(),
+                        RemoteToken: remoteToken);
+
+                    object status;
+                    if (_updateInputOptions is not null)
+                    {
+                        status = _updateInputOptions(opts);
+                    }
+                    else
+                    {
+                        _settings.WithLock(s =>
+                        {
+                            s.InputExecutionMode = opts.Mode.ToString();
+                            s.AutoFocusOnStart = opts.AutoFocusOnStart;
+                            s.RestoreCursorAfterClick = opts.RestoreCursorAfterClick;
+                            s.RemoteInputEndpoint = opts.RemoteEndpoint;
+                            s.RemoteInputToken = opts.RemoteToken;
+                        });
+                        _settings.Save();
+                        status = BuildFallbackInputStatus();
+                    }
+
+                    WriteJson(ctx, new { ok = true, mode = opts.Mode.ToString(), status });
+                    return true;
+                }
+            }
+
+            case "/api/plugins/progression/status":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    return true;
+                }
+
+                var status = _getProgressionPluginStatus is not null
+                    ? _getProgressionPluginStatus()
+                    : new
+                    {
+                        enabled = _settings.EnableAutoProgressionPlugin,
+                        attached = false,
+                        active = false,
+                    };
+                WriteJson(ctx, status);
+                return true;
+            }
+
+            case "/api/plugins/progression/toggle":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    return true;
+                }
+
+                var doc = DeserializeBody(ctx);
+                var enabled = !_settings.EnableAutoProgressionPlugin;
+                if (doc != null)
+                {
+                    foreach (var kv in doc)
+                    {
+                        if (string.Equals(kv.Key, "enabled", StringComparison.OrdinalIgnoreCase)
+                            && (kv.Value.ValueKind == JsonValueKind.True || kv.Value.ValueKind == JsonValueKind.False))
+                        {
+                            enabled = kv.Value.GetBoolean();
+                            break;
+                        }
+                    }
+                }
+
+                object status;
+                if (_setProgressionPluginEnabled is not null)
+                {
+                    status = _setProgressionPluginEnabled(enabled);
+                }
+                else
+                {
+                    _settings.WithLock(s => s.EnableAutoProgressionPlugin = enabled);
+                    _settings.Save();
+                    status = new { enabled, attached = false, active = false };
+                }
+
+                WriteJson(ctx, new { ok = true, enabled, status });
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private object BuildFallbackInputStatus()
+    {
+        InputExecutionMode mode = InputExecutionMode.HybridBackgroundKeys;
+        bool autoFocus = false;
+        bool restoreCursor = true;
+        string endpoint = "http://127.0.0.1:7788";
+        bool hasToken = false;
+
+        _settings.WithLock(s =>
+        {
+            if (Enum.TryParse<InputExecutionMode>(s.InputExecutionMode, ignoreCase: true, out var parsed))
+                mode = parsed;
+            autoFocus = s.AutoFocusOnStart;
+            restoreCursor = s.RestoreCursorAfterClick;
+            endpoint = string.IsNullOrWhiteSpace(s.RemoteInputEndpoint) ? "http://127.0.0.1:7788" : s.RemoteInputEndpoint.Trim();
+            hasToken = !string.IsNullOrWhiteSpace(s.RemoteInputToken);
+        });
+
+        var caps = mode switch
+        {
+            InputExecutionMode.ForegroundShared => InputCapabilities.Foreground(restoreCursor),
+            InputExecutionMode.BackgroundMessage => InputCapabilities.BackgroundMsg,
+            InputExecutionMode.RemoteWorker => InputCapabilities.Remote(endpoint),
+            _ => InputCapabilities.Hybrid(restoreCursor),
+        };
+
+        return new
+        {
+            mode = mode.ToString(),
+            autoFocusOnStart = autoFocus,
+            restoreCursorAfterClick = restoreCursor,
+            remoteEndpoint = endpoint,
+            hasRemoteToken = hasToken,
+            remoteHealthy = false,
+            remoteDetail = "",
+            remoteSent = 0L,
+            remoteErrors = 0L,
+            hasGameWindow = false,
+            capabilities = new
+            {
+                requiresForegroundFocus = caps.RequiresForegroundFocus,
+                requiresMouseForegroundFocus = caps.RequiresMouseForegroundFocus,
+                occupiesPhysicalMouse = caps.OccupiesPhysicalMouse,
+                occupiesPhysicalKeyboard = caps.OccupiesPhysicalKeyboard,
+                supportsBackgroundKeyboard = caps.SupportsBackgroundKeyboard,
+                supportsBackgroundMouse = caps.SupportsBackgroundMouse,
+                supportsCursorRestore = caps.SupportsCursorRestore,
+                summaryZh = caps.SummaryZh,
+                summaryEn = caps.SummaryEn,
+            },
+        };
+    }
+
+    private static Dictionary<string, JsonElement>? DeserializeBody(HttpListenerContext ctx)
+    {
+        var body = ReadBody(ctx);
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        try { return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body); }
+        catch { return null; }
     }
 
     public void Dispose()

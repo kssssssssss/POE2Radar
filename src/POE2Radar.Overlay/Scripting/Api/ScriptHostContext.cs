@@ -1,25 +1,57 @@
+using System.Diagnostics;
 using Jint;
 using Jint.Native;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Native;
 
 namespace POE2Radar.Overlay.Scripting;
 
+/// <summary>
+/// Marker interface implemented by live OS-backed runtimes (such as RadarApp's runtime
+/// which wraps <see cref="NativeScriptInput"/> in <see cref="InputArbiter"/>).
+/// </summary>
+internal interface ILiveNativeScriptRuntime { }
+
 internal sealed class ScriptHostContext
 {
+    private static readonly string[] Poe2ProcessNames =
+    [
+        "PathOfExile",
+        "PathOfExileSteam",
+        "PathOfExileEGS",
+        "PathOfExile_x64",
+        "PathOfExile_x64Steam",
+    ];
+
     private readonly Action<string> _log;
     private readonly Action<string> _setStep;
 
     public IScriptRuntime Runtime { get; }
     public IScriptInput EffectiveInput { get; }
+    public InputArbiter Arbiter { get; }
+    public CombatConfigHub CombatHub { get; }
+    public UnifiedCombatService CombatService { get; }
+    public CombatSessionState CombatSession { get; }
     public DryRunInputGuard? DryRunGuard { get; }
     public ScriptStorage Storage { get; }
     public IClock Clock { get; }
     public CancellationToken CancellationToken { get; }
     public bool DryRun { get; }
     public Engine? Engine { get; set; }
+    public ScriptTestGuard? TestGuard { get; }
+    public CancellationTokenSource? SessionCts { get; }
+    public bool IsLiveNativeInput =>
+        Runtime is ILiveNativeScriptRuntime
+        || Runtime.Input is NativeScriptInput or ForegroundNativeInput or HybridScriptInput or SwappableScriptInput
+        || InputArbiter.FindBackend<SwappableScriptInput>(Runtime.Input) is not null
+        || InputArbiter.FindBackend<ForegroundNativeInput>(Runtime.Input) is not null
+        || InputArbiter.FindBackend<NativeScriptInput>(Runtime.Input) is not null;
+    public DateTime LastPauseEndedUtc { get; private set; } = DateTime.MinValue;
+    private bool _autoFocusAttempted;
 
     public ScriptHostContext(
         IScriptRuntime runtime,
@@ -28,7 +60,12 @@ internal sealed class ScriptHostContext
         Action<string> setStep,
         bool dryRun,
         CancellationToken ct,
-        DryRunInputGuard? dryRunGuard = null)
+        DryRunInputGuard? dryRunGuard = null,
+        ScriptTestGuard? testGuard = null,
+        CancellationTokenSource? sessionCts = null,
+        CombatConfigHub? combatHub = null,
+        InputArbiter? sharedArbiter = null,
+        long sessionId = 0)
     {
         Runtime = runtime;
         Storage = storage;
@@ -37,11 +74,25 @@ internal sealed class ScriptHostContext
         DryRun = dryRun;
         CancellationToken = ct;
         Clock = runtime.Clock;
+        TestGuard = testGuard;
+        SessionCts = sessionCts;
         DryRunGuard = dryRun
             ? (dryRunGuard ?? new DryRunInputGuard(log, () => Clock.UtcNow))
             : null;
         EffectiveInput = DryRunGuard ?? runtime.Input;
+        Arbiter = (!dryRun && sharedArbiter is not null)
+            ? sharedArbiter
+            : new InputArbiter(EffectiveInput, Clock, maxActionsPerSecond: 120, defaultPriority: InputPriority.Combat, isUserYielding: null);
+        CombatHub = combatHub ?? CombatConfigHub.CreateIsolated(Path.Combine(storage.ScriptsDirectory, "_combat_hub"));
+        CombatService = new UnifiedCombatService(CombatHub, Clock);
+        CombatSession = new CombatSessionState(sessionId, Clock);
+
+        if (!dryRun && IsLiveNativeInput)
+            SendInputNative.UserYield.Reset();
     }
+
+    public bool AllowSideEffect(string capability, string detail)
+        => TestGuard is null || TestGuard.CheckAllowed(capability, detail, _log, SessionCts);
 
     public ScriptGameSnapshot Snap() => Runtime.GetSnapshot();
 
@@ -77,28 +128,54 @@ internal sealed class ScriptHostContext
         return false;
     }
 
-    public bool EnsureForegroundOrDryRun(string actionDesc)
+    public bool EnsureInputReady(string actionDesc, bool needsMouse = true)
     {
         CancellationToken.ThrowIfCancellationRequested();
         if (DryRun)
             return true;
 
+        var caps = EffectiveInput.Capabilities;
+        var requiresFocus = caps.RequiresFocusFor(needsMouse)
+            || ReferenceEquals(caps, InputCapabilities.Virtual);
+        if (!requiresFocus)
+            return true;
+
         var s = Snap();
         if (!s.IsFocused)
         {
-            // Never send OS input to non-game windows; pause briefly until user refocuses PoE2.
-            Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
-            var waitUntil = Clock.UtcNow.AddSeconds(3);
-            while (Clock.UtcNow < waitUntil)
+            // Only auto-focus PoE2 once at script start when explicitly opted in via AutoFocusOnStart.
+            // Never steal focus back if the user deliberately switched to another window.
+            if (!_autoFocusAttempted && IsLiveNativeInput && IsAutoFocusOnStartEnabled())
             {
-                Sleep(150);
-                if (Snap().IsFocused) break;
+                _autoFocusAttempted = true;
+                if (TryFocusGameWindow())
+                {
+                    Log("[FOCUS] 启动时自动切换焦点至游戏窗口");
+                    Sleep(80);
+                    s = Snap();
+                }
             }
-            if (!Snap().IsFocused) return false;
+
+            if (!s.IsFocused)
+            {
+                // Never send foreground OS input to non-game windows; pause briefly until user refocuses PoE2.
+                Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
+                var waitUntil = Clock.UtcNow.AddSeconds(3);
+                while (Clock.UtcNow < waitUntil)
+                {
+                    Sleep(150);
+                    if (Snap().IsFocused) break;
+                }
+                LastPauseEndedUtc = Clock.UtcNow;
+                if (!Snap().IsFocused) return false;
+            }
         }
 
         // Auto-yield whenever the user manually moves the mouse, clicks, or holds Alt
-        if (Runtime.Input is NativeScriptInput
+        // ONLY when the active backend occupies the physical host mouse and this action needs mouse.
+        if (IsLiveNativeInput
+            && caps.OccupiesPhysicalMouse
+            && needsMouse
             && SendInputNative.CheckUserMouseYield(Clock.UtcNow, out var newlyYielded, out var remainingMs))
         {
             if (newlyYielded)
@@ -108,10 +185,52 @@ internal sealed class ScriptHostContext
                 CancellationToken.ThrowIfCancellationRequested();
                 Sleep(80);
             }
+            LastPauseEndedUtc = Clock.UtcNow;
             if (!Snap().IsFocused) return false;
         }
 
         return true;
+    }
+
+    private bool IsAutoFocusOnStartEnabled()
+    {
+        var swappable = InputArbiter.FindBackend<SwappableScriptInput>(EffectiveInput)
+            ?? InputArbiter.FindBackend<SwappableScriptInput>(Arbiter);
+        return swappable?.AutoFocusOnStart ?? false;
+    }
+
+    private static bool TryFocusGameWindow()
+    {
+        foreach (var name in Poe2ProcessNames)
+        {
+            Process[] procs;
+            try { procs = Process.GetProcessesByName(name); }
+            catch { continue; }
+
+            try
+            {
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        var hwnd = p.MainWindowHandle;
+                        if (hwnd == 0) hwnd = OverlayNative.FindWindowForProcess(p.Id);
+                        if (hwnd != 0 && SendInputNative.FocusWindow(hwnd))
+                            return true;
+                    }
+                    catch
+                    {
+                        // Ignore exited or inaccessible processes
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var p in procs)
+                    p.Dispose();
+            }
+        }
+        return false;
     }
 
     public static string ShortName(string meta)

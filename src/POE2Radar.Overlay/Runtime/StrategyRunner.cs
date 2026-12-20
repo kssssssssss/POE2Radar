@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using POE2Radar.Core.Domain;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Scripting;
@@ -26,6 +27,7 @@ public sealed class StrategyRunner : IDisposable
     private readonly ScriptStorage _storage;
     private readonly IBotMode _mode;
     private readonly ICombatRoutine _combat;
+    private readonly CombatConfigHub? _combatHub;
     private readonly List<IPlugin> _plugins;
     private readonly bool _ownsArbiter;
     private readonly object _runLock = new();
@@ -54,7 +56,8 @@ public sealed class StrategyRunner : IDisposable
         IEnumerable<IPlugin>? plugins = null,
         InputArbiter? arbiter = null,
         WorldModel? world = null,
-        NavigatorService? navigator = null)
+        NavigatorService? navigator = null,
+        CombatConfigHub? combatHub = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(storage);
@@ -65,6 +68,7 @@ public sealed class StrategyRunner : IDisposable
         _storage = storage;
         _mode = mode;
         _combat = combat;
+        _combatHub = combatHub ?? (combat as ModularCombatRoutine)?.Hub;
         _plugins = plugins?.Where(p => p is not null).ToList() ?? [];
 
         _ownsArbiter = arbiter is null;
@@ -168,6 +172,8 @@ public sealed class StrategyRunner : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_running)
                 return;
+            if (_combatHub is not null && !_combatHub.TryAcquireDriver("StrategyRunner", out var owner))
+                throw new InvalidOperationException($"Cannot start StrategyRunner while {owner} is actively driving the character");
 
             var interval = Math.Max(10, tickIntervalMs);
             _cts = new CancellationTokenSource();
@@ -187,6 +193,7 @@ public sealed class StrategyRunner : IDisposable
                 finally
                 {
                     Arbiter.ReleaseAll(includeSurvival: false);
+                    _combatHub?.ReleaseDriver("StrategyRunner");
                     _running = false;
                 }
             }, token);

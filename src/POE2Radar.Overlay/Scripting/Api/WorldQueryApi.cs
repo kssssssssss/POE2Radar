@@ -17,13 +17,24 @@ public sealed class WorldApi
         var s = _ctx.Snap();
         IEnumerable<Poe2Live.EntityDot> q = s.Entities;
 
-        if (filter is string pat)
+        if (filter is ScriptEntity se)
+        {
+            q = q.Where(e => e.Id == se.id);
+        }
+        else if (filter is string pat)
         {
             q = q.Where(e => ScriptHostContext.MatchesPattern(e.Metadata, pat)
                 || ScriptHostContext.MatchesPattern(ScriptHostContext.ShortName(e.Metadata), pat));
         }
         else if (filter is IDictionary<string, object?> map)
         {
+            if (map.ContainsKey("id"))
+            {
+                var wantId = (uint)Math.Max(0, ScriptHostContext.OptInt(map, "id", 0));
+                if (wantId > 0)
+                    q = q.Where(e => e.Id == wantId);
+            }
+
             var cat = ScriptHostContext.OptString(map, "category", "");
             if (cat.Length > 0)
                 q = q.Where(e => string.Equals(e.Category.ToString(), cat, StringComparison.OrdinalIgnoreCase));
@@ -119,6 +130,18 @@ public sealed class WorldApi
             .ToArray();
     }
 
+    /// <summary>Returns active player Town Portals (MultiplexPortal / TownPortal) sorted by distance.</summary>
+    public ScriptEntity[] findPortals()
+    {
+        var s = _ctx.Snap();
+        return s.Entities
+            .Where(e => e.Metadata.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase)
+                     || e.Metadata.Contains("TownPortal", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => (e.Grid - s.PlayerGrid).Length())
+            .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))
+            .ToArray();
+    }
+
     public ScriptEntity[] findNpcs(string? pattern = null)
     {
         var s = _ctx.Snap();
@@ -130,10 +153,16 @@ public sealed class WorldApi
             .ToArray();
     }
 
+    private static readonly string[] TownPhaseGhostSuffixes =
+    [
+        "AfterIronCount", "VisitedAct2", "VisitedAct3", "Injured", "AfterHeal",
+        "Intro", "Posting", "WeaponCache", "ExecutionerFemaleNPCTown"
+    ];
+
     public ScriptEntity[] findQuestNpcs(string? pattern = null)
     {
         var s = _ctx.Snap();
-        return s.Entities
+        var raw = s.Entities
             .Where(e => e.Category == Poe2Live.EntityCategory.Npc
                 && e.IsTargetable
                 && (e.HasQuestMarker || (e.Poi && !e.IconComplete))
@@ -141,9 +170,34 @@ public sealed class WorldApi
                     || ScriptHostContext.MatchesPattern(e.Metadata, pattern)
                     || ScriptHostContext.MatchesPattern(ScriptHostContext.ShortName(e.Metadata), pattern)))
             .OrderByDescending(e => e.HasQuestMarker)
+            .ThenBy(e => IsTownPhaseGhost(e.Metadata) ? 1 : 0)
             .ThenBy(e => (e.Grid - s.PlayerGrid).Length())
-            .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))
-            .ToArray();
+            .ToList();
+
+        // Filter out PoE2 town phase-variant duplicates when base NPCs exist, and deduplicate stacked coords
+        var hasBaseNpc = raw.Any(e => !IsTownPhaseGhost(e.Metadata));
+        var deduped = new List<ScriptEntity>();
+        foreach (var e in raw)
+        {
+            if (hasBaseNpc && string.IsNullOrEmpty(pattern) && IsTownPhaseGhost(e.Metadata))
+                continue;
+            if (deduped.Any(prev => Math.Abs(prev.x - e.Grid.X) <= 5.0 && Math.Abs(prev.y - e.Grid.Y) <= 5.0))
+                continue;
+            deduped.Add(ScriptHostContext.ToScriptEntity(e, s.PlayerGrid));
+        }
+
+        return deduped.ToArray();
+    }
+
+    private static bool IsTownPhaseGhost(string metadata)
+    {
+        if (string.IsNullOrEmpty(metadata)) return false;
+        for (int i = 0; i < TownPhaseGhostSuffixes.Length; i++)
+        {
+            if (metadata.Contains(TownPhaseGhostSuffixes[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     public ScriptEntity[] findBosses(double maxDist = 250)
@@ -163,7 +217,8 @@ public sealed class WorldApi
     {
         var s = _ctx.Snap();
         return s.Entities
-            .Where(e => e.Category == Poe2Live.EntityCategory.Chest && (!onlyClosed || !e.Opened))
+            .Where(e => e.Category == Poe2Live.EntityCategory.Chest
+                && (onlyClosed ? !e.Opened : e.IsTargetable))
             .OrderBy(e => (e.Grid - s.PlayerGrid).Length())
             .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))
             .ToArray();

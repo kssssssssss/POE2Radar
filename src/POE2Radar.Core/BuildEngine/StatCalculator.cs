@@ -90,7 +90,25 @@ public static class StatCalculator
         var countedSpiritIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int primarySkillLevel = 1;
         int bestActivePriority = int.MaxValue;
+        int bestMinionSkillLevel = 1;
+        int itemGrantedFreeMinions = 0;
+        var itemGrantedSkills = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        foreach (var item in character.EquippedItems.Values)
+        {
+            if (item.GrantedFreeMinionCount > 0)
+                itemGrantedFreeMinions += item.GrantedFreeMinionCount;
+            foreach (var gs in item.GrantedSkillIds)
+            {
+                if (!string.IsNullOrWhiteSpace(gs))
+                {
+                    itemGrantedSkills.Add(gs);
+                    bestMinionSkillLevel = Math.Max(bestMinionSkillLevel, Math.Max(1, item.GrantedSkillLevel));
+                }
+            }
+        }
+
+        var persistentMinionSpecs = new List<(GemSpec Spec, int GemLevel, int SupportCount)>();
         foreach (var owned in character.OwnedGems)
         {
             if (!owned.Enabled || string.IsNullOrWhiteSpace(owned.GemId))
@@ -101,8 +119,17 @@ public static class StatCalculator
 
             if (spec.Kind == GemKind.Spirit)
             {
-                if (countedSpiritIds.Add(spec.Id))
+                bool isPersistentMinion = spec.Tags.Any(t => string.Equals(t, "Persistent", StringComparison.OrdinalIgnoreCase))
+                    && spec.Tags.Any(t => string.Equals(t, "Minion", StringComparison.OrdinalIgnoreCase));
+                if (isPersistentMinion)
+                {
+                    persistentMinionSpecs.Add((spec, Math.Max(1, owned.Level), owned.LinkedSupportIds.Count));
+                    bestMinionSkillLevel = Math.Max(bestMinionSkillLevel, Math.Max(1, owned.Level));
+                }
+                else if (countedSpiritIds.Add(spec.Id))
+                {
                     spiritUsed += Math.Max(0, spec.SpiritCost);
+                }
             }
             else if (spec.Kind == GemKind.Active && spec.UpgradePriority < bestActivePriority)
             {
@@ -111,14 +138,55 @@ public static class StatCalculator
             }
         }
 
+        // Compute integer Spirit-reserved persistent minion count (floor division: spare Spirit below 1 unit cost grants +0 minions!)
+        int spiritReservedMinions = 0;
+        int availForMinions = Math.Max(0, spiritMax - spiritUsed);
+        if (persistentMinionSpecs.Count > 0)
+        {
+            var primaryMinion = persistentMinionSpecs
+                .OrderBy(p => p.Spec.UpgradePriority)
+                .First();
+            var unitCost = Math.Max(1, primaryMinion.Spec.SpiritCost);
+            if (availForMinions >= unitCost)
+            {
+                spiritReservedMinions = availForMinions / unitCost;
+                spiritUsed += spiritReservedMinions * unitCost;
+            }
+        }
+        int activePersistentMinionCap = itemGrantedFreeMinions + spiritReservedMinions;
         int spiritRemaining = spiritMax - spiritUsed;
 
-        double estimatedDps = ComputeEstimatedDps(
-            scaling,
-            character,
-            totalStats,
-            allocatedAll,
-            primarySkillLevel);
+        double directDps;
+        double minionDps = 0.0;
+        double estimatedDps;
+        if (string.Equals(scaling.PrimaryOffenseMode, "Minion", StringComparison.OrdinalIgnoreCase))
+        {
+            // Strictly separate player direct spell DPS from Minion DPS (never count SpellDamagePct or Bow damage as Minion DPS!)
+            directDps = ComputeDirectSpellTransitionDps(scaling, character, totalStats, primarySkillLevel);
+            if (activePersistentMinionCap > 0)
+            {
+                int minionLvls = Math.Max(0, bestMinionSkillLevel - 1) + totalStats.MinionSkillLevels + totalStats.AllSkillLevels;
+                double lvlMul = Math.Max(0.1, 1.0 + minionLvls * (scaling.SkillLevelDpsMultiplierPct / 100.0));
+                double minionInc = Math.Max(0.1, 1.0 + (totalStats.MinionDamagePct + totalStats.IncreasedDamagePct * 0.25) / 100.0);
+                double unitBaseDps = (scaling.BaseOffensePower * 0.95) * (1.0 + character.Level * 0.14);
+                minionDps = activePersistentMinionCap * unitBaseDps * minionInc * lvlMul;
+                estimatedDps = minionDps + directDps * 0.25;
+            }
+            else
+            {
+                estimatedDps = directDps;
+            }
+        }
+        else
+        {
+            estimatedDps = ComputeEstimatedDps(
+                scaling,
+                character,
+                totalStats,
+                allocatedAll,
+                primarySkillLevel);
+            directDps = estimatedDps;
+        }
 
         double estimatedEhp = ComputeEstimatedEhp(
             character.Level,
@@ -145,11 +213,29 @@ public static class StatCalculator
             SpiritUsed = spiritUsed,
             SpiritRemaining = spiritRemaining,
             EstimatedDps = estimatedDps,
+            DirectDps = directDps,
+            MinionDps = minionDps,
+            ActivePersistentMinionCap = activePersistentMinionCap,
+            ItemGrantedFreeMinions = itemGrantedFreeMinions,
             EstimatedEhp = estimatedEhp,
             NormalPassivesSpent = normalPassivesSpent,
             AscendancyPassivesSpent = ascendancyPassivesSpent,
             TotalStats = totalStats
         };
+    }
+
+    private static double ComputeDirectSpellTransitionDps(
+        StatScalingRules scaling,
+        CharacterState character,
+        StatBlock totalStats,
+        int primarySkillLevel)
+    {
+        double baseDmg = (scaling.BaseOffensePower * 0.75) * (1.0 + character.Level * 0.14) + totalStats.FlatAddedSpellDamage;
+        double speed = 1.2 * (1.0 + totalStats.CastSpeedPct / 100.0);
+        double inc = Math.Max(0.1, 1.0 + (totalStats.IncreasedDamagePct + totalStats.SpellDamagePct + totalStats.PhysicalDamagePct) / 100.0);
+        int bonusLvls = Math.Max(0, primarySkillLevel - 1) + totalStats.SpellSkillLevels + totalStats.AllSkillLevels;
+        double lvlMul = Math.Max(0.1, 1.0 + bonusLvls * 0.12);
+        return Math.Max(0.0, baseDmg * speed * inc * lvlMul);
     }
 
     private static double ComputeEstimatedDps(
@@ -169,22 +255,56 @@ public static class StatCalculator
         if (!isSpell && !isMinion)
         {
             character.EquippedItems.TryGetValue(EquipmentSlot.MainHand, out var mainHand);
+            character.EquippedItems.TryGetValue(EquipmentSlot.OffHand, out var offHand);
             var weapon = mainHand?.Weapon;
 
-            double weaponAvg = weapon is not null && weapon.AverageHit > 0
-                ? weapon.AverageHit
-                : scaling.BaseOffensePower * (1.0 + character.Level * 0.12);
+            // Data-driven unarmed keystone scaling (e.g. Hollow Palm Technique: empty hands + skill-level base + armor Evasion/ES bonuses)
+            bool unarmedKeystoneActive = !string.IsNullOrWhiteSpace(scaling.UnarmedKeystoneNodeId)
+                && allocatedAll.Contains(scaling.UnarmedKeystoneNodeId)
+                && mainHand is null
+                && offHand is null;
 
-            baseDmg = weaponAvg + totalStats.FlatAddedAttackDamage;
-            double baseAps = weapon is not null && weapon.AttacksPerSecond > 0
-                ? weapon.AttacksPerSecond
-                : 1.2;
-            speed = baseAps * (1.0 + totalStats.AttackSpeedPct / 100.0);
+            if (unarmedKeystoneActive)
+            {
+                double armorEvasion = 0.0;
+                double armorEs = 0.0;
+                foreach (var (slot, item) in character.EquippedItems)
+                {
+                    if (slot is EquipmentSlot.Helm or EquipmentSlot.BodyArmour or EquipmentSlot.Gloves or EquipmentSlot.Boots)
+                    {
+                        armorEvasion += Math.Max(0.0, item.Stats.Evasion);
+                        armorEs += Math.Max(0.0, item.Stats.EnergyShield);
+                    }
+                }
 
-            double baseCrit = weapon is not null && weapon.CritChancePct > 0
-                ? weapon.CritChancePct
-                : 5.0;
-            critChance = Math.Clamp(baseCrit * (1.0 + totalStats.CritChancePct / 100.0), 0.0, 100.0);
+                double skillLvlBase = scaling.BaseOffensePower + Math.Max(1, primarySkillLevel) * scaling.UnarmedBaseDamagePerSkillLevel;
+                baseDmg = skillLvlBase + totalStats.FlatAddedAttackDamage;
+                double moreAsFromEva = scaling.UnarmedEvasionPerMoreAttackSpeedPct > 0
+                    ? 1.0 + (armorEvasion / scaling.UnarmedEvasionPerMoreAttackSpeedPct) * 0.01
+                    : 1.0;
+                speed = 1.45 * (1.0 + totalStats.AttackSpeedPct / 100.0) * moreAsFromEva;
+                double flatCritFromEs = scaling.UnarmedEsPerFlatCritPct > 0
+                    ? (armorEs / scaling.UnarmedEsPerFlatCritPct) * 0.1
+                    : 0.0;
+                critChance = Math.Clamp((5.0 + flatCritFromEs) * (1.0 + totalStats.CritChancePct / 100.0), 0.0, 100.0);
+            }
+            else
+            {
+                double weaponAvg = weapon is not null && weapon.AverageHit > 0
+                    ? weapon.AverageHit
+                    : scaling.BaseOffensePower * (1.0 + character.Level * 0.12);
+
+                baseDmg = weaponAvg + totalStats.FlatAddedAttackDamage;
+                double baseAps = weapon is not null && weapon.AttacksPerSecond > 0
+                    ? weapon.AttacksPerSecond
+                    : 1.2;
+                speed = baseAps * (1.0 + totalStats.AttackSpeedPct / 100.0);
+
+                double baseCrit = weapon is not null && weapon.CritChancePct > 0
+                    ? weapon.CritChancePct
+                    : 5.0;
+                critChance = Math.Clamp(baseCrit * (1.0 + totalStats.CritChancePct / 100.0), 0.0, 100.0);
+            }
         }
         else
         {

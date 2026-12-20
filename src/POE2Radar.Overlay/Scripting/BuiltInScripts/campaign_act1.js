@@ -52,7 +52,8 @@ const ACT1_ZONES = {
       { id: "riverbank_boss", pattern: "Miller|Boss|Arena|浮腫米勒|浮肿米勒|磨坊主|首領|首领", milestone: "a1_miller_killed" },
     ],
     interactables: [
-      { id: "riverbank_chest", pattern: "Chest|Weapon|Cache|寶箱|宝箱|武器", optional: true },
+      // 引导人物只由 handleRiverbankTutorial 处理，避免已装备后折返。
+      { id: "riverbank_chest", pattern: "Chest|Cache|寶箱|宝箱", optional: true },
     ],
     nextTransition: "Clearfell|Encampment|Town|G1_town|皆伐營地|皆伐营地",
     nextLandmark: "Clearfell|Encampment|Town|皆伐營地|皆伐营地",
@@ -78,15 +79,15 @@ const ACT1_ZONES = {
     name: "Clearfell|皆伐|皆伐荒野",
     isTown: false,
     optional: false,
-    bossPattern: "Beira|HagWitch|Rotten|貝伊拉|贝伊拉|貝拉|贝拉|腐敗獸群|腐烂贝拉",
+    bossPattern: "UrchinHagBoss|UrchinHag|Beira|HagWitch|Rotten|貝伊拉|贝伊拉|貝拉|贝拉|腐敗獸群|腐烂贝拉",
     bossMilestone: "a1_beira_killed",
     landmarks: [
       { id: "clearfell_beira", pattern: "Beira|HagWitch|Cold Res|貝伊拉|贝伊拉|腐爛貝拉|腐烂贝拉|冰抗", milestone: "a1_beira_killed" },
-      { id: "clearfell_mud_burrow", pattern: "Mud Burrow|MudBurrow|泥沼陋居", milestone: "a1_devourer_killed", optional: true },
+      { id: "clearfell_mud_burrow", pattern: "Mud Burrow|MudBurrow|泥沼陋居", milestone: "a1_devourer_killed", skipMilestone: "a1_mud_burrow_skipped", optional: true },
     ],
     interactables: [],
     nextTransitionWhen: [
-      { requireNotDone: "a1_devourer_killed", optional: true, pattern: "MudBurrow|Mud Burrow|G1_3|泥沼陋居", landmark: "Mud Burrow|泥沼陋居" },
+      { requireNotDone: "a1_devourer_killed", requireNotSkipped: "a1_mud_burrow_skipped", optional: true, pattern: "MudBurrow|Mud Burrow|G1_3|泥沼陋居", landmark: "Mud Burrow|泥沼陋居" },
       { pattern: "Grelwood|OldForest|G1_4|葛瑞爾林|葛瑞尔林", landmark: "The Grelwood|Grelwood|葛瑞爾林|葛瑞尔林" },
     ],
     nextTransition: "Grelwood|OldForest|MudBurrow|Mud Burrow|葛瑞爾林|葛瑞尔林|泥沼陋居",
@@ -334,8 +335,10 @@ const ACT1_ZONES = {
     name: "Ogham Manor|奧格姆宅第|奥格姆庄园",
     isTown: false,
     optional: false,
-    bossPattern: "Geonor|IronCount|PutridWolf|Candlemass|傑諾爾|杰诺尔|燭光|烛火雕像|燭祭魔|烛祭魔|鐵伯爵|铁伯爵",
+    bossPattern: "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔|鐵伯爵|铁伯爵",
     bossMilestone: "a1_geonor_killed",
+    sideBossPattern: "Candlemass|燭光|烛火雕像|燭祭魔|烛祭魔",
+    sideBossMilestone: "a1_candlemass_killed",
     landmarks: [
       { id: "manor_candlemass", pattern: "Candlemass|Chapel|Max Life|存活儀式|燭光|烛火雕像|燭祭魔|烛祭魔|最大生命", milestone: "a1_candlemass_killed", optional: true },
       { id: "manor_stairs_down", pattern: "Stairs Down|向下樓梯|向下楼梯" },
@@ -475,24 +478,25 @@ function handleOpenDialog(preferredOptionPattern) {
   const selQuest = ui.selectDialog(PATTERNS.questAdvance, 260);
   if (selQuest && selQuest.ok) {
     log("[A1-UI] 选择主线任务选项: " + (selQuest.option ? selQuest.option.text : "quest"));
-    if (!script.isDryRun() && ui.isDialogOpen()) ui.closeDialog(false, 180);
+    if (!script.isDryRun() && ui.isDialogOpen()) ui.closeDialog(true, 200);
     return true;
   }
 
   const selCont = ui.selectDialog(PATTERNS.continueDialog, 260);
   if (selCont && selCont.ok) {
     log("[A1-UI] 选择对话继续/奖励选项: " + (selCont.option ? selCont.option.text : "continue"));
-    if (!script.isDryRun() && ui.isDialogOpen()) ui.closeDialog(false, 180);
+    if (!script.isDryRun() && ui.isDialogOpen()) ui.closeDialog(true, 200);
     return true;
   }
 
   const selBye = ui.selectDialog(PATTERNS.goodbye, 200);
   if (selBye && selBye.ok) {
     log("[A1-UI] 点击告别关闭对话");
+    if (!script.isDryRun() && ui.isDialogOpen()) ui.closeDialog(true, 180);
     return true;
   }
 
-  ui.closeDialog(false, 200);
+  ui.closeDialog(true, 200);
   return true;
 }
 
@@ -526,8 +530,11 @@ function engageMatchingBoss(areaInfo, spec, areaHash) {
   script.setStep("[" + areaInfo.base + "] 交战首领: " + chosen.shortName);
   log("[A1-BOSS] 发现首领 " + chosen.shortName + " dist=" + chosen.dist + " targetable=" + chosen.targetable + " hp=" + chosen.hpPct + "%");
 
-  if (!chosen.targetable || chosen.dist > 28) {
-    nav.moveTo(chosen.x, chosen.y, navOpts("Boss: " + chosen.shortName, 18));
+  if (!chosen.targetable || chosen.dist > 54) {
+    const approachOpts = navOpts("Boss: " + chosen.shortName, chosen.targetable ? 50 : 32);
+    // Keep approach distance at max ranged edge so Witch/Ranger never walks into Boss melee slam range
+    approachOpts.combatRadius = 42;
+    nav.moveTo(chosen.x, chosen.y, approachOpts);
     if (!isRunning() || game.areaHash() !== areaHash) return true;
 
     if (!script.isDryRun()) {
@@ -543,9 +550,29 @@ function engageMatchingBoss(areaInfo, spec, areaHash) {
     }
   }
 
-  combat.clearNearby(combatOpts(Math.max(CONFIG.combatRadius, 60)));
+  let bossResult = null;
+  if (typeof combat.fightBoss === "function") {
+    if (typeof build !== "undefined" && typeof build.evaluateBossReadiness === "function") {
+      const ready = build.evaluateBossReadiness(chosen.metadata || chosen.shortName);
+      if (ready && ready.verdict) {
+        log("[BOSS-PREP] 战前评估 [" + (ready.bossNameZh || chosen.shortName) + "] 结论=" + ready.verdict + " (v" + (ready.stateVersion || 1) + ")");
+      }
+    }
+    bossResult = combat.fightBoss(chosen, { timeoutMs: CONFIG.bossCombatTimeoutMs || 30000 });
+    if (bossResult && (bossResult.defeated || bossResult.reason === "player_died") && typeof build !== "undefined" && typeof build.analyzeCombatAndGear === "function") {
+      const gearDiag = build.analyzeCombatAndGear(chosen.metadata);
+      if (gearDiag && gearDiag.recommendationsZh && gearDiag.recommendationsZh.length > 0) {
+        log("[GEAR-DIAG] " + gearDiag.recommendationsZh.join(" | "));
+      }
+    }
+  } else {
+    combat.clearNearby(combatOpts(Math.max(CONFIG.combatRadius, 60)));
+  }
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    loot.pickupNearby({ maxDist: 55, maxItems: 8, dangerRadius: 24 });
+  }
 
-  if (!script.isDryRun() && spec.bossMilestone) {
+  if (!script.isDryRun() && bossResult && (bossResult.confirmedKilled === true || (bossResult.defeated === true && bossResult.reason === "boss_defeated")) && !player.isDead() && game.areaHash() === areaHash) {
     const remaining = world.findBosses(CONFIG.bossSearchRadius);
     let stillAlive = false;
     for (let k = 0; k < listLen(remaining); k++) {
@@ -555,10 +582,18 @@ function engageMatchingBoss(areaInfo, spec, areaHash) {
       }
     }
     if (!stillAlive) {
-      markDone(areaInfo.ns, spec.bossMilestone);
-      log("[A1-CHECKPOINT] 首领击杀已记录: " + spec.bossMilestone);
-      if (spec.isFinalActZone && matchesPattern(chosen.metadata + " " + chosen.shortName, "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔")) {
-        markDone(areaInfo.ns, "a1_act1_boss_defeated");
+      const chosenIdentity = (chosen.metadata || "") + " " + (chosen.shortName || "");
+      const matchesMainBoss = !spec.bossPattern || matchesPattern(chosenIdentity, spec.bossPattern);
+      const matchesSideBoss = !!(spec.sideBossPattern && matchesPattern(chosenIdentity, spec.sideBossPattern));
+      if (matchesSideBoss && spec.sideBossMilestone) {
+        markDone(areaInfo.ns, spec.sideBossMilestone);
+        log("[A1-CHECKPOINT] 支线首领击杀已记录: " + spec.sideBossMilestone);
+      } else if (matchesMainBoss && spec.bossMilestone) {
+        markDone(areaInfo.ns, spec.bossMilestone);
+        log("[A1-CHECKPOINT] 首领击杀已记录: " + spec.bossMilestone);
+        if (spec.isFinalActZone && matchesPattern(chosenIdentity, "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔")) {
+          markDone(areaInfo.ns, "a1_act1_boss_defeated");
+        }
       }
     }
   }
@@ -580,12 +615,65 @@ function runTownStep(areaInfo, spec, areaHash) {
     }
   }
 
-  // 2) 优先与带任务标记的可交互 NPC 对话
+  // 1.5) 城内安全自动检查并引导加点（每级检测一次，有未分配天赋点时打开天赋树搜索高亮/应用）
+  if (!hashDone(areaHash, "town_passive_assist") && typeof build !== "undefined" && typeof build.assistPassiveAllocation === "function") {
+    markHashDone(areaHash, "town_passive_assist");
+    const pr = build.assistPassiveAllocation({ checkInTownOncePerLevel: true, openTreeAndSearch: true, clickApplyIfUnconfirmed: true });
+    if (pr && pr.reason === "highlighted_in_tree") {
+      script.setStep("[" + areaInfo.base + "] 天赋树已高亮推荐节点: " + (pr.searchTerm || ""));
+      if (!script.isDryRun()) {
+        // 给玩家 4 秒确认或自动关闭继续主线
+        sleep(4000);
+        if (build.getProgressionUi && build.getProgressionUi().isPassiveTreeOpen) {
+          build.assistPassiveAllocation({ openTreeAndSearch: false, clickApplyIfUnconfirmed: true });
+          input.tap("Escape", 40);
+          sleep(220);
+        }
+      }
+      return true;
+    }
+  }
+
+  // 2) 若城内存在玩家自己的回城传送门 (MultiplexPortal)，尝试快速通过传送门返回先前 Boss/野外位置；
+  // 若另一端已过期/无法进入，按传送门 ID 标记失效并立即继续执行后续城镇出口/NPC流程！
+  if (typeof world.findPortals === "function") {
+    const portals = world.findPortals();
+    let activePortal = null;
+    for (let pi = 0; pi < listLen(portals); pi++) {
+      const cand = portals[pi];
+      if (!hashDone(areaHash, "portal_bad:" + cand.id)) {
+        activePortal = cand;
+        break;
+      }
+    }
+    if (activePortal) {
+      script.setStep("[" + areaInfo.base + "] 尝试通过回城传送门返回野外/首领战");
+      log("[A1-TOWN] 检测到玩家回城传送门 " + activePortal.shortName + " #" + activePortal.id + " (" + activePortal.x + "," + activePortal.y + ") d=" + activePortal.dist + "，尝试快速返回");
+      const pr = nav.interact({ id: activePortal.id }, {
+        arriveDist: 22,
+        expectZoneChange: true,
+        retries: 2,
+        timeoutMs: 7000,
+        zoneChangeWaitMs: 2000,
+        moveKey: CONFIG.moveKey,
+      });
+      if (pr && pr.zoneChanged) return true;
+      if (!script.isDryRun()) {
+        markHashDone(areaHash, "portal_bad:" + activePortal.id);
+        log("[A1-TOWN] 传送门 #" + activePortal.id + " 另一端无法使用或已失效 (" + (pr ? pr.reason : "unknown") + ")，已跳过并立即改走正常城镇/出口路线");
+      }
+    }
+  }
+
+  // 3) 仅与去重后的基础任务 NPC 对话（跳过阶段幻影 NPC，每次进城最多尝试 2 个）
   const questNpcs = world.findQuestNpcs();
-  for (let i = 0; i < listLen(questNpcs); i++) {
+  let triedNpcs = 0;
+  for (let i = 0; i < listLen(questNpcs) && triedNpcs < 2; i++) {
     const npc = questNpcs[i];
     const npcTag = "npc:" + npc.id;
     if (hashDone(areaHash, npcTag)) continue;
+    triedNpcs++;
+    markHashDone(areaHash, npcTag);
 
     script.setStep("[" + areaInfo.base + "] 交接任务 NPC: " + npc.shortName);
     log("[A1-TOWN] 前往任务 NPC: " + npc.shortName + " (marker=" + npc.hasQuestMarker + ", dist=" + npc.dist + ")");
@@ -596,9 +684,8 @@ function runTownStep(areaInfo, spec, areaHash) {
       timeoutMs: CONFIG.interactTimeoutMs,
     });
     if (ir && ir.ok) {
-      markHashDone(areaHash, npcTag);
       if (!script.isDryRun()) {
-        waitUntil(function () { return ui.isDialogOpen(); }, 1200, 100);
+        waitUntil(function () { return ui.isDialogOpen(); }, 900, 100);
       }
       handleOpenDialog(null);
       return true;
@@ -626,6 +713,7 @@ function resolveTargetTransition(areaInfo, spec) {
     for (let i = 0; i < spec.nextTransitionWhen.length; i++) {
       const rule = spec.nextTransitionWhen[i];
       if (rule.optional && !CONFIG.includeOptionalSideRewards) continue;
+      if (rule.requireNotSkipped && isDone(areaInfo.ns, rule.requireNotSkipped)) continue;
       if (!rule.requireNotDone || !isDone(areaInfo.ns, rule.requireNotDone)) {
         return { transition: rule.pattern, landmark: rule.landmark || rule.pattern };
       }
@@ -637,26 +725,71 @@ function resolveTargetTransition(areaInfo, spec) {
   };
 }
 
+const ENTRY_GATES_BY_HASH = {};
+const SPAWN_POS_BY_HASH = {};
+
+function recordEntryGatesForHash(areaHash, isTown) {
+  if (ENTRY_GATES_BY_HASH[areaHash]) return;
+  const p0 = player.grid();
+  SPAWN_POS_BY_HASH[areaHash] = { x: p0.x, y: p0.y };
+  const gates = {};
+  if (!isTown && typeof world.findTransitions === "function") {
+    const trans = world.findTransitions();
+    for (let i = 0; i < listLen(trans); i++) {
+      if (trans[i].dist <= 75) gates[trans[i].id] = true;
+    }
+  }
+  ENTRY_GATES_BY_HASH[areaHash] = gates;
+}
+
+function isEntryBacktrackGate(areaHash, spec, t) {
+  if (spec === ACT1_ZONES.G1_1) return false; // 河岸没有上一张图，断点可能就在出口旁。
+  if (spec && spec.isTown) return false;
+  const gates = ENTRY_GATES_BY_HASH[areaHash];
+  if (gates && gates[t.id]) return true;
+  const sp0 = SPAWN_POS_BY_HASH[areaHash];
+  if (sp0 && Math.hypot(t.x - sp0.x, t.y - sp0.y) <= 60) return true;
+  return false;
+}
+
 function tryTransitionToNext(areaInfo, spec, areaHash) {
   const target = resolveTargetTransition(areaInfo, spec);
   const allTrans = world.findTransitions();
   const transCount = listLen(allTrans);
+  const exitLm = target.landmark ? world.nearestLandmark(target.landmark) : null;
 
   let chosen = null;
-  // 优先匹配目标区域出口
+  // 1) 优先匹配按名称明确命中的目标区域出口（排除出生点回退门）
   if (target.transition) {
     for (let i = 0; i < transCount; i++) {
       const t = allTrans[i];
+      if (isEntryBacktrackGate(areaHash, spec, t)) continue;
       if (matchesPattern(t.metadata, target.transition) || matchesPattern(t.shortName, target.transition)) {
         chosen = t;
         break;
       }
     }
   }
-  // 次选：避开回退出口的任意 AreaTransition
-  if (!chosen && transCount > 0) {
+  // 2) 若已知目标出口地标（如 Grelwood / Mud Burrow），优先选择距该地标最近的非回退出口；
+  //    若目标出口地标仍在远方（> 95 格）且附近无对应门，则先走向该地标，防止误点通用 AreaTransition_Animate 回城！
+  if (!chosen && exitLm && transCount > 0) {
+    let bestD = 95;
     for (let i = 0; i < transCount; i++) {
       const t = allTrans[i];
+      if (isEntryBacktrackGate(areaHash, spec, t)) continue;
+      if (spec && spec.avoidTransition && (matchesPattern(t.metadata, spec.avoidTransition) || matchesPattern(t.shortName, spec.avoidTransition))) continue;
+      const dLm = Math.hypot(t.x - exitLm.x, t.y - exitLm.y);
+      if (dLm < bestD) {
+        bestD = dLm;
+        chosen = t;
+      }
+    }
+  }
+  // 3) 若未匹配到明确地标（或地标已在眼前），兜底选取非回退门且未命中 avoidTransition 的出口
+  if (!chosen && (!exitLm || exitLm.dist <= 95) && transCount > 0) {
+    for (let i = 0; i < transCount; i++) {
+      const t = allTrans[i];
+      if (isEntryBacktrackGate(areaHash, spec, t)) continue;
       if (spec && spec.avoidTransition && (matchesPattern(t.metadata, spec.avoidTransition) || matchesPattern(t.shortName, spec.avoidTransition))) {
         continue;
       }
@@ -667,8 +800,8 @@ function tryTransitionToNext(areaInfo, spec, areaHash) {
 
   if (chosen) {
     script.setStep("[" + areaInfo.base + "] 切换区域 -> " + chosen.shortName);
-    log("[A1-NAV] 交互出口: " + chosen.shortName + " dist=" + chosen.dist);
-    const res = nav.interact({ category: "Transition", pattern: chosen.shortName }, {
+    log("[A1-NAV] 交互出口: " + chosen.shortName + " #" + chosen.id + " dist=" + chosen.dist);
+    const res = nav.interact({ id: chosen.id }, {
       arriveDist: 18,
       expectZoneChange: true,
       moveKey: CONFIG.moveKey,
@@ -682,28 +815,774 @@ function tryTransitionToNext(areaInfo, spec, areaHash) {
   }
 
   // 若出口尚未进入视野，尝试前往对应地标方向
-  if (target.landmark) {
-    const lm = world.nearestLandmark(target.landmark);
-    if (lm && lm.dist > 16) {
-      script.setStep("[" + areaInfo.base + "] 前往出口地标: " + lm.name);
-      log("[A1-LM] 导航至出口地标 " + lm.name + " (" + lm.x + "," + lm.y + ") d=" + lm.dist);
-      nav.moveTo(lm.x, lm.y, navOpts("Exit: " + lm.name, 14));
+  if (exitLm && exitLm.dist > 16) {
+    script.setStep("[" + areaInfo.base + "] 前往出口地标: " + exitLm.name);
+    log("[A1-LM] 导航至出口地标 " + exitLm.name + " (" + exitLm.x + "," + exitLm.y + ") d=" + exitLm.dist);
+    nav.moveTo(exitLm.x, exitLm.y, navOpts("Exit: " + exitLm.name, 14));
+    return true;
+  }
+
+  return false;
+}
+
+const RIVERBANK_STARTER_LOOT_PATTERN = "Wand|Staff|Sceptre|Bow|Crossbow|Mace|Club|Quarterstaff|Spear|Sword|Axe|Weapon|Shield|WorldItem|/Items/|法杖|長杖|长杖|細杖|细杖|權杖|权杖|弓|弩|錘|锤|木棒|矛|武器|盾";
+const RIVERBANK_TUTORIAL_EXCLUDE_PATTERN = "TutorialBlocker|TutorialNPC|Dying|Exile|Waypoint|Checkpoint|AreaTransition|Portal|Chest|Barrel|Urn|Crate|教學NPC|教学NPC|傳送點|传送点|檢查點|检查点|寶箱|宝箱";
+const PRIORITY_CAMPAIGN_CHEST_PATTERN = "GallowsTutorialChest|TutorialChest|SkillGem|QuestChest|LargeChest|教學寶箱|教学宝箱|技能寶石|技能宝石";
+const SKILL_GEM_LOOT_PATTERN = "Uncut|Skill Gem|Support Gem|Spirit Gem|/Gems/|未切割|技能寶石|技能宝石|輔助寶石|辅助宝石|精魂寶石|精魂宝石";
+
+const RIVERBANK_TUTORIAL_STATE = {};
+const CHEST_ATTEMPTS_BY_HASH = {};
+// 可选的单次运行参数。不把人工核验过的界面状态写入角色存档。
+const riverbankRun = typeof RIVERBANK_RUN === "object" && RIVERBANK_RUN || {};
+function starterConfirmed(areaHash) {
+  return riverbankRun.areaHash === areaHash && riverbankRun.starterRmb === true;
+}
+
+function getRiverbankTutorialState(areaHash) {
+  if (!RIVERBANK_TUTORIAL_STATE[areaHash]) {
+    RIVERBANK_TUTORIAL_STATE[areaHash] = {
+      ready: false,
+      npcClicked: false,
+      npcAttempts: 0,
+      pickupAttempts: 0,
+      probeAttempts: 0,
+      pickedWeapon: false,
+      inventoryOpened: false,
+      waitingEquip: false,
+      waitStartPos: null,
+      blocker1Dir: null,
+      lastWaitLogTick: 0,
+      waitTicks: 0,
+      // Stage 2: GallowsTutorialChest1 + Uncut Skill Gem + TutorialBlocker2
+      skillChestHandled: false,
+      pickedSkillGem: false,
+      blocker2Dir: null,
+      blocker2RefPos: null,
+      blocker2ProbeAttempts: 0,
+      waitingGemSocket: false,
+      gemWaitStartPos: null,
+      gemWaitTicks: 0,
+      lastGemWaitLogTick: 0,
+    };
+  }
+  return RIVERBANK_TUTORIAL_STATE[areaHash];
+}
+
+function getRiverbankBlockerDirection(areaHash, blocker, pos, dirField, refPos) {
+  const st = getRiverbankTutorialState(areaHash);
+  const field = dirField || "blocker1Dir";
+  if (st[field]) return st[field];
+  const ref = refPos || SPAWN_POS_BY_HASH[areaHash] || pos;
+  const dx = blocker.x - ref.x;
+  const dy = blocker.y - ref.y;
+  const len = Math.hypot(dx, dy);
+  if (len >= 5) {
+    st[field] = { x: dx / len, y: dy / len };
+  } else {
+    st[field] = { x: 0, y: -1 };
+  }
+  return st[field];
+}
+
+function hasPassedRiverbankBlocker(areaHash, blocker, pos, margin, dirField, refPos) {
+  const dir = getRiverbankBlockerDirection(areaHash, blocker, pos, dirField, refPos);
+  const proj = (pos.x - blocker.x) * dir.x + (pos.y - blocker.y) * dir.y;
+  return proj > (margin || 12);
+}
+
+function closeTutorialInventoryIfOpened(st) {
+  if (st && st.inventoryOpened && !script.isDryRun()) {
+    input.tap("Escape", 40);
+    sleep(180);
+    st.inventoryOpened = false;
+  }
+}
+
+function isTutorialBlocker2Entity(ent) {
+  if (!ent) return false;
+  const text = (ent.metadata || "") + " " + (ent.shortName || "");
+  return /TutorialBlocker2/i.test(text);
+}
+
+function isTutorialBlocker1Entity(ent) {
+  if (!ent) return false;
+  const text = (ent.metadata || "") + " " + (ent.shortName || "");
+  if (/TutorialBlocker2/i.test(text)) return false;
+  return /TutorialBlocker1|TutorialBlocker/i.test(text);
+}
+
+function findActiveRiverbankBlocker1() {
+  const blockers = world.entities("TutorialBlocker");
+  for (let i = 0; i < listLen(blockers); i++) {
+    const b = blockers[i];
+    if (b && isTutorialBlocker1Entity(b) && b.dist <= 150 && b.targetable && !b.opened) return b;
+  }
+  return null;
+}
+
+function findActiveRiverbankBlocker2() {
+  const blockers = world.entities("TutorialBlocker2");
+  for (let i = 0; i < listLen(blockers); i++) {
+    const b = blockers[i];
+    if (b && isTutorialBlocker2Entity(b) && b.dist <= 150 && b.targetable && !b.opened) return b;
+  }
+  return null;
+}
+
+function clickGroundDropItem(item, label) {
+  if (!item) return false;
+  if (item.hasScreenRect && item.screenX > 0 && item.screenY > 0) {
+    if (!script.isDryRun()) {
+      input.moveMouse(item.screenX, item.screenY);
+      sleep(55);
+    }
+    input.click(item.screenX, item.screenY, "LMB", 65);
+    if (!script.isDryRun()) sleep(450);
+    return true;
+  }
+  if (item.x && item.y) {
+    if (item.dist > 12) {
+      nav.stepToward(item.x, item.y, {
+        arriveDist: 10,
+        moveKey: CONFIG.moveKey,
+        label: label || "GroundItem",
+      });
+      if (!script.isDryRun()) sleep(220);
+    }
+    const sp = world.gridToScreen(item.x, item.y);
+    if (sp && sp.onScreen) {
+      if (!script.isDryRun()) {
+        input.moveMouse(sp.screenX, sp.screenY);
+        sleep(55);
+      }
+      input.click(sp.screenX, sp.screenY, "LMB", 65);
+      if (!script.isDryRun()) sleep(450);
+      return true;
+    }
+  }
+  return false;
+}
+
+function groundDropKey(it) {
+  if (!it) return "";
+  if (it.key) return String(it.key);
+  return String(it.name || it.metadata || "") + "@" + Math.round(it.x || 0) + "," + Math.round(it.y || 0);
+}
+
+function snapshotGroundDropKeys(maxDist) {
+  const keys = {};
+  if (typeof loot === "undefined" || typeof loot.findGroundItems !== "function") return keys;
+  const items = loot.findGroundItems({ maxDist: maxDist || 65, onlyPickupable: false });
+  for (let i = 0; i < listLen(items); i++) {
+    const k = groundDropKey(items[i]);
+    if (k) keys[k] = true;
+  }
+  return keys;
+}
+
+function findSkillGemGroundDrops(maxDist) {
+  const out = [];
+  if (typeof loot === "undefined" || typeof loot.findGroundItems !== "function") return out;
+  const items = loot.findGroundItems({
+    maxDist: maxDist || 65,
+    gold: false,
+    currency: false,
+    gems: true,
+    equipment: false,
+    flasks: false,
+    onlyPickupable: false,
+  });
+  for (let i = 0; i < listLen(items); i++) {
+    const it = items[i];
+    if (!it) continue;
+    const text = (it.metadata || "") + " " + (it.name || "");
+    if (matchesPattern(text, RIVERBANK_TUTORIAL_EXCLUDE_PATTERN)) continue;
+    if (it.kind === "SkillGem" || matchesPattern(text, SKILL_GEM_LOOT_PATTERN)) {
+      out.push(it);
+    }
+  }
+  return out;
+}
+
+function hasNewOrGemGroundDrop(beforeKeys, maxDist) {
+  if (typeof loot === "undefined" || typeof loot.findGroundItems !== "function") return false;
+  const items = loot.findGroundItems({ maxDist: maxDist || 65, onlyPickupable: false });
+  for (let i = 0; i < listLen(items); i++) {
+    const it = items[i];
+    if (!it) continue;
+    const text = (it.metadata || "") + " " + (it.name || "");
+    if (matchesPattern(text, RIVERBANK_TUTORIAL_EXCLUDE_PATTERN)) continue;
+    if (it.kind === "SkillGem" || matchesPattern(text, SKILL_GEM_LOOT_PATTERN)) return true;
+    const k = groundDropKey(it);
+    if (k && !beforeKeys[k]) return true;
+  }
+  return false;
+}
+
+function pickupSkillGemAndChestLoot(areaHash, maxDist) {
+  const distLimit = maxDist || 65;
+  let pickedCount = 0;
+  let pickedGem = false;
+  const hadGemBefore = findSkillGemGroundDrops(distLimit).length > 0;
+
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    const lr = loot.pickupNearby({
+      maxDist: distLimit,
+      maxItems: 6,
+      dangerRadius: 24,
+      gems: true,
+      equipment: true,
+      currency: true,
+      gold: true,
+    });
+    if (lr && lr.picked > 0) {
+      pickedCount += lr.picked;
+      if (lr.items && isList(lr.items)) {
+        for (let i = 0; i < lr.items.length; i++) {
+          if (matchesPattern(lr.items[i], SKILL_GEM_LOOT_PATTERN)) {
+            pickedGem = true;
+            break;
+          }
+        }
+      }
+      log("[A1-CHEST] 已拾取宝箱掉落物 / Picked chest drops: " + (lr.items ? lr.items.join(", ") : lr.picked));
+      if (!script.isDryRun()) sleep(350);
+    }
+  }
+
+  // 直接地面标签/实体兜底：确保未切割技能宝石/辅助宝石在任意语言下都能被立即拾取
+  const remainingGems = findSkillGemGroundDrops(distLimit);
+  if (hadGemBefore && remainingGems.length === 0) pickedGem = true;
+  for (let i = 0; i < remainingGems.length && i < 3; i++) {
+    const gem = remainingGems[i];
+    script.setStep("[A1-CHEST] 拾取技能宝石 / Pickup Skill Gem: " + (gem.name || gem.metadata || "Uncut Skill Gem"));
+    log("[A1-CHEST] 兜底拾取地面技能宝石: " + (gem.name || gem.metadata) + " source=" + gem.source + " dist=" + gem.dist);
+    if (clickGroundDropItem(gem, "SkillGem")) {
+      pickedCount++;
+      pickedGem = true;
+    }
+  }
+
+  return { picked: pickedCount, pickedGem: pickedGem };
+}
+
+function isPriorityCampaignChest(areaInfo, chest) {
+  if (!chest) return false;
+  const text = (chest.metadata || "") + " " + (chest.shortName || "");
+  if (matchesPattern(text, PRIORITY_CAMPAIGN_CHEST_PATTERN)) return true;
+  if (chest.poi === true) return true;
+  if (areaInfo && areaInfo.base === "G1_1" && chest.locked === true) return true;
+  return false;
+}
+
+function findCampaignChestCandidates(areaInfo, areaHash, priorityOnly) {
+  const seen = {};
+  const out = [];
+
+  function consider(c, allowOpenedIfPriority) {
+    if (!c || !c.id || seen[c.id]) return;
+    if (hashDone(areaHash, "chest:" + c.id)) return;
+    if (c.targetable === false) return;
+    const isPriority = isPriorityCampaignChest(areaInfo, c);
+    if (priorityOnly && !isPriority) return;
+
+    if (isPriority) {
+      if (c.dist > 85) return;
+      if (c.opened && !allowOpenedIfPriority) return;
+    } else {
+      if (c.opened || c.locked || c.dist > 65) return;
+    }
+
+    seen[c.id] = true;
+    out.push({ entity: c, priority: isPriority });
+  }
+
+  if (typeof world.findChests === "function") {
+    const closed = world.findChests(true);
+    for (let i = 0; i < listLen(closed); i++) {
+      consider(closed[i], true);
+    }
+  }
+
+  // 额外扫描 targetable 宝箱：捕获 GallowsTutorialChest1 等在特殊标记下仍可点击的剧情/教学技能宝石宝箱
+  const targetableChests = world.entities({ category: "Chest", targetable: true, maxDist: 85 });
+  for (let i = 0; i < listLen(targetableChests); i++) {
+    consider(targetableChests[i], true);
+  }
+
+  out.sort(function (a, b) {
+    if (a.priority !== b.priority) return a.priority ? -1 : 1;
+    const aPoi = a.entity.poi ? 1 : 0;
+    const bPoi = b.entity.poi ? 1 : 0;
+    if (aPoi !== bPoi) return bPoi - aPoi;
+    return (a.entity.dist || 0) - (b.entity.dist || 0);
+  });
+
+  return out;
+}
+
+function interactNearbyCampaignChests(areaInfo, areaHash, priorityOnly) {
+  const candidates = findCampaignChestCandidates(areaInfo, areaHash, !!priorityOnly);
+  if (candidates.length === 0) return false;
+
+  const pickedCand = candidates[0];
+  const chest = pickedCand.entity;
+  const isPriority = pickedCand.priority;
+  const attemptKey = areaHash + ":" + chest.id;
+  const attempts = (CHEST_ATTEMPTS_BY_HASH[attemptKey] || 0) + 1;
+  CHEST_ATTEMPTS_BY_HASH[attemptKey] = attempts;
+
+  const wasInitiallyOpened = chest.opened === true;
+  const beforeDropKeys = snapshotGroundDropKeys(65);
+
+  script.setStep("[" + areaInfo.base + "] 开启宝箱 / Open Chest: " + chest.shortName + " (" + attempts + "/3)");
+  log("[A1-CHEST] 交互" + (isPriority ? "关键/技能宝石" : "剧情") + "宝箱 " + chest.shortName + " #" + chest.id
+    + " (attempt=" + attempts + "/3, dist=" + chest.dist + ", opened=" + chest.opened + ", locked=" + chest.locked + ")");
+
+  const ir = nav.interact({ id: chest.id }, {
+    arriveDist: 14,
+    expectZoneChange: false,
+    moveKey: CONFIG.moveKey,
+    combatRadius: CONFIG.combatRadius,
+    timeoutMs: CONFIG.interactTimeoutMs,
+  });
+
+  if (!ir || !ir.ok) {
+    log("[A1-CHEST] 宝箱 #" + chest.id + " 本次交互未完成 (" + (ir ? ir.reason : "no_result") + ", attempt=" + attempts + "/3)");
+    if (attempts >= 3) {
+      markHashDone(areaHash, "chest:" + chest.id);
+      log("[A1-CHEST] 宝箱 #" + chest.id + " 已达到最大重试次数 (3/3)，跳过以避免卡死。");
+    }
+    return true;
+  }
+
+  if (script.isDryRun()) {
+    markHashDone(areaHash, "chest:" + chest.id);
+    return true;
+  }
+
+  // 点击后等待最多 1800ms（每 150ms 轮询），确认技能宝石/掉落物出现或宝箱开启状态切换
+  let sawDrop = false;
+  let sawOpened = false;
+  waitUntil(function () {
+    if (game.areaHash() !== areaHash) return true;
+    if (hasNewOrGemGroundDrop(beforeDropKeys, 65)) {
+      sawDrop = true;
+      return true;
+    }
+    const cur = world.findNearest({ id: chest.id });
+    if (!cur || !cur.targetable || (!wasInitiallyOpened && cur.opened === true)) {
+      sawOpened = true;
+      return true;
+    }
+    return false;
+  }, 1800, 150);
+
+  // 立即拾取宝箱掉落的未切割技能宝石与战利品
+  const lootRes = pickupSkillGemAndChestLoot(areaHash, 65);
+  const verified = sawOpened || sawDrop || lootRes.picked > 0;
+
+  if (verified || attempts >= 3) {
+    markHashDone(areaHash, "chest:" + chest.id);
+    if (areaInfo.base === "G1_1" && isPriority) {
+      const st = getRiverbankTutorialState(areaHash);
+      st.skillChestHandled = true;
+      if (lootRes.pickedGem || lootRes.picked > 0) st.pickedSkillGem = true;
+    }
+    log("[A1-CHEST] 宝箱 #" + chest.id + " 处理完成 (verified=" + verified + ", opened=" + sawOpened
+      + ", drop=" + sawDrop + ", picked=" + lootRes.picked + ", gem=" + lootRes.pickedGem + ", attempts=" + attempts + "/3)");
+  } else {
+    log("[A1-CHEST] 宝箱 #" + chest.id + " 点击后暂未检测到开启或掉落，下一拍自动重试 (" + attempts + "/3)。");
+  }
+
+  return true;
+}
+
+function findRiverbankStarterGroundItem() {
+  if (typeof loot === "undefined" || typeof loot.findGroundItems !== "function") return null;
+  const items = loot.findGroundItems({
+    maxDist: 85,
+    gold: false,
+    currency: true,
+    gems: true,
+    equipment: true,
+    flasks: false,
+    onlyPickupable: false,
+  });
+  for (let i = 0; i < listLen(items); i++) {
+    const it = items[i];
+    if (!it) continue;
+    const text = (it.metadata || "") + " " + (it.name || "");
+    if (matchesPattern(text, RIVERBANK_TUTORIAL_EXCLUDE_PATTERN)) continue;
+    if (it.shouldPickup && it.kind !== "Other") return it;
+    if (it.source === "entity") return it;
+    if (matchesPattern(text, RIVERBANK_STARTER_LOOT_PATTERN)) return it;
+  }
+  return null;
+}
+
+function pickupRiverbankStarterWeapon(areaHash) {
+  let picked = false;
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    const lr = loot.pickupNearby({
+      maxDist: 85,
+      maxItems: 6,
+      dangerRadius: 0,
+      equipment: true,
+      gold: true,
+      currency: true,
+      gems: true,
+      flasks: true,
+    });
+    if (lr && lr.picked > 0) {
+      picked = true;
+      log("[A1-TUTORIAL] 已拾取河岸新手掉落物: " + (lr.items ? lr.items.join(", ") : lr.picked));
+      if (!script.isDryRun()) sleep(600);
+    }
+  }
+
+  // 兜底：若新手武器为未命中通用过滤器的白装/中文底材，直接按地面标签或 WorldItem 坐标拾取
+  const starter = findRiverbankStarterGroundItem();
+  if (starter) {
+    script.setStep("[G1_1] 拾取新手装备: " + (starter.name || starter.metadata || "StarterWeapon"));
+    log("[A1-TUTORIAL] 发现河岸新手装备掉落: " + (starter.name || starter.metadata) + " source=" + starter.source + " dist=" + starter.dist);
+    if (clickGroundDropItem(starter, "StarterWeapon")) {
+      picked = true;
+    }
+  }
+
+  return picked;
+}
+
+function handleRiverbankSkillGemStage(areaInfo, areaHash, st) {
+  if (hashDone(areaHash, "riverbank_blocker2_unlocked")) return false;
+
+  const blocker2 = findActiveRiverbankBlocker2();
+  const priorityChests = findCampaignChestCandidates(areaInfo, areaHash, true);
+  const groundGems = findSkillGemGroundDrops(65);
+
+  // 若无技能宝石宝箱、无地面技能宝石且无 TutorialBlocker2，直接放行（零额外开销）
+  if (!blocker2 && priorityChests.length === 0 && groundGems.length === 0) {
+    if (st.skillChestHandled || st.pickedSkillGem || st.waitingGemSocket) {
+      markHashDone(areaHash, "riverbank_blocker2_unlocked");
+      log("[A1-TUTORIAL] 河岸技能宝石教学屏障 (TutorialBlocker2) 已解除，继续推进第一章主线！");
+    }
+    return false;
+  }
+
+  // 1) 附近有普通敌怪时先清理，保障开箱与拾取技能宝石安全
+  if (listLen(world.findMonsters(38)) > 0) {
+    if (clearNearbyIfNeeded(areaInfo.base)) return true;
+  }
+
+  // 2) 最高优先级：先开启 GallowsTutorialChest1 / 教学技能宝石宝箱并拾取掉落的未切割技能宝石
+  if (priorityChests.length > 0) {
+    return interactNearbyCampaignChests(areaInfo, areaHash, true);
+  }
+
+  // 3) 若地上仍有未拾取的技能宝石/辅助宝石，立即拾取
+  if (groundGems.length > 0) {
+    const lr = pickupSkillGemAndChestLoot(areaHash, 65);
+    if (lr.picked > 0) {
+      if (lr.pickedGem) st.pickedSkillGem = true;
       return true;
     }
   }
 
-  return false;
+  // 4) 若没有 TutorialBlocker2 阻挡，说明已完成技能宝石宝箱交互，直接继续主线
+  if (!blocker2) {
+    markHashDone(areaHash, "riverbank_blocker2_unlocked");
+    return false;
+  }
+
+  const pos = player.grid();
+  if (!st.blocker2RefPos && Math.hypot(blocker2.x - pos.x, blocker2.y - pos.y) >= 5) {
+    st.blocker2RefPos = { x: pos.x, y: pos.y };
+  }
+  const dir2 = getRiverbankBlockerDirection(areaHash, blocker2, pos, "blocker2Dir", st.blocker2RefPos);
+
+  // 若角色已穿过 TutorialBlocker2 或已接近米勒首领，自动解除等待并继续主线
+  if (listLen(world.findBosses(200)) > 0 || hasPassedRiverbankBlocker(areaHash, blocker2, pos, 14, "blocker2Dir", st.blocker2RefPos)) {
+    st.waitingGemSocket = false;
+    markHashDone(areaHash, "riverbank_blocker2_unlocked");
+    log("[A1-TUTORIAL] 已通过技能宝石教学屏障 (TutorialBlocker2)，继续前往浮肿米勒与皆伐营地！");
+    return false;
+  }
+
+  // 5) 开启宝箱/拾取宝石后试探向前迈进一次，验证 TutorialBlocker2 是否已解锁（兼容内存残留实体与离线模拟）
+  if (st.blocker2ProbeAttempts < 1 && !script.isDryRun()) {
+    st.blocker2ProbeAttempts++;
+    const beyondX = Math.max(10, blocker2.x + dir2.x * 26);
+    const beyondY = Math.max(10, blocker2.y + dir2.y * 26);
+    script.setStep("[G1_1] 验证技能宝石屏障 (TutorialBlocker2) 是否已解锁...");
+    log("[A1-TUTORIAL] 试探向 TutorialBlocker2 前方移动以确认是否已解锁 (" + Math.round(beyondX) + "," + Math.round(beyondY) + ")");
+    const probe = nav.moveTo(beyondX, beyondY, {
+      arriveDist: 14,
+      moveKey: CONFIG.moveKey,
+      combatRadius: 24,
+      timeoutMs: 4500,
+      stuckTimeoutMs: 1400,
+      maxStuckRecoveries: 0,
+      label: "VerifyTutorialBlocker2Unlock",
+    });
+    const afterP = player.grid();
+    if (!findActiveRiverbankBlocker2()
+      || (probe && probe.arrived)
+      || hasPassedRiverbankBlocker(areaHash, blocker2, afterP, 12, "blocker2Dir", st.blocker2RefPos)) {
+      st.waitingGemSocket = false;
+      markHashDone(areaHash, "riverbank_blocker2_unlocked");
+      log("[A1-TUTORIAL] TutorialBlocker2 已解锁/通过，继续推进第一章主线！");
+      return true;
+    }
+    log("[A1-TUTORIAL] TutorialBlocker2 仍处于锁定状态，需要切割并镶嵌未切割技能宝石。");
+  }
+
+  // 6) TutorialBlocker2 仍锁定 -> 明确双语提示切割并镶嵌技能宝石，解锁或通过后自动恢复
+  if (!st.waitingGemSocket) {
+    st.waitingGemSocket = true;
+    st.gemWaitStartPos = { x: pos.x, y: pos.y };
+    st.gemWaitTicks = 0;
+    st.lastGemWaitLogTick = 0;
+    script.setStep("[G1_1] 请切割并镶嵌技能宝石以解锁屏障2 / Cut & socket Skill Gem to unlock TutorialBlocker2");
+    log("[A1-TUTORIAL] 已完成技能宝石宝箱交互，但前方仍被 TutorialBlocker2 锁定：请右键背包中的未切割技能宝石完成切割并镶嵌技能，解锁或向前通过屏障后脚本将自动恢复！ / GallowsTutorialChest1 handled, but TutorialBlocker2 is still blocking: please cut & socket your Uncut Skill Gem; script will auto-resume once unlocked or passed.");
+    return true;
+  }
+
+  st.gemWaitTicks++;
+  if (script.isDryRun()) return true;
+
+  if (st.gemWaitStartPos
+    && Math.hypot(pos.x - st.gemWaitStartPos.x, pos.y - st.gemWaitStartPos.y) >= 14
+    && hasPassedRiverbankBlocker(areaHash, blocker2, pos, 8, "blocker2Dir", st.blocker2RefPos)) {
+    st.waitingGemSocket = false;
+    markHashDone(areaHash, "riverbank_blocker2_unlocked");
+    log("[A1-TUTORIAL] 检测到角色已通过 TutorialBlocker2，自动恢复第一章主线！");
+    return true;
+  }
+
+  if (st.gemWaitTicks - st.lastGemWaitLogTick >= 15) {
+    st.lastGemWaitLogTick = st.gemWaitTicks;
+    log("[A1-TUTORIAL] 等待切割并镶嵌技能宝石以解锁 TutorialBlocker2 / Waiting for Skill Gem cut & socket to unlock TutorialBlocker2 (auto-resumes once unlocked or passed)...");
+  }
+  sleep(350);
+  return true;
+}
+
+function handleRiverbankTutorial(areaInfo, areaHash) {
+  if (areaInfo.base !== "G1_1") return false;
+  const st = getRiverbankTutorialState(areaHash);
+
+  if (starterConfirmed(areaHash)) {
+    if (!st.ready) {
+      if (riverbankRun.inventoryOpen === true && !script.isDryRun()) {
+        script.setStep("[G1_1] 收起已核验的背包");
+        input.tap("I", 45);
+        sleep(400);
+      }
+      st.ready = true;
+      markHashDone(areaHash, "riverbank_blocker1_unlocked");
+      log("[A1-TUTORIAL] 本图已核验主手和右键技能，跳过新手武器引导阶段，继续检查技能宝石宝箱。");
+    }
+    return handleRiverbankSkillGemStage(areaInfo, areaHash, st);
+  }
+
+  // Stage 1: TutorialBlocker1 + TutorialNPCZombie + 新手武器拾取/装备（绝不与 TutorialBlocker2 冲突）
+  if (!hashDone(areaHash, "riverbank_blocker1_unlocked")) {
+    const blocker1 = findActiveRiverbankBlocker1();
+    if (!blocker1) {
+      closeTutorialInventoryIfOpened(st);
+      markHashDone(areaHash, "riverbank_blocker1_unlocked");
+      if (st.waitingEquip || st.npcAttempts > 0 || st.pickedWeapon) {
+        log("[A1-TUTORIAL] 河岸新手武器屏障 (TutorialBlocker1) 已解除，继续推进！");
+      }
+      return handleRiverbankSkillGemStage(areaInfo, areaHash, st);
+    }
+
+    const pos = player.grid();
+    const dir = getRiverbankBlockerDirection(areaHash, blocker1, pos, "blocker1Dir");
+
+    // 若角色已明显穿过 TutorialBlocker1 前进（或前方首领已进入视野），说明屏障已解锁
+    if (st.pickedWeapon && (listLen(world.findBosses(200)) > 0 || hasPassedRiverbankBlocker(areaHash, blocker1, pos, 14, "blocker1Dir"))) {
+      closeTutorialInventoryIfOpened(st);
+      markHashDone(areaHash, "riverbank_blocker1_unlocked");
+      log("[A1-TUTORIAL] 河岸新手武器区域 (TutorialBlocker1) 已解锁，继续推进！");
+      return handleRiverbankSkillGemStage(areaInfo, areaHash, st);
+    }
+
+    // 1) 若点击引导人物后刷出新手僵尸，优先清理
+    if (listLen(world.findMonsters(38)) > 0) {
+      if (clearNearbyIfNeeded(areaInfo.base)) return true;
+    }
+
+    // 2) 若地上已有新手装备/武器掉落，立即拾取（主手为空时通常会自动装备）
+    if (findRiverbankStarterGroundItem()) {
+      st.pickupAttempts++;
+      const picked = pickupRiverbankStarterWeapon(areaHash);
+      if (picked) {
+        st.pickedWeapon = true;
+        st.waitingEquip = false;
+        if (!findActiveRiverbankBlocker1()) {
+          markHashDone(areaHash, "riverbank_blocker1_unlocked");
+          log("[A1-TUTORIAL] 新手武器已拾取并自动装备，TutorialBlocker1 已解锁！");
+        }
+        return true;
+      }
+    }
+
+    // 3) 若河岸新手引导人物 (TutorialNPCZombie) 仍在且可交互，先与其交互触发新手武器掉落
+    const tutorialNpc = world.findNearest({ pattern: "TutorialNPCZombie|TutorialNPC", targetable: true });
+    if (tutorialNpc && !tutorialNpc.opened && !st.npcClicked && st.npcAttempts < 3) {
+      st.npcAttempts++;
+      script.setStep("[G1_1] 交互河岸引导人物获取新手装备: " + tutorialNpc.shortName);
+      log("[A1-TUTORIAL] 检测到河岸新手屏障 (" + blocker1.shortName + ")，与引导人物交互 (" + st.npcAttempts + "/3): " + tutorialNpc.shortName + " d=" + tutorialNpc.dist);
+      const ir = nav.interact({ id: tutorialNpc.id }, {
+        arriveDist: st.npcAttempts > 1 ? 10 : 15,
+        expectZoneChange: false,
+        moveKey: CONFIG.moveKey,
+        combatRadius: 0,
+        timeoutMs: CONFIG.interactTimeoutMs,
+      });
+
+      if (ir && ir.ok) {
+        if (script.isDryRun()) {
+          st.npcClicked = true;
+          return true;
+        }
+
+        // 等待动画播放、掉落新手武器或刷出僵尸（最多 2.4 秒）
+        let progressedAfterClick = false;
+        waitUntil(function () {
+          if (game.areaHash() !== areaHash) return true;
+          if (ui.isDialogOpen()) { progressedAfterClick = true; return true; }
+          if (!findActiveRiverbankBlocker1()) { progressedAfterClick = true; return true; }
+          if (findRiverbankStarterGroundItem()) { progressedAfterClick = true; return true; }
+          if (listLen(world.findMonsters(38)) > 0) { progressedAfterClick = true; return true; }
+          const curNpc = world.findNearest({ id: tutorialNpc.id, targetable: true });
+          if (!curNpc || curNpc.opened) { progressedAfterClick = true; return true; }
+          return false;
+        }, 2400, 150);
+
+        if (ui.isDialogOpen()) handleOpenDialog(null);
+
+        // 点击后立刻尝试拾取可能刚掉落的新手武器
+        if (findRiverbankStarterGroundItem()) {
+          if (pickupRiverbankStarterWeapon(areaHash)) {
+            st.pickedWeapon = true;
+          }
+        }
+
+        if (progressedAfterClick || st.pickedWeapon || !findActiveRiverbankBlocker1()) {
+          st.npcClicked = true;
+          markHashDone(areaHash, "obj:riverbank_tutorial_npc");
+          if (!findActiveRiverbankBlocker1()) {
+            markHashDone(areaHash, "riverbank_blocker1_unlocked");
+            log("[A1-TUTORIAL] 新手武器已装备，TutorialBlocker1 已解锁！");
+          }
+        } else {
+          log("[A1-TUTORIAL] 引导人物点击后尚未检测到武器掉落或状态变化，将自动重试交互。");
+        }
+      }
+      return true;
+    }
+
+    // 4) 若已拾取武器但屏障实体仍在内存中，试探沿出生点->屏障方向迈进一次确认是否已解锁
+    if (st.pickedWeapon && st.probeAttempts < 1 && !script.isDryRun()) {
+      st.probeAttempts++;
+      const beyondX = Math.max(10, blocker1.x + dir.x * 26);
+      const beyondY = Math.max(10, blocker1.y + dir.y * 26);
+      script.setStep("[G1_1] 验证新手武器是否已解锁河岸区域...");
+      log("[A1-TUTORIAL] 已拾取新手武器，向 TutorialBlocker1 前方试探移动以确认区域是否解锁 (" + Math.round(beyondX) + "," + Math.round(beyondY) + ")");
+      const probe = nav.moveTo(beyondX, beyondY, {
+        arriveDist: 14,
+        moveKey: CONFIG.moveKey,
+        combatRadius: 24,
+        timeoutMs: 4500,
+        stuckTimeoutMs: 1400,
+        maxStuckRecoveries: 0,
+        label: "VerifyRiverbankUnlock",
+      });
+      const afterP = player.grid();
+      if (!findActiveRiverbankBlocker1() || (probe && probe.arrived) || hasPassedRiverbankBlocker(areaHash, blocker1, afterP, 12, "blocker1Dir")) {
+        closeTutorialInventoryIfOpened(st);
+        markHashDone(areaHash, "riverbank_blocker1_unlocked");
+        log("[A1-TUTORIAL] TutorialBlocker1 已成功解锁，继续推进第一章主线！");
+        return true;
+      }
+      log("[A1-TUTORIAL] TutorialBlocker1 仍处于锁定状态，新手武器可能位于背包中尚未装备到主手。");
+    }
+
+    // 5) 已点击引导人物且地面无剩余掉落，但 TutorialBlocker1 仍锁定 -> 等待装备新手武器
+    if (!st.waitingEquip) {
+      st.waitingEquip = true;
+      st.waitStartPos = { x: pos.x, y: pos.y };
+      st.waitTicks = 0;
+      st.lastWaitLogTick = 0;
+      script.setStep("[G1_1] 请在背包装备新手武器以解锁区域（装备后脚本将自动继续）");
+      log("[A1-TUTORIAL] 已完成河岸引导人物交互，但区域仍被屏障 (" + blocker1.shortName + ") 锁定：请将背包中的新手装备拖入主手栏，解锁后脚本将自动继续！");
+      if (!script.isDryRun() && !st.inventoryOpened) {
+        input.tap("I", 45);
+        st.inventoryOpened = true;
+        sleep(250);
+      }
+      return true;
+    }
+
+    st.waitTicks++;
+    if (script.isDryRun()) return true;
+
+    // 若玩家手动装备并移动过屏障或屏障消失，自动恢复主线
+    if (st.waitStartPos && Math.hypot(pos.x - st.waitStartPos.x, pos.y - st.waitStartPos.y) >= 14 && hasPassedRiverbankBlocker(areaHash, blocker1, pos, 8, "blocker1Dir")) {
+      st.waitingEquip = false;
+      st.inventoryOpened = false;
+      markHashDone(areaHash, "riverbank_blocker1_unlocked");
+      log("[A1-TUTORIAL] 检测到角色已通过 TutorialBlocker1，自动恢复第一章主线！");
+      return true;
+    }
+
+    if (st.waitTicks - st.lastWaitLogTick >= 15) {
+      st.lastWaitLogTick = st.waitTicks;
+      log("[A1-TUTORIAL] 等待装备新手武器以解锁 TutorialBlocker1（装备并关闭背包后若屏障未自动消失，可向前走一步触发恢复）...");
+    }
+    sleep(350);
+    return true;
+  }
+
+  // Stage 2: GallowsTutorialChest1 + 未切割技能宝石 + TutorialBlocker2
+  return handleRiverbankSkillGemStage(areaInfo, areaHash, st);
 }
 
 // ── 野外区域执行一步 ──
 function runCombatZoneStep(areaInfo, spec, areaHash) {
   if (handleOpenDialog(null)) return true;
 
-  // 1) 清理近身敌怪
+  // 0a) 河岸 (G1_1) 新手区特殊机制：
+  //     - Stage 1: TutorialBlocker1 -> 交互引导人物 + 拾取并装备新手武器
+  //     - Stage 2: GallowsTutorialChest1 -> 开启技能宝石宝箱 + 拾取未切割技能宝石 + TutorialBlocker2 解锁引导
+  if (handleRiverbankTutorial(areaInfo, areaHash)) return true;
+
+  // 0) 泥沼陋居双路线策略：若配置允许跳过泥穴（已具备重塑/无需开掘与吞噬兽辅助石），记录独立跳过标记且不伪造击杀
+  if (areaInfo.base === "G1_2"
+    && !isDone(areaInfo.ns, "a1_devourer_killed")
+    && !isDone(areaInfo.ns, "a1_mud_burrow_skipped")
+    && script.get("skip_mud_burrow", false) === true) {
+    markDone(areaInfo.ns, "a1_mud_burrow_skipped");
+    log("[A1-ROUTE] 满足重塑/资源条件，跳过泥沼陋居 (a1_mud_burrow_skipped=true, 与 a1_devourer_killed 严格分离，不发放辅助石奖励)");
+  }
+
+  // 1) 优先将可见/休眠首领交由专用 fightBoss 策略处理（避免被通用 clearNearby 拦截）
+  if (engageMatchingBoss(areaInfo, spec, areaHash)) return true;
+
+  // 2) 清理近身普通敌怪
   if (clearNearbyIfNeeded(areaInfo.base)) return true;
 
-  // 2) 优先击杀可见/休眠首领
-  if (engageMatchingBoss(areaInfo, spec, areaHash)) return true;
+  // 2.5) 周边安全时自动拾取通货、金币、技能宝石、任务物品与适配装备
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    const lr = loot.pickupNearby({ maxDist: 45, maxItems: 5, dangerRadius: 28 });
+    if (lr && lr.picked > 0) return true;
+  }
+
+  // 2.8) 交互附近第一章剧情宝箱与技能宝石宝箱（位于传送点与通用探索之前，优先处理教学/任务/大型宝箱）
+  if (interactNearbyCampaignChests(areaInfo, areaHash, false)) return true;
 
   // 3) 激活本图传送点
   if (!hashDone(areaHash, "waypoint")) {
@@ -733,6 +1612,7 @@ function runCombatZoneStep(areaInfo, spec, areaHash) {
 
       const ent = world.findNearest(obj.pattern);
       if (ent && ent.category !== "Monster") {
+        if (ent.category === "Chest" && (hashDone(areaHash, "chest:" + ent.id) || ent.opened)) continue;
         script.setStep("[" + areaInfo.base + "] 交互任务目标: " + ent.shortName);
         log("[A1-OBJ] 交互 " + ent.shortName + " (" + obj.id + ") d=" + ent.dist);
         const ir = nav.interact({ category: ent.category, pattern: ent.shortName }, {
@@ -756,6 +1636,7 @@ function runCombatZoneStep(areaInfo, spec, areaHash) {
   const qNpcs = world.findQuestNpcs();
   for (let i = 0; i < listLen(qNpcs); i++) {
     const qn = qNpcs[i];
+    if (areaInfo.base === "G1_1" && /TutorialNPC|Dying|Exile/.test(qn.metadata || qn.shortName)) continue;
     const tag = "qnpc:" + qn.id;
     if (hashDone(areaHash, tag)) continue;
     script.setStep("[" + areaInfo.base + "] 对话区域任务 NPC: " + qn.shortName);
@@ -780,6 +1661,7 @@ function runCombatZoneStep(areaInfo, spec, areaHash) {
       const lmSpec = spec.landmarks[i];
       if (lmSpec.optional && !CONFIG.includeOptionalSideRewards) continue;
       if (lmSpec.milestone && isDone(areaInfo.ns, lmSpec.milestone)) continue;
+      if (lmSpec.skipMilestone && isDone(areaInfo.ns, lmSpec.skipMilestone)) continue;
       if (hashDone(areaHash, "lm:" + lmSpec.id)) continue;
 
       const lm = world.nearestLandmark(lmSpec.pattern);
@@ -792,6 +1674,10 @@ function runCombatZoneStep(areaInfo, spec, areaHash) {
         log("[A1-LM] 前往地标 " + lm.name + " (" + lm.x + "," + lm.y + ") d=" + lm.dist);
         const mr = nav.moveTo(lm.x, lm.y, navOpts("LM: " + lm.name, 16));
         if (mr && mr.arrived) markHashDone(areaHash, "lm:" + lmSpec.id);
+        else if (mr && (mr.reason === "stuck_aborted" || mr.reason === "unreachable")) {
+          log("[NAV-FALLBACK] 地标 " + lm.name + " 暂时受阻(" + mr.reason + ")，先探索周边开阔路径");
+          nav.exploreNext({ moveKey: CONFIG.moveKey, label: "Detour " + lm.name });
+        }
         return true;
       }
     }
@@ -824,14 +1710,37 @@ function runGenericAct1Step(areaInfo, areaHash) {
 
 // ── 主状态机循环 ──
 function runAct1Campaign() {
-  combat.setAutoRules(true);
+  const stopAtFirstTown = riverbankRun.stopAtFirstTown === true || script.get("stop_at_first_town", false) === true;
+  const priorRules = typeof combat.isAutoRulesEnabled === "function" ? combat.isAutoRulesEnabled() : true;
+  combat.setAutoRules(!stopAtFirstTown);
+  try {
+    runAct1Loop(stopAtFirstTown);
+  } finally {
+    if (stopAtFirstTown) combat.setAutoRules(priorRules);
+    nav.clearHighlight();
+  }
+}
+
+function runAct1Loop(stopAtFirstTown) {
   const dryRun = script.isDryRun();
   const configuredMax = Number(script.get("max_ticks", 0) || 0);
   const maxTicks = configuredMax > 0
     ? configuredMax
     : (dryRun ? CONFIG.dryRunMaxTicks : CONFIG.defaultMaxTicks);
 
-  log("[A1] 第一章全自动剧情脚本启动 (dryRun=" + dryRun + ", maxTicks=" + maxTicks + ")");
+  const activeScope = (typeof script.characterScope === "function" ? script.characterScope() : "")
+    || (typeof build !== "undefined" && typeof build.getCharacterScope === "function" ? build.getCharacterScope() : "");
+  const activeBuild = (typeof build !== "undefined" && typeof build.getProfile === "function") ? build.getProfile() : null;
+  const activeCombat = (typeof combat !== "undefined" && typeof combat.getConfigStatus === "function") ? combat.getConfigStatus() : null;
+  log("[A1] 第一章全自动剧情脚本启动 (dryRun=" + dryRun
+    + ", maxTicks=" + maxTicks
+    + ", scope=" + (activeScope || "unscoped")
+    + ", class=" + (activeBuild && activeBuild.className ? activeBuild.className : "unknown")
+    + ", buildProfileId=" + (activeBuild && activeBuild.id ? activeBuild.id : "none")
+    + ", combatProfileId=" + (activeCombat && activeCombat.profileId ? activeCombat.profileId : "none")
+    + ", configSource=" + (activeCombat && activeCombat.source ? activeCombat.source : "unknown")
+    + ", plugin=" + (activeCombat && activeCombat.pluginName ? activeCombat.pluginName : "none")
+    + ")");
 
   const zoneVisits = {};
   let stagnantTicks = 0;
@@ -851,6 +1760,46 @@ function runAct1Campaign() {
 
     const areaInfo = normalizeArea(game.areaCode());
     const areaHash = game.areaHash();
+    if (stopAtFirstTown) {
+      if (areaInfo.base.toLowerCase() === "g1_town") {
+        script.setStep("[G1_town] 已抵达皆伐营地，停止脚本");
+        log("[A1] 已抵达皆伐营地 (G1_town)，本次河岸任务结束。");
+        break;
+      }
+      if (areaInfo.base !== "G1_1" || (riverbankRun.areaHash && riverbankRun.areaHash !== areaHash)) {
+        log("[A1] 区域或实例已变化，停止河岸任务 " + areaInfo.raw);
+        break;
+      }
+      const current = player.grid();
+      if (!current || !(current.x > 0 && current.y > 0)) {
+        sleep(250);
+        continue;
+      }
+    }
+
+    // 启动/每拍生存自检：死亡自动重生 + 地面爆炸/预警主动翻滚躲避
+    if ((typeof player.isDead === "function" && player.isDead()) ||
+        (typeof ui.isResurrectOpen === "function" && ui.isResurrectOpen())) {
+      script.setStep("检测到角色死亡，正在点击重生...");
+      log("[生存] 检测到角色死亡，尝试点击重生");
+      if (typeof ui.clickResurrect === "function") ui.clickResurrect();
+      if (script.isDryRun()) break;
+      sleep(600);
+      continue;
+    }
+    if (typeof world.inHazard === "function" && world.inHazard()) {
+      script.setStep("检测到地面危险技能，翻滚躲避...");
+      if (typeof combat.dodgeHazard === "function") combat.dodgeHazard();
+      if (script.isDryRun()) break;
+      sleep(140);
+      continue;
+    }
+
+    // 构筑引擎联动：按角色等级/章节自动同步多技能战斗循环、提示新解锁宝石并检测未分配天赋点
+    if (!stopAtFirstTown && typeof build !== "undefined" && typeof build.checkLevelUpProgression === "function") {
+      build.checkLevelUpProgression({ autoAssistInTown: true });
+    }
+
     const pos = player.grid();
     const posKey = areaHash + ":" + Math.round(pos.x) + "," + Math.round(pos.y);
 
@@ -871,6 +1820,8 @@ function runAct1Campaign() {
     // 记录跨区与断点续跑信息
     if (areaHash !== lastAreaHash) {
       lastAreaHash = areaHash;
+      const zSpecInit = findZoneSpec(areaInfo.base);
+      recordEntryGatesForHash(areaHash, !!(zSpecInit && zSpecInit.isTown));
       zoneVisits[areaInfo.base] = (zoneVisits[areaInfo.base] || 0) + 1;
       script.set(stateKey(areaInfo.ns, "last_zone"), areaInfo.base);
       stagnantTicks = 0;
@@ -901,7 +1852,7 @@ function runAct1Campaign() {
     }
 
     // 终战完成后检测结束条件
-    if (isDone(areaInfo.ns, "a1_geonor_killed") && isDone(areaInfo.ns, "a1_geonor_turnin")) {
+    if (!stopAtFirstTown && isDone(areaInfo.ns, "a1_geonor_killed") && isDone(areaInfo.ns, "a1_geonor_turnin")) {
       markDone(areaInfo.ns, "act1_completed");
       script.setStep("第一章通关完成 (Count Geonor 已击败)");
       log("[A1] Count Geonor 已击败并完成交接，第一章主线流程结束！");
@@ -928,7 +1879,6 @@ function runAct1Campaign() {
     sleep(CONFIG.tickSleepMs);
   }
 
-  nav.clearHighlight();
   log("[A1] 第一章脚本运行结束 (ticks=" + ticks + ", lastArea=" + game.areaCode() + ")");
 }
 

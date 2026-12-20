@@ -3,6 +3,8 @@
   "Name": "Deadeye Lightning Arrow Leveling",
   "NameZh": "锐眼闪电箭开荒",
   "GameVersion": "POE2 1.0",
+  "OfficialTreeVersion": "1.0.0",
+  "OfficialClassIndex": 2,
   "ClassName": "Ranger",
   "ClassNameZh": "游侠",
   "Ascendancy": "Deadeye",
@@ -400,6 +402,12 @@
       "TargetColdRes": 45,
       "TargetLightningRes": 15,
       "TargetLife": 260,
+      "TransitionGate": {
+        "MinLevel": 2,
+        "RequiredGemIds": ["lightning_arrow", "lightning_rod"],
+        "RequiredMinSockets": 1,
+        "FallbackStageId": "act1_beach"
+      },
       "GearCheckpoints": [
         {
           "Id": "act1_ms_boots",
@@ -508,6 +516,12 @@
       "TargetColdRes": 45,
       "TargetLightningRes": 35,
       "TargetLife": 450,
+      "TransitionGate": {
+        "MinLevel": 14,
+        "RequiredGemIds": ["lightning_arrow", "lightning_rod"],
+        "RequiredMinSockets": 3,
+        "FallbackStageId": "act1_core"
+      },
       "GearCheckpoints": [
         {
           "Id": "lv16_bow_check",
@@ -612,6 +626,13 @@
       "TargetColdRes": 45,
       "TargetLightningRes": 50,
       "TargetLife": 700,
+      "TransitionGate": {
+        "MinLevel": 22,
+        "RequiredActs": [2],
+        "RequiredGemIds": ["lightning_arrow", "lightning_rod"],
+        "RequiredMinSockets": 3,
+        "FallbackStageId": "act1_barrage"
+      },
       "GearCheckpoints": [],
       "PlaystyleTips": [
         {
@@ -1084,6 +1105,7 @@
       },
       {
         "Id": "primal_sundering",
+        "OfficialTreeNodeId": "50884",
         "Name": "Primal Sundering",
         "NameZh": "原始裂解",
         "Kind": "Notable",
@@ -1130,6 +1152,7 @@
       },
       {
         "Id": "harness_the_elements",
+        "OfficialTreeNodeId": "12611",
         "Name": "Harness the Elements",
         "NameZh": "驾驭元素",
         "Kind": "Notable",
@@ -1164,6 +1187,7 @@
       },
       {
         "Id": "catalysis",
+        "OfficialTreeNodeId": "31433",
         "Name": "Catalysis",
         "NameZh": "催化",
         "Kind": "Notable",
@@ -1212,6 +1236,7 @@
       },
       {
         "Id": "blur",
+        "OfficialTreeNodeId": "35987",
         "Name": "Blur",
         "NameZh": "模糊",
         "Kind": "Notable",
@@ -1260,6 +1285,7 @@
       },
       {
         "Id": "acceleration",
+        "OfficialTreeNodeId": "43082",
         "Name": "Acceleration",
         "NameZh": "加速",
         "Kind": "Notable",
@@ -1292,6 +1318,7 @@
       },
       {
         "Id": "coming_calamity",
+        "OfficialTreeNodeId": "28044",
         "Name": "Coming Calamity",
         "NameZh": "灾厄降临",
         "Kind": "Notable",
@@ -1338,6 +1365,7 @@
       },
       {
         "Id": "feathered_fletching",
+        "OfficialTreeNodeId": "60764",
         "Name": "Feathered Fletching",
         "NameZh": "羽箭制羽",
         "Kind": "Notable",
@@ -1385,6 +1413,7 @@
       },
       {
         "Id": "lightning_rod_notable",
+        "OfficialTreeNodeId": "44566",
         "Name": "Lightning Rod",
         "NameZh": "引雷针（天赋）",
         "Kind": "Notable",
@@ -1418,6 +1447,7 @@
       },
       {
         "Id": "giantslayer",
+        "OfficialTreeNodeId": "9020",
         "Name": "Giantslayer",
         "NameZh": "巨人杀手",
         "Kind": "Notable",
@@ -1463,6 +1493,7 @@
       },
       {
         "Id": "point_blank",
+        "OfficialTreeNodeId": "42416",
         "Name": "Projectile Proximity Specialisation · Point Blank",
         "NameZh": "投射物距离专精 · 零点射击",
         "Kind": "AscendancyNotable",
@@ -1510,6 +1541,7 @@
       },
       {
         "Id": "endless_munitions",
+        "OfficialTreeNodeId": "12033",
         "Name": "Endless Munitions",
         "NameZh": "无尽弹药",
         "Kind": "AscendancyNotable",
@@ -1542,6 +1574,7 @@
       },
       {
         "Id": "gathering_winds",
+        "OfficialTreeNodeId": "30",
         "Name": "Gathering Winds",
         "NameZh": "聚风",
         "Kind": "AscendancyNotable",
@@ -1594,6 +1627,80 @@
       ["asc_small_wind_1", "gathering_winds"]
     ]
   },
+  "CampaignRewards": [
+    {
+      "Id": "a1_beira_cold_res",
+      "Act": 1,
+      "AreaCode": "G1_2",
+      "MilestoneKey": "a1_beira_killed",
+      "Title": "Beira of the Rotten Pack (+10% Permanent Cold Res)",
+      "TitleZh": "皆伐荒野·腐烂贝伊拉（+10% 永久冰霜抗性）",
+      "Category": "ColdRes",
+      "RewardStats": { "ColdRes": 10 },
+      "Source": "POE2 1.0 Act 1 deterministic side boss (campaign_act1.js G1_2)",
+      "SkipWhenZh": "已击败贝伊拉或冰抗已远超第一章尾王要求时可跳过"
+    },
+    {
+      "Id": "a1_king_in_mists_spirit",
+      "Act": 1,
+      "AreaCode": "G1_12",
+      "MilestoneKey": "a1_king_in_mists_killed",
+      "Title": "The King in the Mists (+30 Permanent Spirit)",
+      "TitleZh": "弗雷索恩·迷雾之王（+30 永久精魂）",
+      "Category": "Spirit",
+      "GrantedSpirit": 30,
+      "Source": "POE2 1.0 Act 1 deterministic Spirit boss (campaign_act1.js G1_12)",
+      "SkipWhenZh": "已获得首颗 30 精魂奖励时跳过"
+    },
+    {
+      "Id": "a1_unas_lute_passives",
+      "Act": 1,
+      "AreaCode": "G1_13_1",
+      "MilestoneKey": "a1_unas_lute",
+      "Title": "Una's Lute (+2 Weapon Set Passive Points)",
+      "TitleZh": "奥格姆农田·乌娜的鲁特琴（+2 天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "POE2 1.0 Act 1 deterministic quest reward (campaign_act1.js G1_13_1)",
+      "SkipWhenZh": "已交付鲁特琴后自动跳过"
+    },
+    {
+      "Id": "a1_candlemass_life",
+      "Act": 1,
+      "AreaCode": "G1_15",
+      "MilestoneKey": "a1_candlemass_killed",
+      "Title": "Candlemass (+20 Permanent Maximum Life)",
+      "TitleZh": "奥格姆庄园·烛祭魔（+20 永久最大生命）",
+      "Category": "MaxLife",
+      "RewardStats": { "Life": 20 },
+      "Source": "POE2 1.0 Act 1 deterministic side boss (campaign_act1.js G1_15)",
+      "SkipWhenZh": "已击败烛祭魔或生命已大幅达标时可跳过"
+    },
+    {
+      "Id": "a2_kabala_passives",
+      "Act": 2,
+      "AreaCode": "G2_4_1",
+      "MilestoneKey": "a2_kabala_killed",
+      "Title": "Kabala, Constrictor Queen (+2 Passive Points)",
+      "TitleZh": "第二章凯斯·绞杀女王卡巴拉（+2 天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "POE2 1.0 Act 2 deterministic boss (campaign_act2.js)",
+      "SkipWhenZh": "已击败卡巴拉后跳过"
+    },
+    {
+      "Id": "a3_ignagduk_spirit",
+      "Act": 3,
+      "AreaCode": "G3_4",
+      "MilestoneKey": "a3_ignagduk_killed",
+      "Title": "Ignagduk, the Bog Witch (+30 Permanent Spirit)",
+      "TitleZh": "第三章阿扎克沼泽·沼泽女巫（+30 永久精魂）",
+      "Category": "Spirit",
+      "GrantedSpirit": 30,
+      "Source": "POE2 1.0 Act 3 deterministic Spirit boss (campaign_act3.js)",
+      "SkipWhenZh": "已获得该精魂奖励时跳过"
+    }
+  ],
   "Sources": [
     "Local guide: 锐眼开荒.md & 配点助手.html (2026-12-19, POE2 1.0)",
     "Fubgun 1.0 Deadeye Leveling Guide: https://mobalytics.gg/poe-2/builds/fubgun-deadeye-leveling?_lang=en_us",

@@ -1,0 +1,28 @@
+{
+  "mode": "offline",
+  "port": 17777,
+  "livePort": 7777,
+  "maxRounds": 3,
+  "roundTimeoutSec": 90,
+  "startTimeoutSec": 15,
+  "stopTimeoutSec": 10,
+  "buildTimeoutSec": 90,
+  "heartbeatTimeoutSec": 8,
+  "whitelistScripts": [
+    "campaign_act1.js"
+  ],
+  "explicitDryRun": false,
+  "terminateOnSideEffect": true,
+  "expectedGameProcessName": "PathOfExile",
+  "forbiddenLiveAreas": [
+    "G1_town",
+    "G2_town",
+    "G3_town",
+    "G4_town",
+    "G5_town",
+    "G6_town"
+  ],
+  "requireVerifiedNonHardcore": true,
+  "isolatedWorkRoot": "%TEMP%\\POE2Radar_LiveQA",
+  "reportDir": "docs\\qa_reports"
+}

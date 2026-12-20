@@ -66,27 +66,109 @@ function runCampaignLoop() {
   combat.setAutoRules(true);
   log("自动过剧情脚本已启动 (dryRun=" + script.isDryRun() + ")");
 
+  let lastAreaHash = 0;
+  const entryGatesByHash = {};
+  const spawnByHash = {};
+
   while (isRunning()) {
     if (!game.inGame()) {
       script.setStep("等待进入地图...");
       if (!game.waitInGame(30000)) { log("等待进图超时"); break; }
     }
 
+    if ((typeof player.isDead === "function" && player.isDead()) ||
+        (typeof ui.isResurrectOpen === "function" && ui.isResurrectOpen())) {
+      script.setStep("检测到角色死亡，正在点击重生...");
+      if (typeof ui.clickResurrect === "function") ui.clickResurrect();
+      if (script.isDryRun()) break;
+      sleep(600);
+      continue;
+    }
+    if (typeof world.inHazard === "function" && world.inHazard()) {
+      script.setStep("检测到地面危险技能，翻滚躲避...");
+      if (typeof combat.dodgeHazard === "function") combat.dodgeHazard();
+      if (script.isDryRun()) break;
+      sleep(140);
+      continue;
+    }
+    if (typeof build !== "undefined" && typeof build.checkLevelUpProgression === "function") {
+      build.checkLevelUpProgression({ autoAssistInTown: false });
+    }
+
     const area = game.areaCode();
     const areaHash = game.areaHash();
+    const isTown = area.toLowerCase().indexOf("_town") >= 0;
+
+    // 首次进入非城镇区域时，记录出生点与身后的“入口门” ID，防止刚出城又转身点回城镇形成死循环！
+    if (areaHash !== lastAreaHash) {
+      lastAreaHash = areaHash;
+      const p0 = player.grid();
+      spawnByHash[areaHash] = { x: p0.x, y: p0.y };
+      const gates = {};
+      if (!isTown && typeof world.findTransitions === "function") {
+        const nearTrans = world.findTransitions();
+        for (let ti = 0; ti < nearTrans.length; ti++) {
+          if (nearTrans[ti].dist <= 75) gates[nearTrans[ti].id] = true;
+        }
+      }
+      entryGatesByHash[areaHash] = gates;
+    }
+
     const plan = findPlan(area);
     script.setStep(plan.step);
     log(`当前区域: ${area} (Lv${game.areaLevel()}) | 目标: ${plan.step}`);
 
-    // 1) 优先清理近身怪物
-    const nearby = world.findMonsters(CONFIG.combatRadius);
-    if (nearby.length > 0) {
-      script.setStep(`[${area}] 清理周围 ${nearby.length} 个怪物`);
-      combat.clearNearby({
-        radius: CONFIG.combatRadius,
-        skills: CONFIG.skills,
-        kiteHpPct: CONFIG.kiteHpPct
-      });
+    // 1) 优先处理首领与近身怪物，战后自动拾取掉落
+    const bosses = world.findBosses(120);
+    if (bosses.length > 0 && typeof combat.fightBoss === "function") {
+      script.setStep(`[${area}] 针对性首领战: ${bosses[0].shortName}`);
+      combat.fightBoss(bosses[0], { timeoutMs: 25000 });
+    } else {
+      const nearby = world.findMonsters(CONFIG.combatRadius);
+      if (nearby.length > 0) {
+        script.setStep(`[${area}] 清理周围 ${nearby.length} 个怪物`);
+        combat.clearNearby({
+          radius: CONFIG.combatRadius,
+          skills: CONFIG.skills,
+          kiteHpPct: CONFIG.kiteHpPct
+        });
+      }
+    }
+    if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+      loot.pickupNearby({ maxDist: 45, maxItems: 5, dangerRadius: 28 });
+    }
+
+    // 1.5) 在城镇中若存在玩家自己的回城传送门 (MultiplexPortal/TownPortal)，优先尝试通过传送门返回；
+    // 若传送门另一端已过期/无法进入，则按实体 ID 拉黑该失效传送门并立即回退到区域出口/传送点，不卡死！
+    if (area.toLowerCase().indexOf("_town") >= 0 && typeof world.findPortals === "function") {
+      const portals = world.findPortals();
+      let candidatePortal = null;
+      if (portals && portals.length > 0) {
+        for (let pi = 0; pi < portals.length; pi++) {
+          const p = portals[pi];
+          if (!script.get(`portal_bad:${areaHash}:${p.id}`, false)) {
+            candidatePortal = p;
+            break;
+          }
+        }
+      }
+      if (candidatePortal) {
+        script.setStep(`[${area}] 尝试通过回城传送门返回: ${candidatePortal.shortName}`);
+        log(`发现回城传送门 ${candidatePortal.shortName} #${candidatePortal.id} (${candidatePortal.x}, ${candidatePortal.y}) 距离=${candidatePortal.dist}，尝试快速返回`);
+        const pr = nav.interact({ id: candidatePortal.id }, {
+          arriveDist: 22,
+          expectZoneChange: true,
+          retries: 2,
+          timeoutMs: 7000,
+          zoneChangeWaitMs: 2000,
+          moveKey: CONFIG.moveKey
+        });
+        if (pr && pr.zoneChanged) continue;
+        if (!script.isDryRun()) {
+          script.set(`portal_bad:${areaHash}:${candidatePortal.id}`, true);
+          log(`[PORTAL-FALLBACK] 传送门 #${candidatePortal.id} 另一端不可用或已失效 (${pr ? pr.reason : "unknown"})，已跳过并立即改走区域出口`);
+        }
+      }
     }
 
     // 2) 按优先级尝试当前区域目标
@@ -113,11 +195,28 @@ function runCampaignLoop() {
         const visitedKey = `done:${areaHash}:${goal.pattern}`;
         if (!goal.expectZoneChange && script.get(visitedKey, false)) continue;
 
-        const target = world.findNearest(goal.pattern);
+        let target = null;
+        if (goal.pattern === "AreaTransition" && !isTown && typeof world.findTransitions === "function") {
+          // 野外区域排除出生点附近的回城/回退入口门，只交互前方新出口！
+          const allTrans = world.findTransitions();
+          const entryGates = entryGatesByHash[areaHash] || {};
+          const sp0 = spawnByHash[areaHash];
+          for (let ti = 0; ti < allTrans.length; ti++) {
+            const tr = allTrans[ti];
+            if (entryGates[tr.id]) continue;
+            if (sp0 && Math.hypot(tr.x - sp0.x, tr.y - sp0.y) <= 60) continue;
+            if (/town|encampment/i.test((tr.metadata || "") + " " + (tr.shortName || ""))) continue;
+            target = tr;
+            break;
+          }
+        } else {
+          target = world.findNearest(goal.pattern);
+        }
+
         if (target) {
           script.setStep(`[${area}] 交互目标: ${target.shortName}`);
-          log(`发现目标 ${target.shortName} 距离=${target.dist}`);
-          const res = nav.interact(goal.pattern, {
+          log(`发现目标 ${target.shortName} #${target.id} 距离=${target.dist}`);
+          const res = nav.interact({ id: target.id }, {
             arriveDist: 18,
             expectZoneChange: !!goal.expectZoneChange,
             moveKey: CONFIG.moveKey,

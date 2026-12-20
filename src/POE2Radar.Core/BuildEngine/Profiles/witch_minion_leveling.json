@@ -1,0 +1,1699 @@
+{
+  "Id": "witch_minion_leveling",
+  "Name": "Witch Infernalist Demon Magus & Spark Chaos Zealot Spectre Leveling (Act 1-6 + Maps)",
+  "NameZh": "女巫驱炎使恶魔术士电球狂热者开荒（1-6章至异界首图）",
+  "GameVersion": "POE2 1.0",
+  "OfficialTreeVersion": "1.0.0",
+  "OfficialClassIndex": 1,
+  "ClassName": "Witch",
+  "ClassNameZh": "女巫",
+  "Ascendancy": "Infernalist",
+  "AscendancyZh": "驱炎使（第一章未升华，第二章试炼后转驱炎使）",
+  "ArchetypeTags": [
+    "Minion",
+    "Summoner",
+    "PersistentMinion",
+    "Infernalist",
+    "DemonMagus",
+    "Spectre",
+    "ChaosZealot",
+    "Spirit",
+    "EnergyShield",
+    "LeagueStart",
+    "NoUniques"
+  ],
+  "PrimaryWeaponTypes": [
+    "Sceptre",
+    "Wand",
+    "Spear",
+    "Staff"
+  ],
+  "BaseAttributes": {
+    "Strength": 7,
+    "Dexterity": 7,
+    "Intelligence": 15
+  },
+  "Scaling": {
+    "PrimaryOffenseMode": "Minion",
+    "PrimaryElement": "Lightning",
+    "UseProjectileScaling": false,
+    "ProjectileSpeedToDamageFactor": 0.0,
+    "ConditionalScalingBonuses": {},
+    "BaseOffensePower": 18.0,
+    "SkillLevelDpsMultiplierPct": 16.0,
+    "ExtraProjectileDpsMultiplierPct": 0.0,
+    "LifePerStrength": 2.0,
+    "ManaPerIntelligence": 2.0,
+    "BaseLifePerLevel": 12.0,
+    "BaseManaPerLevel": 5.0,
+    "TargetFireRes": 75,
+    "TargetColdRes": 75,
+    "TargetLightningRes": 75,
+    "TargetChaosRes": 0,
+    "RespecGoldBasePerPoint": 150,
+    "RespecGoldPerLevel": 60
+  },
+  "Sources": [
+    "POE2-1.0-Witch-Infernalist-Zero-to-Maps.md (Acts 1-6 + First Waystone route)",
+    "POE2 1.0.0 official passive tree data.json.gz (Witch start 54447, Infernalist start 32699)"
+  ],
+  "CampaignRewards": [
+    {
+      "Id": "a1_beira_cold_res",
+      "Act": 1,
+      "AreaCode": "G1_2",
+      "MilestoneKey": "a1_beira_killed",
+      "Title": "Beira of the Rotten Pack (+10% Cold Resistance)",
+      "TitleZh": "克里费尔 · 贝拉（永久 +10% 冰霜抗性）",
+      "Category": "ColdRes",
+      "RewardStats": { "ColdRes": 10 },
+      "Source": "Act 1 Clearfell deterministic boss reward",
+      "SkipWhenZh": "已击杀贝拉并获得永久冰抗后跳过"
+    },
+    {
+      "Id": "a1_crowbell_passives",
+      "Act": 1,
+      "AreaCode": "G1_6",
+      "MilestoneKey": "a1_crowbell_killed",
+      "Title": "The Crowbell (+2 Weapon Set Passive Points)",
+      "TitleZh": "猎场 · 悬铃巨鸦（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 1 Hunting Grounds deterministic boss reward (2/24)",
+      "SkipWhenZh": "已使用悬铃巨鸦专精之书后跳过"
+    },
+    {
+      "Id": "a1_king_in_the_mists_spirit",
+      "Act": 1,
+      "AreaCode": "G1_12",
+      "MilestoneKey": "a1_freythorn_spirit_done",
+      "Title": "The King in the Mists (+30 Permanent Spirit)",
+      "TitleZh": "茂密森林 · 迷雾之王（永久 +30 精魂，召唤核心！）",
+      "Category": "Spirit",
+      "GrantedSpirit": 30,
+      "Source": "Act 1 Freythorn ritual reward (30/100 permanent Spirit)",
+      "SkipWhenZh": "已使用迷雾之王精魂奖励道具后跳过"
+    },
+    {
+      "Id": "a1_unas_lute_passives",
+      "Act": 1,
+      "AreaCode": "G1_13",
+      "MilestoneKey": "a1_unas_lute_done",
+      "Title": "Una's Lute (+2 Weapon Set Passive Points)",
+      "TitleZh": "奥格姆农田 · 乌娜的琴（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 1 Ogham Farmlands quest turn-in (4/24)",
+      "SkipWhenZh": "已交付乌娜的琴并领取天赋书后跳过"
+    },
+    {
+      "Id": "a1_candlemass_life",
+      "Act": 1,
+      "AreaCode": "G1_15",
+      "MilestoneKey": "a1_candlemass_killed",
+      "Title": "Candlemass (+20 Permanent Maximum Life)",
+      "TitleZh": "奥格姆庄园 · 烛火雕像（永久 +20 最大生命）",
+      "Category": "MaxLife",
+      "RewardStats": { "Life": 20 },
+      "Source": "Act 1 Ogham Manor optional boss reward",
+      "SkipWhenZh": "已击杀 Candlemass 并使用奖励后跳过"
+    },
+    {
+      "Id": "a2_keth_kabala_passives",
+      "Act": 2,
+      "AreaCode": "G2_7",
+      "MilestoneKey": "a2_keth_snake_done",
+      "Title": "Kabala, Constrictor Queen in Keth (+2 Weapon Set Passive Points)",
+      "TitleZh": "凯斯 · 巨蛇首领（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 2 Keth deterministic boss reward (6/24)",
+      "SkipWhenZh": "已击败凯斯巨蛇并领取天赋书后跳过"
+    },
+    {
+      "Id": "a2_deshar_letter_passives",
+      "Act": 2,
+      "AreaCode": "G2_10",
+      "MilestoneKey": "a2_deshar_letter_done",
+      "Title": "Final Letter in Deshar (+2 Weapon Set Passive Points)",
+      "TitleZh": "德沙尔 · 搜遗体交信（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 2 Deshar Final Letter turn-in (8/24)",
+      "SkipWhenZh": "已交付德沙尔遗书并领取天赋书后跳过"
+    },
+    {
+      "Id": "a2_deshar_spire_light_res",
+      "Act": 2,
+      "AreaCode": "G2_11",
+      "MilestoneKey": "a2_deshar_spire_done",
+      "Title": "Sisters of Garukhan Shrine (+10% Lightning Resistance)",
+      "TitleZh": "德沙尔高塔 · 祭坛（永久 +10% 闪电抗性）",
+      "Category": "LightningRes",
+      "RewardStats": { "LightningRes": 10 },
+      "Source": "Act 2 Spires of Deshar shrine reward (vital for Jamanra)",
+      "SkipWhenZh": "已触摸德沙尔高塔祭坛获得电抗后跳过"
+    },
+    {
+      "Id": "a3_silverfist_passives",
+      "Act": 3,
+      "AreaCode": "G3_3",
+      "MilestoneKey": "a3_silverfist_killed",
+      "Title": "Mighty Silverfist (+2 Weapon Set Passive Points)",
+      "TitleZh": "丛林废墟 · Mighty Silverfist（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 3 Jungle Ruins deterministic boss reward (10/24)",
+      "SkipWhenZh": "已击杀 Mighty Silverfist 并使用天赋书后跳过"
+    },
+    {
+      "Id": "a3_azak_bog_spirit",
+      "Act": 3,
+      "AreaCode": "G3_6",
+      "MilestoneKey": "a3_azak_bog_spirit_done",
+      "Title": "Ignagduk, the Bog Witch (+30 Permanent Spirit)",
+      "TitleZh": "阿扎卡泥沼 · 沼泽女巫（永久 +30 精魂，累计 60！）",
+      "Category": "Spirit",
+      "GrantedSpirit": 30,
+      "Source": "Act 3 Azak Bog deterministic boss reward (60/100 permanent Spirit -> 160 total with 100-Spirit Sceptre)",
+      "SkipWhenZh": "已使用阿扎卡泥沼 +30 精魂奖励后跳过"
+    },
+    {
+      "Id": "a3_blackjaw_fire_res",
+      "Act": 3,
+      "AreaCode": "G3_11",
+      "MilestoneKey": "a3_blackjaw_killed",
+      "Title": "Blackjaw, the Remnant (+10% Fire Resistance)",
+      "TitleZh": "机械城区 · 黑颚支线（永久 +10% 火焰抗性）",
+      "Category": "FireRes",
+      "RewardStats": { "FireRes": 10 },
+      "Source": "Act 3 Jiquani's Machinarium side boss reward",
+      "SkipWhenZh": "已击杀黑颚并获得永久火抗后跳过"
+    },
+    {
+      "Id": "a3_sacrificial_heart_passives",
+      "Act": 3,
+      "AreaCode": "G3_16",
+      "MilestoneKey": "a3_sacrificial_heart_done",
+      "Title": "Sacrificial Heart Altar (+2 Weapon Set Passive Points)",
+      "TitleZh": "乌扎尔/阿戈拉特 · 祭品心脏献祭（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 3 Aggorat altar sacrifice reward (12/24)",
+      "SkipWhenZh": "已完成祭品心脏献祭并领取 2 点天赋后跳过"
+    },
+    {
+      "Id": "a4_journeys_end_passives",
+      "Act": 4,
+      "AreaCode": "G4_3",
+      "MilestoneKey": "a4_journeys_end_done",
+      "Title": "Journey's End (+2 Weapon Set Passive Points)",
+      "TitleZh": "落锚湾/旅途终点 · 具象恐惧（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 4 Journey's End black mist event reward (14/24)",
+      "SkipWhenZh": "已完成旅途终点黑雾事件并领取天赋书后跳过"
+    },
+    {
+      "Id": "a4_hinekora_mana",
+      "Act": 4,
+      "AreaCode": "G4_7",
+      "MilestoneKey": "a4_hinekora_mana_done",
+      "Title": "Eye of Hinekora Tribute (+5% Maximum Mana)",
+      "TitleZh": "辛格拉之眼 · 纳瓦利致意（永久 +5% 最大魔力）",
+      "Category": "MaxMana",
+      "RewardStats": { "ManaPct": 5 },
+      "Source": "Act 4 Eye of Hinekora permanent mana reward",
+      "SkipWhenZh": "已领取辛格拉之眼 +5% 最大魔力奖励后跳过"
+    },
+    {
+      "Id": "a4_white_yama_passives",
+      "Act": 4,
+      "AreaCode": "G4_9",
+      "MilestoneKey": "a4_white_yama_done",
+      "Title": "White Yama (+2 Weapon Set Passive Points)",
+      "TitleZh": "亡者大厅 · 白色亚玛（+2 武器套装天赋点，累计 16 点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 4 Halls of the Dead boss turn-in (16/24)",
+      "SkipWhenZh": "已击败白色亚玛并回报领取天赋书后跳过"
+    },
+    {
+      "Id": "a5_cisterns_life",
+      "Act": 5,
+      "AreaCode": "G5_2",
+      "MilestoneKey": "a5_cisterns_life_done",
+      "Title": "Cisterns Blockage (+5% Maximum Life)",
+      "TitleZh": "储水区 Cisterns · 清理堵塞（永久 +5% 最大生命）",
+      "Category": "MaxLife",
+      "RewardStats": { "LifePct": 5 },
+      "Source": "Act 5 Cisterns deterministic reward",
+      "SkipWhenZh": "已使用储水区 +5% 最大生命奖励道具后跳过"
+    },
+    {
+      "Id": "a5_grand_arena_passives",
+      "Act": 5,
+      "AreaCode": "G5_4",
+      "MilestoneKey": "a5_grand_arena_done",
+      "Title": "Grand Arena / Tretus (+2 Weapon Set Passive Points)",
+      "TitleZh": "大竞技场 · 特雷特斯交付（+2 武器套装天赋点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 5 Grand Arena Veronica turn-in (18/24)",
+      "SkipWhenZh": "已完成大竞技场交付并使用专精之书后跳过"
+    },
+    {
+      "Id": "a5_blighted_crypt_spirit",
+      "Act": 5,
+      "AreaCode": "G5_7",
+      "MilestoneKey": "a5_blighted_crypt_spirit_done",
+      "Title": "Blighted Crypt Heart (+40 Permanent Spirit -> 100 Total!)",
+      "TitleZh": "菌潮/枯萎地穴 Blighted Crypt（永久 +40 精魂，累计 100！）",
+      "Category": "Spirit",
+      "GrantedSpirit": 40,
+      "Source": "Act 5 Hallowed Tombs -> Blighted Crypt Gem-Encrusted Sigil (100/100 permanent Spirit -> 200 with 100-Spirit Sceptre)",
+      "SkipWhenZh": "已摧毁枯萎之心并使用宝石外壳徽记获得 +40 精魂后跳过"
+    },
+    {
+      "Id": "a5_nest_passives",
+      "Act": 5,
+      "AreaCode": "G5_9",
+      "MilestoneKey": "a5_nest_armando_done",
+      "Title": "Nest of Bliss / Armando (+2 Weapon Set Passive Points)",
+      "TitleZh": "极乐之巢 · 阿曼多（+2 武器套装天赋点，累计 20 点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 5 Nest boss reward (20/24)",
+      "SkipWhenZh": "已击败阿曼多并使用专精之书后跳过"
+    },
+    {
+      "Id": "a6_oriana_passives",
+      "Act": 6,
+      "AreaCode": "G6_4",
+      "MilestoneKey": "a6_oriana_done",
+      "Title": "Dream of Oriana (+2 Weapon Set Passive Points)",
+      "TitleZh": "奥莉安娜之梦 · 奥莉安娜（+2 武器套装天赋点，累计 22 点）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 6 Oriana boss reward (22/24)",
+      "SkipWhenZh": "已击败奥莉安娜并使用专精之书后跳过"
+    },
+    {
+      "Id": "a6_doryani_passives",
+      "Act": 6,
+      "AreaCode": "G6_7",
+      "MilestoneKey": "a6_doryani_waystone_done",
+      "Title": "Doryani Post-Beast Turn-in (+2 Weapon Set Passive Points & Waystone #1)",
+      "TitleZh": "金字塔避难所 · 多里亚尼（+2 武器套装天赋点，满 24 点 + 首张引路石）",
+      "Category": "PassivePoints",
+      "GrantedPassivePoints": 2,
+      "Source": "Act 6 post-Beast Doryani turn-in (24/24 weapon-set passives + Tier 1 Waystone)",
+      "SkipWhenZh": "已找多里亚尼领取最后 2 点天赋书与首张引路石后跳过"
+    }
+  ],
+  "Gems": [
+    {
+      "Id": "unearth",
+      "Name": "Unearth",
+      "NameZh": "开掘（掘墓骨刺+临时骨构）",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 11 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Physical", "Minion", "TemporarySummon", "Corpse"],
+      "SupportedTags": [],
+      "UpgradePriority": 4,
+      "Notes": "Lv 1 beach transitional spell: direct cone damage + raises temporary Bone Constructs from corpses; later respec Lv 1 Unearth into Explosive Spear once ED+Contagion handles clear.",
+      "NotesZh": "1 级海滩起步过渡技能：直接物理锥形伤害并从尸体唤起临时骨构；瘟疫灵吸接管清怪后可重塑为爆破战矛。"
+    },
+    {
+      "Id": "contagion",
+      "Name": "Contagion",
+      "NameZh": "瘟疫（顽疾传播）",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 11 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Chaos", "DoT", "Debuff"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Act 1 Clearfell Lv 1 uncut gem priority: apply to low-HP mob then hit same target with Essence Drain for death spread; later socketed into Demon Magus.",
+      "NotesZh": "克里费尔 1 级技能石首选：先挂低血小怪再接精华吸取触发死亡传播；第二章可交由恶魔术士代放。"
+    },
+    {
+      "Id": "essence_drain",
+      "Name": "Essence Drain",
+      "NameZh": "精华吸取",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 3,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Chaos", "Projectile", "DoT"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Act 1 Red Vale Lv 3 skill gem (~char Lv 6): hits Contagion target to spread massive Chaos DoT across packs; later socketed into Demon Magus.",
+      "NotesZh": "红谷 3 级技能石（约 6 级）切割：击中挂有瘟疫的目标后传染整群怪物；第二章可交给恶魔术士代放。"
+    },
+    {
+      "Id": "explosive_spear",
+      "Name": "Explosive Spear",
+      "NameZh": "爆破战矛（引爆瓦斯箭）",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 16, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 9, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Spear"],
+      "Tags": ["Attack", "Projectile", "Fire", "AoE", "Spear", "Detonator"],
+      "SupportedTags": [],
+      "UpgradePriority": 6,
+      "MaxRecommendedLevel": 5,
+      "StopLevelingNote": "Utility detonator for Skeletal Sniper Gas Arrow (~2.5s base fuse, ~1.5s with Short Fuse I); stop leveling to keep DEX requirement low.",
+      "StopLevelingNoteZh": "纯引爆工具技能（基础引信 2.5 秒，接短暂引信 I 缩至 1.5 秒）；切勿盲目升级以免敏捷超标。",
+      "Notes": "Throw spear at predicted boss stop point then command Skeletal Sniper Gas Arrow onto the same spot before detonation.",
+      "NotesZh": "预判首领停顿点先投矛，随后立刻命令神射手在同一落点射瓦斯箭完成引爆。"
+    },
+    {
+      "Id": "elemental_weakness",
+      "Name": "Elemental Weakness",
+      "NameZh": "元素要害（全元素减抗诅咒）",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 22,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 38 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 12 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Curse", "AoE", "Elemental"],
+      "SupportedTags": [],
+      "UpgradePriority": 3,
+      "Notes": "Act 2 Lv 7 skill gem curse: reduces enemy Fire/Cold/Lightning resistances for Sniper detonation and Spark Chaos Zealot Spectres. Verify curse enemy-level cap as you advance.",
+      "NotesZh": "第二章 7 级技能石诅咒：降低敌人全元素抗性，强化战矛毒爆与电球狂热者灵体输出；升级时核对适用敌人等级。"
+    },
+    {
+      "Id": "frost_bomb",
+      "Name": "Frost Bomb",
+      "NameZh": "寒霜爆（区域减抗/暴露）",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 10,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 22 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Cold", "AoE", "Exposure"],
+      "SupportedTags": [],
+      "UpgradePriority": 5,
+      "Notes": "Optional boss exposure opener before Elemental Weakness + Spear/Gas Arrow or Spectre focus fire.",
+      "NotesZh": "可选首领减抗铺场技能：先铺寒霜爆再接元素要害与主力集火。"
+    },
+    {
+      "Id": "skeletal_warrior",
+      "Name": "Skeletal Warrior",
+      "NameZh": "骷髅战士（权杖授予常驻前排）",
+      "Kind": "Spirit",
+      "Role": "Defense",
+      "UnlockLevel": 1,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "Persistent", "ItemGranted", "Skeleton"],
+      "SupportedTags": [],
+      "UpgradePriority": 3,
+      "Notes": "Inherently granted by Rattling Sceptre (first 2 free at 0 Spirit; auto-revives; never spam-recast!). Keep Sceptre active on both weapon sets or verify off-hand stays active on spear swap.",
+      "NotesZh": "由咯咯作响的权杖（Rattling Sceptre）自带授予，前 2 只免费不占精魂且自动复活，切勿反复按召唤键；切矛后务必确认副手权杖仍生效。"
+    },
+    {
+      "Id": "skeletal_sniper",
+      "Name": "Skeletal Sniper",
+      "NameZh": "魔侍神射手（瓦斯之箭+常驻远程）",
+      "Kind": "Spirit",
+      "Role": "Boss",
+      "UnlockLevel": 4,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "Persistent", "Projectile", "Command", "Skeleton"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Core Act 1-2 boss killer via Gas Arrow + Explosive Spear detonation (~30 Spirit baseline in Act 1; ~35 Spirit at higher gem levels in Act 3 budget examples). Upgrade to Lv 5 gem at char Lv 14 before Geonor.",
+      "NotesZh": "第一至二章核心攻坚召唤（第一章基线约 30 精魂，第三章高阶示例约 35 精魂）；14 级升至 5 级神射手备战狼王杰诺尔。"
+    },
+    {
+      "Id": "bind_spectre",
+      "Name": "Bind Spectre (Spark Chaos Zealot)",
+      "NameZh": "束缚灵体（电球型混沌狂热者）",
+      "Kind": "Spirit",
+      "Role": "Clear",
+      "UnlockLevel": 22,
+      "SpiritCost": 39,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 41 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "Persistent", "Spectre", "Spell", "Lightning", "Projectile"],
+      "SupportedTags": [],
+      "UpgradePriority": 1,
+      "Notes": "Act 3 Temple of Chaos capture target: staff-wielding Chaos Zealot that casts Spark projectiles (verify visually in field; NEVER identify by Spirit cost, which varies e.g. 39 vs 55 by gem level & reservation efficiency!). Lv 7 gem requires Lv 22 & 41 INT.",
+      "NotesZh": "第三章混沌大殿抓取目标：手持带电法杖且实际发射电球的混沌狂热者（务必野外单测验证，严禁用 39/55 精魂数字认怪）；7 级宝石需角色 22 级、41 智慧。"
+    },
+    {
+      "Id": "flame_wall",
+      "Name": "Flame Wall",
+      "NameZh": "烈焰墙（引爆/触发火灵对照）",
+      "Kind": "Active",
+      "Role": "Utility",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 13 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Fire", "AoE"],
+      "SupportedTags": [],
+      "UpgradePriority": 7,
+      "Notes": "Optional temporary-summon control contrast trigger (pairs with Raging Spirits) and alternative Gas Arrow igniter.",
+      "NotesZh": "可选临时召唤对照触发器（配合狂怒之灵）及替代引爆手段。"
+    },
+    {
+      "Id": "raging_spirits",
+      "Name": "Raging Spirits",
+      "NameZh": "狂怒之灵（临时触发召唤对照）",
+      "Kind": "Spirit",
+      "Role": "Offense",
+      "UnlockLevel": 10,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 22 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "TemporarySummon", "Fire", "Spirit"],
+      "SupportedTags": [],
+      "UpgradePriority": 5,
+      "Notes": "Optional temporary-summon control contrast: spawns timed flaming skulls on Fire spell casts (expires after duration; never confused with persistent minions).",
+      "NotesZh": "可选临时召唤对照技能：释放火焰法术触发限时火灵（到期自动消失，与常驻召唤严格区分）。"
+    },
+    {
+      "Id": "pain_offering",
+      "Name": "Pain Offering",
+      "NameZh": "苦痛祭献（可选增伤祭献）",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 14,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 28 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Spell", "Offering", "Minion"],
+      "SupportedTags": [],
+      "UpgradePriority": 6,
+      "Notes": "Optional boss minion buff: sacrifices a skeletal minion. MUST NOT be dispatched when 0 legal skeletal sacrifice targets exist!",
+      "NotesZh": "可选首领增伤祭献：献祭一只骷髅强化其余召唤物；场上无合法可献祭骷髅时严禁空放！"
+    },
+    {
+      "Id": "swift_affliction_1",
+      "Name": "Swift Affliction I",
+      "NameZh": "极速腐化 I",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 3,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 12 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Chaos", "DoT"],
+      "SupportedTags": ["DoT", "Chaos", "Spell"],
+      "UpgradePriority": 10,
+      "Notes": "Primary Act 1 clear support for Essence Drain and Contagion.",
+      "NotesZh": "第一章精华吸取与瘟疫的核心持续伤害辅助。"
+    },
+    {
+      "Id": "chain_1",
+      "Name": "Chain I",
+      "NameZh": "连锁 I",
+      "Kind": "Support",
+      "Role": "Clear",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 10, "Intelligence": 10 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile", "Chaining"],
+      "SupportedTags": ["Projectile", "Spell"],
+      "UpgradePriority": 11,
+      "Notes": "Optional Act 1 clear support for Essence Drain when spare support gems are available.",
+      "NotesZh": "辅助石有余量时给精华吸取连接连锁 I 加快传播清图。"
+    },
+    {
+      "Id": "short_fuse_1",
+      "Name": "Short Fuse I",
+      "NameZh": "短暂引信 I",
+      "Kind": "Support",
+      "Role": "Boss",
+      "UnlockLevel": 15,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 14, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Detonator", "AoE"],
+      "SupportedTags": ["Detonator", "AoE", "Attack"],
+      "UpgradePriority": 10,
+      "Notes": "Act 2 Tier 2 support for Explosive Spear: shortens fuse from ~2.5s to ~1.5s; remove temporarily if Gas Arrow consistently lands late.",
+      "NotesZh": "第二章 2 级辅助石接入爆破战矛，引信由 2.5 秒缩至 1.5 秒；若瓦斯箭常晚到则先摘除对照。"
+    },
+    {
+      "Id": "wildshards_1",
+      "Name": "Wildshards I",
+      "NameZh": "狂野碎片 I",
+      "Kind": "Support",
+      "Role": "Clear",
+      "UnlockLevel": 22,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 24 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile", "Spell"],
+      "SupportedTags": ["Projectile", "Spell", "Minion"],
+      "UpgradePriority": 10,
+      "Notes": "Core pack-coverage support for Spark Chaos Zealot Spectre in Act 3+.",
+      "NotesZh": "第三章电球狂热者灵体核心清群覆盖辅助。"
+    },
+    {
+      "Id": "pierce_1",
+      "Name": "Pierce",
+      "NameZh": "穿透辅助",
+      "Kind": "Support",
+      "Role": "Clear",
+      "UnlockLevel": 6,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 12, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile"],
+      "SupportedTags": ["Projectile", "Minion"],
+      "UpgradePriority": 11,
+      "Notes": "Improves Spark Chaos Zealot pack penetration (clear coverage; do not treat Pierce as a fixed single-target multiplier).",
+      "NotesZh": "提升电球狂热者穿群覆盖率（侧重清怪，不把穿透当成固定单体增伤）。"
+    },
+    {
+      "Id": "arcane_tempo_1",
+      "Name": "Arcane Tempo",
+      "NameZh": "奥术节奏（施法速度）",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 14,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 20 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Spell", "Minion"],
+      "SupportedTags": ["Spell", "Minion"],
+      "UpgradePriority": 12,
+      "Notes": "Boosts Spark Chaos Zealot cast speed.",
+      "NotesZh": "提升电球狂热者灵体施法速度。"
+    },
+    {
+      "Id": "minion_damage_1",
+      "Name": "Feeding Frenzy / Minion Damage I",
+      "NameZh": "狂噬/召唤物伤害 I",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 12 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Minion"],
+      "SupportedTags": ["Minion"],
+      "UpgradePriority": 12,
+      "Notes": "General minion damage multiplier for Spectres, Skeletal Snipers, or Bone Constructs.",
+      "NotesZh": "灵体、神射手与骨构通用召唤增伤辅助。"
+    },
+    {
+      "Id": "martial_tempo_1",
+      "Name": "Martial Tempo",
+      "NameZh": "武艺节奏",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 10, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Attack", "Minion"],
+      "SupportedTags": ["Minion", "Attack"],
+      "UpgradePriority": 13,
+      "Notes": "Increases attack speed for Skeletal Sniper / Skeletal Warrior.",
+      "NotesZh": "提升神射手与骷髅战士攻速。"
+    },
+    {
+      "Id": "meat_shield_1",
+      "Name": "Meat Shield",
+      "NameZh": "肉盾辅助",
+      "Kind": "Support",
+      "Role": "Defense",
+      "UnlockLevel": 6,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 10, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Minion", "Defense"],
+      "SupportedTags": ["Minion"],
+      "UpgradePriority": 14,
+      "Notes": "Boosts frontline Skeletal Warrior survivability on bosses.",
+      "NotesZh": "强化前排骷髅战士首领战存活能力。"
+    }
+  ],
+  "Stages": [
+    {
+      "Id": "witch_act1_beach",
+      "Name": "Act 1 Beach Start (Wand + Rattling Sceptre, Unearth + Contagion)",
+      "NameZh": "第一章 · 海滩起步（法杖+权杖，开掘+瘟疫，零常驻亦可推进）",
+      "MinLevel": 1,
+      "MaxLevel": 2,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_1", "G1_town"],
+      "SkillSetups": [
+        {
+          "SkillId": "unearth",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "contagion",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2,
+          "SkipWhen": "Optional before Clearfell camp chest Lv 1 gem.",
+          "SkipWhenZh": "克里费尔营地箱拿 1 级技能石前可仅用开掘推进。"
+        }
+      ],
+      "SpiritOrderDefault": ["skeletal_warrior"],
+      "SpiritOrderSurvival": ["skeletal_warrior"],
+      "PassiveTargets": ["deadly_swarm"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "deadly_swarm"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 0,
+      "TargetColdRes": 10,
+      "TargetLightningRes": 0,
+      "TargetLife": 90,
+      "GearCheckpoints": [
+        {
+          "Id": "witch_beach_sceptre",
+          "MinLevel": 1,
+          "ItemLevelTarget": 2,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionSkillLevels", "MinionDamagePct"],
+          "Notes": "Equip Wand (MainHand) + Rattling Sceptre (OffHand) in the same weapon set; never wait for unowned summons if Sceptre is missing.",
+          "NotesZh": "海滩将法杖与咯咯作响的权杖装备到同一套武器；未拿到常驻召唤前直接用开掘/法杖清怪不空等。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Command Skeletal Warriors onto the beach boss while strafing at range with Unearth/Wand; works cleanly even with 0 permanent minions.",
+          "Zh": "让权杖骷髅战士贴住门口首领，人物侧移打远程开掘；即便 0 常驻召唤也能直接推进。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act1_ed_contagion",
+      "Name": "Act 1 Clearfell to Red Vale (Contagion + Essence Drain Clear + Sceptre Skeletons)",
+      "NameZh": "第一章 · 瘟疫+精华吸取清怪过渡（配合权杖骷髅）",
+      "MinLevel": 3,
+      "MaxLevel": 6,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_2", "G1_3", "G1_4", "G1_5"],
+      "SkillSetups": [
+        {
+          "SkillId": "contagion",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1"],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "essence_drain",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1", "chain_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "unearth",
+          "Purpose": "Utility",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["minion_damage_1"],
+          "MinSockets": 1,
+          "JewellerPriority": 3,
+          "SkipWhen": "Respec Lv 1 Unearth into Explosive Spear once ED+Contagion clears smoothly.",
+          "SkipWhenZh": "瘟疫+精华吸取稳定清怪后可将 1 级开掘重塑为爆破战矛。"
+        },
+        {
+          "SkillId": "flame_wall",
+          "Purpose": "Utility",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        }
+      ],
+      "SpiritOrderDefault": ["skeletal_warrior", "skeletal_sniper"],
+      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "deadly_swarm"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 15,
+      "TargetColdRes": 35,
+      "TargetLightningRes": 15,
+      "TargetLife": 190,
+      "TransitionGate": {
+        "MinLevel": 3,
+        "RequiredGemIds": ["contagion", "essence_drain"],
+        "RequiredMinSockets": 1,
+        "FallbackStageId": "witch_act1_beach"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a1_sceptre_keep",
+          "MinLevel": 4,
+          "ItemLevelTarget": 5,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionSkillLevels", "MinionDamagePct", "Life"],
+          "Notes": "Keep Rattling Sceptre (+Minion levels & Spirit); check vendor for Movement Speed boots, Cold Res ring, and a low-DEX Spear.",
+          "NotesZh": "保留带精魂与召唤等级的权杖；进村逛商店留移速鞋、冰抗戒与低敏捷需求战矛。"
+        },
+        {
+          "Id": "witch_a1_cold_boots",
+          "MinLevel": 4,
+          "ItemLevelTarget": 5,
+          "Slot": "Boots",
+          "PriorityStats": ["MovementSpeedPct", "ColdRes", "Life", "EnergyShield"],
+          "Notes": "Movement Speed + Cold Resistance for Beira and Count Geonor.",
+          "NotesZh": "移速与冰抗鞋用于应对贝拉及后续狼王杰诺尔。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Cast Contagion then Essence Drain on the SAME low-HP monster so death spreads across the pack; save a skill gem for Skeletal Sniper.",
+          "Zh": "对同一只低血小怪先挂瘟疫再打精华吸取触发传染；留好技能石切魔侍神射手。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act1_sniper_spear",
+      "Name": "Act 1 Mid-Late Boss Combo (Skeletal Sniper Gas Arrow + Explosive Spear)",
+      "NameZh": "第一章中后段 · 神射手瓦斯之箭+爆破战矛引爆（备战狼王）",
+      "MinLevel": 7,
+      "MaxLevel": 14,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_"],
+      "SkillSetups": [
+        {
+          "SkillId": "explosive_spear",
+          "Purpose": "Boss",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "contagion",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1"],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "essence_drain",
+          "Purpose": "Clear",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1", "chain_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        },
+        {
+          "SkillId": "flame_wall",
+          "Purpose": "Utility",
+          "Priority": 5,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 5
+        }
+      ],
+      "SpiritOrderDefault": ["skeletal_sniper", "skeletal_warrior", "raging_spirits"],
+      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "vile_mending"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "silent_guardian", "lord_of_horrors"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 25,
+      "TargetColdRes": 50,
+      "TargetLightningRes": 25,
+      "TargetLife": 340,
+      "TransitionGate": {
+        "MinLevel": 7,
+        "RequiredGemIds": ["skeletal_sniper", "explosive_spear"],
+        "RequiredMinSockets": 1,
+        "RequiredAttributes": { "Strength": 0, "Dexterity": 16, "Intelligence": 14 },
+        "RequiredSpirit": 30,
+        "FallbackStageId": "witch_act1_ed_contagion"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a1_boss_spear",
+          "MinLevel": 7,
+          "ItemLevelTarget": 8,
+          "Slot": "MainHand",
+          "PriorityStats": ["Dexterity", "AttackSpeedPct"],
+          "Notes": "Equip an affordable Spear meeting DEX requirements alongside Rattling Sceptre (verify OffHand Sceptre stays active on weapon swap).",
+          "NotesZh": "购入满足敏捷需求的战矛配合副手权杖攻坚，切矛后确认副手权杖与射手仍在线。"
+        },
+        {
+          "Id": "witch_a1_boss_sceptre",
+          "MinLevel": 8,
+          "ItemLevelTarget": 10,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionSkillLevels", "MinionDamagePct"],
+          "Notes": "Prioritize +Minion Skill Levels and Spirit thresholds; collect King in the Mists (+30 Spirit) before Count Geonor.",
+          "NotesZh": "优先召唤等级与突破精魂阈值的权杖；打杰诺尔前拿迷雾之王 +30 精魂与 5 级神射手。"
+        },
+        {
+          "Id": "witch_a1_geonor_chest",
+          "MinLevel": 10,
+          "ItemLevelTarget": 12,
+          "Slot": "BodyArmour",
+          "PriorityStats": ["Life", "EnergyShield", "ColdRes", "Spirit"],
+          "Notes": "Prepare Cold Resistance, Life Flask, and Life/ES before Count Geonor (Lv 14, Lv 5 Skeletal Sniper).",
+          "NotesZh": "约 14 级备战狼王杰诺尔：升 5 级神射手、换当前生命药剂、补足冰抗与血盾。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Predict boss stop -> throw Explosive Spear (~2.5s fuse) -> immediately command Sniper Gas Arrow onto the same spot -> strafe. If missing Sniper/Spear/DEX/Spirit, cleanly fall back to ED+Contagion.",
+          "Zh": "预判停顿点投矛（2.5 秒引信）→ 立即命令神射手落瓦斯箭 → 侧移。缺射手/战矛/敏捷/精魂时自动回退瘟疫灵吸过渡。"
+        }
+      ],
+      "SkipRules": [
+        {
+          "En": "Mud Burrow (G1_3) may be skipped ONLY if Respec is unlocked, Lv 1 Unearth is no longer needed, and gem/support budget is already met; otherwise clear Devourer for Lv 2 gem + support turn-in.",
+          "Zh": "泥穴（G1_3）仅在重塑已开放、不再需要开掘且宝石/辅助充足时可跳过；缺石或未开重塑时必打吞噬兽交任务领辅助。"
+        }
+      ]
+    },
+    {
+      "Id": "witch_act2_infernalist_demon",
+      "Name": "Act 2 Infernalist Ascendancy (Demon Magus Auto-Clear + Short Fuse I Spear + Curse)",
+      "NameZh": "第二章 · 驱炎使恶魔术士代放清图 + 短暂引信战矛 + 元素要害",
+      "MinLevel": 15,
+      "MaxLevel": 30,
+      "Acts": [2],
+      "AreaPrefixes": ["G2_"],
+      "SkillSetups": [
+        {
+          "SkillId": "explosive_spear",
+          "Purpose": "Boss",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["short_fuse_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "contagion",
+          "Purpose": "Clear",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "essence_drain",
+          "Purpose": "Clear",
+          "Priority": 3,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1", "chain_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "elemental_weakness",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 5,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 5
+        },
+        {
+          "SkillId": "pain_offering",
+          "Purpose": "Boss",
+          "Priority": 6,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 6
+        }
+      ],
+      "SpiritOrderDefault": ["skeletal_sniper", "skeletal_warrior", "raging_spirits"],
+      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "vile_mending", "growing_swarm", "fleshcrafting"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "silent_guardian", "holy_protector", "lord_of_horrors"],
+      "AscendancyTargets": ["demon_magus"],
+      "TargetFireRes": 40,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 55,
+      "TargetLife": 620,
+      "TransitionGate": {
+        "MinLevel": 15,
+        "RequiredGemIds": ["skeletal_sniper", "explosive_spear", "contagion", "essence_drain"],
+        "RequiredMinSockets": 2,
+        "RequiredSpirit": 60,
+        "RequiredPassiveIds": ["demon_magus"],
+        "FallbackStageId": "witch_act1_sniper_spear"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a2_lightning_ring",
+          "MinLevel": 22,
+          "ItemLevelTarget": 26,
+          "Slot": "Ring1",
+          "PriorityStats": ["LightningRes", "Life", "Intelligence", "Dexterity"],
+          "Notes": "Equip Lightning Resistance rings and claim Deshar Spire +10% Lightning Res before Jamanra.",
+          "NotesZh": "挑战贾曼拉前补电抗戒指并领取德沙尔高塔 +10% 永久电抗。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Ascend to Infernalist and allocate Vassal of K'Tash (Demon Magus) to auto-cast Contagion + Essence Drain; verify mana sustain on 2 trash packs, keep manual clear if unascended. Save a Lv 7+ uncut gem for Act 3 Bind Spectre.",
+          "Zh": "升华驱炎使并点亮科塔席家臣（恶魔术士）代放瘟疫与精华吸取，先用两群小怪验证施法与回蓝；进第三章前留一颗 7 级以上技能石切束缚灵体。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act3_zealot_spectre",
+      "Name": "Act 3 Spark Chaos Zealot Spectre (Bind Spectre + Wildshards I / Pierce + 160 Spirit)",
+      "NameZh": "第三章 · 电球型混沌狂热者灵体（束缚灵体+狂野碎片/穿透，160 精魂）",
+      "MinLevel": 31,
+      "MaxLevel": 44,
+      "Acts": [3],
+      "AreaPrefixes": ["G3_"],
+      "SkillSetups": [
+        {
+          "SkillId": "bind_spectre",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["wildshards_1", "pierce_1", "arcane_tempo_1", "minion_damage_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "elemental_weakness",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        },
+        {
+          "SkillId": "explosive_spear",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": ["short_fuse_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 5,
+          "SkipWhen": "Retain while Skeletal Sniper still handles single-target bossing.",
+          "SkipWhenZh": "仍保留神射手打单体时继续使用爆破战矛引爆。"
+        },
+        {
+          "SkillId": "contagion",
+          "Purpose": "Utility",
+          "Priority": 5,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1"],
+          "MinSockets": 1,
+          "JewellerPriority": 6
+        }
+      ],
+      "SpiritOrderDefault": ["bind_spectre", "skeletal_sniper", "skeletal_warrior"],
+      "SpiritOrderSurvival": ["bind_spectre", "skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "relentless_fallen", "dead_can_dance", "vile_mending", "growing_swarm", "fleshcrafting", "sacred_flow"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "dead_can_dance", "vile_mending", "silent_guardian", "holy_protector", "lord_of_horrors"],
+      "AscendancyTargets": ["demon_magus", "loyal_hellhound"],
+      "TargetFireRes": 55,
+      "TargetColdRes": 55,
+      "TargetLightningRes": 60,
+      "TargetLife": 1050,
+      "TransitionGate": {
+        "MinLevel": 22,
+        "RequiredGemIds": ["bind_spectre"],
+        "RequiredMinSockets": 2,
+        "RequiredAttributes": { "Strength": 0, "Dexterity": 0, "Intelligence": 41 },
+        "RequiredSpirit": 100,
+        "FallbackStageId": "witch_act2_infernalist_demon"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a3_spectre_sceptre",
+          "MinLevel": 31,
+          "ItemLevelTarget": 36,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionSkillLevels", "MinionDamagePct"],
+          "Notes": "100-Spirit Sceptre + Act 1 (30) + Azak Bog (30) = 160 total Spirit. Calculate actual per-unit reservation before adding units (e.g. 2x39+2x35=148 fits; 2x55+2x35=180 must downscale to 2+1 or 1+2).",
+          "NotesZh": "100 精魂权杖 + 第一章 30 + 阿扎卡泥沼 30 = 160 精魂；按单只实际保留先算再配（例：2×39+2×35=148 可开 2+2，2×55+2×35=180 须降配 2+1 或 1+2）。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "In Temple of Chaos, verify the Chaos Zealot holds a crackling staff and visibly casts Spark in the field (do not rely on 39 vs 55 Spirit cost). Keep Demon Magus + Sniper fallback until capture succeeds.",
+          "Zh": "在混沌大殿确认手持带电法杖且野外实测能放出的电球狂热者（勿用 39/55 精魂值认怪）；抓到前保持恶魔术士+神射手回退打法。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act4_spectre_scale",
+      "Name": "Act 4 Spectre Clear & Boss Scaling (Lv 52 Lv13 Gem, 60 Perm Spirit, 16 Passives)",
+      "NameZh": "第四章 · 灵体清群与单体扩容（52 级 13 级技能石，60 永久精魂/16 天赋点）",
+      "MinLevel": 45,
+      "MaxLevel": 54,
+      "Acts": [4],
+      "AreaPrefixes": ["G4_"],
+      "SkillSetups": [
+        {
+          "SkillId": "bind_spectre",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["wildshards_1", "pierce_1", "arcane_tempo_1", "minion_damage_1"],
+          "MinSockets": 3,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "elemental_weakness",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "pain_offering",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        }
+      ],
+      "SpiritOrderDefault": ["bind_spectre", "skeletal_sniper", "skeletal_warrior"],
+      "SpiritOrderSurvival": ["bind_spectre", "skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "relentless_fallen", "dead_can_dance", "vile_mending", "growing_swarm", "fleshcrafting", "gravedigger", "sacred_flow"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "dead_can_dance", "silent_guardian", "holy_protector", "fleshcrafting", "lord_of_horrors"],
+      "AscendancyTargets": ["demon_magus", "loyal_hellhound"],
+      "TargetFireRes": 60,
+      "TargetColdRes": 60,
+      "TargetLightningRes": 60,
+      "TargetLife": 1450,
+      "TransitionGate": {
+        "MinLevel": 45,
+        "RequiredGemIds": ["bind_spectre"],
+        "RequiredMinSockets": 2,
+        "RequiredSpirit": 130,
+        "FallbackStageId": "witch_act3_zealot_spectre"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a4_helm_minion",
+          "MinLevel": 46,
+          "ItemLevelTarget": 50,
+          "Slot": "Helm",
+          "PriorityStats": ["MinionSkillLevels", "Life", "EnergyShield", "FireRes", "ColdRes", "LightningRes"],
+          "Notes": "Seek +Minion Skill Levels on Helm/Amulet, hold Lv 13 skill gem until char Lv 52, and verify 60 permanent Spirit + 16 weapon-set passives by Act 4 end.",
+          "NotesZh": "头盔/项链优先找召唤技能等级与血抗，13 级技能石留至 52 级使用，章末核对 60 永久精魂与 16 点武器套装天赋。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Use Spark Chaos Zealots for clear and compare pure Spectres vs Spectre + Sniper on bosses; invest Jeweller's Orbs only into verified primary links.",
+          "Zh": "灵体清群、神射手或灵体打单体，按实际掉血速度择优；高阶工匠石优先给已验证的主力灵体开孔。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act5_spirit_100",
+      "Name": "Act 5 100 Permanent Spirit Milestone (Blighted Crypt +40 Spirit & Lumelius Prep)",
+      "NameZh": "第五章 · 100 永久精魂成型（菌潮地穴 +40 精魂，备战卢梅留斯）",
+      "MinLevel": 55,
+      "MaxLevel": 60,
+      "Acts": [5],
+      "AreaPrefixes": ["G5_"],
+      "SkillSetups": [
+        {
+          "SkillId": "bind_spectre",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["wildshards_1", "pierce_1", "arcane_tempo_1", "minion_damage_1"],
+          "MinSockets": 3,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "elemental_weakness",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "pain_offering",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        }
+      ],
+      "SpiritOrderDefault": ["bind_spectre", "skeletal_sniper", "skeletal_warrior"],
+      "SpiritOrderSurvival": ["bind_spectre", "skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "relentless_fallen", "dead_can_dance", "vile_mending", "growing_swarm", "fleshcrafting", "gravedigger", "sacred_flow", "silent_guardian"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "silent_guardian", "holy_protector", "dead_can_dance", "fleshcrafting", "lord_of_horrors"],
+      "AscendancyTargets": ["demon_magus", "loyal_hellhound", "loyal_pack"],
+      "TargetFireRes": 70,
+      "TargetColdRes": 65,
+      "TargetLightningRes": 70,
+      "TargetLife": 1850,
+      "TransitionGate": {
+        "MinLevel": 55,
+        "RequiredGemIds": ["bind_spectre"],
+        "RequiredMinSockets": 3,
+        "RequiredSpirit": 160,
+        "FallbackStageId": "witch_act4_spectre_scale"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a5_lumelius_chest",
+          "MinLevel": 56,
+          "ItemLevelTarget": 58,
+          "Slot": "BodyArmour",
+          "PriorityStats": ["Life", "EnergyShield", "FireRes", "LightningRes", "Spirit"],
+          "Notes": "Cap Fire & Lightning Resistance for Lumelius; claim Blighted Crypt +40 permanent Spirit (100 permanent Spirit total, 200 with 100-Spirit Sceptre) and Cisterns +5% Life.",
+          "NotesZh": "打救世主卢梅留斯前补足火抗与电抗；务必拿菌潮地穴 +40 精魂（累计 100 永久精魂，配权杖 200）并立刻重排召唤数量。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Use the Gem-Encrusted Sigil from Blighted Crypt immediately to hit 100 permanent Spirit, then rebalance Spectre/Sniper counts and check 20 weapon-set passives.",
+          "Zh": "拿到菌潮地穴宝石外壳徽记后立即使用达到 100 永久精魂，重排召唤阵容，并核对第五章累计 20 点武器套装天赋。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "witch_act6_maps",
+      "Name": "Act 6 Finale & First Waystone Maps (75% All Ele Res, 24 Passives, 100 Perm Spirit)",
+      "NameZh": "第六章终战与异界首图（三抗 75%，24 武器套装天赋，100 永久精魂）",
+      "MinLevel": 61,
+      "MaxLevel": 100,
+      "Acts": [6],
+      "AreaPrefixes": ["G6_", "Map"],
+      "SkillSetups": [
+        {
+          "SkillId": "bind_spectre",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["wildshards_1", "pierce_1", "arcane_tempo_1", "minion_damage_1"],
+          "MinSockets": 4,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "elemental_weakness",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "pain_offering",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 4
+        }
+      ],
+      "SpiritOrderDefault": ["bind_spectre", "skeletal_sniper", "skeletal_warrior"],
+      "SpiritOrderSurvival": ["bind_spectre", "skeletal_warrior", "skeletal_sniper"],
+      "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "relentless_fallen", "dead_can_dance", "vile_mending", "growing_swarm", "fleshcrafting", "gravedigger", "sacred_flow", "silent_guardian", "holy_protector", "dreamcatcher"],
+      "SurvivalPriorityPassives": ["dreamcatcher", "silent_guardian", "holy_protector", "dead_can_dance", "fleshcrafting", "gravedigger", "lord_of_horrors"],
+      "AscendancyTargets": ["demon_magus", "loyal_hellhound", "loyal_pack"],
+      "TargetFireRes": 75,
+      "TargetColdRes": 75,
+      "TargetLightningRes": 75,
+      "TargetLife": 2300,
+      "TransitionGate": {
+        "MinLevel": 61,
+        "RequiredGemIds": ["bind_spectre"],
+        "RequiredMinSockets": 3,
+        "RequiredSpirit": 160,
+        "FallbackStageId": "witch_act5_spirit_100"
+      },
+      "GearCheckpoints": [
+        {
+          "Id": "witch_a6_maps_sceptre",
+          "MinLevel": 61,
+          "ItemLevelTarget": 65,
+          "Slot": "OffHand",
+          "PriorityStats": ["Spirit", "MinionSkillLevels", "MinionDamagePct", "FireRes", "ColdRes", "LightningRes"],
+          "Notes": "Cap 75% Fire/Cold/Lightning Resistance before the Beast; claim Oriana (+2) & Doryani (+2 + Waystone #1) for 24 weapon-set passives + 100 permanent Spirit.",
+          "NotesZh": "邪兽终战前拉满 75% 火/冰/电三抗；通关后找多里亚尼领最后 2 点天赋书与首张引路石，核对 24 点武器套装天赋与 100 永久精魂。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Recommended Three Dreams order for Spark Zealots: Esala -> Tavakai -> Doryani. Keep Skeletal Sniper for high-Lightning-Res bosses, avoid lethal damage mods on Tier 1 Waystone, and verify both weapon sets sustain your minion roster.",
+          "Zh": "三场梦境推荐顺序：艾萨拉 → 塔瓦凯 → 多里亚尼；遇高电抗首领保留神射手补异属性伤害；首张低阶引路石避开致命增伤词缀并核对双武器组召唤编制。"
+        }
+      ],
+      "SkipRules": []
+    }
+  ],
+  "PassiveTree": {
+    "TreeVersion": "POE2 1.0.0",
+    "TreeVerified": true,
+    "ClassStartNodeId": "witch_start",
+    "AscendancyStartNodeId": "infernalist_start",
+    "Nodes": [
+      {
+        "Id": "witch_start",
+        "OfficialTreeNodeId": "54447",
+        "Name": "Witch Start",
+        "NameZh": "女巫起点",
+        "Kind": "Start",
+        "IsAscendancy": false,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": []
+      },
+      {
+        "Id": "infernalist_start",
+        "OfficialTreeNodeId": "32699",
+        "Name": "Infernalist",
+        "NameZh": "驱炎使升华起点",
+        "Kind": "AscendancyStart",
+        "IsAscendancy": true,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": []
+      },
+      {
+        "Id": "witch_minion_small_1",
+        "Name": "Minion Offense I",
+        "NameZh": "召唤伤害小点 I",
+        "Kind": "Small",
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 12 }
+      },
+      {
+        "Id": "witch_attr_1",
+        "Name": "Witch Attribute Travel I",
+        "NameZh": "女巫属性通路 I",
+        "Kind": "AttributeChoice",
+        "PointCost": 1,
+        "DefaultAttributeChoice": "Intelligence",
+        "AttributeChoiceAmount": 5
+      },
+      {
+        "Id": "deadly_swarm",
+        "OfficialTreeNodeId": "5777",
+        "Name": "Deadly Swarm",
+        "NameZh": "致命蜂群",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 15, "MovementSpeedPct": 2 }
+      },
+      {
+        "Id": "witch_es_small_1",
+        "Name": "Energy Shield & Mana",
+        "NameZh": "能量护盾与魔力小点",
+        "Kind": "Small",
+        "PointCost": 1,
+        "Stats": { "EnergyShield": 18, "EnergyShieldPct": 12, "ManaRegenPct": 15 }
+      },
+      {
+        "Id": "dreamcatcher",
+        "OfficialTreeNodeId": "11838",
+        "Name": "Dreamcatcher",
+        "NameZh": "捕梦者",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "EnergyShield": 35, "EnergyShieldPct": 20, "SpellDamagePct": 25 }
+      },
+      {
+        "Id": "emboldening_lead",
+        "OfficialTreeNodeId": "34553",
+        "Name": "Emboldening Lead",
+        "NameZh": "鼓舞引领",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 30 }
+      },
+      {
+        "Id": "restless_dead",
+        "OfficialTreeNodeId": "38972",
+        "Name": "Restless Dead",
+        "NameZh": "不息亡者",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 10, "Life": 15 }
+      },
+      {
+        "Id": "witch_attr_2",
+        "Name": "Witch Attribute Travel II",
+        "NameZh": "女巫属性通路 II",
+        "Kind": "AttributeChoice",
+        "PointCost": 1,
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5
+      },
+      {
+        "Id": "lord_of_horrors",
+        "OfficialTreeNodeId": "33240",
+        "Name": "Lord of Horrors",
+        "NameZh": "惊怖主宰/恐怖之主（召唤保留效能 +12%）",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Spirit": 15, "MinionDamagePct": 12 },
+        "Notes": "Official 1.0.0: 12% increased Reservation Efficiency of Minion Skills.",
+        "NotesZh": "正式服 1.0.0：召唤生物技能的保留效能提高 12%（按面板核对能否扩容一只召唤物）。"
+      },
+      {
+        "Id": "relentless_fallen",
+        "OfficialTreeNodeId": "55180",
+        "Name": "Relentless Fallen",
+        "NameZh": "无情陨落（召唤移速与攻施速）",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "MovementSpeedPct": 3, "MinionDamagePct": 12 },
+        "Notes": "Official 1.0.0: 3% Movement Speed, Minions 20% Movement Speed and 8% Attack & Cast Speed.",
+        "NotesZh": "正式服 1.0.0：人物 +3% 移速，召唤物 +20% 移速与 +8% 攻施速，解决跑图掉队。"
+      },
+      {
+        "Id": "dead_can_dance",
+        "OfficialTreeNodeId": "30523",
+        "Name": "Dead can Dance",
+        "NameZh": "亡魂舞步（召唤生命与闪避）",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Life": 20, "MinionDamagePct": 8 },
+        "Notes": "Official 1.0.0: Minions have 25% increased maximum Life and 25% increased Evasion Rating.",
+        "NotesZh": "正式服 1.0.0：召唤物最大生命 +25%、闪避 +25%，召唤物常死时优先点亮。"
+      },
+      {
+        "Id": "gravedigger",
+        "OfficialTreeNodeId": "41905",
+        "Name": "Gravedigger",
+        "NameZh": "掘墓人",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Life": 25, "LifeRegenPerSec": 4 }
+      },
+      {
+        "Id": "vile_mending",
+        "OfficialTreeNodeId": "36507",
+        "Name": "Vile Mending",
+        "NameZh": "邪恶修补",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Life": 20, "MinionDamagePct": 12 }
+      },
+      {
+        "Id": "growing_swarm",
+        "OfficialTreeNodeId": "14945",
+        "Name": "Growing Swarm",
+        "NameZh": "扩张蜂群",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 18 }
+      },
+      {
+        "Id": "fleshcrafting",
+        "OfficialTreeNodeId": "21164",
+        "Name": "Fleshcrafting",
+        "NameZh": "血肉塑形",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "EnergyShield": 30, "MinionDamagePct": 10 }
+      },
+      {
+        "Id": "holy_protector",
+        "OfficialTreeNodeId": "23078",
+        "Name": "Holy Protector",
+        "NameZh": "圣洁护卫",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Life": 30, "ArmourPct": 15 }
+      },
+      {
+        "Id": "silent_guardian",
+        "OfficialTreeNodeId": "17229",
+        "Name": "Silent Guardian",
+        "NameZh": "静默守护",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "FireRes": 12, "ColdRes": 12, "LightningRes": 12 }
+      },
+      {
+        "Id": "sacred_flow",
+        "OfficialTreeNodeId": "16204",
+        "Name": "Sacred Flow",
+        "NameZh": "神圣之流",
+        "Kind": "Notable",
+        "PointCost": 1,
+        "Stats": { "Spirit": 20 }
+      },
+      {
+        "Id": "infernalist_minion_dmg_small",
+        "OfficialTreeNodeId": "23880",
+        "Name": "Minion Damage (Infernalist)",
+        "NameZh": "召唤伤害（驱炎使小点）",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 15 }
+      },
+      {
+        "Id": "demon_magus",
+        "OfficialTreeNodeId": "13174",
+        "Name": "Vassal of K'Tash (Demon Magus)",
+        "NameZh": "科塔席家臣（授予恶魔术士）",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 25, "SpellDamagePct": 15 },
+        "Notes": "First Infernalist ascendancy (2 pts with small node): Grants Skill Demon Magus to auto-cast Contagion + Essence Drain.",
+        "NotesZh": "首次升华必点（含前置小点共 2 点）：授予技能「恶魔术士」，自动代放瘟疫与精华吸取清图。"
+      },
+      {
+        "Id": "infernalist_minion_life_small",
+        "OfficialTreeNodeId": "39470",
+        "Name": "Minion Life (Infernalist)",
+        "NameZh": "召唤生命（驱炎使小点）",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "Life": 20, "MinionDamagePct": 5 }
+      },
+      {
+        "Id": "loyal_hellhound",
+        "OfficialTreeNodeId": "17754",
+        "Name": "Loyal Hellhound",
+        "NameZh": "忠诚的炽焰猎犬",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "Life": 35, "FireRes": 10, "MinionDamagePct": 15 },
+        "Notes": "Second Infernalist ascendancy option (2 pts): Grants Skill Summon Infernal Hound for frontline tanking.",
+        "NotesZh": "第二次升华可选（2 点）：授予「召唤炽焰猎犬」增加前排承伤。"
+      },
+      {
+        "Id": "infernalist_minion_revive_small",
+        "OfficialTreeNodeId": "770",
+        "Name": "Minion Revive Speed (Infernalist)",
+        "NameZh": "召唤复活速度（驱炎使小点）",
+        "Kind": "AscendancySmall",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "MinionDamagePct": 8 }
+      },
+      {
+        "Id": "loyal_pack",
+        "OfficialTreeNodeId": "10694",
+        "Name": "Loyal Pack",
+        "NameZh": "忠诚兽群",
+        "Kind": "AscendancyNotable",
+        "IsAscendancy": true,
+        "PointCost": 1,
+        "Stats": { "Life": 40, "MinionDamagePct": 20 },
+        "Notes": "Third Infernalist ascendancy option (2 pts): Summon 2 additional Infernal Hounds.",
+        "NotesZh": "第三次升华可选（2 点）：额外召唤 2 只炽焰猎犬强化前排。"
+      }
+    ],
+    "Edges": [
+      ["witch_start", "witch_minion_small_1"],
+      ["witch_start", "witch_es_small_1"],
+      ["witch_minion_small_1", "witch_attr_1"],
+      ["witch_attr_1", "deadly_swarm"],
+      ["deadly_swarm", "emboldening_lead"],
+      ["emboldening_lead", "restless_dead"],
+      ["restless_dead", "witch_attr_2"],
+      ["witch_attr_2", "lord_of_horrors"],
+      ["lord_of_horrors", "relentless_fallen"],
+      ["relentless_fallen", "dead_can_dance"],
+      ["lord_of_horrors", "vile_mending"],
+      ["vile_mending", "gravedigger"],
+      ["vile_mending", "growing_swarm"],
+      ["growing_swarm", "fleshcrafting"],
+      ["witch_es_small_1", "dreamcatcher"],
+      ["dreamcatcher", "silent_guardian"],
+      ["silent_guardian", "holy_protector"],
+      ["lord_of_horrors", "sacred_flow"],
+      ["infernalist_start", "infernalist_minion_dmg_small"],
+      ["infernalist_minion_dmg_small", "demon_magus"],
+      ["infernalist_start", "infernalist_minion_life_small"],
+      ["infernalist_minion_life_small", "loyal_hellhound"],
+      ["loyal_hellhound", "infernalist_minion_revive_small"],
+      ["infernalist_minion_revive_small", "loyal_pack"]
+    ]
+  }
+}

@@ -9,9 +9,10 @@ namespace POE2Radar.Overlay.Scripting;
 
 public sealed class NavApi
 {
-    private const float CacheDestTolerance = 6f;
-    private const float CachePlayerDeviationTolerance = 15f;
-    private const double CacheMaxAgeMs = 1500.0;
+    private const float CacheDestTolerance = 8f;
+    private const float CachePlayerDeviationTolerance = 18f;
+    private const double CacheMaxAgeMs = 3500.0;
+    private const int DynamicBlockedTtlSec = 25;
 
     private readonly ScriptHostContext _ctx;
     private readonly GameApi _game;
@@ -26,6 +27,8 @@ public sealed class NavApi
     private byte[]? _wallClearanceCost;
     private int _wallClearanceW;
     private int _wallClearanceH;
+    private readonly Dictionary<int, DateTime> _dynamicBlocked = new();
+    private NumVec2 _lastStepTarget;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPoints;
@@ -57,19 +60,20 @@ public sealed class NavApi
             return new { found = false, distance = 0.0, points = Array.Empty<object>() };
 
         var clearance = GetOrBuildWallClearance(s.AreaHash, t);
-        var res = AStarPathfinder.FindPath(
+        var res = AStarPathfinder.FindGlobalPath(
             t.Walkable, t.Width, t.Height,
-            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
-            (int)destX, (int)destY,
+            (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y),
+            (int)MathF.Round((float)destX), (int)MathF.Round((float)destY),
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: maxNodes);
 
-        if (res is not { } pr)
-            return new { found = false, distance = 0.0, points = Array.Empty<object>() };
+        if (res is not { Path: var pr })
+            return new { found = false, reachedGoal = false, distance = 0.0, points = Array.Empty<object>() };
 
         var simple = SimplifyPath(t, pr.Points);
         return new
         {
             found = true,
+            reachedGoal = res.Value.ReachedGoal,
             distance = Math.Round(pr.GridDistance, 1),
             points = simple.Select(p => new { x = p.X, y = p.Y }).ToArray(),
         };
@@ -80,11 +84,12 @@ public sealed class NavApi
         var s = _ctx.Snap();
         if (s.Terrain is not { } t) { _ctx.Runtime.SetScriptPathHighlight(null, label); return; }
         var clearance = GetOrBuildWallClearance(s.AreaHash, t);
-        var res = AStarPathfinder.FindPath(t.Walkable, t.Width, t.Height,
-            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y, (int)destX, (int)destY,
+        var res = AStarPathfinder.FindGlobalPath(t.Walkable, t.Width, t.Height,
+            (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y),
+            (int)MathF.Round((float)destX), (int)MathF.Round((float)destY),
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: 400_000);
         _ctx.Runtime.SetScriptPathHighlight(
-            res is { } pr ? SimplifyPath(t, pr.Points) : null,
+            res is { Path: var pr } ? SimplifyPath(t, pr.Points) : null,
             label);
     }
 
@@ -94,15 +99,15 @@ public sealed class NavApi
     {
         var s = _ctx.Snap();
         var moveKey = ScriptHostContext.OptString(opts, "moveKey", "LMB");
-        var stepGrid = ScriptHostContext.OptDouble(opts, "stepGrid", 18);
+        var stepGrid = ScriptHostContext.OptDouble(opts, "stepGrid", 22);
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 10);
-        var holdMs = ScriptHostContext.OptInt(opts, "holdMs", 160);
+        var holdMs = ScriptHostContext.OptInt(opts, "holdMs", 200);
         var label = ScriptHostContext.OptString(opts, "label", $"Script ({destX:F0},{destY:F0})");
 
         var destVec = new NumVec2((float)destX, (float)destY);
         var dist = (destVec - s.PlayerGrid).Length();
         if (dist <= arriveDist)
-            return new { moved = false, arrived = true, dist = Math.Round(dist, 1), nextX = destX, nextY = destY, screenX = 0, screenY = 0 };
+            return new { moved = false, arrived = true, unreachable = false, dist = Math.Round(dist, 1), nextX = destX, nextY = destY, screenX = 0, screenY = 0 };
 
         double nextX = destX, nextY = destY;
         if (s.Terrain is { } t)
@@ -119,10 +124,24 @@ public sealed class NavApi
                 nextX = chosen.X;
                 nextY = chosen.Y;
             }
+            else
+            {
+                // Never blindly click straight through a solid wall when A* finds no path.
+                var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+                var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+                var (spx, spy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, px, py);
+                var gx = Math.Clamp((int)MathF.Round((float)destX), 0, t.Width - 1);
+                var gy = Math.Clamp((int)MathF.Round((float)destY), 0, t.Height - 1);
+                if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, spx, spy, gx, gy))
+                {
+                    return new { moved = false, arrived = false, unreachable = true, dist = Math.Round(dist, 1), nextX = (double)s.PlayerGrid.X, nextY = (double)s.PlayerGrid.Y, screenX = 0, screenY = 0 };
+                }
+            }
         }
 
+        _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(s, nextX, nextY);
-        if (_ctx.EnsureForegroundOrDryRun($"stepToward ({nextX:F0},{nextY:F0}) -> screen({clickSx},{clickSy}) key={moveKey}"))
+        if (_ctx.EnsureInputReady($"stepToward ({nextX:F0},{nextY:F0}) -> screen({clickSx},{clickSy}) key={moveKey}", needsMouse: true))
         {
             if (SendInputNative.TryParseKey(moveKey, out var vk, out var mb))
             {
@@ -137,7 +156,7 @@ public sealed class NavApi
                 }
             }
         }
-        return new { moved = true, arrived = false, dist = Math.Round(dist, 1), nextX, nextY, screenX = clickSx, screenY = clickSy };
+        return new { moved = true, arrived = false, unreachable = false, dist = Math.Round(dist, 1), nextX, nextY, screenX = clickSx, screenY = clickSy };
     }
 
     public object moveTo(double destX, double destY, IDictionary<string, object?>? opts = null)
@@ -145,8 +164,9 @@ public sealed class NavApi
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 12);
         var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 45000);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 0);
-        var stuckMs = ScriptHostContext.OptInt(opts, "stuckTimeoutMs", 2200);
-        var stepDelayMs = ScriptHostContext.OptInt(opts, "stepDelayMs", 120);
+        var stuckMs = ScriptHostContext.OptInt(opts, "stuckTimeoutMs", 1800);
+        var maxStuckRecoveries = ScriptHostContext.OptInt(opts, "maxStuckRecoveries", 5);
+        var stepDelayMs = ScriptHostContext.OptInt(opts, "stepDelayMs", 110);
         var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
         var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
 
@@ -192,7 +212,14 @@ public sealed class NavApi
             {
                 var nearby = _world.findMonsters(combatRadius);
                 if (nearby.Length > 0)
-                    _clearNearby(opts);
+                {
+                    var encOpts = opts is not null
+                        ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                    if (!encOpts.ContainsKey("caller"))
+                        encOpts["caller"] = "nav.moveTo.encounter";
+                    _clearNearby(encOpts);
+                }
             }
 
             if ((s.PlayerGrid - lastPos).Length() >= 2.5f)
@@ -201,16 +228,53 @@ public sealed class NavApi
                 lastProgressAt = _ctx.Clock.UtcNow;
                 stuckRecoveries = 0;
             }
+            else if (!_ctx.DryRun && (
+                ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
+                    || ReferenceEquals(_ctx.EffectiveInput.Capabilities, InputCapabilities.Virtual))
+                    && !s.IsFocused)
+                || _ctx.LastPauseEndedUtc > lastProgressAt
+                || (_ctx.IsLiveNativeInput
+                    && _ctx.EffectiveInput.Capabilities.OccupiesPhysicalMouse
+                    && SendInputNative.IsUserMouseYielding(_ctx.Clock.UtcNow))))
+            {
+                lastProgressAt = _ctx.Clock.UtcNow;
+            }
             else if (!_ctx.DryRun && (_ctx.Clock.UtcNow - lastProgressAt).TotalMilliseconds >= stuckMs)
             {
                 stuckRecoveries++;
-                _ctx.Log($"[NAV] 检测到墙角卡位 (#{stuckRecoveries})，寻找开阔方向偏航脱困");
+                if (stuckRecoveries > maxStuckRecoveries)
+                {
+                    _ctx.Log($"[NAV] 连续卡位 {maxStuckRecoveries} 次，放弃当前路径点 ({destX:F0},{destY:F0}) 交由上层重新规划");
+                    clearHighlight();
+                    return new { arrived = false, reason = "stuck_aborted", dist = Math.Round(dist, 1), steps };
+                }
+
+                _ctx.Log($"[NAV] 检测到墙角卡位 (#{stuckRecoveries})，标记动态障碍并沿开阔梯度脱困");
+                MarkDynamicObstacleAhead(s, destX, destY);
                 PerformCornerUnstuck(s, destX, destY, stuckRecoveries);
                 InvalidateCache();
                 lastProgressAt = _ctx.Clock.UtcNow;
+                _ctx.Sleep(160);
+                continue;
             }
 
-            stepToward(destX, destY, opts);
+            var stepRes = stepToward(destX, destY, opts);
+            if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
+            {
+                if (_ctx.DryRun)
+                    return new { arrived = false, reason = "unreachable", dist = Math.Round(dist, 1), steps };
+
+                stuckRecoveries++;
+                if (stuckRecoveries > maxStuckRecoveries)
+                {
+                    clearHighlight();
+                    return new { arrived = false, reason = "unreachable", dist = Math.Round(dist, 1), steps };
+                }
+                PerformCornerUnstuck(s, destX, destY, stuckRecoveries);
+                InvalidateCache();
+                _ctx.Sleep(180);
+                continue;
+            }
             steps++;
 
             if (_ctx.DryRun && steps >= 3)
@@ -226,10 +290,17 @@ public sealed class NavApi
     {
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 16);
         var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 45000);
+        var stuckMs = ScriptHostContext.OptInt(opts, "stuckTimeoutMs", 2200);
+        var maxStuckRecoveries = ScriptHostContext.OptInt(opts, "maxStuckRecoveries", 2);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 0);
         var stepDelayMs = ScriptHostContext.OptInt(opts, "stepDelayMs", 120);
+        var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
+        var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var startHash = _ctx.Snap().AreaHash;
+        var lastProgressPos = _ctx.Snap().PlayerGrid;
+        var lastProgressUtc = _ctx.Clock.UtcNow;
+        int stuckRecoveries = 0;
         int steps = 0;
 
         while (_ctx.Clock.UtcNow <= deadline)
@@ -238,6 +309,23 @@ public sealed class NavApi
             var s = _ctx.Snap();
             if (!s.InGame || s.AreaHash != startHash)
                 return new { arrived = false, reason = "zone_changed", entity = (ScriptEntity?)null };
+
+            if (_player.isDead() || _ui.isResurrectOpen())
+            {
+                if (autoResurrect)
+                {
+                    _ctx.Log("[NAV] 检测到角色死亡，尝试点击重生");
+                    _ui.clickResurrect();
+                }
+                return new { arrived = false, reason = "player_died", entity = (ScriptEntity?)null };
+            }
+
+            if (dodgeHazards && _world.inHazard())
+            {
+                _dodgeHazard();
+                _ctx.Sleep(120);
+                continue;
+            }
 
             var target = _world.findNearest(patternOrFilter);
             if (target == null)
@@ -249,10 +337,43 @@ public sealed class NavApi
                 return new { arrived = true, reason = "arrived", entity = target };
             }
 
+            if ((s.PlayerGrid - lastProgressPos).Length() >= 2.0f)
+            {
+                lastProgressPos = s.PlayerGrid;
+                lastProgressUtc = _ctx.Clock.UtcNow;
+                stuckRecoveries = 0;
+            }
+            else if (!_ctx.DryRun && (_ctx.Clock.UtcNow - lastProgressUtc).TotalMilliseconds >= stuckMs)
+            {
+                stuckRecoveries++;
+                if (stuckRecoveries > maxStuckRecoveries)
+                {
+                    clearHighlight();
+                    return new { arrived = false, reason = "stuck", entity = target };
+                }
+                PerformCornerUnstuck(s, target.x, target.y, stuckRecoveries);
+                InvalidateCache();
+                lastProgressUtc = _ctx.Clock.UtcNow;
+                _ctx.Sleep(180);
+                continue;
+            }
+
             if (combatRadius > 0 && _world.findMonsters(combatRadius).Length > 0)
                 _clearNearby(opts);
 
-            stepToward(target.x, target.y, opts);
+            var stepRes = stepToward(target.x, target.y, opts);
+            if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
+            {
+                if (_ctx.DryRun || ++stuckRecoveries > maxStuckRecoveries)
+                {
+                    clearHighlight();
+                    return new { arrived = false, reason = "unreachable", entity = target };
+                }
+                PerformCornerUnstuck(s, target.x, target.y, stuckRecoveries);
+                InvalidateCache();
+                _ctx.Sleep(160);
+                continue;
+            }
             steps++;
             if (_ctx.DryRun && steps >= 2)
                 return new { arrived = false, reason = "dry_run_preview", entity = target };
@@ -319,29 +440,89 @@ public sealed class NavApi
 
     public object interact(object patternOrFilter, IDictionary<string, object?>? opts = null)
     {
+        if (!_ctx.AllowSideEffect("nav.interact", $"interact({patternOrFilter})"))
+            return new { ok = false, reason = "blocked_by_qa_guard", zoneChanged = false, entity = (ScriptEntity?)null };
         var expectZoneChange = ScriptHostContext.OptBool(opts, "expectZoneChange", false);
-        var retries = ScriptHostContext.OptInt(opts, "retries", 3);
-        var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 18);
+        var initialEntity = _world.findNearest(patternOrFilter);
+        if (initialEntity == null)
+            return new { ok = false, reason = "not_found", zoneChanged = false, portalUnavailable = false, entity = (ScriptEntity?)null };
+
+        var isTownPortal = IsTownPortal(initialEntity);
+        var isPortalOrTransition = IsPortalOrTransition(initialEntity);
+        var defaultRetries = isTownPortal ? 2 : (expectZoneChange ? 4 : 3);
+        var retries = ScriptHostContext.OptInt(opts, "retries", defaultRetries);
+        var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", isTownPortal ? 22 : 16);
+        var zoneWaitMs = ScriptHostContext.OptInt(opts, "zoneChangeWaitMs", isTownPortal ? 2000 : 3000);
+        var moveTimeoutMs = ScriptHostContext.OptInt(opts, "moveTimeoutMs",
+            isTownPortal ? Math.Min(8000, ScriptHostContext.OptInt(opts, "timeoutMs", 8000))
+                         : ScriptHostContext.OptInt(opts, "timeoutMs", 45000));
 
         var moveOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["arriveDist"] = arriveDist,
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 45000),
+            ["timeoutMs"] = moveTimeoutMs,
+            ["stuckTimeoutMs"] = isTownPortal ? 1800 : 2200,
+            ["maxStuckRecoveries"] = isTownPortal ? 1 : 2,
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 0),
             ["moveKey"] = ScriptHostContext.OptString(opts, "moveKey", "LMB"),
         };
 
-        moveToEntity(patternOrFilter, moveOpts);
+        // In PoE2, Town Portals and Area Transitions already on screen within ~28 grid cells are directly clickable
+        // (the game automatically walks up and enters); skipping tight pedestal approach avoids getting stuck on props.
+        var initialSp = _world.entityToScreen(initialEntity);
+        var directClickDist = Math.Max(arriveDist, isTownPortal ? 28.0 : 22.0);
+        if (!initialSp.onScreen || initialEntity.dist > directClickDist)
+            moveToEntity(patternOrFilter, moveOpts);
+
         var entity = _world.findNearest(patternOrFilter);
         if (entity == null)
-            return new { ok = false, reason = "not_found", zoneChanged = false, entity = (ScriptEntity?)null };
+            return new { ok = false, reason = isTownPortal ? "portal_collapsed_or_expired" : "not_found", zoneChanged = false, portalUnavailable = isTownPortal, entity = (ScriptEntity?)null };
 
         var beforeHash = _ctx.Snap().AreaHash;
-        for (int i = 0; i < retries; i++)
+        var totalAttempts = isTownPortal
+            ? Math.Clamp(retries, 1, 3)
+            : (isPortalOrTransition && expectZoneChange ? Math.Max(retries, 4) : Math.Max(retries, 1));
+
+        for (int i = 0; i < totalAttempts; i++)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             entity = _world.findNearest(patternOrFilter);
-            if (entity == null) break;
+            if (entity == null)
+            {
+                if (expectZoneChange && _ctx.Snap().AreaHash != beforeHash)
+                    return new { ok = true, reason = "zone_changed", zoneChanged = true, portalUnavailable = false, entity = initialEntity };
+                if (isTownPortal)
+                {
+                    _ctx.Log($"[NAV-INTERACT] 传送门 {initialEntity.shortName} (#{initialEntity.id}) 已消失或坍塌，停止重试并回退常规路线");
+                    return new { ok = false, reason = "portal_collapsed_or_expired", zoneChanged = false, portalUnavailable = true, entity = (ScriptEntity?)null };
+                }
+                break;
+            }
+
+            if (isTownPortal && !entity.targetable)
+            {
+                _ctx.Log($"[NAV-INTERACT] 传送门 {entity.shortName} (#{entity.id}) 不可交互/已失效，立即回退常规路线");
+                return new { ok = false, reason = "portal_untargetable", zoneChanged = false, portalUnavailable = true, entity };
+            }
+
+            var s = _ctx.Snap();
+            if (expectZoneChange && s.AreaHash != beforeHash)
+                return new { ok = true, reason = "zone_changed", zoneChanged = true, portalUnavailable = false, entity };
+
+            // On later retries, step closer if still > 11 grid cells away so doorway/portal hitbox is unobstructed
+            if (i >= 2 && entity.dist > 11.0 && !_ctx.DryRun)
+            {
+                var closeOpts = new Dictionary<string, object?>(moveOpts, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 9.5,
+                    ["holdMs"] = 140,
+                };
+                stepToward(entity.x, entity.y, closeOpts);
+                _ctx.Sleep(180);
+                entity = _world.findNearest(patternOrFilter);
+                if (entity == null) break;
+                s = _ctx.Snap();
+            }
 
             var sp = _world.entityToScreen(entity);
             if (!sp.onScreen)
@@ -351,23 +532,179 @@ public sealed class NavApi
                 continue;
             }
 
-            _input.click(sp.screenX, sp.screenY, "LMB", 50);
+            // 1) Prefer exact clickable UiRoot[8] floating nameplate (Portals, AreaTransitions, Waypoints, Shrines)
+            var (clickX, clickY, targetSource) = ResolveInteractClickPoint(s, entity, sp, isPortalOrTransition, i);
+
+            // 2) Hover for 2-3 game frames (~55ms) before pressing LMB so PoE2 registers HoveredEntity instead of ground-walk!
+            if (!_ctx.DryRun)
+            {
+                _input.moveMouse(clickX, clickY);
+                _ctx.Sleep(55);
+            }
+
+            _ctx.Log($"[NAV-INTERACT] 点击 {entity.shortName} (#{i + 1}/{totalAttempts}, {targetSource}) -> ({clickX},{clickY}) dist={entity.dist:F1}");
+            _input.click(clickX, clickY, "LMB", 65);
             if (_ctx.DryRun)
-                return new { ok = true, reason = "dry_run_clicked", zoneChanged = false, entity };
+                return new { ok = true, reason = "dry_run_clicked", zoneChanged = false, portalUnavailable = false, entity };
 
             if (expectZoneChange)
             {
-                if (_game.waitForZoneChange(beforeHash, 3500))
-                    return new { ok = true, reason = "zone_changed", zoneChanged = true, entity };
+                var waitMs = i == 0 ? zoneWaitMs : Math.Max(1400, zoneWaitMs - 400);
+                if (_game.waitForZoneChange(beforeHash, waitMs))
+                    return new { ok = true, reason = "zone_changed", zoneChanged = true, portalUnavailable = false, entity };
+
+                // Fail-fast if a town portal collapsed right after clicking it (destination instance expired/closed)
+                if (isTownPortal)
+                {
+                    var afterPortal = _world.findNearest(patternOrFilter);
+                    if (afterPortal == null || !afterPortal.targetable)
+                    {
+                        _ctx.Log($"[NAV-INTERACT] 传送门 {initialEntity.shortName} (#{initialEntity.id}) 点击后消失/不可用（另一端副本可能已过期），立即切换备用路线");
+                        return new { ok = false, reason = "portal_collapsed_or_expired", zoneChanged = false, portalUnavailable = true, entity = afterPortal };
+                    }
+                }
             }
             else
             {
                 _ctx.Sleep(350);
-                return new { ok = true, reason = "clicked", zoneChanged = _ctx.Snap().AreaHash != beforeHash, entity };
+                return new { ok = true, reason = "clicked", zoneChanged = _ctx.Snap().AreaHash != beforeHash, portalUnavailable = false, entity };
             }
         }
 
-        return new { ok = false, reason = "interact_failed", zoneChanged = _ctx.Snap().AreaHash != beforeHash, entity };
+        var changed = _ctx.Snap().AreaHash != beforeHash;
+        if (!changed && isTownPortal)
+        {
+            _ctx.Log($"[NAV-INTERACT] 传送门 {initialEntity.shortName} (#{initialEntity.id}) 连续 {totalAttempts} 次未能进入（另一端无法使用或副本已重置），自动跳过并回退常规出口");
+            return new { ok = false, reason = "portal_destination_unavailable", zoneChanged = false, portalUnavailable = true, entity };
+        }
+
+        return new { ok = changed, reason = changed ? "zone_changed" : "interact_failed", zoneChanged = changed, portalUnavailable = false, entity };
+    }
+
+    private static bool IsTownPortal(ScriptEntity entity)
+    {
+        var m = entity.metadata ?? "";
+        return m.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("TownPortal", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPortalOrTransition(ScriptEntity entity)
+    {
+        if (string.Equals(entity.category, "Transition", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var m = entity.metadata ?? "";
+        return m.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Door", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Stairs", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (int ScreenX, int ScreenY, string Source) ResolveInteractClickPoint(
+        ScriptGameSnapshot s,
+        ScriptEntity entity,
+        ScriptScreenPoint sp,
+        bool isPortalOrTransition,
+        int attempt)
+    {
+        var winW = Math.Max(800, s.WindowWidth);
+        var winH = Math.Max(600, s.WindowHeight);
+        var hScale = winH / 1080.0;
+
+        int ClampX(int sx) => Math.Clamp(sx, s.WindowX + 12, s.WindowX + winW - 12);
+        int ClampY(int sy) => Math.Clamp(sy, s.WindowY + 12, s.WindowY + winH - 12);
+
+        // Attempt 0 (and Attempt 2 after stepping closer): prefer exact UiRoot[8] floating nameplate when present
+        if ((attempt == 0 || attempt == 2) && TryFindMatchingInteractLabel(s, entity, sp, out var lx, out var ly, out var labelText))
+            return (ClampX(lx), ClampY(ly), $"ui_label:{labelText}");
+
+        if (isPortalOrTransition)
+        {
+            // Sweep anchor -> vertical portal vortex/arch body -> elevated nameplate zone -> lateral arch offsets
+            var (dx, dy, tag) = (attempt % 5) switch
+            {
+                0 => (0, 0, "entity_anchor"),
+                1 => (0, -(int)Math.Round(52 * hScale), "portal_body_mid"),
+                2 => (0, -(int)Math.Round(88 * hScale), "portal_body_high"),
+                3 => (-(int)Math.Round(24 * hScale), -(int)Math.Round(52 * hScale), "portal_offset_left"),
+                _ => ((int)Math.Round(24 * hScale), -(int)Math.Round(52 * hScale), "portal_offset_right"),
+            };
+            return (ClampX(sp.screenX + dx), ClampY(sp.screenY + dy), tag);
+        }
+
+        var (ndx, ndy, ntag) = (attempt % 3) switch
+        {
+            0 => (0, 0, "entity_anchor"),
+            1 => (0, -(int)Math.Round(34 * hScale), "entity_body_mid"),
+            _ => (0, -(int)Math.Round(62 * hScale), "entity_body_high"),
+        };
+        return (ClampX(sp.screenX + ndx), ClampY(sp.screenY + ndy), ntag);
+    }
+
+    private static bool TryFindMatchingInteractLabel(
+        ScriptGameSnapshot s,
+        ScriptEntity entity,
+        ScriptScreenPoint sp,
+        out int screenX,
+        out int screenY,
+        out string matchedText)
+    {
+        screenX = 0;
+        screenY = 0;
+        matchedText = "";
+        if (s.GroundLabels is not { Count: > 0 } labels || s.WindowHeight <= 0 || s.WindowWidth <= 0)
+            return false;
+
+        var hScale = s.WindowHeight / 1080.0;
+        var maxDx = 165.0 * hScale;
+        var maxAboveDy = 230.0 * hScale;
+        var maxBelowDy = 55.0 * hScale;
+        var bestScore = double.MaxValue;
+        var found = false;
+
+        for (int i = 0; i < labels.Count; i++)
+        {
+            var lb = labels[i];
+            if (string.IsNullOrWhiteSpace(lb.Text)) continue;
+            // Exclude ground loot items so we never accidentally click a dropped item instead of a portal/transition
+            var meta = lb.Metadata ?? "";
+            if (meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Gold", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // Uniform height scaling verified on live PoE2 (virtual height 1600 -> WindowHeight)
+            var scale = s.WindowHeight / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
+            var cx = (int)Math.Round((lb.X + lb.Width * 0.5) * scale);
+            var cy = (int)Math.Round((lb.Y + lb.Height * 0.5) * scale);
+            if (cx < 12 || cx > s.WindowWidth - 12 || cy < 12 || cy > s.WindowHeight - 60)
+                continue;
+
+            var sx = s.WindowX + cx;
+            var sy = s.WindowY + cy;
+            var dx = Math.Abs(sx - sp.screenX);
+            var dy = sp.screenY - sy; // positive when label floats ABOVE entity base
+            if (dx > maxDx || dy > maxAboveDy || dy < -maxBelowDy)
+                continue;
+
+            // Favor labels floating cleanly right above the entity's screen anchor
+            var distScore = dx * 1.4 + Math.Abs(dy - 55.0 * hScale);
+            if (!string.IsNullOrWhiteSpace(entity.shortName)
+                && (lb.Text.Contains(entity.shortName, StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains(entity.shortName, StringComparison.OrdinalIgnoreCase)))
+                distScore -= 80.0;
+
+            if (distScore < bestScore)
+            {
+                bestScore = distScore;
+                screenX = sx;
+                screenY = sy;
+                matchedText = lb.Text.Length > 28 ? lb.Text[..28] : lb.Text;
+                found = true;
+            }
+        }
+
+        return found;
     }
 
     private List<(int X, int Y)>? GetOrComputePath(
@@ -404,21 +741,21 @@ public sealed class NavApi
             }
         }
 
-        var clearance = GetOrBuildWallClearance(s.AreaHash, t);
-        var path = AStarPathfinder.FindPath(
+        var clearance = BuildEffectiveDangerCost(s.AreaHash, t, now);
+        var partial = AStarPathfinder.FindGlobalPath(
             t.Walkable, t.Width, t.Height,
-            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
-            (int)destVec.X, (int)destVec.Y,
+            (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y),
+            (int)MathF.Round(destVec.X), (int)MathF.Round(destVec.Y),
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: 400_000);
 
         startIdx = 0;
-        if (path is { } pr && pr.Points.Count > 1)
+        if (partial is { Path.Points.Count: > 1 } pr)
         {
-            _cachedPoints = pr.Points;
+            _cachedPoints = pr.Path.Points;
             _cachedAreaHash = s.AreaHash;
             _cachedDest = destVec;
             _cachedAtUtc = now;
-            return pr.Points;
+            return pr.Path.Points;
         }
 
         InvalidateCache();
@@ -432,6 +769,9 @@ public sealed class NavApi
 
     private byte[]? GetOrBuildWallClearance(uint areaHash, Poe2Live.TerrainData t)
     {
+        if (_cachedAreaHash != areaHash)
+            _dynamicBlocked.Clear();
+
         if (_wallClearanceCost is not null
             && _cachedAreaHash == areaHash
             && _wallClearanceW == t.Width
@@ -441,7 +781,66 @@ public sealed class NavApi
         _wallClearanceCost = AStarPathfinder.ComputeWallClearanceCost(t.Walkable, t.Width, t.Height);
         _wallClearanceW = t.Width;
         _wallClearanceH = t.Height;
+        _cachedAreaHash = areaHash;
         return _wallClearanceCost;
+    }
+
+    private byte[]? BuildEffectiveDangerCost(uint areaHash, Poe2Live.TerrainData t, DateTime now)
+    {
+        var baseCost = GetOrBuildWallClearance(areaHash, t);
+        if (_dynamicBlocked.Count == 0)
+            return baseCost;
+
+        List<int>? expired = null;
+        foreach (var kv in _dynamicBlocked)
+        {
+            if (kv.Value <= now)
+                (expired ??= new List<int>()).Add(kv.Key);
+        }
+        if (expired != null)
+        {
+            for (int i = 0; i < expired.Count; i++)
+                _dynamicBlocked.Remove(expired[i]);
+        }
+
+        if (_dynamicBlocked.Count == 0 || baseCost is null)
+            return baseCost;
+
+        var merged = new byte[baseCost.Length];
+        Buffer.BlockCopy(baseCost, 0, merged, 0, baseCost.Length);
+        foreach (var idx in _dynamicBlocked.Keys)
+        {
+            if ((uint)idx < (uint)merged.Length)
+                merged[idx] = (byte)Math.Min(255, merged[idx] + 45);
+        }
+        return merged;
+    }
+
+    private void MarkDynamicObstacleAhead(ScriptGameSnapshot s, double destX, double destY)
+    {
+        if (s.Terrain is not { } t) return;
+        var dir = _lastStepTarget != default && (_lastStepTarget - s.PlayerGrid).LengthSquared() > 1f
+            ? _lastStepTarget - s.PlayerGrid
+            : new NumVec2((float)(destX - s.PlayerGrid.X), (float)(destY - s.PlayerGrid.Y));
+        var len = dir.Length();
+        if (len < 0.01f) return;
+        dir /= len;
+
+        var expireAt = _ctx.Clock.UtcNow.AddSeconds(DynamicBlockedTtlSec);
+        var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * 5f);
+        var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * 5f);
+        for (int dy = -3; dy <= 3; dy++)
+        {
+            var ny = cy + dy;
+            if ((uint)ny >= (uint)t.Height) continue;
+            var row = ny * t.Width;
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                var nx = cx + dx;
+                if ((uint)nx >= (uint)t.Width) continue;
+                _dynamicBlocked[row + nx] = expireAt;
+            }
+        }
     }
 
     private static (int X, int Y) SelectCornerSafeWaypoint(
@@ -451,8 +850,11 @@ public sealed class NavApi
         NumVec2 playerGrid,
         float stepGrid)
     {
-        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
-        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
+        var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
+        var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
+        // Critical fix: players pressed against a wall often round onto a walkable==0 edge cell.
+        // Snap origin to nearest walkable cell so HasLineOfSight doesn't falsely reject every lookahead point.
+        var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
         var start = Math.Clamp(startIdx, 0, points.Count - 1);
         var chosen = points[Math.Min(start + 1, points.Count - 1)];
         var foundClear = false;
@@ -462,20 +864,20 @@ public sealed class NavApi
         {
             var pt = points[i];
             var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
-            if (d < 2.0f && i < points.Count - 1) continue;
+            if (d < 3.0f && i < points.Count - 1) continue;
             if (d > stepGrid && (foundClear || foundLos)) break;
 
             if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y, clearanceRadius: 1))
             {
                 chosen = pt;
-                if (d >= 2.0f) foundClear = true;
+                if (d >= 3.0f) foundClear = true;
                 if (d >= stepGrid) break;
             }
             else if (!foundClear && AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y))
             {
                 chosen = pt;
-                if (d >= 2.0f) foundLos = true;
-                if (d >= stepGrid * 0.65f) break;
+                if (d >= 3.0f) foundLos = true;
+                if (d >= stepGrid * 0.7f) break;
             }
             else if (foundClear || foundLos)
             {
@@ -494,33 +896,42 @@ public sealed class NavApi
         if (s.Terrain is { } t)
         {
             var clearance = GetOrBuildWallClearance(s.AreaHash, t);
-            var blockedDir = new NumVec2((float)(destX - s.PlayerGrid.X), (float)(destY - s.PlayerGrid.Y));
+            var blockedDir = _lastStepTarget != default && (_lastStepTarget - s.PlayerGrid).LengthSquared() > 1f
+                ? _lastStepTarget - s.PlayerGrid
+                : new NumVec2((float)(destX - s.PlayerGrid.X), (float)(destY - s.PlayerGrid.Y));
             var blen = blockedDir.Length();
             blockedDir = blen > 0.01f ? blockedDir / blen : NumVec2.UnitX;
 
             var bestScore = float.NegativeInfinity;
-            var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
-            var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+            var rawPx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+            var rawPy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+            // Critical fix: snap player cell out of [0] wall edge before testing escape LOS rays!
+            var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
             var sideSign = (attempt % 2 == 1) ? 1f : -1f;
 
-            for (int k = 0; k < 12; k++)
+            for (int k = 0; k < 16; k++)
             {
-                var angle = k * (MathF.PI * 2f / 12f);
+                var angle = k * (MathF.PI * 2f / 16f);
                 var dir = new NumVec2(MathF.Cos(angle), MathF.Sin(angle));
-                foreach (var dist in new[] { 14f, 9f })
+                foreach (var dist in new[] { 18f, 12f, 7f })
                 {
-                    var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * dist);
-                    var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * dist);
+                    var cx = (int)MathF.Round(px + dir.X * dist);
+                    var cy = (int)MathF.Round(py + dir.Y * dist);
                     if ((uint)cx >= (uint)t.Width || (uint)cy >= (uint)t.Height) continue;
                     var idx = cy * t.Width + cx;
-                    if (t.Walkable[idx] == 0) continue;
+                    var walkVal = t.Walkable[idx];
+                    if (walkVal == 0) continue;
                     if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, cx, cy)) continue;
 
                     var wallPenalty = clearance is not null && idx < clearance.Length ? clearance[idx] : 0;
-                    // Prefer open cells (low wall penalty) and perpendicular/away from blocked direction
+                    var dynPenalty = _dynamicBlocked.ContainsKey(idx) ? 20f : 0f;
+                    // Prefer open cells (high native clearance nibble 4/5, low wall penalty), perpendicular or backing away from wall
                     var dotBlocked = NumVec2.Dot(dir, blockedDir);
                     var cross = blockedDir.X * dir.Y - blockedDir.Y * dir.X;
-                    var score = (12f - wallPenalty) * 3f + (1f - MathF.Abs(dotBlocked)) * 6f + cross * sideSign * 2f - MathF.Max(0f, dotBlocked) * 8f;
+                    var score = walkVal * 4f + (14f - wallPenalty) * 2.5f - dynPenalty
+                        + (1f - MathF.Abs(dotBlocked)) * 6f
+                        + cross * sideSign * 3f
+                        - MathF.Max(0f, dotBlocked) * 12f;
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -530,23 +941,49 @@ public sealed class NavApi
                     }
                 }
             }
+
+            // Secondary fallback if every ray was blocked (tight alcove): head straight to nearest high-clearance open cell.
+            if (!foundOpen)
+            {
+                var (ox, oy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 4, maxRadius: 20);
+                if (t.Walkable[oy * t.Width + ox] != 0 && (ox != rawPx || oy != rawPy))
+                {
+                    escapeX = ox;
+                    escapeY = oy;
+                    foundOpen = true;
+                }
+            }
         }
 
         if (foundOpen)
         {
             var (sx, sy) = ComputeSafeMoveScreenPoint(s, escapeX, escapeY);
-            if (_ctx.EnsureForegroundOrDryRun($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})"))
+            if (_ctx.EnsureInputReady($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})", needsMouse: true))
             {
                 _ctx.EffectiveInput.MouseMove(sx, sy);
                 if (attempt >= 2)
-                    _ctx.EffectiveInput.Tap(0x20, 40, _ctx.CancellationToken); // Space roll toward open cell
+                {
+                    _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken); // Space roll toward open floor
+                    _ctx.Sleep(120);
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 220, _ctx.CancellationToken);
+                }
                 else
-                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 180, _ctx.CancellationToken);
+                {
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 240, _ctx.CancellationToken);
+                }
             }
         }
         else
         {
-            _input.tap("Space", 40);
+            // Never dodge-roll blindly toward the wall! Point opposite to blocked direction first.
+            var oppositeX = s.PlayerGrid.X - (destX - s.PlayerGrid.X);
+            var oppositeY = s.PlayerGrid.Y - (destY - s.PlayerGrid.Y);
+            var (sx, sy) = ComputeSafeMoveScreenPoint(s, oppositeX, oppositeY);
+            if (_ctx.EnsureInputReady($"cornerUnstuckFallback -> ({oppositeX:F0},{oppositeY:F0})", needsMouse: true))
+            {
+                _ctx.EffectiveInput.MouseMove(sx, sy);
+                _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken);
+            }
         }
     }
 
@@ -557,31 +994,5 @@ public sealed class NavApi
     }
 
     private (int screenX, int screenY) ComputeSafeMoveScreenPoint(ScriptGameSnapshot s, double targetGx, double targetGy)
-    {
-        var w = Math.Max(800, s.WindowWidth);
-        var h = Math.Max(600, s.WindowHeight);
-        var sp = _world.gridToScreen(targetGx, targetGy);
-        int cx, cy;
-        if (sp.onScreen && sp.x > 0 && sp.y > 0)
-        {
-            cx = sp.x;
-            cy = sp.y;
-        }
-        else
-        {
-            // Fallback: isometric screen direction from player toward target grid cell
-            var delta = new Vector2 { X = (float)(targetGx - s.PlayerGrid.X), Y = (float)(targetGy - s.PlayerGrid.Y) };
-            var md = MapProjection.GridDeltaToMapDelta(delta, 1f);
-            var len = MathF.Sqrt(md.X * md.X + md.Y * md.Y);
-            var dirX = len > 0.001f ? md.X / len : 0f;
-            var dirY = len > 0.001f ? md.Y / len : -1f;
-            cx = (int)(w * 0.5f + dirX * w * 0.28f);
-            cy = (int)(h * 0.46f + dirY * h * 0.25f);
-        }
-
-        // Clamp inside safe playable box so we never click bottom skill/flask HUD or top bar
-        cx = Math.Clamp(cx, (int)(w * 0.14f), (int)(w * 0.86f));
-        cy = Math.Clamp(cy, (int)(h * 0.14f), (int)(h * 0.78f));
-        return (s.WindowX + cx, s.WindowY + cy);
-    }
+        => Modules.NavigatorService.ComputeSafeScreenPoint(s, targetGx, targetGy);
 }

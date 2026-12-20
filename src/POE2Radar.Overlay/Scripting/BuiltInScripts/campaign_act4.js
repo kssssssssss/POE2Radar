@@ -464,12 +464,18 @@ function engageVisibleBoss(areaLabel, areaHash, plan) {
     }
   }
 
-  combat.clearNearby({
-    radius: Math.max(CONFIG.combatRadius, 65),
-    skills: CONFIG.skills,
-    kiteHpPct: CONFIG.kiteHpPct,
-    timeoutMs: script.isDryRun() ? 1500 : 18000,
-  });
+  if (typeof combat.fightBoss === "function") {
+    const br = combat.fightBoss(targetBoss, { timeoutMs: script.isDryRun() ? 1500 : 25000 });
+    if (br && (br.defeated || br.reason === "player_died") && typeof build !== "undefined" && typeof build.analyzeCombatAndGear === "function") {
+      const gd = build.analyzeCombatAndGear(targetBoss.metadata);
+      if (gd && gd.recommendationsZh && gd.recommendationsZh.length > 0) log("[GEAR-DIAG] " + gd.recommendationsZh.join(" | "));
+    }
+  } else {
+    combat.clearNearby({ radius: Math.max(CONFIG.combatRadius, 65), skills: CONFIG.skills, kiteHpPct: CONFIG.kiteHpPct, timeoutMs: script.isDryRun() ? 1500 : 18000 });
+  }
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    loot.pickupNearby({ maxDist: 55, maxItems: 8, dangerRadius: 24 });
+  }
 
   if (game.areaHash() !== areaHash) return { acted: true, killed: false };
 
@@ -796,6 +802,30 @@ function runAct4Campaign() {
         log("[Act4] 未进入游戏地图，安全结束 / Not in-game, exiting cleanly.");
         break;
       }
+    }
+
+    // 启动/每拍生存自检：死亡自动重生 + 地面爆炸/预警主动翻滚躲避
+    if ((typeof player.isDead === "function" && player.isDead()) ||
+        (typeof ui.isResurrectOpen === "function" && ui.isResurrectOpen())) {
+      script.setStep("检测到角色死亡，正在点击重生...");
+      log("[生存] 检测到角色死亡，尝试点击重生");
+      if (typeof ui.clickResurrect === "function") ui.clickResurrect();
+      if (!script.isDryRun()) sleep(600);
+      continue;
+    }
+    if (typeof world.inHazard === "function" && world.inHazard()) {
+      script.setStep("检测到地面危险技能，翻滚躲避...");
+      if (typeof combat.dodgeHazard === "function") combat.dodgeHazard();
+      if (!script.isDryRun()) sleep(140);
+      continue;
+    }
+
+    // 构筑引擎联动：按角色等级/章节自动同步多技能战斗循环、提示新解锁宝石并检测未分配天赋点
+    if (typeof build !== "undefined" && typeof build.checkLevelUpProgression === "function") {
+      build.checkLevelUpProgression({ autoAssistInTown: true });
+    }
+    if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+      loot.pickupNearby({ maxDist: 42, maxItems: 4, dangerRadius: 28 });
     }
 
     const rawArea = game.areaCode();

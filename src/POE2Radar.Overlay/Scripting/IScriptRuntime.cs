@@ -5,6 +5,21 @@ using POE2Radar.Overlay.Input;
 
 namespace POE2Radar.Overlay.Scripting;
 
+public sealed record MinionSnapshotInfo(
+    string OwnerCharacterId,
+    bool OwnerVerified,
+    string ObservationState, // Unknown | Verified | Simulated
+    int ActivePersistentCount,
+    int ActiveTemporaryCount,
+    int PlannedPersistentCap,
+    int DeadRespawningCount,
+    int UnverifiedFriendlyCount,
+    int TotalMinionDamageDealt,
+    int MinionAttackTicks,
+    bool MinionsActivelyAttacking,
+    int CorpsesNearby,
+    IReadOnlyList<POE2Radar.Core.BuildEngine.MinionUnitStatus>? Units = null);
+
 /// <summary>
 /// Thread-safe snapshot of live game state consumed by the ScriptEngine worker thread.
 /// </summary>
@@ -32,7 +47,11 @@ public sealed record ScriptGameSnapshot(
     int WindowHeight,
     Poe2Live.NpcDialogInfo? NpcDialog = null,
     IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
-    Poe2Live.ResurrectDialogInfo? ResurrectDialog = null);
+    Poe2Live.ResurrectDialogInfo? ResurrectDialog = null,
+    Poe2Live.ProgressionUiInfo? ProgressionUi = null,
+    IReadOnlyList<Poe2Live.GroundLabelInfo>? GroundLabels = null,
+    DateTime? CapturedAtUtc = null,
+    MinionSnapshotInfo? Minions = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production
@@ -40,6 +59,7 @@ public sealed record ScriptGameSnapshot(
 /// </summary>
 public interface IScriptInput
 {
+    InputCapabilities Capabilities => InputCapabilities.Virtual;
     void KeyDown(ushort vk);
     void KeyUp(ushort vk);
     void Tap(ushort vk, int holdMs, CancellationToken ct);
@@ -53,6 +73,7 @@ public interface IScriptInput
 internal sealed class NativeScriptInput : IScriptInput
 {
     public static readonly NativeScriptInput Instance = new();
+    public InputCapabilities Capabilities => InputCapabilities.Foreground(restoreCursor: false);
     public void KeyDown(ushort vk) => SendInputNative.KeyDown(vk);
     public void KeyUp(ushort vk) => SendInputNative.KeyUp(vk);
     public void Tap(ushort vk, int holdMs, CancellationToken ct) => SendInputNative.Tap(vk, holdMs, ct);

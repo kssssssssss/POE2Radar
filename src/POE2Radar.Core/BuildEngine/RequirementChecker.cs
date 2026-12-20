@@ -12,6 +12,42 @@ public static class RequirementChecker
         ArgumentNullException.ThrowIfNull(stats);
 
         var issues = new List<BilingualText>();
+        bool unarmedKeystoneAllocated = !string.IsNullOrWhiteSpace(profile.Scaling.UnarmedKeystoneNodeId)
+            && character.AllocatedPassiveIds.Contains(profile.Scaling.UnarmedKeystoneNodeId, StringComparer.OrdinalIgnoreCase);
+
+        // Two-handed occupancy guard (Bow + Quiver is allowed; other 2H weapons forbid OffHand)
+        if (character.EquippedItems.TryGetValue(EquipmentSlot.MainHand, out var mh)
+            && mh is not null
+            && character.EquippedItems.TryGetValue(EquipmentSlot.OffHand, out var oh)
+            && oh is not null)
+        {
+            bool isBow = mh.ItemType.Contains("Bow", StringComparison.OrdinalIgnoreCase);
+            bool isQuiver = oh.ItemType.Contains("Quiver", StringComparison.OrdinalIgnoreCase);
+            bool twoHand = mh.IsTwoHanded || mh.ItemType.Contains("Quarterstaff", StringComparison.OrdinalIgnoreCase) || mh.ItemType.Contains("Staff", StringComparison.OrdinalIgnoreCase) || isBow;
+            if (twoHand && !(isBow && isQuiver))
+            {
+                issues.Add(new BilingualText(
+                    $"Two-handed Main Hand '{mh.Name}' cannot be equipped together with Off Hand '{oh.Name}'.",
+                    $"双手主手「{(string.IsNullOrWhiteSpace(mh.NameZh) ? mh.Name : mh.NameZh)}」不可与副手「{(string.IsNullOrWhiteSpace(oh.NameZh) ? oh.Name : oh.NameZh)}」同时装备。"));
+            }
+        }
+
+        // Unarmed keystone constraint: once allocated, equipping MainHand or OffHand breaks Hollow Palm / Unarmed condition
+        if (unarmedKeystoneAllocated)
+        {
+            if (character.EquippedItems.TryGetValue(EquipmentSlot.MainHand, out var armedMh) && armedMh is not null)
+            {
+                issues.Add(new BilingualText(
+                    $"Main Hand '{armedMh.Name}' invalidates unarmed keystone '{profile.Scaling.UnarmedKeystoneNodeId}' (both hand slots must stay empty).",
+                    $"主手装备「{(string.IsNullOrWhiteSpace(armedMh.NameZh) ? armedMh.Name : armedMh.NameZh)}」会破坏空手基石「{profile.Scaling.UnarmedKeystoneNodeId}」（主副手必须保持空置）。"));
+            }
+            if (character.EquippedItems.TryGetValue(EquipmentSlot.OffHand, out var armedOh) && armedOh is not null)
+            {
+                issues.Add(new BilingualText(
+                    $"Off Hand '{armedOh.Name}' invalidates unarmed keystone '{profile.Scaling.UnarmedKeystoneNodeId}' (both hand slots must stay empty).",
+                    $"副手装备「{(string.IsNullOrWhiteSpace(armedOh.NameZh) ? armedOh.Name : armedOh.NameZh)}」会破坏空手基石「{profile.Scaling.UnarmedKeystoneNodeId}」（主副手必须保持空置）。"));
+            }
+        }
 
         foreach (var (slot, item) in character.EquippedItems.OrderBy(kv => kv.Key))
         {
@@ -66,6 +102,12 @@ public static class RequirementChecker
         var issues = new List<BilingualText>();
         var gemMap = BuildGemMap(profile);
         string mainHandType = GetMainHandType(character);
+        bool unarmedKeystoneAllocated = !string.IsNullOrWhiteSpace(profile.Scaling.UnarmedKeystoneNodeId)
+            && character.AllocatedPassiveIds.Contains(profile.Scaling.UnarmedKeystoneNodeId, StringComparer.OrdinalIgnoreCase)
+            && !character.EquippedItems.ContainsKey(EquipmentSlot.MainHand)
+            && !character.EquippedItems.ContainsKey(EquipmentSlot.OffHand);
+        if (unarmedKeystoneAllocated)
+            mainHandType = "Unarmed|Quarterstaff";
 
         foreach (var owned in character.OwnedGems)
         {
@@ -201,6 +243,12 @@ public static class RequirementChecker
         var gemMap = BuildGemMap(profile);
         var ownedMap = BuildOwnedGemMap(character);
         string mainHandType = GetMainHandType(character);
+        bool unarmedKeystoneAllocated = !string.IsNullOrWhiteSpace(profile.Scaling.UnarmedKeystoneNodeId)
+            && character.AllocatedPassiveIds.Contains(profile.Scaling.UnarmedKeystoneNodeId, StringComparer.OrdinalIgnoreCase)
+            && !character.EquippedItems.ContainsKey(EquipmentSlot.MainHand)
+            && !character.EquippedItems.ContainsKey(EquipmentSlot.OffHand);
+        if (unarmedKeystoneAllocated)
+            mainHandType = "Unarmed|Quarterstaff";
         var evaluatedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         int spiritBudgetRemaining = Math.Max(0, stats.SpiritMax);
@@ -488,10 +536,13 @@ public static class RequirementChecker
         if (string.IsNullOrWhiteSpace(equippedType))
             return false;
 
-        foreach (var allowed in allowedTypes)
+        foreach (var part in equippedType.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (string.Equals(equippedType, allowed, StringComparison.OrdinalIgnoreCase))
-                return true;
+            foreach (var allowed in allowedTypes)
+            {
+                if (string.Equals(part, allowed, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
         }
 
         return false;
@@ -568,5 +619,27 @@ public static class RequirementChecker
         }
 
         return (string.Join(", ", enParts), string.Join("、", zhParts));
+    }
+
+    /// <summary>
+    /// Normalizes a requirement-issue message to its canonical subject+kind key by stripping
+    /// variable numeric shortfall amounts (e.g. "short by Dex +25" vs "short by Dex +5"),
+    /// so partially improving an existing attribute/spirit gap is never misclassified as a newly broken requirement.
+    /// </summary>
+    public static string NormalizeIssueKey(string en)
+    {
+        if (string.IsNullOrWhiteSpace(en)) return "";
+        var s = en.Trim();
+        int idx = s.IndexOf(" (short", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0) s = s[..idx];
+        idx = s.IndexOf(" (current", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0) s = s[..idx];
+        idx = s.IndexOf(": short by", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0) s = s[..idx];
+        idx = s.IndexOf(" — short by", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0) s = s[..idx];
+        idx = s.IndexOf(" short by", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0) s = s[..idx];
+        return s.TrimEnd('.', ' ', ':');
     }
 }

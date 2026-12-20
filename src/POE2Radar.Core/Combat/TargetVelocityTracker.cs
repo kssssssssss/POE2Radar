@@ -1,0 +1,215 @@
+using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Game;
+
+namespace POE2Radar.Core.Combat;
+
+/// <summary>
+/// Causal, snapshot-only entity velocity estimator and analytical projectile lead solver.
+/// Uses ONLY past observed snapshots (never reads simulator ground-truth velocity or future state).
+/// Detects sudden stops rapidly and clamps lead points inside walkable arena bounds.
+/// </summary>
+public sealed class TargetVelocityTracker
+{
+    private const int MaxSamplesPerEntity = 8;
+    private readonly Dictionary<uint, Queue<(long TimeMs, NumVec2 Pos)>> _history = new();
+    private readonly Dictionary<uint, long> _lastReversalMs = new();
+    private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
+
+    public void Observe(long nowMs, IEnumerable<(uint Id, NumVec2 Pos)> entities)
+    {
+        foreach (var (id, pos) in entities)
+            ObserveOne(nowMs, id, pos);
+    }
+
+    public void ObserveOne(long nowMs, uint id, NumVec2 pos)
+    {
+        if (!_history.TryGetValue(id, out var q))
+        {
+            q = new Queue<(long, NumVec2)>(MaxSamplesPerEntity + 1);
+            _history[id] = q;
+        }
+
+        // Ignore duplicate-timestamp frames without position delta
+        if (q.Count > 0)
+        {
+            var last = q.Last();
+            if (nowMs <= last.TimeMs)
+                return;
+        }
+
+        q.Enqueue((nowMs, pos));
+        while (q.Count > MaxSamplesPerEntity)
+            q.Dequeue();
+
+        if (_oscBounds.TryGetValue(id, out var b))
+            _oscBounds[id] = (MathF.Min(b.MinX, pos.X), MathF.Max(b.MaxX, pos.X), MathF.Min(b.MinY, pos.Y), MathF.Max(b.MaxY, pos.Y));
+        else
+            _oscBounds[id] = (pos.X, pos.X, pos.Y, pos.Y);
+    }
+
+    public void Clear()
+    {
+        _history.Clear();
+        _lastReversalMs.Clear();
+        _oscBounds.Clear();
+    }
+
+    /// <summary>
+    /// Estimates causal instantaneous velocity (cells/sec) from recent observations.
+    /// Returns zero if the target stopped between the two most recent observations or
+    /// if observations are stale (> 450ms).
+    /// </summary>
+    public NumVec2 EstimateVelocity(uint entityId, long nowMs)
+    {
+        if (!_history.TryGetValue(entityId, out var q) || q.Count < 2)
+            return NumVec2.Zero;
+
+        var samples = q.ToArray();
+        var latest = samples[^1];
+        if (nowMs - latest.TimeMs > 450)
+            return NumVec2.Zero;
+
+        // Instant sudden-stop detection: if the most recent interval (>=35ms) had near-zero displacement, target stopped!
+        var prev = samples[^2];
+        var recentDtMs = latest.TimeMs - prev.TimeMs;
+        var recentDisp = latest.Pos - prev.Pos;
+        if (recentDtMs >= 35 && recentDisp.Length() < 0.08f)
+            return NumVec2.Zero;
+
+        // Also detect rapid reversal: if the last step opposes the previous step, record reversal timestamp
+        if (samples.Length >= 3)
+        {
+            var prev2 = samples[^3];
+            var olderDisp = prev.Pos - prev2.Pos;
+            if (olderDisp.LengthSquared() > 0.04f && recentDisp.LengthSquared() > 0.04f
+                && NumVec2.Dot(olderDisp, recentDisp) < 0f)
+            {
+                _lastReversalMs[entityId] = latest.TimeMs;
+                if (recentDtMs >= 15)
+                {
+                    var vRev = recentDisp / (recentDtMs / 1000f);
+                    return ClampSpeed(vRev, 35f);
+                }
+            }
+        }
+
+        // Otherwise pick the best causal anchor 50..260ms before latest for low-noise velocity estimate
+        (long TimeMs, NumVec2 Pos) anchor = prev;
+        for (int i = samples.Length - 2; i >= 0; i--)
+        {
+            var dt = latest.TimeMs - samples[i].TimeMs;
+            if (dt >= 50 && dt <= 260)
+            {
+                anchor = samples[i];
+                break;
+            }
+        }
+
+        var dtMs = latest.TimeMs - anchor.TimeMs;
+        if (dtMs < 15) return NumVec2.Zero;
+
+        var vel = (latest.Pos - anchor.Pos) / (dtMs / 1000f);
+        if (vel.Length() < 0.9f)
+            return NumVec2.Zero;
+
+        return ClampSpeed(vel, 35f);
+    }
+
+    /// <summary>
+    /// Computes an analytical projectile intercept aim point using causal velocity only.
+    /// For non-projectile skills or stationary targets, returns <paramref name="currentTargetPos"/>.
+    /// </summary>
+    public (NumVec2 AimGrid, float LeadTimeSec, NumVec2 EstimatedVelocity) ComputeLeadAimPoint(
+        NumVec2 shooterPos,
+        uint targetId,
+        NumVec2 currentTargetPos,
+        float projectileSpeed,
+        long nowMs,
+        Poe2Live.TerrainData? terrain,
+        float extraLatencySec = 0f,
+        float maxLeadSec = 0.65f)
+    {
+        var vel = EstimateVelocity(targetId, nowMs);
+        if (projectileSpeed <= 1f || vel.LengthSquared() < 0.8f)
+            return (currentTargetPos, 0f, vel);
+
+        var rel = currentTargetPos - shooterPos;
+        // Solve |rel + vel * t|^2 = (s * t)^2 -> (v.v - s^2) t^2 + 2(rel.v) t + rel.rel = 0
+        var a = NumVec2.Dot(vel, vel) - projectileSpeed * projectileSpeed;
+        var b = 2f * NumVec2.Dot(rel, vel);
+        var c = NumVec2.Dot(rel, rel);
+
+        float tHit;
+        if (MathF.Abs(a) < 1e-4f)
+        {
+            tHit = b < -1e-4f ? -c / b : rel.Length() / projectileSpeed;
+        }
+        else
+        {
+            var disc = b * b - 4f * a * c;
+            if (disc < 0f)
+            {
+                tHit = rel.Length() / projectileSpeed;
+            }
+            else
+            {
+                var sqrtD = MathF.Sqrt(disc);
+                var t1 = (-b - sqrtD) / (2f * a);
+                var t2 = (-b + sqrtD) / (2f * a);
+                if (t1 > 0f && t2 > 0f) tHit = MathF.Min(t1, t2);
+                else if (t1 > 0f) tHit = t1;
+                else if (t2 > 0f) tHit = t2;
+                else tHit = rel.Length() / projectileSpeed;
+            }
+        }
+
+        var leadSec = Math.Clamp(tHit + MathF.Max(0f, extraLatencySec), 0f, maxLeadSec);
+        var aim = currentTargetPos + vel * leadSec;
+
+        // For causally observed oscillating/reversing targets, reflect excess lead back inside observed envelope
+        if (_lastReversalMs.TryGetValue(targetId, out var revAt) && (nowMs - revAt) <= 2500
+            && _oscBounds.TryGetValue(targetId, out var bounds))
+        {
+            static float ReflectBound(float v, float min, float max)
+            {
+                if (max - min < 1.5f) return Math.Clamp(v, min, max);
+                if (v > max) return Math.Clamp(max - (v - max), min, max);
+                if (v < min) return Math.Clamp(min + (min - v), min, max);
+                return v;
+            }
+            aim = new NumVec2(
+                ReflectBound(aim.X, bounds.MinX, bounds.MaxX),
+                ReflectBound(aim.Y, bounds.MinY, bounds.MaxY));
+        }
+
+        // If the predicted intercept extends into a wall, walk back toward currentTargetPos
+        if (terrain is not null && !IsWalkable(terrain, aim.X, aim.Y))
+        {
+            for (float frac = 0.8f; frac >= 0f; frac -= 0.2f)
+            {
+                var cand = currentTargetPos + vel * (leadSec * frac);
+                if (IsWalkable(terrain, cand.X, cand.Y))
+                {
+                    aim = cand;
+                    leadSec *= frac;
+                    break;
+                }
+            }
+        }
+
+        return (aim, leadSec, vel);
+    }
+
+    private static NumVec2 ClampSpeed(NumVec2 v, float maxSpeed)
+    {
+        var len = v.Length();
+        return len > maxSpeed ? v * (maxSpeed / len) : v;
+    }
+
+    private static bool IsWalkable(Poe2Live.TerrainData t, float gx, float gy)
+    {
+        var x = (int)MathF.Round(gx);
+        var y = (int)MathF.Round(gy);
+        return (uint)x < (uint)t.Width && (uint)y < (uint)t.Height && t.Walkable[y * t.Width + x] != 0;
+    }
+}

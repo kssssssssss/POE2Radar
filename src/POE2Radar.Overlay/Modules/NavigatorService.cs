@@ -387,8 +387,9 @@ public sealed class NavigatorService
 
         var blockX = Math.Clamp((int)MathF.Round(playerGrid.X + step.X * 2f), 0, terrain.Width - 1);
         var blockY = Math.Clamp((int)MathF.Round(playerGrid.Y + step.Y * 2f), 0, terrain.Height - 1);
-        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
-        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+        var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
+        var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+        var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
 
         lock (_lock)
         {
@@ -449,12 +450,12 @@ public sealed class NavigatorService
 
         var walkable = BuildEffectiveWalkable(terrain, blockedSnapshot, startX, startY, goalX, goalY);
         var clearance = GetOrBuildWallClearance(terrain);
-        var pathResult = AStarPathfinder.FindPath(
+        var pathResult = AStarPathfinder.FindGlobalPath(
             walkable, terrain.Width, terrain.Height, startX, startY, goalX, goalY,
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: AStarMaxNodes);
 
         startIdx = 0;
-        if (pathResult is not { } pr || pr.Points.Count == 0)
+        if (pathResult is not { Path: var pr } || pr.Points.Count == 0)
         {
             lock (_lock)
             {
@@ -534,8 +535,9 @@ public sealed class NavigatorService
         int startIdx,
         NumVec2 playerGrid)
     {
-        var px = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
-        var py = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+        var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
+        var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
+        var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
         var start = Math.Clamp(startIdx, 0, path.Count - 1);
         var bestVisible = path[Math.Min(start + 1, path.Count - 1)];
         var foundClear = false;
@@ -629,6 +631,11 @@ public sealed class NavigatorService
         => terrain is { Walkable: not null, Width: > 0, Height: > 0 }
            && (long)terrain.Width * terrain.Height <= terrain.Walkable.Length;
 
+    private readonly record struct ScreenRect(int Left, int Top, int Right, int Bottom)
+    {
+        public bool Contains(int x, int y) => x >= Left && x <= Right && y >= Top && y <= Bottom;
+    }
+
     internal static (int ScreenX, int ScreenY) ComputeSafeScreenPoint(ScriptGameSnapshot snap, double targetGx, double targetGy)
     {
         var w = Math.Max(800, snap.WindowWidth);
@@ -660,9 +667,184 @@ public sealed class NavigatorService
             cy = (int)(h * 0.46f + dirY * h * 0.25f);
         }
 
-        cx = Math.Clamp(cx, (int)(w * 0.14f), (int)(w * 0.86f));
-        cy = Math.Clamp(cy, (int)(h * 0.14f), (int)(h * 0.78f));
+        var minX = (int)(w * 0.14f);
+        var maxX = (int)(w * 0.86f);
+        var minY = (int)(h * 0.14f);
+        var maxY = (int)(h * 0.78f);
+        cx = Math.Clamp(cx, minX, maxX);
+        cy = Math.Clamp(cy, minY, maxY);
+
+        (cx, cy) = AvoidInteractableScreenHitboxes(snap, w, h, minX, maxX, minY, maxY, cx, cy);
         return (snap.WindowX + cx, snap.WindowY + cy);
+    }
+
+    /// <summary>
+    /// Deflects movement/kite LMB click points off Checkpoints, Waypoints, Area Transitions, Portals,
+    /// NPCs, Chests, Shrines, and floating UiRoot[8] labels so combat movement never misclicks them.
+    /// </summary>
+    private static (int ClientX, int ClientY) AvoidInteractableScreenHitboxes(
+        ScriptGameSnapshot snap,
+        int w,
+        int h,
+        int minX,
+        int maxX,
+        int minY,
+        int maxY,
+        int cx,
+        int cy)
+    {
+        var forbidden = CollectInteractableScreenRects(snap, w, h);
+        if (forbidden.Count == 0 || !HitsAnyRect(forbidden, cx, cy))
+            return (cx, cy);
+
+        var originX = w * 0.5f;
+        var originY = h * 0.46f;
+        if (snap.CameraMatrix is { Length: >= 16 })
+        {
+            var playerProj = CameraProjection.GridToScreen(
+                snap.PlayerGrid.X,
+                snap.PlayerGrid.Y,
+                snap.PlayerWorld.Z,
+                snap.CameraMatrix,
+                snap.WindowX,
+                snap.WindowY,
+                snap.WindowWidth,
+                snap.WindowHeight);
+            if (playerProj.OnScreen && playerProj.ClientX > 0 && playerProj.ClientY > 0)
+            {
+                originX = playerProj.ClientX;
+                originY = playerProj.ClientY;
+            }
+        }
+
+        var vx = cx - originX;
+        var vy = cy - originY;
+        var dist = MathF.Sqrt(vx * vx + vy * vy);
+        if (dist < 24f)
+        {
+            vx = 0f;
+            vy = -MathF.Max(80f, h * 0.14f);
+            dist = MathF.Abs(vy);
+        }
+        var baseAngle = MathF.Atan2(vy, vx);
+
+        // 1) Try shorter steps along the exact same movement ray first (keeps intended kite direction).
+        ReadOnlySpan<float> sameRayScales = [0.72f, 0.52f, 0.36f, 1.22f];
+        for (int i = 0; i < sameRayScales.Length; i++)
+        {
+            var tx = Math.Clamp((int)MathF.Round(originX + vx * sameRayScales[i]), minX, maxX);
+            var ty = Math.Clamp((int)MathF.Round(originY + vy * sameRayScales[i]), minY, maxY);
+            if (!HitsAnyRect(forbidden, tx, ty))
+                return (tx, ty);
+        }
+
+        // 2) Try symmetric small angular deflections around the intended movement ray.
+        ReadOnlySpan<float> angleOffsetsDeg = [18f, -18f, 36f, -36f, 54f, -54f, 75f, -75f, 100f, -100f];
+        ReadOnlySpan<float> radialScales = [1.0f, 0.72f, 0.50f, 1.25f];
+        for (int rIdx = 0; rIdx < radialScales.Length; rIdx++)
+        {
+            var rad = MathF.Max(64f, dist * radialScales[rIdx]);
+            for (int aIdx = 0; aIdx < angleOffsetsDeg.Length; aIdx++)
+            {
+                var ang = baseAngle + angleOffsetsDeg[aIdx] * (MathF.PI / 180f);
+                var tx = Math.Clamp((int)MathF.Round(originX + MathF.Cos(ang) * rad), minX, maxX);
+                var ty = Math.Clamp((int)MathF.Round(originY + MathF.Sin(ang) * rad), minY, maxY);
+                if (!HitsAnyRect(forbidden, tx, ty))
+                    return (tx, ty);
+            }
+        }
+
+        return (cx, cy);
+    }
+
+    private static List<ScreenRect> CollectInteractableScreenRects(ScriptGameSnapshot snap, int w, int h)
+    {
+        var rects = new List<ScreenRect>();
+        var hScale = h / 1080f;
+
+        if (snap.GroundLabels is { Count: > 0 } labels)
+        {
+            var pad = (int)MathF.Round(16f * hScale);
+            for (int i = 0; i < labels.Count; i++)
+            {
+                var lb = labels[i];
+                var scale = h / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
+                var left = (int)Math.Round(lb.X * scale) - pad;
+                var top = (int)Math.Round(lb.Y * scale) - pad;
+                var right = (int)Math.Round((lb.X + lb.Width) * scale) + pad;
+                var bottom = (int)Math.Round((lb.Y + lb.Height) * scale) + pad;
+                if (right < 0 || left > w || bottom < 0 || top > h) continue;
+                rects.Add(new ScreenRect(left, top, right, bottom));
+            }
+        }
+
+        if (snap.CameraMatrix is { Length: >= 16 } && snap.Entities is { Count: > 0 } entities)
+        {
+            var halfW = (int)MathF.Round(54f * hScale);
+            var topPad = (int)MathF.Round(96f * hScale);
+            var botPad = (int)MathF.Round(34f * hScale);
+
+            for (int i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (!IsAccidentalInteractRisk(e)) continue;
+                if ((e.Grid - snap.PlayerGrid).LengthSquared() > 95f * 95f) continue;
+
+                var ep = CameraProjection.GridToScreen(
+                    e.Grid.X,
+                    e.Grid.Y,
+                    e.World.Z != 0f ? e.World.Z : snap.PlayerWorld.Z,
+                    snap.CameraMatrix,
+                    snap.WindowX,
+                    snap.WindowY,
+                    snap.WindowWidth,
+                    snap.WindowHeight);
+                if (!ep.OnScreen) continue;
+
+                rects.Add(new ScreenRect(
+                    ep.ClientX - halfW,
+                    ep.ClientY - topPad,
+                    ep.ClientX + halfW,
+                    ep.ClientY + botPad));
+            }
+        }
+
+        return rects;
+    }
+
+    private static bool IsAccidentalInteractRisk(Poe2Live.EntityDot e)
+    {
+        if (e.Category is Poe2Live.EntityCategory.Transition
+            or Poe2Live.EntityCategory.Npc
+            or Poe2Live.EntityCategory.Chest
+            or Poe2Live.EntityCategory.Loot)
+            return e.IsTargetable && !e.Opened;
+
+        if (e.Category != Poe2Live.EntityCategory.Object || !e.IsTargetable)
+            return false;
+
+        var m = e.Metadata;
+        if (string.IsNullOrEmpty(m)) return false;
+        return m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("HealingWell", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Altar", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Shrine", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Stash", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Bench", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Lever", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Door", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HitsAnyRect(List<ScreenRect> rects, int x, int y)
+    {
+        for (int i = 0; i < rects.Count; i++)
+        {
+            if (rects[i].Contains(x, y)) return true;
+        }
+        return false;
     }
 
     private static void DispatchMove(

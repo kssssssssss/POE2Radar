@@ -11,6 +11,7 @@ using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Native;
 using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Web;
@@ -33,10 +34,17 @@ public sealed class RadarApp : IDisposable
     private readonly WatchedEntities _watched;
     private readonly PathingTargets _pathing;
     private readonly AutoRuleEngine _autoRules;
+    private readonly CombatProfileStore _combatProfiles;
+    private readonly CombatPluginHost _combatPlugins;
+    private readonly CombatConfigHub _combatHub;
+    private readonly SwappableScriptInput _inputRouter;
     private readonly InputArbiter _inputArbiter;
     private readonly ScriptEngine _scripts;
     private readonly DeathRecoveryPlugin _deathRecovery;
     private readonly HazardDodgePlugin _hazardDodge;
+    private readonly AutoProgressionPlugin _autoProgression;
+    private readonly WorldModel _safetyWorld = new();
+    private DateTime _safetyTickAt = DateTime.MinValue;
     private readonly StrategyRunner _strategy;
     private readonly AutoLoginService _autoLogin;
     private readonly bool _ownsAutoLogin;
@@ -59,11 +67,14 @@ public sealed class RadarApp : IDisposable
     private Poe2Live.TerrainData? _terrain;
     private Poe2Live.NpcDialogInfo _npcDialog = Poe2Live.NpcDialogInfo.Closed;
     private Poe2Live.ResurrectDialogInfo _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
+    private Poe2Live.ProgressionUiInfo _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
+    private IReadOnlyList<Poe2Live.GroundLabelInfo> _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
     private uint _areaHash;
     private nint _lastAreaInstance;
     private volatile nint _gameHwnd;
     private volatile bool _shutdown;
+    public bool ProcessExited { get; private set; }
 
     private DateTime _nextKeyAt = DateTime.MinValue;
     private List<(int X, int Y)>? _pathPoints;
@@ -106,17 +117,77 @@ public sealed class RadarApp : IDisposable
 
     public void RequestShutdown() => _shutdown = true;
 
+    private InputExecutionOptions BuildInputOptionsFromSettings()
+    {
+        InputExecutionOptions opts = default!;
+        _radarSettings.WithLock(s =>
+        {
+            var mode = Enum.TryParse<InputExecutionMode>(s.InputExecutionMode, ignoreCase: true, out var parsed)
+                ? parsed
+                : InputExecutionMode.HybridBackgroundKeys;
+            opts = new InputExecutionOptions(
+                Mode: mode,
+                AutoFocusOnStart: s.AutoFocusOnStart,
+                RestoreCursorAfterClick: s.RestoreCursorAfterClick,
+                RemoteEndpoint: string.IsNullOrWhiteSpace(s.RemoteInputEndpoint)
+                    ? "http://127.0.0.1:7788"
+                    : s.RemoteInputEndpoint.Trim(),
+                RemoteToken: s.RemoteInputToken ?? "");
+        });
+        return opts;
+    }
+
+    public object GetInputExecutionStatus() => _inputRouter.GetStatusSnapshot();
+
+    public object UpdateInputExecutionOptions(InputExecutionOptions opts)
+    {
+        ArgumentNullException.ThrowIfNull(opts);
+        var normalizedEndpoint = string.IsNullOrWhiteSpace(opts.RemoteEndpoint)
+            ? "http://127.0.0.1:7788"
+            : opts.RemoteEndpoint.Trim();
+        var normalized = opts with
+        {
+            RemoteEndpoint = normalizedEndpoint,
+            RemoteToken = opts.RemoteToken ?? "",
+        };
+        _radarSettings.WithLock(s =>
+        {
+            s.InputExecutionMode = normalized.Mode.ToString();
+            s.AutoFocusOnStart = normalized.AutoFocusOnStart;
+            s.RestoreCursorAfterClick = normalized.RestoreCursorAfterClick;
+            s.RemoteInputEndpoint = normalized.RemoteEndpoint;
+            s.RemoteInputToken = normalized.RemoteToken;
+        });
+        _radarSettings.Save();
+        _inputRouter.Configure(normalized);
+        return _inputRouter.GetStatusSnapshot();
+    }
+
+    public object GetAutoProgressionPluginStatus() => _autoProgression.GetStatusSnapshot();
+
+    public object SetAutoProgressionPluginEnabled(bool enabled)
+    {
+        _radarSettings.WithLock(s => s.EnableAutoProgressionPlugin = enabled);
+        _radarSettings.Save();
+        _autoProgression.Enabled = enabled;
+        return _autoProgression.GetStatusSnapshot();
+    }
+
     private void SyncSafetySettings()
     {
         _deathRecovery.Enabled = _radarSettings.EnableAutoResurrect;
         _deathRecovery.PreferCheckpoint = _radarSettings.ResurrectPreferCheckpoint;
         _hazardDodge.Enabled = _radarSettings.EnableHazardDodge;
+        _autoProgression.Enabled = _radarSettings.EnableAutoProgressionPlugin;
+        var inputOpts = BuildInputOptionsFromSettings();
+        if (_inputRouter.Options != inputOpts)
+            _inputRouter.Configure(inputOpts);
         SendInputNative.UserYield.Enabled = _radarSettings.YieldOnUserMouse;
         SendInputNative.UserYield.YieldDurationMs = _radarSettings.UserMouseYieldMs;
         SendInputNative.UserYield.MoveThresholdPx = _radarSettings.UserMouseThresholdPx;
     }
 
-    public RadarApp(ProcessHandle process, MemoryReader reader, nint gameStateSlot, AutoLoginService? sharedAutoLogin = null)
+    public RadarApp(ProcessHandle process, MemoryReader reader, nint gameStateSlot, AutoLoginService? sharedAutoLogin = null, QaHostOptions? qaOptions = null)
     {
         _process = process;
         _reader = reader;
@@ -125,25 +196,46 @@ public sealed class RadarApp : IDisposable
         Console.WriteLine("Hotkeys: F1-F5 cheats, F6 script start/stop, F7 pathing, F8 auto-rules, F9 settings, F10 overlay, F11 web dashboard");
         _window = OverlayWindow.Create();
         _renderer = new OverlayRenderer(_window);
-        var configDir = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? ".", "config");
+        var procPath = Environment.ProcessPath ?? "";
+        var defaultBaseDir = (!string.IsNullOrWhiteSpace(procPath)
+            && !string.Equals(Path.GetFileNameWithoutExtension(procPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            ? Path.GetDirectoryName(procPath)!
+            : AppContext.BaseDirectory;
+        var configDir = !string.IsNullOrWhiteSpace(qaOptions?.ScriptsDir)
+            ? (Path.GetDirectoryName(qaOptions.ScriptsDir.TrimEnd('\\', '/')) ?? Path.Combine(defaultBaseDir, "config"))
+            : Path.Combine(defaultBaseDir, "config");
+        Directory.CreateDirectory(configDir);
         _radarSettings = RadarSettings.Load(Path.Combine(configDir, "radar_settings.json"));
         _watched = new WatchedEntities(Path.Combine(configDir, "watched_entities.json"));
         _pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
         _autoRules = new AutoRuleEngine(Path.Combine(configDir, "auto_rules.json"));
-        var scriptStorage = new ScriptStorage(Path.Combine(configDir, "scripts"));
-        _inputArbiter = new InputArbiter(NativeScriptInput.Instance);
+        _combatProfiles = new CombatProfileStore(Path.Combine(configDir, "combat_profiles"));
+        _combatPlugins = new CombatPluginHost(Path.Combine(configDir, "combat_plugins"));
+        _combatHub = new CombatConfigHub(
+            _combatProfiles,
+            _combatPlugins,
+            new POE2Radar.Core.BuildEngine.BuildProfileRegistry(Path.Combine(configDir, "builds"), loadEmbedded: true),
+            configDir);
+        if (qaOptions is { QaTestMode: true })
+            _autoRules.Enabled = false;
+        var scriptsDir = !string.IsNullOrWhiteSpace(qaOptions?.ScriptsDir) ? qaOptions.ScriptsDir : Path.Combine(configDir, "scripts");
+        var scriptStorage = new ScriptStorage(scriptsDir);
+        _inputRouter = new SwappableScriptInput(() => _gameHwnd, BuildInputOptionsFromSettings());
+        _inputArbiter = new InputArbiter(_inputRouter);
         var scriptRuntime = new RadarScriptRuntime(this);
-        _scripts = new ScriptEngine(scriptRuntime, scriptStorage);
+        _scripts = new ScriptEngine(scriptRuntime, scriptStorage, qaOptions, _combatHub, _inputArbiter);
         _deathRecovery = new DeathRecoveryPlugin();
         _hazardDodge = new HazardDodgePlugin();
+        _autoProgression = new AutoProgressionPlugin(_combatHub, log: msg => Console.WriteLine(msg));
         SyncSafetySettings();
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
             new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
-            new DefaultArpgCombatRoutine(),
-            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, new SessionRecorderPlugin() },
-            _inputArbiter);
+            new ModularCombatRoutine(_combatHub, scriptRuntime),
+            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, _autoProgression, new SessionRecorderPlugin() },
+            _inputArbiter,
+            combatHub: _combatHub);
         if (sharedAutoLogin is not null)
         {
             _autoLogin = sharedAutoLogin;
@@ -163,7 +255,25 @@ public sealed class RadarApp : IDisposable
                     readLoginUi: () => _live.ReadLoginUiSnapshot()));
             _ownsAutoLogin = true;
         }
-        _api = new ApiServer(() => _state, _watched, _radarSettings, _pathing, _autoRules, _scripts, strategy: _strategy, autoLogin: _autoLogin);
+        _api = new ApiServer(
+            () => _state,
+            _watched,
+            _radarSettings,
+            _pathing,
+            _autoRules,
+            _scripts,
+            port: qaOptions?.Port ?? 7777,
+            strategy: _strategy,
+            buildRegistry: _combatHub.Builds,
+            autoLogin: _autoLogin,
+            qaOptions: qaOptions,
+            combatProfiles: _combatProfiles,
+            combatPlugins: _combatPlugins,
+            combatHub: _combatHub,
+            getInputStatus: GetInputExecutionStatus,
+            updateInputOptions: UpdateInputExecutionOptions,
+            getProgressionPluginStatus: GetAutoProgressionPluginStatus,
+            setProgressionPluginEnabled: SetAutoProgressionPluginEnabled);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
 
@@ -186,13 +296,37 @@ public sealed class RadarApp : IDisposable
     {
         var targetMs = 1000 / TargetHz;
         _gameHwnd = OverlayNative.FindWindowForProcess(_process.ProcessId);
+        var nextAliveCheckAt = DateTime.UtcNow.AddSeconds(1);
         while (!_shutdown)
         {
+            var now = DateTime.UtcNow;
+            if (now >= nextAliveCheckAt)
+            {
+                nextAliveCheckAt = now.AddSeconds(1);
+                if (!IsAttachedProcessAlive(_process.ProcessId))
+                {
+                    ProcessExited = true;
+                    break;
+                }
+            }
             if (_gameHwnd == 0) _gameHwnd = OverlayNative.FindWindowForProcess(_process.ProcessId);
             if (_gameHwnd != 0) _window.TrackGameWindow(_gameHwnd);
             if (!_window.PumpMessages()) break;
             Tick();
             Thread.Sleep(targetMs);
+        }
+    }
+
+    private static bool IsAttachedProcessAlive(int pid)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -240,6 +374,8 @@ public sealed class RadarApp : IDisposable
                 _landmarks = _live.Landmarks(areaInstance);
                 _npcDialog = _live.ReadNpcDialog(inGameState);
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
+                _progressionUi = _live.ReadProgressionUi(inGameState);
+                _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
                 SyncSafetySettings();
                 UpdatePath(player);
@@ -250,6 +386,8 @@ public sealed class RadarApp : IDisposable
         {
             _npcDialog = Poe2Live.NpcDialogInfo.Closed;
             _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
+            _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
+            _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
 
@@ -280,7 +418,12 @@ public sealed class RadarApp : IDisposable
             WindowHeight: wh > 0 ? wh : _window.Height,
             NpcDialog: _npcDialog,
             Quests: _quests,
-            ResurrectDialog: _resurrectDialog);
+            ResurrectDialog: _resurrectDialog,
+            ProgressionUi: _progressionUi,
+            GroundLabels: _groundLabels,
+            CapturedAtUtc: DateTime.UtcNow);
+
+        TickCombatSafety(inGame, isFocused);
 
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
             _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
@@ -421,7 +564,7 @@ public sealed class RadarApp : IDisposable
 
         if (!_autoRules.Enabled) { _flaskNote = "OFF (F8)"; return; }
         if (v.IsDead) { _flaskNote = "dead"; return; }
-        if (GetForegroundWindow() != _gameHwnd) { _flaskNote = "paused"; return; }
+        if (_inputRouter.Capabilities.RequiresFocusFor(needsMouse: false) && GetForegroundWindow() != _gameHwnd) { _flaskNote = "paused"; return; }
         _flaskNote = "armed";
 
         var now = DateTime.UtcNow;
@@ -473,6 +616,60 @@ public sealed class RadarApp : IDisposable
             Console.WriteLine($"\n[AutoRule] 触发: {rule.Name} (VK=0x{rule.Key:X2}, HP={_hpPct:F0}%, MP={_manaPct:F0}%)");
             break; // one rule per tick + global spacing
         }
+    }
+
+    private void TickCombatSafety(bool inGame, bool isFocused)
+    {
+        if (!inGame || !isFocused || !_scripts.IsRunning || _scripts.IsDryRun || _strategy.IsRunning)
+            return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _safetyTickAt).TotalMilliseconds < 50)
+            return;
+        _safetyTickAt = now;
+
+        var snap = _scriptSnapshot;
+        var area = new AreaIdentity(snap.AreaCode ?? "", snap.AreaHash);
+        var events = _safetyWorld.Update(new WorldFrameInput(
+            InGame: snap.InGame,
+            Area: area,
+            AreaLevel: snap.AreaLevel,
+            PlayerGrid: snap.PlayerGrid,
+            Vitals: snap.Vitals,
+            Entities: snap.Entities,
+            Landmarks: snap.Landmarks,
+            Terrain: snap.Terrain,
+            NpcDialog: snap.NpcDialog,
+            Quests: snap.Quests,
+            ResurrectDialog: snap.ResurrectDialog));
+
+        for (var i = 0; i < events.Count; i++)
+        {
+            if (events[i].Kind == WorldEventKind.ZoneChanged)
+            {
+                _deathRecovery.OnZoneChanged(area);
+                _hazardDodge.OnZoneChanged(area);
+                _combatHub.ClearTransientSafetyState();
+                break;
+            }
+        }
+
+        try
+        {
+            if (_radarSettings.EnableAutoResurrect && (_lastVitals?.IsDead == true || _resurrectDialog.IsOpen))
+            {
+                _combatHub.ClearTransientSafetyState();
+                _deathRecovery.OnTick(snap, _safetyWorld, _inputArbiter, CancellationToken.None);
+            }
+            else if (_radarSettings.EnableHazardDodge
+                && _safetyWorld.IsStandingInHazard(3.5f, out var safetyHazard)
+                && !_combatHub.WasHazardHandledRecently(snap.AreaHash, safetyHazard.EntityId, now))
+            {
+                // Per-(AreaHash, HazardId) dedup: only act when UnifiedCombatService has not already handled THIS hazard
+                _hazardDodge.OnTick(snap, _safetyWorld, _inputArbiter, CancellationToken.None);
+            }
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private void HandleShiftInspect()
@@ -663,11 +860,11 @@ public sealed class RadarApp : IDisposable
             return;
         }
 
-        var result = AStarPathfinder.FindPath(t.Walkable, t.Width, t.Height, px, py, destX, destY);
-        if (result != null)
+        var result = AStarPathfinder.FindGlobalPath(t.Walkable, t.Width, t.Height, px, py, destX, destY);
+        if (result is { Path: var pr })
         {
-            _pathPoints = AStarPathfinder.Simplify(result.Value.Points);
-            Console.WriteLine($"  Path found: {result.Value.Points.Count} pts, {result.Value.GridDistance:F0} dist, {result.Value.NodesVisited} visited");
+            _pathPoints = AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, pr.Points, maxSegmentGrid: 24);
+            Console.WriteLine($"  Path found (reached={result.Value.ReachedGoal}): {pr.Points.Count} pts, {pr.GridDistance:F0} dist, {pr.NodesVisited} visited");
         }
         else
         {
@@ -723,7 +920,7 @@ public sealed class RadarApp : IDisposable
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
-    private sealed class RadarScriptRuntime(RadarApp app) : IScriptRuntime
+    private sealed class RadarScriptRuntime(RadarApp app) : IScriptRuntime, ILiveNativeScriptRuntime
     {
         public ScriptGameSnapshot GetSnapshot() => app._scriptSnapshot;
         public IScriptInput Input => app._inputArbiter;
@@ -746,6 +943,7 @@ public sealed class RadarApp : IDisposable
         _strategy.Dispose();
         _scripts.Dispose();
         _inputArbiter.Dispose();
+        _inputRouter.Dispose();
         SendInputNative.ReleaseAll();
         _cheats.RestoreAll();
         _settingsForm?.Dispose();

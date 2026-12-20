@@ -1,5 +1,7 @@
 using Jint;
 using Jint.Native;
+using POE2Radar.Overlay.Combat;
+using POE2Radar.Overlay.Input;
 
 namespace POE2Radar.Overlay.Scripting;
 
@@ -15,8 +17,11 @@ internal sealed class ScriptHostApi
     public InputApi Input { get; }
     public UiApi Ui { get; }
     public QuestApi Quest { get; }
+    public BuildApi Build { get; }
+    public LootApi Loot { get; }
     public ScriptMetaApi Script { get; }
     public DryRunInputGuard? DryRunGuard => _ctx.DryRunGuard;
+    public CombatSessionState CombatSession => _ctx.CombatSession;
 
     public ScriptHostApi(
         IScriptRuntime runtime,
@@ -25,9 +30,14 @@ internal sealed class ScriptHostApi
         Action<string> setStep,
         bool dryRun,
         CancellationToken ct,
-        DryRunInputGuard? dryRunGuard = null)
+        DryRunInputGuard? dryRunGuard = null,
+        ScriptTestGuard? testGuard = null,
+        CancellationTokenSource? sessionCts = null,
+        CombatConfigHub? combatHub = null,
+        InputArbiter? sharedArbiter = null,
+        long sessionId = 0)
     {
-        _ctx = new ScriptHostContext(runtime, storage, log, setStep, dryRun, ct, dryRunGuard);
+        _ctx = new ScriptHostContext(runtime, storage, log, setStep, dryRun, ct, dryRunGuard, testGuard, sessionCts, combatHub, sharedArbiter, sessionId);
 
         Game = new GameApi(_ctx);
         Player = new PlayerApi(_ctx);
@@ -37,6 +47,9 @@ internal sealed class ScriptHostApi
         Quest = new QuestApi(_ctx);
         Combat = new CombatApi(_ctx, Player, World, Input, Ui);
         Nav = new NavApi(_ctx, Game, Player, World, Input, Ui, Combat.clearNearby, () => Combat.dodgeHazard());
+        Combat.BindStepToward(Nav.stepToward);
+        Build = new BuildApi(_ctx, Game, Player, World, Combat, Input, _ctx.CombatHub.Builds);
+        Loot = new LootApi(_ctx, Player, World, Nav, Input, Build.GetPreferredWeaponTypes);
         Script = new ScriptMetaApi(_ctx);
     }
 

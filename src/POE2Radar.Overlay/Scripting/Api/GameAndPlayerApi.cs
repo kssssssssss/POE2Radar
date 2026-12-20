@@ -122,8 +122,11 @@ public sealed class ScriptMetaApi
     internal ScriptMetaApi(ScriptHostContext ctx) => _ctx = ctx;
 
     public void setStep(string step) => _ctx.SetStep(step ?? "");
-    public object? get(string key, object? defaultValue = null) => _ctx.Storage.GetState(key, defaultValue);
-    public void set(string key, object? value) => _ctx.Storage.SetState(key, value);
-    public void clearState() => _ctx.Storage.ClearState();
+    public string characterScope() => _ctx.CombatHub.ActiveCharacterScopeKey;
+    public object? get(string key, object? defaultValue = null)
+        => _ctx.Storage.GetScopedState(_ctx.CombatHub.ActiveCharacterScopeKey, key, defaultValue);
+    public void set(string key, object? value)
+        => _ctx.Storage.SetScopedState(_ctx.CombatHub.ActiveCharacterScopeKey, key, value);
+    public void clearState() => _ctx.Storage.ClearScopedState(_ctx.CombatHub.ActiveCharacterScopeKey);
     public bool isDryRun() => _ctx.DryRun;
 }

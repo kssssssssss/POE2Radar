@@ -1,9 +1,14 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Jint;
 using Jint.Native;
 using Jint.Runtime;
 using Jint.Runtime.Debugger;
+using POE2Radar.Core.Combat;
+using POE2Radar.Overlay.Combat;
+using POE2Radar.Overlay.Input;
 
 namespace POE2Radar.Overlay.Scripting;
 
@@ -16,6 +21,8 @@ public sealed record DebugFrame(string FunctionName, int Line, int Column);
 public sealed record DebugEvalResult(bool Ok, string Value, string? Error);
 
 public sealed record ScriptSyntaxCheck(bool Ok, int Line, int Column, string? Error);
+
+public sealed record ScriptStopResult(bool WorkerExited, bool TimedOut, long SessionId, bool WorkerStillAlive);
 
 public sealed record ScriptStatus(
     bool Running,
@@ -34,7 +41,12 @@ public sealed record ScriptStatus(
     IReadOnlyList<ScriptLogEntry> Logs,
     long SessionId = 0,
     string State = "Idle",
-    int DryRunActionCount = 0);
+    int DryRunActionCount = 0,
+    string InstanceId = "",
+    string ScriptSha256 = "",
+    bool WorkerAlive = false,
+    bool StopConfirmed = true,
+    IReadOnlyList<SideEffectInterception>? BlockedSideEffects = null);
 
 /// <summary>
 /// Manages execution &amp; interactive step-debugging of JavaScript campaign/automation scripts
@@ -59,9 +71,19 @@ public sealed class ScriptEngine : IDisposable
     private ScriptSession? _activeSession;
     private ScriptSessionSummary? _lastSummary;
     private string? _lastPreStartError;
+    private string _lastScriptSha256 = "";
+    private bool _lastStopConfirmed = true;
+    private IReadOnlyList<SideEffectInterception> _lastBlockedSideEffects = Array.Empty<SideEffectInterception>();
     private IReadOnlyList<DryRunAction> _lastDryRunActions = Array.Empty<DryRunAction>();
+    private IReadOnlyList<CombatDecisionTrace> _lastCombatTraces = Array.Empty<CombatDecisionTrace>();
+    private readonly QaHostOptions? _qaOptions;
+    private readonly CombatConfigHub _combatHub;
+    private readonly InputArbiter? _sharedArbiter;
 
     public ScriptStorage Storage => _storage;
+    public CombatConfigHub CombatHub => _combatHub;
+    public IReadOnlyList<CombatDecisionTrace> LastCombatTraces { get { lock (_lock) return _lastCombatTraces; } }
+    public string InstanceId => _qaOptions?.InstanceId ?? "";
 
     public bool IsRunning
     {
@@ -71,6 +93,11 @@ public sealed class ScriptEngine : IDisposable
     public bool IsPaused
     {
         get { lock (_lock) return _activeSession?.State == ScriptSessionState.Paused; }
+    }
+
+    public bool IsDryRun
+    {
+        get { lock (_lock) return _activeSession is { IsActive: true, DryRun: true }; }
     }
 
     public string CurrentScriptName
@@ -83,10 +110,18 @@ public sealed class ScriptEngine : IDisposable
         get { lock (_lock) return _activeSession?.Step ?? _lastSummary?.LastStep ?? ""; }
     }
 
-    public ScriptEngine(IScriptRuntime runtime, ScriptStorage storage)
+    public ScriptEngine(
+        IScriptRuntime runtime,
+        ScriptStorage storage,
+        QaHostOptions? qaOptions = null,
+        CombatConfigHub? combatHub = null,
+        InputArbiter? sharedArbiter = null)
     {
         _runtime = runtime;
         _storage = storage;
+        _qaOptions = qaOptions;
+        _combatHub = combatHub ?? CombatConfigHub.CreateIsolated(Path.Combine(storage.ScriptsDirectory, "_combat_hub"));
+        _sharedArbiter = sharedArbiter;
     }
 
     public void SetBreakpoints(IEnumerable<int> lines)
@@ -123,8 +158,21 @@ public sealed class ScriptEngine : IDisposable
         {
             Stop();
 
+            if (!dryRun && !_combatHub.TryAcquireDriver("ScriptEngine", out var owner))
+            {
+                var err = $"Cannot start ScriptEngine while {owner} is actively driving the character";
+                AppendLog($"[ERROR] {err}");
+                lock (_lock) _lastPreStartError = err;
+                return false;
+            }
+
             if (breakpoints != null) SetBreakpoints(breakpoints);
 
+            var safeCode = code ?? "";
+            var sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(safeCode)));
+            var testGuard = _qaOptions is { QaTestMode: true }
+                ? new ScriptTestGuard(enabled: true, terminateOnFirstViolation: _qaOptions.TerminateOnSideEffect)
+                : null;
             var sessionId = Interlocked.Increment(ref _nextSessionId);
             var session = new ScriptSession(
                 sessionId: sessionId,
@@ -134,9 +182,11 @@ public sealed class ScriptEngine : IDisposable
                 pauseOnEntry: pauseOnEntry,
                 dryRunLog: AppendLog,
                 startedAtUtc: _runtime.Clock.UtcNow,
-                utcNow: () => _runtime.Clock.UtcNow);
+                utcNow: () => _runtime.Clock.UtcNow,
+                scriptSha256: sha,
+                testGuard: testGuard);
 
-            var worker = new Thread(() => ExecuteWorker(session, code))
+            var worker = new Thread(() => ExecuteWorker(session, safeCode))
             {
                 IsBackground = true,
                 Name = $"ScriptWorker:{name}#{sessionId}",
@@ -228,7 +278,9 @@ public sealed class ScriptEngine : IDisposable
                 m => logs.Add(m),
                 _ => { },
                 dryRun: !allowInput,
-                cts.Token);
+                cts.Token,
+                combatHub: _combatHub,
+                sharedArbiter: _sharedArbiter);
 
             var engine = new Engine(opts =>
             {
@@ -281,31 +333,60 @@ public sealed class ScriptEngine : IDisposable
         }
     }
 
-    public void Stop()
+    public void Stop() => StopVerified(1500);
+
+    /// <summary>
+    /// Cancels the active script and waits for real worker-thread completion.
+    /// Never clears the active session or reports stop confirmed while the worker thread is still alive.
+    /// </summary>
+    public ScriptStopResult StopVerified(int joinTimeoutMs = 1500)
     {
         ScriptSession? session;
         Thread? workerToJoin;
         lock (_lock)
         {
             session = _activeSession;
-            if (session == null) return;
+            if (session == null)
+                return new ScriptStopResult(WorkerExited: true, TimedOut: false, SessionId: 0, WorkerStillAlive: false);
             if (session.IsActive)
                 session.State = ScriptSessionState.Stopping;
             workerToJoin = session.Worker;
         }
 
-        // Cancel token and wake any blocked paused-eval BEFORE joining worker to prevent deadlocks
         session.CancelAndWakePendingEval();
 
-        if (workerToJoin != null && workerToJoin != Thread.CurrentThread && workerToJoin.IsAlive)
-            workerToJoin.Join(1500);
+        var exited = true;
+        if (workerToJoin != null && workerToJoin != Thread.CurrentThread)
+        {
+            exited = session.WorkerExited.Wait(Math.Max(50, joinTimeoutMs));
+            if (exited && workerToJoin.IsAlive)
+                exited = workerToJoin.Join(250);
+        }
 
         if (!session.DryRun)
             _runtime.Input.ReleaseAll();
         _runtime.SetScriptPathHighlight(null, null);
 
+        var stillAlive = workerToJoin != null && workerToJoin != Thread.CurrentThread && workerToJoin.IsAlive;
+        if (!exited || stillAlive)
+        {
+            lock (_lock)
+            {
+                if (ReferenceEquals(_activeSession, session))
+                {
+                    session.StopConfirmed = false;
+                    session.Step = "停止超时（工作线程仍在运行）";
+                    _lastStopConfirmed = false;
+                }
+            }
+            AppendLog($"[STOP-TIMEOUT] 会话 #{session.SessionId} 工作线程在 {joinTimeoutMs}ms 内未退出，拒绝谎报已停止");
+            return new ScriptStopResult(WorkerExited: false, TimedOut: true, SessionId: session.SessionId, WorkerStillAlive: true);
+        }
+
         lock (_lock)
         {
+            session.StopConfirmed = true;
+            _lastStopConfirmed = true;
             if (ReferenceEquals(_activeSession, session))
             {
                 session.Step = "已停止";
@@ -314,6 +395,7 @@ public sealed class ScriptEngine : IDisposable
                 _activeSession = null;
             }
         }
+        return new ScriptStopResult(WorkerExited: true, TimedOut: false, SessionId: session.SessionId, WorkerStillAlive: false);
     }
 
     /// <summary>Wait for the currently running script to complete (primarily for tests).</summary>
@@ -364,7 +446,12 @@ public sealed class ScriptEngine : IDisposable
                     Logs: logs,
                     SessionId: active.SessionId,
                     State: active.State.ToString(),
-                    DryRunActionCount: active.DryRunGuard?.ActionCount ?? 0);
+                    DryRunActionCount: active.DryRunGuard?.ActionCount ?? 0,
+                    InstanceId: InstanceId,
+                    ScriptSha256: active.ScriptSha256,
+                    WorkerAlive: active.WorkerAlive,
+                    StopConfirmed: active.StopConfirmed,
+                    BlockedSideEffects: active.TestGuard?.Snapshot());
             }
 
             if (_lastSummary is { } last)
@@ -386,7 +473,12 @@ public sealed class ScriptEngine : IDisposable
                     Logs: logs,
                     SessionId: last.SessionId,
                     State: last.FinalState.ToString(),
-                    DryRunActionCount: last.DryRunActionCount);
+                    DryRunActionCount: last.DryRunActionCount,
+                    InstanceId: InstanceId,
+                    ScriptSha256: _lastScriptSha256,
+                    WorkerAlive: false,
+                    StopConfirmed: _lastStopConfirmed,
+                    BlockedSideEffects: _lastBlockedSideEffects);
             }
 
             return new ScriptStatus(
@@ -406,7 +498,12 @@ public sealed class ScriptEngine : IDisposable
                 Logs: logs,
                 SessionId: 0,
                 State: ScriptSessionState.Idle.ToString(),
-                DryRunActionCount: 0);
+                DryRunActionCount: 0,
+                InstanceId: InstanceId,
+                ScriptSha256: "",
+                WorkerAlive: false,
+                StopConfirmed: _lastStopConfirmed,
+                BlockedSideEffects: _lastBlockedSideEffects);
         }
     }
 
@@ -438,6 +535,9 @@ public sealed class ScriptEngine : IDisposable
         _recentSessions.Enqueue(summary);
         while (_recentSessions.Count > MaxRecentSessions)
             _recentSessions.Dequeue();
+        _lastScriptSha256 = session.ScriptSha256;
+        if (session.TestGuard != null)
+            _lastBlockedSideEffects = session.TestGuard.Snapshot();
         if (session.DryRunGuard != null)
             _lastDryRunActions = session.DryRunGuard.RecordedActions;
     }
@@ -446,30 +546,34 @@ public sealed class ScriptEngine : IDisposable
     {
         var ct = session.Cts.Token;
         var finalState = ScriptSessionState.Completed;
+        ScriptHostApi? api = null;
         try
         {
             session.State = ScriptSessionState.Running;
 
-            var api = new ScriptHostApi(
+            api = new ScriptHostApi(
                 _runtime,
                 _storage,
                 AppendLog,
                 step => session.Step = step,
                 session.DryRun,
                 ct,
-                session.DryRunGuard);
+                session.DryRunGuard,
+                session.TestGuard,
+                session.Cts,
+                _combatHub,
+                _sharedArbiter,
+                session.SessionId);
 
             var engine = new Engine(opts =>
             {
                 opts.CancellationToken(ct);
                 opts.LimitRecursion(64);
-                opts.LimitMemory(64_000_000);
-                if (session.DebugMode)
-                {
-                    opts.DebugMode(true);
-                    opts.DebuggerStatementHandling(DebuggerStatementHandling.Script);
-                    opts.InitialStepMode(StepMode.Into);
-                }
+                // Always enable lightweight Jint step tracking so the Web IDE highlights
+                // the live executing line & call stack even during normal Run (e.g. while inside nav.moveTo).
+                opts.DebugMode(true);
+                opts.DebuggerStatementHandling(session.DebugMode ? DebuggerStatementHandling.Script : DebuggerStatementHandling.Ignore);
+                opts.InitialStepMode(StepMode.Into);
             });
             BindHostApi(engine, api);
 
@@ -477,6 +581,23 @@ public sealed class ScriptEngine : IDisposable
             {
                 engine.Debugger.Step += (_, info) => OnDebugHook(session, engine, info, isExplicitBreak: false);
                 engine.Debugger.Break += (_, info) => OnDebugHook(session, engine, info, isExplicitBreak: true);
+            }
+            else
+            {
+                var lastStackAt = DateTime.MinValue;
+                engine.Debugger.Step += (_, info) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var line = info.Location.Start.Line;
+                    session.CurrentLine = line;
+                    var now = DateTime.UtcNow;
+                    if ((now - lastStackAt).TotalMilliseconds >= 150)
+                    {
+                        lastStackAt = now;
+                        session.CallStack = SnapshotCallStack(info);
+                    }
+                    return StepMode.Into;
+                };
             }
 
             engine.Execute(code, session.ScriptName);
@@ -526,6 +647,11 @@ public sealed class ScriptEngine : IDisposable
         }
         finally
         {
+            if (_qaOptions is { SimulateStuckStopMs: > 0 } && ct.IsCancellationRequested)
+            {
+                Thread.Sleep(_qaOptions.SimulateStuckStopMs);
+            }
+
             session.MarkEnded(finalState, _runtime.Clock.UtcNow);
             session.CancelAndWakePendingEval();
 
@@ -533,6 +659,10 @@ public sealed class ScriptEngine : IDisposable
             lock (_lock)
             {
                 isCurrent = ReferenceEquals(_activeSession, session);
+                session.StopConfirmed = true;
+                _lastStopConfirmed = true;
+                if (api is not null)
+                    _lastCombatTraces = api.CombatSession.SnapshotTraces();
                 if (isCurrent)
                 {
                     RecordFinishedSessionLocked(session);
@@ -542,10 +672,12 @@ public sealed class ScriptEngine : IDisposable
 
             if (isCurrent)
             {
+                if (!session.DryRun) _combatHub.ReleaseDriver("ScriptEngine");
                 if (!session.DryRun) _runtime.Input.ReleaseAll();
                 _runtime.SetScriptPathHighlight(null, null);
             }
 
+            try { session.WorkerExited.Set(); } catch (ObjectDisposedException) { }
             session.Dispose();
         }
     }
@@ -711,6 +843,8 @@ public sealed class ScriptEngine : IDisposable
         engine.SetValue("input", api.Input);
         engine.SetValue("ui", api.Ui);
         engine.SetValue("quest", api.Quest);
+        engine.SetValue("build", api.Build);
+        engine.SetValue("loot", api.Loot);
         engine.SetValue("script", api.Script);
     }
 

@@ -95,6 +95,11 @@ tr.watched{background:#2a3a2a}
 .script-logs{height:150px;overflow-y:auto;background:#121218;border:1px solid #2a2a38;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;color:#bcd;white-space:pre-wrap}
 .repl-out{height:110px;overflow-y:auto;background:#121218;border:1px solid #2a2a38;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;color:#9fd;white-space:pre-wrap;margin-bottom:6px}
 .script-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:bold}
+.input-exec-bar{background:#1d2230;border:1px solid #354563;border-left:4px solid #56b4ff;border-radius:6px;padding:8px 10px;margin-bottom:10px}
+.input-exec-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.input-cap-badges{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.input-exec-hint{margin-top:6px;font-size:11px;color:#9cb2cc;line-height:1.45}
+.input-exec-hint code{background:#121520;color:#9fe8ff;padding:1px 5px;border-radius:3px;font-family:Consolas,'Cascadia Code',monospace}
 .badge-run{background:#1f5a2e;color:#7f9}
 .badge-dry{background:#5a481a;color:#fd6}
 .badge-pause{background:#664400;color:#ffdd55}
@@ -255,6 +260,7 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
   <button class="tab" data-tab="autologin" data-i18n="tab_autologin" onclick="showTab('autologin')" style="color:#8cf">🔑 自动登录</button>
   <a class="tab" href="/passive-tree" target="_blank" style="text-decoration:none;color:#edc58a" data-i18n="tab_passive_tree">🌳 天赋树模拟器 ↗</a>
   <a class="tab" href="/modes" target="_blank" style="text-decoration:none;color:#8de6c5" data-i18n="tab_modes_runs">🧭 模式与方案 ↗</a>
+  <a class="tab" href="/combat" target="_blank" style="text-decoration:none;color:#ff9e7d" data-i18n="tab_combat_module">⚔ 战斗模块 ↗</a>
 </div>
 
 <!-- LIVE ENTITIES -->
@@ -359,6 +365,42 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
     <span id="scriptBadge" class="script-badge badge-stop" data-i18n="script_stopped">已停止</span>
     <span id="scriptStepText" style="font-size:12px;color:#9cf"></span>
     <span style="font-size:11px;color:#888;margin-left:auto" data-i18n="script_f6_hint">F6 启停 · 点击行号设断点 · Ctrl+S 保存 · F5 继续 · F10 单步</span>
+  </div>
+  <!-- Input Execution Mode Control Bar -->
+  <div class="input-exec-bar" id="inputExecBar">
+    <div class="input-exec-row">
+      <strong style="color:#78b4ff;font-size:12px" data-i18n="input_exec_title">⌨ 输入执行模式</strong>
+      <select id="inputExecMode" onchange="onInputExecModeChange()" style="background:#181822;color:#eef;border:1px solid #485878;border-radius:4px;padding:3px 8px;font-size:12px;min-width:260px">
+        <option value="HybridBackgroundKeys" data-i18n="input_mode_hybrid">混合: 后台按键零占用 + 协作鼠标</option>
+        <option value="BackgroundMessage" data-i18n="input_mode_bg">纯后台 PostMessage 零占用</option>
+        <option value="ForegroundShared" data-i18n="input_mode_fg">前台协作 + 自动让权</option>
+        <option value="RemoteWorker" data-i18n="input_mode_remote">远程隔离会话/虚拟机 0% 键鼠占用</option>
+      </select>
+      <label style="font-size:12px;color:#cde;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+        <input type="checkbox" id="inputRestoreCursor" checked onchange="applyInputExecutionMode(false)">
+        <span data-i18n="input_restore_cursor">点击后还原光标</span>
+      </label>
+      <label style="font-size:12px;color:#cde;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+        <input type="checkbox" id="inputAutoFocus" onchange="applyInputExecutionMode(false)">
+        <span data-i18n="input_auto_focus">启动时自动聚焦</span>
+      </label>
+      <span class="saved" id="inputExecSaved" data-i18n="msg_saved">已保存！</span>
+    </div>
+    <div class="input-exec-row" style="margin-top:6px">
+      <div class="input-cap-badges" id="inputCapBadges"></div>
+      <span id="inputExecSummary" style="font-size:11px;color:#9ab;margin-left:auto"></span>
+    </div>
+    <div class="input-exec-row" id="inputRemoteRow" style="display:none;margin-top:6px;padding-top:6px;border-top:1px solid #2d3850">
+      <label style="font-size:11px;color:#9cc4ff" data-i18n="input_remote_ep">远程 Worker 地址:</label>
+      <input type="text" id="inputRemoteEndpoint" value="http://127.0.0.1:7788" placeholder="http://127.0.0.1:7788" style="width:220px;font-size:12px">
+      <label style="font-size:11px;color:#9cc4ff" data-i18n="input_remote_token">Token:</label>
+      <input type="password" id="inputRemoteToken" data-i18n-ph="ph_remote_token" placeholder="可选 (X-Worker-Token)" style="width:160px;font-size:12px" autocomplete="off">
+      <button class="btn btn-save" style="padding:3px 12px;font-size:11px" data-i18n="btn_apply_test" onclick="applyInputExecutionMode(true)">应用并检测</button>
+      <span id="inputRemoteHealth" class="b-badge b-muted">-</span>
+    </div>
+    <div class="input-exec-hint" data-i18n="input_exec_hint">
+      实测 PoE2 行为：纯后台 PostMessage 支持后台键盘快捷键（不抢焦点）；后台世界鼠标点击受游戏客户端限制。如需 0% 宿主机物理键鼠占用，请在虚拟机 (Hyper-V/VMware) 或独立桌面会话运行 <code>Overlay.exe --input-worker --port 7788</code> 并切换至「远程隔离会话」。
+    </div>
   </div>
   <div class="script-layout">
     <div class="script-sidebar">
@@ -478,6 +520,13 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
           <button class="btn" id="btnRunSim" style="background:#3a2f5a;color:#c9f" data-i18n="sim_run_btn" onclick="runOfflineSim()">⚡ 运行离线模拟</button>
         </div>
         <div id="simResult" style="margin-top:5px;font-size:11px;color:#9ab;font-family:Consolas,monospace"></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px solid #2b2b3d;font-size:11px">
+          <label style="color:#cde;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" id="progPluginEnabled" checked onchange="toggleProgressionPlugin(this.checked)">
+            <span data-i18n="prog_plugin_lbl">自动成长插件 (天赋/装备/技能)</span>
+          </label>
+          <span id="progPluginStatus" style="color:#9cf;font-family:Consolas,monospace">-</span>
+        </div>
       </div>
 
       <div class="dbg-card" style="margin-top:8px">
@@ -1135,7 +1184,20 @@ const I18N={
     dbg_vars_title:'局部变量 & 调用栈',dbg_col_var:'变量',dbg_col_type:'类型',dbg_col_val:'值',repl_title:'交互式调试控制台 (REPL)',
     ph_repl:'输入表达式按 Enter (如 world.findTransitions() 或暂停时变量名)',
     script_api_ref:'脚本 API 速查（点击展开）',confirm_del_script:'确定删除脚本 {n}？',
-    tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',tab_modes_runs:'🧭 模式与方案 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
+    input_exec_title:'⌨ 输入执行模式',
+    input_mode_hybrid:'混合: 后台按键零占用 + 协作鼠标',
+    input_mode_bg:'纯后台 PostMessage 零占用',
+    input_mode_fg:'前台协作 + 自动让权',
+    input_mode_remote:'远程隔离会话/虚拟机 0% 键鼠占用',
+    input_restore_cursor:'点击后还原光标',input_auto_focus:'启动时自动聚焦',
+    input_remote_ep:'远程 Worker 地址:',input_remote_token:'Token:',ph_remote_token:'可选 (X-Worker-Token)',btn_apply_test:'应用并检测',
+    input_exec_hint:'实测 PoE2 行为：纯后台 PostMessage 支持后台键盘快捷键（不抢焦点）；后台世界鼠标点击受游戏客户端限制。如需 0% 宿主机物理键鼠占用，请在虚拟机 (Hyper-V/VMware) 或独立桌面会话运行 <code>Overlay.exe --input-worker --port 7788</code> 并切换至「远程隔离会话」。',
+    cap_mouse_occ:'占用鼠标',cap_mouse_free:'鼠标零占用',cap_kb_occ:'占用键盘',cap_kb_free:'键盘零占用',
+    cap_focus_req:'需前台聚焦',cap_focus_mouse:'需前台聚焦(鼠标)',cap_focus_free:'免前台聚焦',
+    cap_bg_kb:'后台按键',cap_bg_mouse:'后台鼠标',
+    remote_ok:'Worker 在线',remote_err:'Worker 未连通',
+    prog_plugin_lbl:'自动成长插件 (天赋/装备/技能)',prog_plugin_on:'已启用',prog_plugin_off:'已关闭',
+    tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',tab_modes_runs:'🧭 模式与方案 ↗',tab_combat_module:'⚔ 战斗模块 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
     build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
     build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
     build_btn_eval:'重新评估',build_btn_import:'导入角色或旧助手JSON',build_btn_export_plan:'导出本地方案',build_btn_export_char:'导出角色数据',
@@ -1299,7 +1361,20 @@ const I18N={
     dbg_vars_title:'Variables & Call Stack',dbg_col_var:'Variable',dbg_col_type:'Type',dbg_col_val:'Value',repl_title:'Interactive Console (REPL)',
     ph_repl:'Eval JS expr + Enter (e.g. world.findTransitions() or paused var)',
     script_api_ref:'Script API Quick Reference (click to expand)',confirm_del_script:'Delete script {n}?',
-    tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',tab_modes_runs:'🧭 Modes & Runs ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
+    input_exec_title:'⌨ Input Execution Mode',
+    input_mode_hybrid:'Hybrid: Background Keys (0% KB) + Coop Mouse',
+    input_mode_bg:'Pure Background PostMessage (0% Hijack)',
+    input_mode_fg:'Foreground Shared + Auto-Yield',
+    input_mode_remote:'Remote Worker (VM/Session 0% Hijack)',
+    input_restore_cursor:'Restore Cursor After Click',input_auto_focus:'Auto Focus On Start',
+    input_remote_ep:'Remote Worker URL:',input_remote_token:'Token:',ph_remote_token:'Optional (X-Worker-Token)',btn_apply_test:'Apply & Test',
+    input_exec_hint:'Verified live PoE2 behavior: background PostMessage supports keyboard hotkeys without stealing focus, while unfocused world mouse clicks are gated by PoE2. For full 0% host mouse+keyboard occupation, run <code>Overlay.exe --input-worker --port 7788</code> inside a VM or secondary desktop session and select Remote Worker.',
+    cap_mouse_occ:'Mouse Hijack',cap_mouse_free:'0% Mouse',cap_kb_occ:'KB Hijack',cap_kb_free:'0% Keyboard',
+    cap_focus_req:'Focus Required',cap_focus_mouse:'Mouse Focus Req',cap_focus_free:'No Focus Req',
+    cap_bg_kb:'BG Keyboard',cap_bg_mouse:'BG Mouse',
+    remote_ok:'Worker Online',remote_err:'Worker Unreachable',
+    prog_plugin_lbl:'Auto-Progression Plugin (Passives/Gear/Skills)',prog_plugin_on:'ON',prog_plugin_off:'OFF',
+    tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',tab_modes_runs:'🧭 Modes & Runs ↗',tab_combat_module:'⚔ Combat Module ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
     build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
     build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
     build_btn_eval:'Evaluate',build_btn_import:'Import Character / Legacy JSON',build_btn_export_plan:'Export Plan JSON',build_btn_export_char:'Export Character JSON',
@@ -1535,6 +1610,8 @@ function applyI18n(){
     if(lastScriptStatus)renderScriptStatus(lastScriptStatus);
     if(lastStratStatus)renderStrategyStatus(lastStratStatus);
     if(lastSimResult)renderSimResult(lastSimResult);
+    if(lastInputExecStatus)renderInputExecutionStatus(lastInputExecStatus);
+    if(lastProgPluginStatus)renderProgressionPluginStatus(lastProgPluginStatus);
   }
   if(typeof buildState!=='undefined'){
     renderBuildProfileOptions();
@@ -2415,10 +2492,10 @@ async function saveKeybinds(){
 }
 
 // ── SCRIPTS & CUSTOM IDE DEBUGGER ──
-let scriptFiles=[], currentScript='', breakpoints=new Set(), dbgCurrentLine=0, dbgErrorLine=0, lastLiveState=null, lastScriptStatus=null, lastStratStatus=null, lastSimResult=null;
+let scriptFiles=[], currentScript='', scriptEditorDirty=false, breakpoints=new Set(), dbgCurrentLine=0, dbgErrorLine=0, lastLiveState=null, lastScriptStatus=null, lastStratStatus=null, lastSimResult=null, lastInputExecStatus=null, lastProgPluginStatus=null;
 
 const JS_KW=new Set(['const','let','var','function','return','if','else','for','while','do','break','continue','switch','case','default','try','catch','finally','throw','new','typeof','instanceof','in','of','true','false','null','undefined','async','await']);
-const JS_API=new Set(['game','player','world','nav','combat','input','ui','quest','script','log','sleep','waitUntil','isRunning']);
+const JS_API=new Set(['game','player','world','nav','combat','input','ui','quest','build','loot','script','log','sleep','waitUntil','isRunning']);
 
 function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function highlightLine(raw){
@@ -2493,6 +2570,7 @@ function insertAtCursor(snippet){
   const s=ed.selectionStart, e=ed.selectionEnd;
   ed.value=ed.value.substring(0,s)+snippet+ed.value.substring(e);
   ed.selectionStart=ed.selectionEnd=s+snippet.length;
+  scriptEditorDirty=true;
   ed.focus(); renderEditorOverlay(); updateCursorPos();
 }
 function insertSnippet(kind){
@@ -2545,6 +2623,119 @@ async function loadScriptsTab(){
   else renderEditorOverlay();
   refreshLivePicker();
   pollStrategyStatus();
+  loadInputExecutionStatus();
+  loadProgressionPluginStatus();
+}
+function renderInputExecutionStatus(st){
+  if(!st) return;
+  lastInputExecStatus=st;
+  const sel=$('inputExecMode');
+  if(sel && st.mode) sel.value=st.mode;
+  const rc=$('inputRestoreCursor');
+  if(rc && st.restoreCursorAfterClick!==undefined) rc.checked=!!st.restoreCursorAfterClick;
+  const af=$('inputAutoFocus');
+  if(af && st.autoFocusOnStart!==undefined) af.checked=!!st.autoFocusOnStart;
+  const ep=$('inputRemoteEndpoint');
+  if(ep && document.activeElement!==ep && st.remoteEndpoint) ep.value=st.remoteEndpoint;
+  const row=$('inputRemoteRow');
+  if(row) row.style.display=(st.mode==='RemoteWorker')?'flex':'none';
+
+  const c=st.capabilities||{};
+  const badgesEl=$('inputCapBadges');
+  if(badgesEl){
+    const mouseBadge=c.occupiesPhysicalMouse
+      ? `<span class="b-badge b-warn">🖱 ${t('cap_mouse_occ')}</span>`
+      : `<span class="b-badge b-ok">🖱 ${t('cap_mouse_free')}</span>`;
+    const kbBadge=c.occupiesPhysicalKeyboard
+      ? `<span class="b-badge b-warn">⌨ ${t('cap_kb_occ')}</span>`
+      : `<span class="b-badge b-ok">⌨ ${t('cap_kb_free')}</span>`;
+    const focusBadge=c.requiresForegroundFocus
+      ? `<span class="b-badge b-warn">🎯 ${t('cap_focus_req')}</span>`
+      : (c.requiresMouseForegroundFocus
+        ? `<span class="b-badge b-info">🎯 ${t('cap_focus_mouse')}</span>`
+        : `<span class="b-badge b-ok">🎯 ${t('cap_focus_free')}</span>`);
+    const bgKbBadge=c.supportsBackgroundKeyboard
+      ? `<span class="b-badge b-ok">✓ ${t('cap_bg_kb')}</span>`
+      : `<span class="b-badge b-muted">✗ ${t('cap_bg_kb')}</span>`;
+    const bgMouseBadge=c.supportsBackgroundMouse
+      ? `<span class="b-badge b-ok">✓ ${t('cap_bg_mouse')}</span>`
+      : `<span class="b-badge b-muted">✗ ${t('cap_bg_mouse')}</span>`;
+    badgesEl.innerHTML=mouseBadge+kbBadge+focusBadge+bgKbBadge+bgMouseBadge;
+  }
+  const sumEl=$('inputExecSummary');
+  if(sumEl) sumEl.textContent=lang==='zh'?(c.summaryZh||c.summaryEn||''):(c.summaryEn||c.summaryZh||'');
+
+  const rh=$('inputRemoteHealth');
+  if(rh && st.mode==='RemoteWorker'){
+    if(st.remoteHealthy){
+      rh.className='b-badge b-ok';
+      rh.textContent=`● ${t('remote_ok')} (sent:${st.remoteSent??0})`;
+    }else{
+      rh.className='b-badge b-err';
+      const det=st.remoteDetail?(' · '+String(st.remoteDetail).slice(0,48)):'';
+      rh.textContent=`● ${t('remote_err')}${det}`;
+    }
+  }
+}
+async function loadInputExecutionStatus(){
+  try{
+    const r=await fetch('/api/input/status');
+    if(!r.ok) return;
+    renderInputExecutionStatus(await r.json());
+  }catch{}
+}
+function onInputExecModeChange(){
+  const mode=$('inputExecMode')?.value||'HybridBackgroundKeys';
+  const row=$('inputRemoteRow');
+  if(row) row.style.display=(mode==='RemoteWorker')?'flex':'none';
+  applyInputExecutionMode(false);
+}
+async function applyInputExecutionMode(includeToken){
+  const mode=$('inputExecMode')?.value||'HybridBackgroundKeys';
+  const restoreCursorAfterClick=!!$('inputRestoreCursor')?.checked;
+  const autoFocusOnStart=!!$('inputAutoFocus')?.checked;
+  const remoteEndpoint=($('inputRemoteEndpoint')?.value||'http://127.0.0.1:7788').trim();
+  const payload={mode,restoreCursorAfterClick,autoFocusOnStart,remoteEndpoint};
+  const tkVal=$('inputRemoteToken')?.value;
+  if(includeToken || (tkVal && tkVal.length>0)) payload.remoteToken=tkVal||'';
+  try{
+    const r=await fetch('/api/input/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const res=await r.json();
+    if(res && res.status) renderInputExecutionStatus(res.status);
+    if(r.ok && $('inputExecSaved')){
+      $('inputExecSaved').classList.add('show');
+      setTimeout(()=>$('inputExecSaved')?.classList.remove('show'),1500);
+    }
+  }catch{}
+}
+function renderProgressionPluginStatus(st){
+  if(!st) return;
+  lastProgPluginStatus=st;
+  const cb=$('progPluginEnabled');
+  if(cb && st.enabled!==undefined) cb.checked=!!st.enabled;
+  const el=$('progPluginStatus');
+  if(!el) return;
+  const stateLbl=st.enabled?t('prog_plugin_on'):t('prog_plugin_off');
+  const parts=[stateLbl];
+  if(st.lastSummary) parts.push(st.lastSummary);
+  else if(st.stage) parts.push(st.stage);
+  if(st.unspentPassives!==undefined) parts.push(`P:${st.unspentPassives}`);
+  if(st.upgradeCount!==undefined) parts.push(`Eq:${st.upgradeCount}`);
+  el.textContent=parts.join(' · ');
+}
+async function loadProgressionPluginStatus(){
+  try{
+    const r=await fetch('/api/plugins/progression/status');
+    if(!r.ok) return;
+    renderProgressionPluginStatus(await r.json());
+  }catch{}
+}
+async function toggleProgressionPlugin(enabled){
+  try{
+    const r=await fetch('/api/plugins/progression/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!!enabled})});
+    const res=await r.json();
+    if(res && res.status) renderProgressionPluginStatus(res.status);
+  }catch{}
 }
 function renderScriptList(){
   $('scriptList').innerHTML=scriptFiles.map(s=>
@@ -2560,7 +2751,7 @@ async function selectScript(name){
   dbgErrorLine=0; dbgCurrentLine=0;
   renderScriptList();
   const res=await(await fetch('/api/scripts/file?name='+encodeURIComponent(name))).json();
-  if(res.code!==undefined){ $('scriptEditor').value=res.code; renderEditorOverlay(); }
+  if(res.code!==undefined){ $('scriptEditor').value=res.code; scriptEditorDirty=false; renderEditorOverlay(); }
 }
 function newScript(){
   currentScript='';
@@ -2569,6 +2760,7 @@ function newScript(){
   $('scriptEditor').value=lang==='en'
     ? '// Custom campaign automation script\nscript.setStep("Starting campaign");\nconst area = game.areaCode();\nlog("Area: " + area + " pos=" + JSON.stringify(player.grid()));\n'
     : '// 自定义过剧情脚本\nscript.setStep("开始推进");\nconst area = game.areaCode();\nlog("当前区域: " + area + " 坐标=" + JSON.stringify(player.grid()));\n';
+  scriptEditorDirty=true;
   renderScriptList(); renderEditorOverlay();
   $('scriptName').focus();
 }
@@ -2579,6 +2771,7 @@ async function saveCurrentScript(){
   const res=await(await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})})).json();
   if(res.ok){
     currentScript=res.name;
+    scriptEditorDirty=false;
     $('scriptName').value=res.name;
     $('scriptSavedMsg').classList.add('show');
     setTimeout(()=>$('scriptSavedMsg').classList.remove('show'),1500);
@@ -2606,19 +2799,38 @@ async function deleteCurrentScript(){
   if(!confirm(t('confirm_del_script').replace('{n}',name))) return;
   await fetch('/api/scripts/file?name='+encodeURIComponent(name),{method:'DELETE'});
   currentScript='';
+  scriptEditorDirty=false;
   $('scriptName').value='';
   $('scriptEditor').value='';
   renderEditorOverlay();
   await loadScriptsTab();
 }
 async function runCurrentScript(dryRun, debugMode){
-  if(!(await validateCurrentScript())) return;
   const name=$('scriptName').value.trim()||'<inline>';
-  const code=$('scriptEditor').value;
-  if(name!=='<inline>') await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})});
+  let code=$('scriptEditor').value;
+  if(name==='<inline>' || scriptEditorDirty){
+    if(!(await validateCurrentScript())) return;
+    if(name!=='<inline>'){
+      const saveRes=await(await fetch('/api/scripts/file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,code})})).json();
+      if(saveRes&&saveRes.ok) scriptEditorDirty=false;
+    }
+  }else{
+    try{
+      const diskRes=await(await fetch('/api/scripts/file?name='+encodeURIComponent(name))).json();
+      if(diskRes&&diskRes.code!==undefined && diskRes.code!==code){
+        code=diskRes.code;
+        $('scriptEditor').value=code;
+        scriptEditorDirty=false;
+        renderEditorOverlay();
+      }
+    }catch{}
+    if(!(await validateCurrentScript())) return;
+  }
   const pauseOnEntry=!!debugMode && !!$('dbgPauseEntry')?.checked;
+  const payload={name,dryRun:!!dryRun,debugMode:!!debugMode,breakpoints:[...breakpoints],pauseOnEntry};
+  if(name==='<inline>') payload.code=code;
   const res=await(await fetch('/api/scripts/run',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name,code,dryRun:!!dryRun,debugMode:!!debugMode,breakpoints:[...breakpoints],pauseOnEntry})})).json();
+    body:JSON.stringify(payload)})).json();
   if(res.status) renderScriptStatus(res.status);
 }
 async function dbgAction(act){
@@ -2652,8 +2864,9 @@ function renderScriptStatus(st){
   lastScriptStatus=st;
   const badge=$('scriptBadge');
   if(st.running){
-    if(st.paused){ badge.className='script-badge badge-pause'; badge.textContent=`${t('script_paused')} @ L${st.currentLine}`; }
-    else{ badge.className='script-badge '+(st.dryRun?'badge-dry':'badge-run'); badge.textContent=(st.dryRun?t('script_dry'):t('script_running'))+` (${st.elapsedSec}s)`; }
+    const lineTag=st.currentLine>0?` @ L${st.currentLine}`:'';
+    if(st.paused){ badge.className='script-badge badge-pause'; badge.textContent=`${t('script_paused')}${lineTag}`; }
+    else{ badge.className='script-badge '+(st.dryRun?'badge-dry':'badge-run'); badge.textContent=(st.dryRun?t('script_dry'):t('script_running'))+`${lineTag} (${st.elapsedSec}s)`; }
   }else{
     badge.className='script-badge badge-stop'; badge.textContent=t('script_stopped');
   }
@@ -2671,9 +2884,34 @@ function renderScriptStatus(st){
   const prevCur=dbgCurrentLine, prevErr=dbgErrorLine;
   dbgCurrentLine=st.running?(st.currentLine||0):0;
   dbgErrorLine=st.errorLine||0;
-  if(dbgCurrentLine!==prevCur || dbgErrorLine!==prevErr) renderEditorOverlay();
+  if(dbgCurrentLine!==prevCur || dbgErrorLine!==prevErr){
+    renderEditorOverlay();
+    const jumpLine=dbgCurrentLine||dbgErrorLine;
+    if(jumpLine>0 && (!st.scriptName || st.scriptName===currentScript)){
+      const ed=$('scriptEditor');
+      if(ed && document.activeElement!==ed){
+        const lineH=parseFloat(getComputedStyle(ed).lineHeight)||19.5;
+        const targetTop=Math.max(0,(jumpLine-6)*lineH);
+        if(Math.abs(ed.scrollTop-targetTop)>ed.clientHeight*0.45){
+          ed.scrollTop=targetTop;
+          if($('editorHighlight')) $('editorHighlight').scrollTop=targetTop;
+          if($('editorGutter')) $('editorGutter').scrollTop=targetTop;
+        }
+      }
+    }
+  }
 
-  $('dbgLineBadge').textContent=st.paused?`Line ${st.currentLine}`:'';
+  $('dbgLineBadge').textContent=(st.running && st.currentLine>0)?`Line ${st.currentLine}`:'';
+  $('dbgLineBadge').style.cursor=(st.running && st.currentLine>0)?'pointer':'default';
+  $('dbgLineBadge').onclick=()=>{
+    if(!(st.running && st.currentLine>0)) return;
+    const ed=$('scriptEditor'); if(!ed) return;
+    const lineH=parseFloat(getComputedStyle(ed).lineHeight)||19.5;
+    const targetTop=Math.max(0,(st.currentLine-6)*lineH);
+    ed.scrollTop=targetTop;
+    if($('editorHighlight')) $('editorHighlight').scrollTop=targetTop;
+    if($('editorGutter')) $('editorGutter').scrollTop=targetTop;
+  };
   $('dbgCallStack').innerHTML=(st.callStack||[]).map(f=>`${f.functionName}:${f.line}`).join(' ← ');
   $('dbgVarsBody').innerHTML=(st.variables||[]).map(v=>
     `<tr><td style="color:#9df;font-family:monospace">${escHtml(v.name)}</td><td style="color:#889">${escHtml(v.type)}</td><td style="font-family:monospace;color:#dfd;word-break:break-all">${escHtml(v.value)}</td></tr>`
@@ -2761,7 +2999,7 @@ async function pollScriptStatus(){
 }
 const _ed=$('scriptEditor');
 if(_ed){
-  _ed.addEventListener('input',()=>{dbgErrorLine=0;renderEditorOverlay();updateCursorPos();});
+  _ed.addEventListener('input',()=>{scriptEditorDirty=true;dbgErrorLine=0;renderEditorOverlay();updateCursorPos();});
   _ed.addEventListener('scroll',syncEditorScroll);
   _ed.addEventListener('click',updateCursorPos);
   _ed.addEventListener('keyup',updateCursorPos);
@@ -2771,6 +3009,7 @@ if(_ed){
       const s=_ed.selectionStart, end=_ed.selectionEnd;
       _ed.value=_ed.value.substring(0,s)+'  '+_ed.value.substring(end);
       _ed.selectionStart=_ed.selectionEnd=s+2;
+      scriptEditorDirty=true;
       renderEditorOverlay(); updateCursorPos();
     }else if(e.key==='Enter'){
       e.preventDefault();
@@ -2780,6 +3019,7 @@ if(_ed){
       const indent=(curLine.match(/^\s*/)||[''])[0] + (curLine.trimEnd().endsWith('{')?'  ':'');
       _ed.value=_ed.value.substring(0,s)+'\n'+indent+_ed.value.substring(end);
       _ed.selectionStart=_ed.selectionEnd=s+1+indent.length;
+      scriptEditorDirty=true;
       renderEditorOverlay(); updateCursorPos();
     }else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){
       e.preventDefault(); saveCurrentScript();

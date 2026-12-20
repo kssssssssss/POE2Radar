@@ -1,0 +1,230 @@
+namespace POE2Radar.Core.Domain;
+
+/// <summary>
+/// Data-driven tactical profile for a PoE2 campaign or endgame Boss.
+/// Encodes spacing, orbital strafing, hazard dodge margin, add priority, and elemental resistance threats.
+/// </summary>
+public sealed record BossTacticalProfile(
+    string Id,
+    string Name,
+    string NameZh,
+    int Act,
+    string[] Patterns,
+    float PreferredMinRange,
+    float PreferredMaxRange,
+    float KiteHpPct,
+    float HazardMarginBonus,
+    bool OrbitStrafe,
+    bool PrioritizeAdds,
+    int OrbitIntervalMs,
+    string PrimaryElement,      // Physical | Cold | Fire | Lightning | Chaos
+    string TacticalNoteZh,
+    string GearTipZh);
+
+/// <summary>
+/// Structured telemetry and root-cause diagnosis produced after a Boss or pack encounter.
+/// </summary>
+public sealed record CombatEncounterReport(
+    DateTime TimestampUtc,
+    string AreaCode,
+    string TargetName,
+    string BossProfileId,
+    string BossNameZh,
+    double DurationSec,
+    double StartBossHpPct,
+    double EndBossHpPct,
+    double BossHpPerSec,
+    double MinPlayerHpPct,
+    int BurstHitsTaken,
+    int HazardsDodged,
+    int KitesPerformed,
+    int OrbitMoves,
+    int TotalSwings,
+    int BasicFallbackSwings,
+    bool PlayerDied,
+    bool TargetDefeated,
+    string OutcomeReason,
+    string[] DiagnosisZh,
+    string[] GearRecommendationsZh);
+
+/// <summary>
+/// Central registry of PoE2 Act 1-6 campaign Boss tactical profiles.
+/// Adding a new Boss only requires adding one typed entry here — no scattered script conditionals.
+/// </summary>
+public static class BossStrategyRegistry
+{
+    public static readonly BossTacticalProfile GenericBoss = new(
+        Id: "generic_boss",
+        Name: "Campaign Boss",
+        NameZh: "剧情首领（通用高危策略）",
+        Act: 0,
+        Patterns: [],
+        PreferredMinRange: 16f,
+        PreferredMaxRange: 48f,
+        KiteHpPct: 45f,
+        HazardMarginBonus: 4.0f,
+        OrbitStrafe: true,
+        PrioritizeAdds: false,
+        OrbitIntervalMs: 2400,
+        PrimaryElement: "Physical",
+        TacticalNoteZh: "远程保持满射程输出，检测首领冲锋与地面预警立即翻滚脱开。",
+        GearTipZh: "检查主手武器秒伤、生命值与当前章节抗性。");
+
+    public static readonly IReadOnlyList<BossTacticalProfile> Profiles =
+    [
+        // ── Act 1 ──
+        new("a1_miller", "The Bloated Miller", "浮肿米勒", 1,
+            ["Miller", "BloatedMiller", "SwollenMiller", "米勒", "磨坊主"],
+            PreferredMinRange: 28f, PreferredMaxRange: 54f, KiteHpPct: 52f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 3400, PrimaryElement: "Physical",
+            TacticalNoteZh: "远程保持 28-54 格满射程风筝，米勒冲锋与重锤预警立即侧向翻滚避开，绝不近身站桩。",
+            GearTipZh: "确保装备了开局主武器和生命药剂，优先提升移速方便拉扯。"),
+
+        new("a1_beira", "Beira of the Rotten Pack", "腐烂贝伊拉", 1,
+            ["UrchinHagBoss", "UrchinHag", "Beira", "HagWitch", "Rotten", "貝伊拉", "贝伊拉", "貝拉"],
+            PreferredMinRange: 20f, PreferredMaxRange: 52f, KiteHpPct: 50f, HazardMarginBonus: 6.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 2200, PrimaryElement: "Cold",
+            TacticalNoteZh: "高危地面冰爆与尸爆！保持满射程远程距离，加大地面预警躲避余量并优先清狼群防包围。",
+            GearTipZh: "强烈建议佩戴冰霜抗性戒指/装备（击杀奖励+10%冰抗）并提升移速。"),
+
+        new("a1_devourer", "The Devourer", "吞噬兽", 1,
+            ["Devourer", "吞噬獸", "吞噬兽"],
+            PreferredMinRange: 18f, PreferredMaxRange: 50f, KiteHpPct: 48f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 2200, PrimaryElement: "Chaos",
+            TacticalNoteZh: "躲避钻地突袭与喷毒地面，保持远距离持续侧移。",
+            GearTipZh: "补足最大生命与移动速度，优先用连招技能快速压血。"),
+
+        new("a1_brambleghast", "Brambleghast", "移动荆棘", 1,
+            ["Bramble", "PlantBoss", "荊棘", "荆棘"],
+            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 45f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1700, PrimaryElement: "Chaos",
+            TacticalNoteZh: "避开地面荆棘与毒云扩散，绕圈风筝输出。",
+            GearTipZh: "补充武器点伤与生命恢复药剂。"),
+
+        new("a1_rust_king", "The Rust King", "锈蚀之王", 1,
+            ["RustKing", "Rust King", "鏽蝕之王", "锈蚀之王"],
+            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 48f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1500, PrimaryElement: "Physical",
+            TacticalNoteZh: "高频召唤飞剑与骸骨，优先清理小怪并绕圈规避剑雨齐射。",
+            GearTipZh: "提升群体清怪伤害与护甲/闪避。"),
+
+        new("a1_draven_asinia", "Draven / Asinia", "墓园双王（德雷文/阿西尼亚）", 1,
+            ["Draven", "Asinia", "德雷文", "阿西尼亞", "阿西尼亚"],
+            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 50f, HazardMarginBonus: 5.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1400, PrimaryElement: "Physical",
+            TacticalNoteZh: "切忌吃骨牢与直线冲锋，保持高频侧向位移，骨牢出现立即翻滚脱身。",
+            GearTipZh: "建议移速鞋 + 生命护甲/闪避装，武器需达到当前区域等级。"),
+
+        new("a1_lachlann", "Lachlann of Endless Lament", "无尽哀伤·拉克兰", 1,
+            ["Lachlann", "拉克蘭", "拉克兰"],
+            PreferredMinRange: 20f, PreferredMaxRange: 44f, KiteHpPct: 52f, HazardMarginBonus: 6.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1400, PrimaryElement: "Cold",
+            TacticalNoteZh: "重劈与冰霜波伤害极高，绝不站桩，每次挥砍前侧向环绕躲开正面扇形。",
+            GearTipZh: "必须堆高冰霜抗性（蓝玉戒指）与最大生命，防止一击秒杀。"),
+
+        new("a1_executioner", "The Executioner", "刽子手", 1,
+            ["Executioner", "劊子手", "刽子手"],
+            PreferredMinRange: 18f, PreferredMaxRange: 40f, KiteHpPct: 52f, HazardMarginBonus: 6.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1300, PrimaryElement: "Fire",
+            TacticalNoteZh: "正面断头斩与火墙爆发极高！全程侧向绕圈，小怪刷新时清理防卡位。",
+            GearTipZh: "建议补充火焰抗性与闪避/护甲，武器更新至 10+ 级底材。"),
+
+        new("a1_geonor", "Count Geonor", "吉奥诺伯爵", 1,
+            ["Geonor", "WolfBoss", "Count", "吉奧諾", "吉奥诺", "瘋狼", "疯狼"],
+            PreferredMinRange: 16f, PreferredMaxRange: 40f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1200, PrimaryElement: "Cold",
+            TacticalNoteZh: "第一章终极多阶段 Boss！P1 绕背躲冰剑重斩；P2 狼形态高频翻滚躲扑击与血柱；雾阶段优先清狼群并贴圈移动。",
+            GearTipZh: "强烈建议冰霜抗性 >= 45%、生命 >= 300、12+ 级高物伤/电伤主武器并打满辅助宝石。"),
+
+        // ── Act 2 ──
+        new("a2_rathbreaker", "Rathbreaker", "断誓者", 2,
+            ["Rathbreaker", "斷誓者", "断誓者"],
+            PreferredMinRange: 18f, PreferredMaxRange: 40f, KiteHpPct: 50f, HazardMarginBonus: 5.5f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1400, PrimaryElement: "Physical",
+            TacticalNoteZh: "避开悬崖长矛齐射范围，优先清野兽群，绕圈打 Boss。",
+            GearTipZh: "确保武器 DPS 达标并携带瞬回/高回生命药剂。"),
+
+        new("a2_rudja", "Rudja, the Dread Engineer", "恐惧工程师·鲁贾", 2,
+            ["Rudja", "魯賈", "鲁贾"],
+            PreferredMinRange: 22f, PreferredMaxRange: 44f, KiteHpPct: 52f, HazardMarginBonus: 7.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1300, PrimaryElement: "Fire",
+            TacticalNoteZh: "极高火焰自爆与手雷预警，保持 22+ 远程并第一时间翻滚离开地面红圈。",
+            GearTipZh: "必须补充火焰抗性（红玉戒指）与高移速鞋。"),
+
+        new("a2_balbala", "Balbala, the Traitor", "叛徒巴尔巴拉", 2,
+            ["Balbala", "巴爾巴拉", "巴尔巴拉"],
+            PreferredMinRange: 16f, PreferredMaxRange: 40f, KiteHpPct: 50f, HazardMarginBonus: 5.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1400, PrimaryElement: "Chaos",
+            TacticalNoteZh: "毒雾阶段规避边缘毒气并寻找隐身位置，高机动环绕躲飞刀。",
+            GearTipZh: "提升最大生命、生命药剂回复量与移速。"),
+
+        new("a2_jamanra", "Jamanra, the Abomination", "憎恶·贾曼拉", 2,
+            ["Jamanra", "賈曼拉", "贾曼拉"],
+            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1200, PrimaryElement: "Lightning",
+            TacticalNoteZh: "第二章终极多阶段 Boss！躲避电柱连线与旋风斩，沙暴阶段紧跟安全区并保留翻滚冷却。",
+            GearTipZh: "强烈建议闪电抗性 >= 55%（黄玉戒指）、武器更新至 25+ 级底材。"),
+
+        // ── Act 3 ──
+        new("a3_silverfist", "Mighty Silverfist", "银拳巨猿", 3,
+            ["Silverfist", "銀拳", "银拳"],
+            PreferredMinRange: 20f, PreferredMaxRange: 44f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1200, PrimaryElement: "Physical",
+            TacticalNoteZh: "柱子重砸与翻滚一击秒杀风险极高！全程侧向大半径环绕，绝不站在其正前方直线。",
+            GearTipZh: "堆高最大生命与闪避/护甲，移速鞋必备。"),
+
+        new("a3_blackjaw", "Blackjaw, the Remnant", "残存者·黑颚", 3,
+            ["Blackjaw", "黑顎", "黑颚"],
+            PreferredMinRange: 18f, PreferredMaxRange: 40f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1200, PrimaryElement: "Fire",
+            TacticalNoteZh: "三连火斩追踪性强，绕贴身侧后方或翻滚穿身躲避扇形火焰。",
+            GearTipZh: "必须堆高火焰抗性（>= 60%）和生命值。"),
+
+        new("a3_viper", "Viper Napuatzi", "毒蛇纳普阿齐", 3,
+            ["Napuatzi", "Viper", "納普阿齊", "纳普阿齐"],
+            PreferredMinRange: 16f, PreferredMaxRange: 38f, KiteHpPct: 55f, HazardMarginBonus: 6.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1200, PrimaryElement: "Chaos",
+            TacticalNoteZh: "长矛方阵缩圈与毒雨密集，保持场地中央附近高频小步侧移与翻滚。",
+            GearTipZh: "补充混沌抗性与高恢复生命药剂，提升单体爆发缩短战斗时长。"),
+
+        new("a3_doryani", "Doryani, Royal Thaumaturge", "皇家奇术师·多里亚尼", 3,
+            ["Doryani", "多里亞尼", "多里亚尼"],
+            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 55f, HazardMarginBonus: 7.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1100, PrimaryElement: "Lightning",
+            TacticalNoteZh: "第三章终极多阶段机甲 Boss！躲避旋转激光、全屏重击与冰火电三系大招，贴着激光旋转方向持续环绕。",
+            GearTipZh: "建议三元素抗性 >= 60%、生命 >= 900、武器更新至 40+ 级底材。"),
+    ];
+
+    public static BossTacticalProfile Match(string metadataOrName, string? areaCode = null)
+    {
+        var key = metadataOrName ?? "";
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            for (int i = 0; i < Profiles.Count; i++)
+            {
+                var p = Profiles[i];
+                for (int j = 0; j < p.Patterns.Length; j++)
+                {
+                    if (key.Contains(p.Patterns[j], StringComparison.OrdinalIgnoreCase))
+                        return p;
+                }
+            }
+        }
+
+        // Act-aware fallback tuning if boss name is localized/unseen
+        if (!string.IsNullOrWhiteSpace(areaCode) && areaCode.StartsWith("C_", StringComparison.OrdinalIgnoreCase))
+        {
+            return GenericBoss with
+            {
+                Id = "cruel_generic_boss",
+                NameZh = "残酷难度首领（高危通用策略）",
+                KiteHpPct = 55f,
+                HazardMarginBonus = 6.0f,
+                OrbitIntervalMs = 1200,
+                GearTipZh = "残酷难度抗性惩罚加剧，请优先补满三抗与高装等武器。",
+            };
+        }
+
+        return GenericBoss;
+    }
+}

@@ -270,6 +270,14 @@ public sealed class RadarSettings
     public int UserMouseYieldMs { get; set; } = 1500;
     public int UserMouseThresholdPx { get; set; } = 28;
 
+    // Input execution & auto-progression plugin
+    public string InputExecutionMode { get; set; } = "HybridBackgroundKeys";
+    public bool AutoFocusOnStart { get; set; } = false;
+    public bool RestoreCursorAfterClick { get; set; } = true;
+    public string RemoteInputEndpoint { get; set; } = "http://127.0.0.1:7788";
+    public string RemoteInputToken { get; set; } = "";
+    public bool EnableAutoProgressionPlugin { get; set; } = true;
+
     // Persistence
     private string? _filePath;
 

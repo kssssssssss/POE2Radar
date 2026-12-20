@@ -52,7 +52,7 @@ public sealed class Poe2Live
         _gameStateSlot = gameStateSlot;
     }
 
-    public enum EntityCategory { Player, Monster, Npc, Chest, Transition, Object, Other }
+    public enum EntityCategory { Player, Monster, Npc, Chest, Transition, Object, Loot, Other }
 
     /// <summary>Monster rarity from ObjectMagicProperties.Rarity. NonMonster = not applicable.</summary>
     public enum Rarity { Normal = 0, Magic = 1, Rare = 2, Unique = 3, NonMonster = -1 }
@@ -96,6 +96,30 @@ public sealed class Poe2Live
         float CanvasHeight = 1600f)
     {
         public static readonly ResurrectDialogInfo Closed = new(false, Array.Empty<UiNode>());
+    }
+
+    public sealed record GroundLabelInfo(
+        nint Address,
+        string Metadata,
+        string Text,
+        float X,
+        float Y,
+        float Width,
+        float Height,
+        float CanvasHeight = 1600f);
+
+    public sealed record ProgressionUiInfo(
+        bool HasUnspentPassiveIndicator,
+        bool IsPassiveTreeOpen,
+        int UnspentPassivePoints,
+        int UnconfirmedPassiveChanges,
+        bool IsSkillsPanelOpen,
+        bool IsGemCutPanelOpen,
+        UiNode? PassiveApplyButton = null,
+        UiNode? PassiveHudButton = null,
+        float CanvasHeight = 1600f)
+    {
+        public static readonly ProgressionUiInfo Empty = new(false, false, 0, 0, false, false);
     }
 
     public sealed record LoginUiSnapshot(
@@ -190,10 +214,10 @@ public sealed class Poe2Live
         return h;
     }
 
-    /// <summary>Monster/area level (validated live: 27, 32).</summary>
+    /// <summary>Monster/area level (validated live: byte field 1..100; reading int picks up adjacent flag byte as 257 on Lv1).</summary>
     public int AreaLevel(nint areaInstance)
     {
-        _reader.TryReadStruct<int>(areaInstance + Poe2.AreaInstance.CurrentAreaLevel, out var l);
+        _reader.TryReadStruct<byte>(areaInstance + Poe2.AreaInstance.CurrentAreaLevel, out var l);
         return l;
     }
 
@@ -345,12 +369,32 @@ public sealed class Poe2Live
             _entQueue.Enqueue((nint)BitConverter.ToInt64(_nodeBuf, Poe2.StdMapNode.Left));
             _entQueue.Enqueue((nint)BitConverter.ToInt64(_nodeBuf, Poe2.StdMapNode.Right));
 
-            if (entity == 0 || id >= Poe2.EntityList.VisualIdThreshold) continue;
+            if (entity == 0) continue;
 
             // Recycle guard: entity addresses are reused within an area. If this address now
             // carries a different id, the prior occupant is gone — evict stale component caches.
             if (_idAt.TryGetValue(entity, out var prevId) && prevId != id) EvictEntity(entity);
             _idAt[entity] = id;
+
+            if (id >= Poe2.EntityList.VisualIdThreshold)
+            {
+                if (!_meta.TryGetValue(entity, out var vMeta))
+                {
+                    vMeta = ReadMetadata(entity);
+                    _meta[entity] = vMeta;
+                }
+                if (!IsVisualHazardMetadata(vMeta)) continue;
+
+                var vWorld = EntityWorld(entity);
+                if (vWorld is not { } vwv) continue;
+                var vg = new System.Numerics.Vector2(vwv.X / Poe2.WorldToGridRatio, vwv.Y / Poe2.WorldToGridRatio);
+                var vScale = ReadScale(entity);
+                var vReaction = ReadReaction(entity);
+                dots.Add(new EntityDot(id, entity, vg, vwv, EntityCategory.Other, vMeta, 0, 0,
+                    false, vReaction, Rarity.NonMonster, false, false, false, false, false,
+                    vScale, -1, LeagueMechanic.None, false, false));
+                continue;
+            }
 
             var world = EntityWorld(entity);
             if (world is not { } wv) continue;
@@ -367,8 +411,17 @@ public sealed class Poe2Live
             if (cat is EntityCategory.Monster or EntityCategory.Player) (hpCur, hpMax) = ReadHp(entity);
             if (cat is EntityCategory.Monster or EntityCategory.Chest) rarity = ReadRarity(entity);
             if (cat == EntityCategory.Monster) isBoss = ReadIsBoss(entity);
-            if (cat == EntityCategory.Chest) { opened = ReadChestOpened(entity); isLocked = ReadIsLocked(entity); isLarge = ReadIsLarge(entity); }
             isTargetable = ReadIsTargetable(entity);
+            if (cat == EntityCategory.Chest)
+            {
+                opened = ReadChestOpened(entity);
+                isLocked = ReadIsLocked(entity);
+                isLarge = ReadIsLarge(entity);
+                // Locked/scripted tutorial chests (e.g. GallowsTutorialChest1) can read Chest.OpenState(+0x168)==0
+                // while still locked & targetable; do not mark them opened until unlocked or untargetable.
+                if (opened && isLocked && isTargetable)
+                    opened = false;
+            }
             scale = ReadScale(entity);
             baseSpeed = ReadBaseSpeed(entity);
 
@@ -674,7 +727,9 @@ public sealed class Poe2Live
             {
                 var b = raw[rowBase + (x >> 1)];
                 var nibble = (x & 1) == 0 ? (b & 0x0F) : (b >> 4);
-                walk[y * width + x] = (byte)(nibble != 0 ? 1 : 0);
+                // Preserve native PoE2 clearance nibble (0 = wall, 1..5 = distance-to-wall walkability).
+                // All existing == 0 / != 0 walkability checks stay 100% compatible while pathfinding gets exact wall margin.
+                walk[y * width + x] = (byte)nibble;
             }
         }
         return new TerrainData(walk, width, rows);
@@ -821,20 +876,21 @@ public sealed class Poe2Live
 
     private static readonly string[] ResurrectDetectKeywords =
     [
-        "Resurrect", "Respawn", "復活", "复活", "You have died", "你已死亡", "已死亡"
+        "Resurrect", "Respawn", "復活", "复活", "在記錄點重生", "在记录点重生", "重生", "記錄點", "记录点",
+        "You have died", "你已死亡", "已死亡"
     ];
 
     private static readonly string[] ResurrectButtonKeywords =
     [
-        "Resurrect", "Respawn", "復活", "复活",
-        "Checkpoint", "檢查點", "检查点",
+        "Resurrect", "Respawn", "復活", "复活", "重生",
+        "Checkpoint", "檢查點", "检查点", "記錄點", "记录点", "復活點", "复活点",
         "Town", "城鎮", "城镇",
         "Hideout", "藏身處", "藏身处"
     ];
 
     private static readonly string[] DeathBannerKeywords =
     [
-        "You have died", "你已死亡", "已死亡"
+        "You have died", "你已死亡", "已死亡", "死亡畫面可見", "死亡画面可见"
     ];
 
     public ResurrectDialogInfo ReadResurrectDialog(nint inGameState, bool playerIsDead)
@@ -868,6 +924,18 @@ public sealed class Poe2Live
             return ResurrectDialogInfo.Closed;
 
         var limit = (int)Math.Min(count, 128);
+        for (var i = 0; i < limit; i++)
+        {
+            var child = Ptr(first + (nint)(i * 8));
+            if (child == 0 || !IsVisible(child)) continue;
+
+            var elName = ReadUiStdWString(child + Poe2.UiElement.ElementName);
+            if (!string.Equals(elName, "death_screen", StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (TryExtractResurrectButtons(child, out var deathButtons, out _, isDeathScreen: true))
+                return new ResurrectDialogInfo(true, deathButtons, canvasW, canvasH);
+        }
+
         ResurrectDialogInfo? bannerFallback = null;
         for (var i = 0; i < limit; i++)
         {
@@ -887,7 +955,7 @@ public sealed class Poe2Live
         return bannerFallback ?? ResurrectDialogInfo.Closed;
     }
 
-    private bool TryExtractResurrectButtons(nint panel, out List<UiNode> buttons, out bool hasActionButtons)
+    private bool TryExtractResurrectButtons(nint panel, out List<UiNode> buttons, out bool hasActionButtons, bool isDeathScreen = false)
     {
         buttons = new List<UiNode>();
         hasActionButtons = false;
@@ -895,31 +963,27 @@ public sealed class Poe2Live
         var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 96, maxDepth: 10);
         if (nodes.Count == 0) return false;
 
-        var detected = false;
-        for (var i = 0; i < nodes.Count; i++)
+        var detected = isDeathScreen;
+        if (!detected)
         {
-            if (ContainsAnyKeyword(nodes[i].Text, ResurrectDetectKeywords))
+            for (var i = 0; i < nodes.Count; i++)
             {
-                detected = true;
-                break;
+                if (ContainsAnyKeyword(nodes[i].Text, ResurrectDetectKeywords))
+                {
+                    detected = true;
+                    break;
+                }
             }
         }
         if (!detected) return false;
 
         var sizedAction = new List<UiNode>();
         var anyAction = new List<UiNode>();
-        var bannerAction = new List<UiNode>();
         for (var i = 0; i < nodes.Count; i++)
         {
             var n = nodes[i];
+            if (ContainsAnyKeyword(n.Text, DeathBannerKeywords)) continue;
             if (!ContainsAnyKeyword(n.Text, ResurrectButtonKeywords)) continue;
-
-            var isBanner = ContainsAnyKeyword(n.Text, DeathBannerKeywords);
-            if (isBanner)
-            {
-                bannerAction.Add(n);
-                continue;
-            }
 
             anyAction.Add(n);
             if (n.Width > 10f && n.Height > 8f)
@@ -940,15 +1004,303 @@ public sealed class Poe2Live
             return true;
         }
 
-        if (bannerAction.Count > 0)
+        var nonBanner = new List<UiNode>();
+        for (var i = 0; i < nodes.Count; i++)
         {
-            buttons = bannerAction;
-            hasActionButtons = true;
-            return true;
+            if (!ContainsAnyKeyword(nodes[i].Text, DeathBannerKeywords))
+                nonBanner.Add(nodes[i]);
         }
 
-        buttons = nodes;
+        buttons = nonBanner;
         return true;
+    }
+
+    /// <summary>
+    /// Reads visible ground item / chest / interactable labels from UiRoot[8]
+    /// (verified live on PoE2 1.0.0c: element name at +0x98, localized display text at +0x358,
+    /// parent-relative position at +0x100/+0x104, size at +0x270/+0x274 on 1600p virtual canvas).
+    /// </summary>
+    public IReadOnlyList<GroundLabelInfo> ReadGroundLabels(nint inGameState, int maxLabels = 96)
+    {
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return Array.Empty<GroundLabelInfo>();
+
+        var first = Ptr(uiRoot + Poe2.UiElement.Children);
+        var last = Ptr(uiRoot + Poe2.UiElement.Children + 8);
+        if (first == 0 || last <= first) return Array.Empty<GroundLabelInfo>();
+
+        var count = (long)(last - first) / 8;
+        if (count <= 8 || count > 256) return Array.Empty<GroundLabelInfo>();
+
+        var canvasH = 1600f;
+        if (_reader.TryReadStruct<float>(uiRoot + Poe2.UiElementTextAndRect.Height, out var rh) && rh is >= 400f and <= 8192f)
+            canvasH = rh;
+
+        var labelRoot = Ptr(first + 8 * 8);
+        if (labelRoot == 0 || !IsVisible(labelRoot)) return Array.Empty<GroundLabelInfo>();
+
+        var results = new List<GroundLabelInfo>();
+        var queue = new Queue<(nint Addr, int Depth, float AbsX, float AbsY)>();
+        var visited = new HashSet<nint>();
+        queue.Enqueue((labelRoot, 0, 0f, 0f));
+        visited.Add(labelRoot);
+
+        while (queue.Count > 0 && visited.Count <= 600 && results.Count < maxLabels)
+        {
+            var (el, depth, parentX, parentY) = queue.Dequeue();
+            if (!IsVisible(el)) continue;
+
+            var relX = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var rx) && float.IsFinite(rx) ? rx : 0f;
+            var relY = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var ry) && float.IsFinite(ry) ? ry : 0f;
+            var absX = parentX + relX;
+            var absY = parentY + relY;
+
+            var meta = ReadUiStdWString(el + Poe2.UiElement.ElementName);
+            var text = ReadUiStdWString(el + Poe2.UiElementTextAndRect.TextStdWString);
+            var w = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var rw) && float.IsFinite(rw) ? rw : 0f;
+            var h = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var rhh) && float.IsFinite(rhh) ? rhh : 0f;
+
+            if (depth >= 2 && w >= 12f && h >= 10f && (!string.IsNullOrWhiteSpace(text) || meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase) || meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!string.Equals(text, "Noto Sans CJK TC", StringComparison.Ordinal)
+                    && !string.Equals(text, "Fontin", StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(new GroundLabelInfo(el, meta, text, absX, absY, w, h, canvasH));
+                }
+            }
+
+            if (depth >= 7) continue;
+            var cf = Ptr(el + Poe2.UiElement.Children);
+            var cl = Ptr(el + Poe2.UiElement.Children + 8);
+            if (cf == 0 || cl <= cf) continue;
+            var cnt = (long)(cl - cf) / 8;
+            if (cnt <= 0 || cnt > 128) continue;
+            for (var i = 0; i < cnt; i++)
+            {
+                var child = Ptr(cf + (nint)(i * 8));
+                if (child != 0 && visited.Add(child))
+                    queue.Enqueue((child, depth + 1, absX, absY));
+            }
+        }
+
+        return results;
+    }
+
+    private static readonly string[] PassivePointsLabelKeywords =
+    [
+        "天賦點數", "天赋点数", "Passive Skill Points", "Skill Points"
+    ];
+
+    private static readonly string[] PassiveApplyKeywords =
+    [
+        "套用", "確認", "确认", "Apply", "Confirm"
+    ];
+
+    /// <summary>
+    /// Reads live PoE2 progression UI state (HUD unspent passive indicator, Passive Skill Tree panel
+    /// UiRoot[25], Skills panel UiRoot[50/51], Gemcutting panel UiRoot[57/59]) in read-only fashion.
+    /// </summary>
+    public ProgressionUiInfo ReadProgressionUi(nint inGameState)
+    {
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return ProgressionUiInfo.Empty;
+
+        var first = Ptr(uiRoot + Poe2.UiElement.Children);
+        var last = Ptr(uiRoot + Poe2.UiElement.Children + 8);
+        if (first == 0 || last <= first) return ProgressionUiInfo.Empty;
+
+        var count = (long)(last - first) / 8;
+        if (count <= 0 || count > 256) return ProgressionUiInfo.Empty;
+
+        var canvasH = 1600f;
+        if (_reader.TryReadStruct<float>(uiRoot + Poe2.UiElementTextAndRect.Height, out var rh) && rh is >= 400f and <= 8192f)
+            canvasH = rh;
+
+        bool passiveTreeOpen = false;
+        int unspentPoints = 0;
+        int unconfirmed = 0;
+        UiNode? applyBtn = null;
+        bool skillsOpen = false;
+        bool gemCutOpen = false;
+        bool hasUnspentHud = false;
+        UiNode? passiveHudBtn = null;
+
+        // UiRoot[25] is the Passive Skill Tree window (verified live on PoE2 1.0.0c).
+        // Parse unspent points text even while closed so town scripts know when points are available.
+        if (count > 25)
+        {
+            var treeEl = Ptr(first + 25 * 8);
+            if (treeEl != 0)
+            {
+                passiveTreeOpen = IsVisible(treeEl);
+                var nodes = passiveTreeOpen
+                    ? CollectVisibleUiTextNodes(treeEl, maxNodes: 96, maxDepth: 8)
+                    : CollectUiTextNodesIncludingHidden(treeEl, maxNodes: 96, maxDepth: 6);
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    var n = nodes[i];
+                    if (ContainsAnyKeyword(n.Text, PassivePointsLabelKeywords))
+                    {
+                        if (TryExtractFirstInt(n.Text, out var parsed))
+                            unspentPoints = Math.Max(unspentPoints, parsed);
+                        else if (i + 1 < nodes.Count && TryExtractFirstInt(nodes[i + 1].Text, out var nextParsed))
+                            unspentPoints = Math.Max(unspentPoints, nextParsed);
+                    }
+                    else if (n.Text.Contains("未確認", StringComparison.Ordinal)
+                             || n.Text.Contains("未确认", StringComparison.Ordinal)
+                             || n.Text.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (TryExtractFirstInt(n.Text, out var unc))
+                            unconfirmed = unc;
+                    }
+                    else if (passiveTreeOpen && applyBtn is null && n.Width > 30f && n.Height > 16f && ContainsAnyKeyword(n.Text, PassiveApplyKeywords))
+                    {
+                        applyBtn = n;
+                    }
+                }
+            }
+        }
+
+        // UiRoot[50] / [51] = Skills panel (G); UiRoot[57] / [59] = Gemcutting panels.
+        if (count > 51)
+        {
+            var sk50 = Ptr(first + 50 * 8);
+            var sk51 = Ptr(first + 51 * 8);
+            skillsOpen = (sk50 != 0 && IsVisible(sk50)) || (sk51 != 0 && IsVisible(sk51));
+        }
+        if (count > 59)
+        {
+            var g57 = Ptr(first + 57 * 8);
+            var g59 = Ptr(first + 59 * 8);
+            gemCutOpen = (g57 != 0 && IsVisible(g57)) || (g59 != 0 && IsVisible(g59));
+        }
+
+        // UiRoot[103] = HUD: check if "passiveButton" (unspent passive point indicator) is visible.
+        if (count > 103)
+        {
+            var hud = Ptr(first + 103 * 8);
+            if (hud != 0 && IsVisible(hud))
+            {
+                if (TryFindVisibleElementByName(hud, "passiveButton", maxDepth: 6, maxVisit: 180, out var btnNode))
+                {
+                    hasUnspentHud = true;
+                    passiveHudBtn = btnNode;
+                }
+            }
+        }
+
+        return new ProgressionUiInfo(
+            HasUnspentPassiveIndicator: hasUnspentHud || unspentPoints > 0,
+            IsPassiveTreeOpen: passiveTreeOpen,
+            UnspentPassivePoints: unspentPoints,
+            UnconfirmedPassiveChanges: unconfirmed,
+            IsSkillsPanelOpen: skillsOpen,
+            IsGemCutPanelOpen: gemCutOpen,
+            PassiveApplyButton: applyBtn,
+            PassiveHudButton: passiveHudBtn,
+            CanvasHeight: canvasH);
+    }
+
+    private List<UiNode> CollectUiTextNodesIncludingHidden(nint root, int maxNodes, int maxDepth)
+    {
+        var results = new List<UiNode>();
+        var queue = new Queue<(nint Addr, int Depth, float AbsX, float AbsY)>();
+        var visited = new HashSet<nint>();
+        queue.Enqueue((root, 0, 0f, 0f));
+        visited.Add(root);
+
+        while (queue.Count > 0 && visited.Count <= 400 && results.Count < maxNodes)
+        {
+            var (el, depth, parentX, parentY) = queue.Dequeue();
+            var relX = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var rx) && float.IsFinite(rx) ? rx : 0f;
+            var relY = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var ry) && float.IsFinite(ry) ? ry : 0f;
+            var absX = parentX + relX;
+            var absY = parentY + relY;
+
+            var text = ReadUiStdWString(el + Poe2.UiElementTextAndRect.TextStdWString);
+            if (!string.IsNullOrWhiteSpace(text) && !string.Equals(text, "Noto Sans CJK TC", StringComparison.Ordinal))
+            {
+                var w = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var rw) && float.IsFinite(rw) ? rw : 0f;
+                var h = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var rh) && float.IsFinite(rh) ? rh : 0f;
+                results.Add(new UiNode(el, text, absX, absY, w, h, IsVisible(el), depth));
+            }
+
+            if (depth >= maxDepth) continue;
+            var cf = Ptr(el + Poe2.UiElement.Children);
+            var cl = Ptr(el + Poe2.UiElement.Children + 8);
+            if (cf == 0 || cl <= cf) continue;
+            var cnt = (long)(cl - cf) / 8;
+            if (cnt <= 0 || cnt > 64) continue;
+            for (var i = 0; i < cnt; i++)
+            {
+                var child = Ptr(cf + (nint)(i * 8));
+                if (child != 0 && visited.Add(child))
+                    queue.Enqueue((child, depth + 1, absX, absY));
+            }
+        }
+        return results;
+    }
+
+    private bool TryFindVisibleElementByName(nint root, string targetName, int maxDepth, int maxVisit, out UiNode found)
+    {
+        found = default;
+        var queue = new Queue<(nint Addr, int Depth, float AbsX, float AbsY)>();
+        var visited = new HashSet<nint>();
+        queue.Enqueue((root, 0, 0f, 0f));
+        visited.Add(root);
+
+        while (queue.Count > 0 && visited.Count <= maxVisit)
+        {
+            var (el, depth, parentX, parentY) = queue.Dequeue();
+            if (!IsVisible(el)) continue;
+
+            var relX = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var rx) && float.IsFinite(rx) ? rx : 0f;
+            var relY = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var ry) && float.IsFinite(ry) ? ry : 0f;
+            var absX = parentX + relX;
+            var absY = parentY + relY;
+
+            var elName = ReadUiStdWString(el + Poe2.UiElement.ElementName);
+            if (string.Equals(elName, targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                var w = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var rw) && float.IsFinite(rw) ? rw : 0f;
+                var h = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var rh) && float.IsFinite(rh) ? rh : 0f;
+                found = new UiNode(el, elName, absX, absY, w, h, true, depth);
+                return true;
+            }
+
+            if (depth >= maxDepth) continue;
+            var cf = Ptr(el + Poe2.UiElement.Children);
+            var cl = Ptr(el + Poe2.UiElement.Children + 8);
+            if (cf == 0 || cl <= cf) continue;
+            var cnt = (long)(cl - cf) / 8;
+            if (cnt <= 0 || cnt > 64) continue;
+            for (var i = 0; i < cnt; i++)
+            {
+                var child = Ptr(cf + (nint)(i * 8));
+                if (child != 0 && visited.Add(child))
+                    queue.Enqueue((child, depth + 1, absX, absY));
+            }
+        }
+        return false;
+    }
+
+    private static bool TryExtractFirstInt(string text, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(text)) return false;
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsDigit(text[i]))
+            {
+                if (start < 0) start = i;
+            }
+            else if (start >= 0)
+            {
+                return int.TryParse(text.AsSpan(start, i - start), out value);
+            }
+        }
+        return start >= 0 && int.TryParse(text.AsSpan(start), out value);
     }
 
     private static bool ContainsAnyKeyword(string text, string[] keywords)
@@ -1435,7 +1787,12 @@ public sealed class Poe2Live
             // Real chests only — exclude breakable props (urns/vases/pots/etc.) under /Chests/.
             _ when meta.Contains("/Chests", StringComparison.Ordinal) && IsBreakableProp(meta) => EntityCategory.Other,
             _ when meta.Contains("/Chests", StringComparison.Ordinal)       => EntityCategory.Chest,
-            _ when meta.Contains("Transition", StringComparison.Ordinal)    => EntityCategory.Transition,
+            _ when meta.Contains("Transition", StringComparison.Ordinal)
+                || meta.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("TownPortal", StringComparison.OrdinalIgnoreCase) => EntityCategory.Transition,
+            _ when meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Gold", StringComparison.OrdinalIgnoreCase) => EntityCategory.Loot,
             _ when meta.Contains("/Terrain/", StringComparison.Ordinal)     => EntityCategory.Object,
             _                                                              => EntityCategory.Other,
         };
@@ -1456,6 +1813,55 @@ public sealed class Poe2Live
         meta.Contains("Rubble", StringComparison.Ordinal) ||
         meta.Contains("Basket", StringComparison.Ordinal) ||
         meta.Contains("Coffin", StringComparison.Ordinal);
+
+    private static readonly string[] VisualHazardBenignExclusions =
+    [
+        "Decoration", "Environment", "Audio", "Camera", "Cosmetic", "Microtransaction",
+        "Torch", "Campfire", "Attachment", "MinimapIcon", "WorldItem", "ReviveIcon",
+        "AreaTransition", "Footprint", "Ambient", "Grass", "Tree", "Rain", "Fog",
+        "Cloud", "Dust", "Portrait", "HealingWell", "Waypoint", "Portal", "Stash", "Bench"
+    ];
+
+    private static readonly string[] VisualHazardIndicators =
+    [
+        "/Effects/Monsters", "/Effects/Spells", "/Effects/Monster", "/Effects/Boss",
+        "/Projectiles/", "/Daemon/",
+        "Explosion", "Explode", "Detonat", "Volatile", "Meteor", "Telegraph",
+        "Blast", "Hazard", "Ground", "Bomb", "Mortar", "Vortex", "Tornado",
+        "Storm", "Shatter", "Slam", "Strike", "Nova", "Eruption", "Fissure",
+        "Sunder", "Shockwave", "Beam", "Laser", "Orb", "Pool", "Puddle",
+        "Geyser", "Bubble", "Wave", "Afterdeath", "OnDeath", "CorpseExplosion",
+        "Cleave", "Sweep", "Swipe", "Swing", "Smash", "Crush", "Charge", "Rush",
+        "Lunge", "Leap", "Stomp", "Quake", "Tremor", "Cone", "Vomit", "Bile",
+        "Spit", "Barrage", "Volley", "Spike", "Thorn", "Boulder", "Warning",
+        "Indicator", "Danger", "Swollen", "Miller", "Bloat", "Putrid", "Rune", "Sigil"
+    ];
+
+    private static bool IsVisualHazardMetadata(string meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return false;
+        if (ContainsAnyKeyword(meta, VisualHazardBenignExclusions)) return false;
+        if (meta.Contains("UI", StringComparison.Ordinal) || meta.Contains("/UI/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ContainsBenignLight(meta)) return false;
+        return ContainsAnyKeyword(meta, VisualHazardIndicators);
+    }
+
+    private static bool ContainsBenignLight(string value)
+    {
+        var idx = 0;
+        while ((idx = value.IndexOf("Light", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var after = idx + 5;
+            if (after + 4 > value.Length
+                || !value.AsSpan(after, 4).Equals("ning".AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            idx = after;
+        }
+        return false;
+    }
 
     /// <summary>True for "/Monsters/" entities that aren't real fight targets (effects / summons).</summary>
     private static bool IsNonCombat(string meta) =>

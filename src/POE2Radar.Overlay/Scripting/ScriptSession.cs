@@ -64,6 +64,7 @@ internal sealed class ScriptSession : IDisposable
     private ScriptSessionState _state;
     private DateTime? _endedAtUtc;
     private Thread? _worker;
+    private bool _stopConfirmed;
     private bool _pauseRequested;
     private int _currentLine;
     private int _errorLine;
@@ -84,15 +85,20 @@ internal sealed class ScriptSession : IDisposable
         bool pauseOnEntry = false,
         Action<string>? dryRunLog = null,
         DateTime? startedAtUtc = null,
-        Func<DateTime>? utcNow = null)
+        Func<DateTime>? utcNow = null,
+        string scriptSha256 = "",
+        ScriptTestGuard? testGuard = null)
     {
         SessionId = sessionId;
         ScriptName = scriptName;
+        ScriptSha256 = scriptSha256;
+        TestGuard = testGuard;
         DryRun = dryRun;
         DebugMode = debugMode;
         StartedAtUtc = startedAtUtc ?? (utcNow?.Invoke() ?? DateTime.UtcNow);
         Cts = new CancellationTokenSource();
         DebugWake = new ManualResetEventSlim(false);
+        WorkerExited = new ManualResetEventSlim(false);
         _state = ScriptSessionState.Starting;
         _pauseRequested = debugMode && pauseOnEntry;
         _nextCommand = debugMode && pauseOnEntry ? ScriptDebugCommand.StepInto : ScriptDebugCommand.Continue;
@@ -102,12 +108,26 @@ internal sealed class ScriptSession : IDisposable
 
     public long SessionId { get; }
     public string ScriptName { get; }
+    public string ScriptSha256 { get; }
+    public ScriptTestGuard? TestGuard { get; }
     public bool DryRun { get; }
     public bool DebugMode { get; }
     public DateTime StartedAtUtc { get; }
     public CancellationTokenSource Cts { get; }
     public ManualResetEventSlim DebugWake { get; }
+    public ManualResetEventSlim WorkerExited { get; }
     public DryRunInputGuard? DryRunGuard { get; }
+
+    public bool StopConfirmed
+    {
+        get { lock (_sync) return _stopConfirmed; }
+        set { lock (_sync) _stopConfirmed = value; }
+    }
+
+    public bool WorkerAlive
+    {
+        get { lock (_sync) return _worker is { IsAlive: true }; }
+    }
 
     public DateTime? EndedAtUtc
     {

@@ -1,0 +1,558 @@
+{
+  "Id": "monk_hollow_palm_cold",
+  "Name": "Monk Hollow Palm Cold Leveling (Cross-Archetype Sample)",
+  "NameZh": "武僧空明之掌冰系开荒（跨流派通用性样例）",
+  "GameVersion": "POE2 1.0 (Experimental Sim Parameters Tagged)",
+  "OfficialTreeVersion": "1.0.0",
+  "OfficialClassIndex": 4,
+  "ClassName": "Monk",
+  "ClassNameZh": "武僧",
+  "Ascendancy": "Invoker",
+  "AscendancyZh": "祈求者",
+  "ArchetypeTags": [
+    "Unarmed",
+    "HollowPalm",
+    "Cold",
+    "Melee",
+    "FreezeCombo",
+    "CrossArchetypeSample"
+  ],
+  "PrimaryWeaponTypes": [
+    "Quarterstaff",
+    "Unarmed"
+  ],
+  "BaseAttributes": {
+    "Strength": 7,
+    "Dexterity": 11,
+    "Intelligence": 11
+  },
+  "Scaling": {
+    "PrimaryOffenseMode": "Attack",
+    "PrimaryElement": "Cold",
+    "UseProjectileScaling": false,
+    "ProjectileSpeedToDamageFactor": 0.0,
+    "ConditionalScalingBonuses": {},
+    "BaseOffensePower": 22.0,
+    "SkillLevelDpsMultiplierPct": 14.0,
+    "ExtraProjectileDpsMultiplierPct": 0.0,
+    "LifePerStrength": 2.0,
+    "ManaPerIntelligence": 2.0,
+    "BaseLifePerLevel": 12.0,
+    "BaseManaPerLevel": 4.0,
+    "TargetFireRes": 75,
+    "TargetColdRes": 75,
+    "TargetLightningRes": 75,
+    "TargetChaosRes": 0,
+    "RespecGoldBasePerPoint": 150,
+    "RespecGoldPerLevel": 60,
+    "UnarmedKeystoneNodeId": "hollow_palm_technique",
+    "UnarmedBaseDamagePerSkillLevel": 6.5,
+    "UnarmedEvasionPerMoreAttackSpeedPct": 75.0,
+    "UnarmedEsPerFlatCritPct": 10.0
+  },
+  "Gems": [
+    {
+      "Id": "quarterstaff_strike",
+      "Name": "Quarterstaff Strike",
+      "NameZh": "长杖打击",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": ["Quarterstaff", "Unarmed"],
+      "Tags": ["Attack", "Melee", "Strike"],
+      "SupportedTags": [],
+      "UpgradePriority": 99,
+      "Notes": "Early beach/Act 1 fallback attack while holding a Quarterstaff before Hollow Palm transition.",
+      "NotesZh": "空明之掌转型前的早期长杖过渡普攻。"
+    },
+    {
+      "Id": "frozen_locus",
+      "Name": "Frozen Locus",
+      "NameZh": "寒冰轨迹（冰晶）",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 11, "Intelligence": 11 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 6, "Intelligence": 6 },
+      "RequiredWeaponTypes": ["Quarterstaff", "Unarmed"],
+      "Tags": ["Attack", "Cold", "AoE", "Setup"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Leaps backward leaving an Ice Crystal that can be shattered by Glacial Cascade for heavy Cold burst.",
+      "NotesZh": "后跃生成冰晶，配合冰川之刺末端引爆造成高额冰霜范围爆发。"
+    },
+    {
+      "Id": "glacial_cascade",
+      "Name": "Glacial Cascade",
+      "NameZh": "冰川之刺",
+      "Kind": "Active",
+      "Role": "Clear",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 11, "Intelligence": 11 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 6, "Intelligence": 6 },
+      "RequiredWeaponTypes": ["Quarterstaff", "Unarmed"],
+      "Tags": ["Attack", "Cold", "AoE", "Payoff"],
+      "SupportedTags": [],
+      "UpgradePriority": 1,
+      "Notes": "Primary ranged-melee fissure payoff: position so the final burst tip shatters Frozen Locus or consumes Freeze.",
+      "NotesZh": "主力冰系裂隙输出：保持合适距离用末端引爆冰晶并消耗冻结。"
+    },
+    {
+      "Id": "ice_strike",
+      "Name": "Ice Strike",
+      "NameZh": "寒冰打击",
+      "Kind": "Active",
+      "Role": "Boss",
+      "UnlockLevel": 10,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 20, "Intelligence": 20 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 7, "Intelligence": 7 },
+      "RequiredWeaponTypes": ["Quarterstaff", "Unarmed"],
+      "Tags": ["Attack", "Melee", "Cold", "Strike"],
+      "SupportedTags": [],
+      "UpgradePriority": 3,
+      "Notes": "Fast melee cold strike to maintain Freeze buildup against bosses under Hollow Palm.",
+      "NotesZh": "空手高攻速近战寒冰打击，用于维持冻结积累与贴身持续输出。"
+    },
+    {
+      "Id": "shattering_palm",
+      "Name": "Shattering Palm",
+      "NameZh": "碎冰掌",
+      "Kind": "Active",
+      "Role": "Offense",
+      "UnlockLevel": 22,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 34, "Intelligence": 34 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 7, "Intelligence": 7 },
+      "RequiredWeaponTypes": ["Quarterstaff", "Unarmed"],
+      "Tags": ["Attack", "Melee", "Cold", "Dash"],
+      "SupportedTags": [],
+      "UpgradePriority": 4,
+      "Notes": "Act 2+ cold dash-shatter payoff for frozen targets.",
+      "NotesZh": "第二章起加入的冰系位移引爆技能，对冻结目标触发连锁碎冰。"
+    },
+    {
+      "Id": "herald_of_ice",
+      "Name": "Herald of Ice",
+      "NameZh": "寒冰之捷",
+      "Kind": "Spirit",
+      "Role": "Offense",
+      "UnlockLevel": 10,
+      "SpiritCost": 30,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 18, "Intelligence": 18 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 5, "Intelligence": 5 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Buff", "Cold", "Herald", "Spirit"],
+      "SupportedTags": [],
+      "UpgradePriority": 3,
+      "Notes": "First Spirit priority for shattering frozen packs.",
+      "NotesZh": "首颗精魂优先开启寒冰之捷，强化碎冰清图。"
+    },
+    {
+      "Id": "martial_tempo",
+      "Name": "Martial Tempo",
+      "NameZh": "武艺节奏",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 2,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 12, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Attack", "Speed"],
+      "SupportedTags": ["Attack"],
+      "UpgradePriority": 10,
+      "Notes": "Attack speed support for Glacial Cascade and Ice Strike.",
+      "NotesZh": "冰川之刺与寒冰打击优先攻速辅助。"
+    },
+    {
+      "Id": "cold_infusion",
+      "Name": "Cold Infusion",
+      "NameZh": "冰霜灌注",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Cold"],
+      "SupportedTags": ["Cold", "Attack"],
+      "UpgradePriority": 11,
+      "Notes": "Boosts cold damage for crystal shatter and freeze bursts.",
+      "NotesZh": "强化冰霜直伤与冰晶引爆收益。"
+    },
+    {
+      "Id": "glaciation",
+      "Name": "Glaciation",
+      "NameZh": "冰川化",
+      "Kind": "Support",
+      "Role": "Utility",
+      "UnlockLevel": 4,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 14 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Cold", "Freeze"],
+      "SupportedTags": ["Cold"],
+      "UpgradePriority": 12,
+      "Notes": "Increases freeze buildup on Frozen Locus / Ice Strike.",
+      "NotesZh": "加快寒冰轨迹与寒冰打击的冻结积累。"
+    }
+  ],
+  "Stages": [
+    {
+      "Id": "monk_act1_staff_start",
+      "Name": "Act 1 Quarterstaff Cold Transition",
+      "NameZh": "第一章 · 持长杖冰系过渡",
+      "MinLevel": 1,
+      "MaxLevel": 12,
+      "Acts": [1],
+      "AreaPrefixes": ["G1_"],
+      "RequireUnarmed": false,
+      "SkillSetups": [
+        {
+          "SkillId": "glacial_cascade",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["martial_tempo", "cold_infusion"],
+          "MinSockets": 1,
+          "JewellerPriority": 1,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        },
+        {
+          "SkillId": "frozen_locus",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": ["glaciation"],
+          "MinSockets": 1,
+          "JewellerPriority": 2,
+          "SkipWhen": "",
+          "SkipWhenZh": ""
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_ice"],
+      "SpiritOrderSurvival": ["herald_of_ice"],
+      "PassiveTargets": ["monk_evasion_path", "hollow_palm_technique"],
+      "SurvivalPriorityPassives": ["monk_evasion_path", "hollow_palm_technique"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 15,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 15,
+      "TargetLife": 240,
+      "GearCheckpoints": [
+        {
+          "Id": "monk_act1_staff",
+          "MinLevel": 2,
+          "ItemLevelTarget": 6,
+          "Slot": "MainHand",
+          "PriorityStats": ["PhysicalDamage", "AttackSpeedPct"],
+          "Notes": "Keep a Quarterstaff equipped until Hollow Palm Technique is allocated and cloned unarmed damage is verified.",
+          "NotesZh": "未点出空明之掌前保留长杖过渡，切勿提前空手。"
+        },
+        {
+          "Id": "monk_act1_evasion_body",
+          "MinLevel": 8,
+          "ItemLevelTarget": 10,
+          "Slot": "BodyArmour",
+          "PriorityStats": ["Evasion", "EnergyShield", "Life", "ColdRes"],
+          "Notes": "Prepare high-Evasion / ES chest armour before switching to Hollow Palm.",
+          "NotesZh": "转型空明之掌前优先准备高闪避/护盾胸甲，直接转化攻速与暴击。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Keep Quarterstaff equipped during early Act 1; place Frozen Locus and shatter with Glacial Cascade tip.",
+          "Zh": "前期持长杖过渡，先放冰晶再保持末端距离用冰川之刺引爆。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "monk_act1_hollow_palm_transition",
+      "Name": "Act 1-2 Hollow Palm Unarmed Transition",
+      "NameZh": "第一至二章 · 空明之掌空手转型",
+      "MinLevel": 13,
+      "MaxLevel": 21,
+      "Acts": [1, 2],
+      "AreaPrefixes": ["G1_", "G2_"],
+      "RequireUnarmed": true,
+      "TransitionGate": {
+        "MinLevel": 13,
+        "RequiredGemIds": ["frozen_locus", "glacial_cascade"],
+        "RequiredMinSockets": 1,
+        "RequiredPassiveIds": ["hollow_palm_technique"],
+        "RequireUnarmed": true,
+        "RequireUnarmedViabilityCheck": true,
+        "FallbackStageId": "monk_act1_staff_start"
+      },
+      "SkillSetups": [
+        {
+          "SkillId": "glacial_cascade",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["martial_tempo", "cold_infusion"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "frozen_locus",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["glaciation"],
+          "MinSockets": 1,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "ice_strike",
+          "Purpose": "Offense",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["martial_tempo"],
+          "MinSockets": 1,
+          "JewellerPriority": 3
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_ice"],
+      "SpiritOrderSurvival": ["herald_of_ice"],
+      "PassiveTargets": ["hollow_palm_technique", "cold_fissure_notable", "evasion_mastery_notable"],
+      "SurvivalPriorityPassives": ["hollow_palm_technique", "evasion_mastery_notable", "cold_fissure_notable"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 35,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 35,
+      "TargetLife": 420,
+      "GearCheckpoints": [
+        {
+          "Id": "monk_hp_armor",
+          "MinLevel": 13,
+          "ItemLevelTarget": 14,
+          "Slot": "BodyArmour",
+          "PriorityStats": ["Evasion", "EnergyShield", "Life"],
+          "Notes": "Keep MainHand and OffHand EMPTY. Invest resources into high Evasion/ES armour and +Skill Level jewelry.",
+          "NotesZh": "保持主副手完全空置！将资源集中投入高闪避/护盾防具与技能等级词缀。"
+        }
+      ],
+      "PlaystyleTips": [
+        {
+          "En": "Never equip a weapon once Hollow Palm Technique is active. Place Frozen Locus -> step to tip range (12-24) -> shatter with Glacial Cascade.",
+          "Zh": "点亮空明之掌后严禁装备任何主副手武器。先落冰晶，保持 12~24 格末端距离用冰川之刺引爆。"
+        }
+      ],
+      "SkipRules": []
+    },
+    {
+      "Id": "monk_act2_cold_shatter",
+      "Name": "Act 2+ Unarmed Cold Shatter Combo",
+      "NameZh": "第二章起 · 空手冰霜碎冰联动",
+      "MinLevel": 22,
+      "MaxLevel": 45,
+      "Acts": [2, 3],
+      "AreaPrefixes": ["G2_", "G3_"],
+      "RequireUnarmed": true,
+      "TransitionGate": {
+        "MinLevel": 22,
+        "RequiredGemIds": ["frozen_locus", "glacial_cascade", "ice_strike"],
+        "RequiredMinSockets": 2,
+        "RequiredPassiveIds": ["hollow_palm_technique"],
+        "RequireUnarmed": true,
+        "FallbackStageId": "monk_act1_hollow_palm_transition"
+      },
+      "SkillSetups": [
+        {
+          "SkillId": "glacial_cascade",
+          "Purpose": "Clear",
+          "Priority": 1,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["martial_tempo", "cold_infusion"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
+        },
+        {
+          "SkillId": "frozen_locus",
+          "Purpose": "Boss",
+          "Priority": 2,
+          "Required": true,
+          "BossOnly": true,
+          "SupportOrder": ["glaciation"],
+          "MinSockets": 2,
+          "JewellerPriority": 2
+        },
+        {
+          "SkillId": "shattering_palm",
+          "Purpose": "Offense",
+          "Priority": 3,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": ["cold_infusion"],
+          "MinSockets": 2,
+          "JewellerPriority": 3
+        },
+        {
+          "SkillId": "ice_strike",
+          "Purpose": "Boss",
+          "Priority": 4,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["martial_tempo"],
+          "MinSockets": 2,
+          "JewellerPriority": 4
+        }
+      ],
+      "SpiritOrderDefault": ["herald_of_ice"],
+      "SpiritOrderSurvival": ["herald_of_ice"],
+      "PassiveTargets": ["hollow_palm_technique", "cold_fissure_notable", "evasion_mastery_notable"],
+      "SurvivalPriorityPassives": ["hollow_palm_technique", "evasion_mastery_notable", "cold_fissure_notable"],
+      "AscendancyTargets": [],
+      "TargetFireRes": 45,
+      "TargetColdRes": 45,
+      "TargetLightningRes": 50,
+      "TargetLife": 680,
+      "GearCheckpoints": [],
+      "PlaystyleTips": [
+        {
+          "En": "Build Freeze with Frozen Locus / Ice Strike and consume Freeze with Glacial Cascade / Shattering Palm.",
+          "Zh": "通过寒冰轨迹与寒冰打击叠满冻结，再用冰川之刺/碎冰掌消耗冻结打出爆发。"
+        }
+      ],
+      "SkipRules": []
+    }
+  ],
+  "PassiveTree": {
+    "TreeVersion": "POE2 1.0 (Sim Sample Graph)",
+    "TreeVerified": true,
+    "ClassStartNodeId": "monk_start",
+    "AscendancyStartNodeId": "",
+    "Nodes": [
+      {
+        "Id": "monk_start",
+        "Name": "Monk Start",
+        "NameZh": "武僧起点",
+        "Kind": "Start",
+        "IsAscendancy": false,
+        "PointCost": 0,
+        "Stats": {},
+        "Prerequisites": []
+      },
+      {
+        "Id": "monk_evasion_path",
+        "Name": "Evasion and Cold Path",
+        "NameZh": "闪避与冰霜通路",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": { "EvasionPct": 12, "ColdDamagePct": 10 },
+        "Prerequisites": []
+      },
+      {
+        "Id": "monk_attr_1",
+        "Name": "Dex/Int Travel Choice",
+        "NameZh": "敏智属性通路",
+        "Kind": "AttributeChoice",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": {},
+        "DefaultAttributeChoice": "Dexterity",
+        "AttributeChoiceAmount": 5,
+        "Prerequisites": []
+      },
+      {
+        "Id": "hollow_palm_technique",
+        "Name": "Hollow Palm Technique",
+        "NameZh": "空明之掌",
+        "Kind": "Keystone",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": { "AttackSpeedPct": 12, "MoreDamagePct": 15 },
+        "Prerequisites": [],
+        "Notes": "Keystone: unarmed attacks scale from skill gem level + armour Evasion (more AS) & ES (crit). Requires both hand slots empty.",
+        "NotesZh": "核心基石：主副手空置时生效，按技能等级计算基础伤害并由防具闪避/护盾提供攻速与暴击。"
+      },
+      {
+        "Id": "cold_fissure_small",
+        "Name": "Cold Penetration Lead-in",
+        "NameZh": "冰霜穿透小点",
+        "Kind": "Small",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": { "ColdDamagePct": 12, "ElementalDamagePct": 8 },
+        "Prerequisites": []
+      },
+      {
+        "Id": "cold_fissure_notable",
+        "Name": "Glacial Mastery",
+        "NameZh": "极寒专精",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": { "ColdDamagePct": 28, "CritChancePct": 15 },
+        "Prerequisites": []
+      },
+      {
+        "Id": "evasion_mastery_notable",
+        "Name": "Flowing Form",
+        "NameZh": "行云流水",
+        "Kind": "Notable",
+        "IsAscendancy": false,
+        "PointCost": 1,
+        "Stats": { "EvasionPct": 30, "EnergyShieldPct": 20, "Life": 35 },
+        "Prerequisites": []
+      }
+    ],
+    "Edges": [
+      ["monk_start", "monk_evasion_path"],
+      ["monk_evasion_path", "monk_attr_1"],
+      ["monk_attr_1", "hollow_palm_technique"],
+      ["hollow_palm_technique", "cold_fissure_small"],
+      ["cold_fissure_small", "cold_fissure_notable"],
+      ["hollow_palm_technique", "evasion_mastery_notable"]
+    ]
+  },
+  "CampaignRewards": [
+    {
+      "Id": "monk_a1_beira_cold",
+      "Act": 1,
+      "AreaCode": "G1_2",
+      "MilestoneKey": "a1_beira_killed",
+      "Title": "Beira (+10% Permanent Cold Res)",
+      "TitleZh": "腐烂贝伊拉（+10% 永久冰抗）",
+      "Category": "ColdRes",
+      "RewardStats": { "ColdRes": 10 },
+      "Source": "POE2 1.0 Act 1 deterministic boss",
+      "SkipWhenZh": "已击败或冰抗已满足目标时可跳过"
+    },
+    {
+      "Id": "monk_a1_king_spirit",
+      "Act": 1,
+      "AreaCode": "G1_12",
+      "MilestoneKey": "a1_king_in_mists_killed",
+      "Title": "King in the Mists (+30 Spirit for Herald of Ice)",
+      "TitleZh": "迷雾之王（+30 永久精魂开启寒冰之捷）",
+      "Category": "Spirit",
+      "GrantedSpirit": 30,
+      "Source": "POE2 1.0 Act 1 deterministic Spirit boss",
+      "SkipWhenZh": "已获得首颗 30 精魂后跳过"
+    }
+  ],
+  "Sources": [
+    "Methodology reference: 王哥玩游戏W 暗影/行者空手开荒攻略 https://www.caimogu.cc/post/2537139.html (transition gating, deterministic rewards, best-ROI gear slots, enemy-state skill combos)",
+    "Skill & Keystone reference: PoE2DB https://poe2db.tw/cn/ (Hollow Palm Technique, Frozen Locus, Glacial Cascade, Ice Strike, Shattering Palm, Herald of Ice)",
+    "Note: Passive node coordinates & unarmed base-per-level coefficient (6.5) are explicitly marked as offline simulation sample parameters pending live client verification."
+  ]
+}

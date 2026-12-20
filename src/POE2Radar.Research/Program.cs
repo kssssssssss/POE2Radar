@@ -75,6 +75,9 @@ if (HasFlag(args, "--probe-login-ui"))
 if (HasFlag(args, "--probe-quests"))
     return RunProbeQuests(process, reader);
 
+if (HasFlag(args, "--probe-terrain"))
+    return RunProbeTerrain(process, reader);
+
 if (TryGetHexArg(args, "--find") is { } needle)
     return RunFindPointer(reader, needle, TryGetHexArg(args, "--near"), TryGetIntArg(args, "--window") ?? 0x2000);
 
@@ -1565,6 +1568,62 @@ static string FindStringHint(MemoryReader reader, ReadOnlySpan<byte> buf)
         }
     }
     return "";
+}
+
+static int RunProbeTerrain(ProcessHandle process, MemoryReader reader)
+{
+    var (slot, inGameState, areaInstance, localPlayer) = ResolveChain(process, reader);
+    if (areaInstance == 0) { Console.Error.WriteLine("Not in game."); return 1; }
+    var live = new Poe2Live(reader, slot);
+    var player = live.PlayerGrid(localPlayer) ?? default;
+    var playerWorld = live.PlayerWorld(localPlayer) ?? default;
+    var terrainObj = live.Terrain(areaInstance);
+    if (terrainObj is not { } t) { Console.Error.WriteLine("Terrain null."); return 1; }
+    var landmarks = live.Landmarks(areaInstance);
+    var cam = live.CameraMatrix(inGameState);
+    var hist = new int[16];
+    for (int i = 0; i < t.Walkable.Length; i++) hist[t.Walkable[i] & 0x0F]++;
+    Console.WriteLine($"Area={live.AreaCode(areaInstance)} Level={live.PlayerLevel(localPlayer)} Player=({player.X:F1},{player.Y:F1}) Terrain={t.Width}x{t.Height} Landmarks={landmarks.Count}");
+    for (int v = 0; v < 16; v++)
+        if (hist[v] > 0) Console.WriteLine($"  nibble {v}: {hist[v]} ({hist[v] * 100.0 / t.Walkable.Length:F2}%)");
+
+    var swClr = System.Diagnostics.Stopwatch.StartNew();
+    var clearance = POE2Radar.Core.Pathfinding.AStarPathfinder.ComputeWallClearanceCost(t.Walkable, t.Width, t.Height);
+    swClr.Stop();
+    Console.WriteLine($"Clearance build: {swClr.ElapsedMilliseconds}ms");
+
+    var px = Math.Clamp((int)MathF.Round(player.X), 0, t.Width - 1);
+    var py = Math.Clamp((int)MathF.Round(player.Y), 0, t.Height - 1);
+    var (spx, spy) = POE2Radar.Core.Pathfinding.AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, px, py, minValue: 2, maxRadius: 8);
+    Console.WriteLine($"Player cell=({px},{py}) val={t.Walkable[py * t.Width + px]} -> snapped=({spx},{spy}) val={t.Walkable[spy * t.Width + spx]}");
+
+    foreach (var lm in landmarks)
+    {
+        var gx = (int)MathF.Round(lm.Center.X);
+        var gy = (int)MathF.Round(lm.Center.Y);
+        var sw1 = System.Diagnostics.Stopwatch.StartNew();
+        var plain = POE2Radar.Core.Pathfinding.AStarPathfinder.FindPath(t.Walkable, t.Width, t.Height, px, py, gx, gy, null, 0f, 550_000);
+        sw1.Stop();
+        var sw2 = System.Diagnostics.Stopwatch.StartNew();
+        var withClr = POE2Radar.Core.Pathfinding.AStarPathfinder.FindGlobalPath(t.Walkable, t.Width, t.Height, px, py, gx, gy, clearance, 1.5f, 400_000);
+        sw2.Stop();
+        Console.WriteLine($"LM '{lm.Name}' ({gx},{gy}) straightDist={(lm.Center - player).Length():F1}:");
+        Console.WriteLine($"  1x1 A*    : found={plain.HasValue} visited={plain?.NodesVisited ?? -1} dist={plain?.GridDistance ?? -1:F1} ms={sw1.ElapsedMilliseconds}");
+        Console.WriteLine($"  Global 4x : has={withClr.HasValue} reached={withClr?.ReachedGoal ?? false} visited={withClr?.Path.NodesVisited ?? -1} dist={withClr?.Path.GridDistance ?? -1:F1} pts={withClr?.Path.Points.Count ?? 0} ms={sw2.ElapsedMilliseconds}");
+        if (withClr is { Path.Points: { Count: > 1 } pts })
+        {
+            var simple = POE2Radar.Core.Pathfinding.AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, pts, 24);
+            Console.WriteLine($"  simplified({simple.Count}): {string.Join(" -> ", simple.Take(8).Select(p => $"({p.X},{p.Y})[v={t.Walkable[p.Y * t.Width + p.X]}]"))}");
+            if (cam != null && simple.Count > 1)
+            {
+                var wp = simple[1];
+                var proj = POE2Radar.Core.Geometry.CameraProjection.GridToScreen(wp.X, wp.Y, playerWorld.Z, cam, 0, 0, 1920, 1080);
+                var directProj = POE2Radar.Core.Geometry.CameraProjection.GridToScreen(gx, gy, playerWorld.Z, cam, 0, 0, 1920, 1080);
+                Console.WriteLine($"  wp[1]=({wp.X},{wp.Y}) d={MathF.Sqrt((wp.X - player.X)*(wp.X - player.X) + (wp.Y - player.Y)*(wp.Y - player.Y)):F1} -> screen=({proj.ClientX},{proj.ClientY}) onScreen={proj.OnScreen} | directLM screen=({directProj.ClientX},{directProj.ClientY}) onScreen={directProj.OnScreen}");
+            }
+        }
+    }
+    return 0;
 }
 
 static bool HasFlag(string[] args, string flag) => Array.IndexOf(args, flag) >= 0;

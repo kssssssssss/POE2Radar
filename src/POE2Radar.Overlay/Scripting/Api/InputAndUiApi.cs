@@ -10,11 +10,31 @@ public sealed class InputApi
 
     internal InputApi(ScriptHostContext ctx) => _ctx = ctx;
 
+    public string mode() => _ctx.EffectiveInput.Capabilities.Mode.ToString();
+
+    public object capabilities()
+    {
+        var c = _ctx.EffectiveInput.Capabilities;
+        return new
+        {
+            mode = c.Mode.ToString(),
+            requiresForegroundFocus = c.RequiresForegroundFocus,
+            requiresMouseForegroundFocus = c.RequiresMouseForegroundFocus,
+            occupiesPhysicalMouse = c.OccupiesPhysicalMouse,
+            occupiesPhysicalKeyboard = c.OccupiesPhysicalKeyboard,
+            supportsBackgroundKeyboard = c.SupportsBackgroundKeyboard,
+            supportsBackgroundMouse = c.SupportsBackgroundMouse,
+            supportsCursorRestore = c.SupportsCursorRestore,
+            summaryZh = c.SummaryZh,
+            summaryEn = c.SummaryEn,
+        };
+    }
+
     public void tap(string key, int holdMs = 35)
     {
         if (!SendInputNative.TryParseKey(key, out var vk, out var mb))
             throw new ArgumentException($"Unknown key: '{key}'");
-        if (!_ctx.EnsureForegroundOrDryRun($"tap({key}, {holdMs}ms)")) return;
+        if (!_ctx.EnsureInputReady($"tap({key}, {holdMs}ms)", needsMouse: mb is not null)) return;
 
         if (mb is { } btn)
         {
@@ -38,7 +58,7 @@ public sealed class InputApi
     {
         if (!SendInputNative.TryParseKey(key, out var vk, out var mb))
             throw new ArgumentException($"Unknown key: '{key}'");
-        if (!_ctx.EnsureForegroundOrDryRun($"keyDown({key})")) return;
+        if (!_ctx.EnsureInputReady($"keyDown({key})", needsMouse: mb is not null)) return;
         if (mb is { } btn) _ctx.EffectiveInput.MouseDown(btn);
         else _ctx.EffectiveInput.KeyDown(vk);
     }
@@ -53,7 +73,7 @@ public sealed class InputApi
 
     public void moveMouse(int screenX, int screenY)
     {
-        if (!_ctx.EnsureForegroundOrDryRun($"moveMouse({screenX}, {screenY})")) return;
+        if (!_ctx.EnsureInputReady($"moveMouse({screenX}, {screenY})", needsMouse: true)) return;
         _ctx.EffectiveInput.MouseMove(screenX, screenY);
     }
 
@@ -66,7 +86,7 @@ public sealed class InputApi
     public void click(int screenX, int screenY, string button = "LMB", int holdMs = 40)
     {
         var btn = ParseButton(button);
-        if (!_ctx.EnsureForegroundOrDryRun($"click({screenX}, {screenY}, {button})")) return;
+        if (!_ctx.EnsureInputReady($"click({screenX}, {screenY}, {button})", needsMouse: true)) return;
         _ctx.EffectiveInput.MouseClick(screenX, screenY, btn, holdMs, _ctx.CancellationToken);
     }
 
@@ -108,8 +128,13 @@ public sealed class UiApi
         if (dlg == null || !dlg.IsOpen || dlg.Options.Count == 0)
             return Array.Empty<ScriptUiOption>();
 
-        var scaleX = dlg.CanvasWidth > 0f && s.WindowWidth > 0 ? s.WindowWidth / (double)dlg.CanvasWidth : 1.0;
-        var scaleY = dlg.CanvasHeight > 0f && s.WindowHeight > 0 ? s.WindowHeight / (double)dlg.CanvasHeight : 1.0;
+        // PoE2 scales all UI uniformly by height (virtual height 1600 -> 2844.4x1600 on 16:9).
+        // Using WindowWidth/2560 shifts X right by ~111px at 1920x1080 and misses dialog buttons!
+        var scale = dlg.CanvasHeight > 0f && s.WindowHeight > 0
+            ? s.WindowHeight / (double)dlg.CanvasHeight
+            : (dlg.CanvasWidth > 0f && s.WindowWidth > 0 ? s.WindowWidth / (double)dlg.CanvasWidth : 1.0);
+        var scaleX = scale;
+        var scaleY = scale;
 
         var result = new ScriptUiOption[dlg.Options.Count];
         for (int i = 0; i < dlg.Options.Count; i++)
@@ -187,17 +212,16 @@ public sealed class UiApi
         if (dlg == null || !dlg.IsOpen || dlg.Buttons.Count == 0)
             return Array.Empty<ScriptUiOption>();
 
-        var scaleX = dlg.CanvasWidth > 0f && s.WindowWidth > 0 ? s.WindowWidth / (double)dlg.CanvasWidth : 1.0;
-        var scaleY = dlg.CanvasHeight > 0f && s.WindowHeight > 0 ? s.WindowHeight / (double)dlg.CanvasHeight : 1.0;
+        var scale = dlg.CanvasHeight > 0f && s.WindowHeight > 0 ? s.WindowHeight / (double)dlg.CanvasHeight : 1.0;
 
         var result = new ScriptUiOption[dlg.Buttons.Count];
         for (int i = 0; i < dlg.Buttons.Count; i++)
         {
             var n = dlg.Buttons[i];
-            var cx = n.X * scaleX;
-            var cy = n.Y * scaleY;
-            var cw = n.Width * scaleX;
-            var ch = n.Height * scaleY;
+            var cx = n.X * scale;
+            var cy = n.Y * scale;
+            var cw = n.Width * scale;
+            var ch = n.Height * scale;
             var sx = s.WindowX + (int)Math.Round(cx + cw * 0.5);
             var sy = s.WindowY + (int)Math.Round(cy + ch * 0.5);
             result[i] = new ScriptUiOption(
@@ -214,8 +238,10 @@ public sealed class UiApi
         return result;
     }
 
-    public object clickResurrect(string preferPattern = "Checkpoint|檢查點|检查点|Hideout|藏身處|藏身处|Town|城鎮|城镇|Resurrect|Respawn|復活|复活", int waitAfterMs = 1200, bool allowFallbackCenter = true)
+    public object clickResurrect(string preferPattern = "Checkpoint|記錄點|记录点|檢查點|检查点|Hideout|藏身處|藏身处|Town|城鎮|城镇|Resurrect|Respawn|重生|復活|复活", int waitAfterMs = 1200, bool allowFallbackCenter = true)
     {
+        if (!_ctx.AllowSideEffect("ui.clickResurrect", "resurrect click forbidden in QA test mode"))
+            return new { ok = false, reason = "blocked_by_qa_guard", button = (ScriptUiOption?)null };
         var s = _ctx.Snap();
         var isDead = s.Vitals?.IsDead ?? false;
         if (!isDead && !isResurrectOpen())

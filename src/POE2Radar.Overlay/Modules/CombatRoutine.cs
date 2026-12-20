@@ -1,10 +1,25 @@
+using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
-using POE2Radar.Core.Game;
-using POE2Radar.Core.Geometry;
+using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Scripting;
 
 namespace POE2Radar.Overlay.Modules;
+
+public sealed record CombatSkillSpec(
+    string Name,
+    string Key,
+    string Role = "clear", // clear | single | combo | burst | buff | movement | basic
+    int CooldownMs = 0,
+    float MinManaPct = 0f,
+    int MinTargets = 1,
+    float MaxRange = 46f,
+    int HoldMs = 85,
+    int Priority = 50,
+    bool BossOrRareOnly = false,
+    SkillDeliveryKind DeliveryKind = SkillDeliveryKind.Unknown,
+    float ProjectileSpeed = 0f);
 
 public sealed record CombatConfig(
     IReadOnlyList<string> Skills,
@@ -12,7 +27,9 @@ public sealed record CombatConfig(
     float PreferredMinRange = 10f,
     float PreferredMaxRange = 36f,
     float KiteHpPct = 35f,
-    int SkillHoldMs = 80);
+    int SkillHoldMs = 80,
+    IReadOnlyList<CombatSkillSpec>? Rotation = null,
+    int KiteCooldownMs = 1400);
 
 public sealed record CombatActionResult(bool Handled, string Summary, uint TargetId = 0);
 
@@ -28,23 +45,34 @@ public interface ICombatRoutine
         CancellationToken ct);
 }
 
+/// <summary>
+/// Compatibility adapter for <see cref="ICombatRoutine"/> that delegates every decision
+/// directly to <see cref="UnifiedCombatService"/> so no legacy standalone combat loop
+/// can diverge from the unified Trinity combat pipeline.
+/// </summary>
 public sealed class DefaultArpgCombatRoutine : ICombatRoutine
 {
-    private const ushort DodgeRollVk = 0x20;
-    private const float KiteDangerRadius = 25f;
     private const float DormantBossRadiusBonus = 20f;
-    private const float DormantBossWakeRange = 22f;
     private static readonly string[] DefaultSkills = ["Q", "RMB"];
 
-    private int _skillIndex;
-    private DateTime _lastHazardDodgeUtc = DateTime.MinValue;
+    private readonly UnifiedCombatService _service;
+    private readonly CombatSessionState _session;
 
     public string Name => "DefaultArpgCombat";
     public CombatConfig Config { get; }
 
-    public DefaultArpgCombatRoutine(CombatConfig? config = null)
+    public DefaultArpgCombatRoutine(CombatConfig? config = null, CombatConfigHub? hub = null, IClock? clock = null)
     {
         Config = config ?? new CombatConfig(DefaultSkills);
+        var clk = clock ?? SystemClock.Instance;
+        var effectiveHub = hub ?? CombatConfigHub.CreateIsolated(
+            Path.Combine(Path.GetTempPath(), "poe2_default_routine", Guid.NewGuid().ToString("N")[..8]));
+        _service = new UnifiedCombatService(effectiveHub, clk);
+        _session = new CombatSessionState(sessionId: 0, clk)
+        {
+            SessionOverrideProfile = BuildProfileFromConfig(Config),
+            SessionOverrideSource = CombatConfigSource.DefaultFallback,
+        };
     }
 
     public bool ShouldEngage(WorldModel world)
@@ -81,224 +109,93 @@ public sealed class DefaultArpgCombatRoutine : ICombatRoutine
         if (snap.Vitals is { IsDead: true })
             return new CombatActionResult(false, "player_dead");
 
-        if (world.ComputeSafeDodgeTarget(dodgeDistance: 18f, safetyMargin: 3.5f) is { } hazardPlan)
-        {
-            var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, hazardPlan.TargetGrid.X, hazardPlan.TargetGrid.Y);
-            var now = DateTime.UtcNow;
-            if ((now - _lastHazardDodgeUtc).TotalMilliseconds >= 450)
-            {
-                _lastHazardDodgeUtc = now;
-                arbiter.Execute(InputPriority.HazardDodge, inp =>
-                {
-                    inp.MouseMove(hx, hy);
-                    inp.Tap(DodgeRollVk, 40, ct);
-                }, ct);
-                return new CombatActionResult(true, $"dodge_hazard:{hazardPlan.TriggerHazard.ShortName} d={hazardPlan.TriggerHazard.DistanceFromPlayer:F1}");
-            }
+        var spec = new CombatEngagementSpec(
+            Caller: "default_arpg_adapter",
+            IsBossEncounter: false,
+            EngageRadius: Config.EngageRadius,
+            AllowChase: true,
+            DodgeHazards: true,
+            AutoResurrect: false,
+            OverrideMinRange: Config.PreferredMinRange,
+            OverrideMaxRange: Config.PreferredMaxRange,
+            OverrideKiteHpPct: Config.KiteHpPct,
+            OverrideHoldMs: Config.SkillHoldMs);
 
-            arbiter.MouseClickWithPriority(hx, hy, MouseButton.Left, 90, InputPriority.HazardDodge, ct);
-            return new CombatActionResult(true, $"step_out_hazard:{hazardPlan.TriggerHazard.ShortName} d={hazardPlan.TriggerHazard.DistanceFromPlayer:F1}");
-        }
+        var outcome = _service.EvaluateSingleTick(
+            snap, world, arbiter, spec, _session,
+            new SnapshotAdapter(snap, arbiter),
+            dryRun: false, disableAutoFlask: true, ct: ct);
 
-        var hpPct = snap.Vitals?.HpPct ?? 100f;
-        if (Config.KiteHpPct > 0f && hpPct < Config.KiteHpPct && world.FindHostileMonsters(KiteDangerRadius).Count > 0)
-        {
-            var kiteDir = world.ComputeKiteDirection(KiteDangerRadius);
-            if (kiteDir is { } dir)
-            {
-                var kiteTarget = snap.PlayerGrid + dir * 20f;
-                var (kx, ky) = NavigatorService.ComputeSafeScreenPoint(snap, kiteTarget.X, kiteTarget.Y);
-                arbiter.Execute(InputPriority.Combat, inp =>
-                {
-                    inp.MouseMove(kx, ky);
-                    inp.Tap(DodgeRollVk, 40, ct);
-                }, ct);
-            }
-            else
-            {
-                arbiter.TapWithPriority(DodgeRollVk, 40, InputPriority.Combat, ct);
-            }
-
-            return new CombatActionResult(true, $"kite_dodge hp={hpPct:F0}%");
-        }
-
-        var monsters = world.FindHostileMonsters(Config.EngageRadius);
-        if (monsters.Count > 0)
-        {
-            var target = PickPriorityTarget(monsters, snap.PlayerGrid);
-            var dist = (target.Grid - snap.PlayerGrid).Length();
-            var shortName = ExtractShortName(target.Metadata);
-
-            if (dist > Config.PreferredMaxRange)
-            {
-                var arrive = MathF.Max(Config.PreferredMinRange, Config.PreferredMaxRange * 0.8f);
-                var nav = navigator.StepToward(
-                    snap,
-                    world,
-                    arbiter,
-                    target.Grid.X,
-                    target.Grid.Y,
-                    arriveDist: arrive,
-                    targetEntityId: target.Id,
-                    label: $"Engage {shortName}",
-                    ct: ct);
-                return new CombatActionResult(true, $"approach:{shortName} dist={dist:F1} nav={nav.Status}", target.Id);
-            }
-
-            var (sx, sy, onScreen) = ProjectEntity(snap, target);
-            if (!onScreen)
-            {
-                var nav = navigator.StepToward(
-                    snap,
-                    world,
-                    arbiter,
-                    target.Grid.X,
-                    target.Grid.Y,
-                    arriveDist: Config.PreferredMinRange,
-                    targetEntityId: target.Id,
-                    label: $"Reacquire {shortName}",
-                    ct: ct);
-                return new CombatActionResult(true, $"reacquire:{shortName} nav={nav.Status}", target.Id);
-            }
-
-            var skills = Config.Skills is { Count: > 0 } ? Config.Skills : DefaultSkills;
-            var skill = skills[_skillIndex++ % skills.Count];
-            ExecuteSkill(arbiter, skill, sx, sy, Config.SkillHoldMs, ct);
-
-            return new CombatActionResult(true, $"attack:{shortName} skill={skill} dist={dist:F1}", target.Id);
-        }
-
-        var bosses = world.FindBosses(Config.EngageRadius + DormantBossRadiusBonus, includeDormant: true);
-        for (var i = 0; i < bosses.Count; i++)
-        {
-            var boss = bosses[i];
-            if (!boss.IsAlive || boss.IsTargetable || world.IsBlacklisted(boss.Id))
-                continue;
-
-            var dist = (boss.Grid - snap.PlayerGrid).Length();
-            var shortName = ExtractShortName(boss.Metadata);
-            if (dist > DormantBossWakeRange)
-            {
-                var nav = navigator.StepToward(
-                    snap,
-                    world,
-                    arbiter,
-                    boss.Grid.X,
-                    boss.Grid.Y,
-                    arriveDist: DormantBossWakeRange - 4f,
-                    targetEntityId: boss.Id,
-                    label: $"Wake {shortName}",
-                    ct: ct);
-                return new CombatActionResult(true, $"wake_boss:{shortName} dist={dist:F1} nav={nav.Status}", boss.Id);
-            }
-
-            return new CombatActionResult(true, $"wait_boss_wake:{shortName} dist={dist:F1}", boss.Id);
-        }
-
-        return new CombatActionResult(false, "no_target");
+        return new CombatActionResult(outcome.Handled, outcome.Summary, outcome.Trace.PrimaryTargetId ?? 0);
     }
 
-    private static Poe2Live.EntityDot PickPriorityTarget(
-        IReadOnlyList<Poe2Live.EntityDot> monsters,
-        System.Numerics.Vector2 playerGrid)
+    private static CombatStrategyProfile BuildProfileFromConfig(CombatConfig cfg)
     {
-        var best = monsters[0];
-        var bestTier = ThreatTier(best);
-        var bestDistSq = System.Numerics.Vector2.DistanceSquared(best.Grid, playerGrid);
-
-        for (var i = 1; i < monsters.Count; i++)
-        {
-            var cand = monsters[i];
-            var tier = ThreatTier(cand);
-            var distSq = System.Numerics.Vector2.DistanceSquared(cand.Grid, playerGrid);
-            if (tier > bestTier || (tier == bestTier && distSq < bestDistSq))
+        var rules = cfg.Rotation is { Count: > 0 }
+            ? cfg.Rotation.Select(r => new CombatSkillRule
             {
-                best = cand;
-                bestTier = tier;
-                bestDistSq = distSq;
-            }
-        }
+                Name = r.Name, Key = r.Key, Role = r.Role, CooldownMs = r.CooldownMs,
+                MinManaPct = r.MinManaPct, MinTargets = r.MinTargets, MaxRange = r.MaxRange,
+                HoldMs = r.HoldMs, Priority = r.Priority, BossOrRareOnly = r.BossOrRareOnly, Enabled = true,
+            }).ToList()
+            : cfg.Skills.Select((k, idx) => new CombatSkillRule
+            {
+                Name = $"Skill_{k}", Key = k, Role = idx == 0 && cfg.Skills.Count > 1 ? "combo" : "clear",
+                CooldownMs = idx == 0 && cfg.Skills.Count > 1 ? 1500 : 0, MinManaPct = 0f,
+                MaxRange = cfg.PreferredMaxRange, HoldMs = cfg.SkillHoldMs, Priority = 80 - idx * 15, Enabled = true,
+            }).ToList();
 
-        return best;
+        return new CombatStrategyProfile
+        {
+            Id = "default_arpg_compat",
+            Name = "Default ARPG Compat",
+            NameZh = "默认兼容策略",
+            Archetype = CombatArchetype.RangedKite,
+            Range = new CombatRangePolicy
+            {
+                EngageRadius = cfg.EngageRadius,
+                PreferredMinRange = cfg.PreferredMinRange,
+                PreferredMaxRange = cfg.PreferredMaxRange,
+                IdealBandMin = cfg.PreferredMinRange,
+                IdealBandMax = cfg.PreferredMaxRange,
+                KiteHpPct = cfg.KiteHpPct,
+                KiteCooldownMs = cfg.KiteCooldownMs,
+                ForbidRollIntoMonsters = true,
+            },
+            Evasion = new CombatEvasionPolicy { Enabled = true },
+            Flasks = new SmartFlaskPolicy { Enabled = false },
+            Rotation = rules,
+        };
     }
 
-    private static int ThreatTier(Poe2Live.EntityDot e)
-        => e.IsBoss ? 3
-            : e.Rarity == Poe2Live.Rarity.Unique ? 2
-            : e.Rarity == Poe2Live.Rarity.Rare ? 1
-            : 0;
-
-    internal static (int ScreenX, int ScreenY, bool OnScreen) ProjectEntity(ScriptGameSnapshot snap, Poe2Live.EntityDot entity)
+    internal static (int ScreenX, int ScreenY, bool OnScreen) ProjectEntity(ScriptGameSnapshot snap, POE2Radar.Core.Game.Poe2Live.EntityDot entity)
     {
-        var hasCamera = snap.CameraMatrix is { Length: >= 16 } && snap.WindowWidth > 0 && snap.WindowHeight > 0;
-        if (!hasCamera)
+        if (snap.CameraMatrix is { Length: >= 16 } && snap.WindowWidth > 0 && snap.WindowHeight > 0)
         {
-            var (fx, fy) = NavigatorService.ComputeSafeScreenPoint(snap, entity.Grid.X, entity.Grid.Y);
-            return (fx, fy, true);
-        }
-
-        var worldValid = entity.World.X != 0f || entity.World.Y != 0f || entity.World.Z != 0f;
-        if (worldValid)
-        {
-            var proj = CameraProjection.WorldToScreen(
-                entity.World.X,
-                entity.World.Y,
-                entity.World.Z,
-                snap.CameraMatrix,
-                snap.WindowX,
-                snap.WindowY,
-                snap.WindowWidth,
-                snap.WindowHeight);
+            var w = entity.World;
+            var proj = POE2Radar.Core.Geometry.CameraProjection.WorldToScreen(
+                w.X, w.Y, w.Z, snap.CameraMatrix, snap.WindowX, snap.WindowY, snap.WindowWidth, snap.WindowHeight);
             if (proj.OnScreen)
-                return (proj.ScreenX, proj.ScreenY, true);
+                return ((int)MathF.Round(proj.ScreenX), (int)MathF.Round(proj.ScreenY), true);
         }
-
-        var gridProj = CameraProjection.GridToScreen(
-            entity.Grid.X,
-            entity.Grid.Y,
-            snap.PlayerWorld.Z,
-            snap.CameraMatrix,
-            snap.WindowX,
-            snap.WindowY,
-            snap.WindowWidth,
-            snap.WindowHeight);
-        return (gridProj.ScreenX, gridProj.ScreenY, gridProj.OnScreen);
+        return (0, 0, false);
     }
 
-    private static void ExecuteSkill(
-        InputArbiter arbiter,
-        string skill,
-        int screenX,
-        int screenY,
-        int holdMs,
-        CancellationToken ct)
-    {
-        if (!SendInputNative.TryParseKey(skill, out var vk, out var mb))
-        {
-            arbiter.MouseClickWithPriority(screenX, screenY, MouseButton.Right, holdMs, InputPriority.Combat, ct);
-            return;
-        }
-
-        if (mb is { } btn)
-        {
-            arbiter.MouseClickWithPriority(screenX, screenY, btn, holdMs, InputPriority.Combat, ct);
-        }
-        else
-        {
-            arbiter.Execute(InputPriority.Combat, inp =>
-            {
-                inp.MouseMove(screenX, screenY);
-                inp.Tap(vk, holdMs, ct);
-            }, ct);
-        }
-    }
-
-    internal static string ExtractShortName(string? meta)
+    internal static string ExtractShortName(string meta)
     {
         if (string.IsNullOrEmpty(meta)) return "";
         var slash = meta.LastIndexOf('/');
         var name = slash >= 0 ? meta[(slash + 1)..] : meta;
         var at = name.IndexOf('@');
         return at >= 0 ? name[..at] : name;
+    }
+
+    private sealed class SnapshotAdapter(ScriptGameSnapshot snap, IScriptInput input) : IScriptRuntime
+    {
+        public IScriptInput Input => input;
+        public IClock Clock => SystemClock.Instance;
+        public bool AutoRulesEnabled { get; set; }
+        public ScriptGameSnapshot GetSnapshot() => snap;
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
     }
 }

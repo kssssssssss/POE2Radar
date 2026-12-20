@@ -574,28 +574,37 @@ public sealed class WorldModel
         "Attachment", "Cosmetic", "Microtransaction", "Environment", "Decoration",
         "Torch", "Campfire", "WorldItem", "MinimapIcon", "HealingWell",
         "Bench", "Stash", "Waypoint", "Portal", "Hairstyle", "Hairtsyle",
-        "Outfit", "Audio", "Camera", "DrawCircle", "Landmark"
+        "Outfit", "Audio", "Camera", "DrawCircle", "Landmark",
+        "ReviveIcon", "AreaTransition", "Footprint", "Ambient", "Grass",
+        "Tree", "Rain", "Fog", "Cloud", "Dust", "Portrait"
     ];
 
     private static readonly string[] HighThreatHazardKeywords =
     [
         "Meteor", "Slam", "Detonate", "Explosion", "Volatile", "Blast", "Beam",
         "Laser", "Eruption", "Bomb", "Telegraph", "Strike", "Nova", "Shatter",
-        "Cataclysm", "Fissure", "Sunder", "Shockwave"
+        "Cataclysm", "Fissure", "Sunder", "Shockwave",
+        "Explode", "Detonation", "Afterdeath", "OnDeath", "CorpseExplosion",
+        "Geyser", "Bubble", "Delayed", "Impact",
+        "Cleave", "Sweep", "Swipe", "Smash", "Crush", "Charge", "Rush", "Lunge",
+        "Leap", "Stomp", "Quake", "Tremor", "Cone", "Boulder", "Spike",
+        "Vomit", "Bile", "Warning", "Indicator", "Danger"
     ];
 
     private static readonly string[] GroundEffectHazardKeywords =
     [
         "Ground", "Burning", "Caustic", "Desecrated", "ChilledGround", "ShockedGround",
         "Pool", "Puddle", "Vortex", "Tornado", "Storm", "Daemon", "Hazard",
-        "Effects/Monsters", "Effects/Spells", "AoE", "Trap", "Mine", "Wave",
-        "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood"
+        "Effects/Monsters", "Effects/Spells", "Effects/Monster", "Effects/Boss", "AoE", "Trap", "Mine", "Wave",
+        "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood",
+        "Water", "Frost", "Ice", "Crystal", "Spike", "Swirl", "Warning",
+        "Rune", "Sigil", "Effects/", "Projectiles/", "Swollen", "Miller", "Bloat", "Putrid"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
     [
         "Projectile", "Arrow", "Bolt", "Fireball", "IceSpear",
-        "BallLightning", "MagmaOrb", "Mortar"
+        "BallLightning", "MagmaOrb", "Mortar", "Spit", "Volley", "Barrage"
     ];
 
     public static bool TryClassifyGroundHazard(Poe2Live.EntityDot e, out float radius, out float threatWeight)
@@ -620,12 +629,13 @@ public sealed class WorldModel
             return false;
 
         var isOther = e.Category == Poe2Live.EntityCategory.Other;
+        var isUntargetableObject = e.Category == Poe2Live.EntityCategory.Object && !e.IsTargetable;
         var isUntargetableMonster = e.Category == Poe2Live.EntityCategory.Monster && !e.IsTargetable;
         var isVolatileMonster = e.Category == Poe2Live.EntityCategory.Monster
             && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
 
         float baseRadius;
-        if ((isOther || isUntargetableMonster || isVolatileMonster)
+        if ((isOther || isUntargetableObject || isUntargetableMonster || isVolatileMonster)
             && ContainsAnyIgnoreCase(meta, HighThreatHazardKeywords))
         {
             baseRadius = 11f;
@@ -633,8 +643,8 @@ public sealed class WorldModel
         }
         else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
         {
-            baseRadius = 5.5f;
-            threatWeight = 1.5f;
+            baseRadius = 7.5f;
+            threatWeight = 2.0f;
         }
         else if ((isOther || (isUntargetableMonster && !IsBossLike(e)))
             && ContainsAnyIgnoreCase(meta, GroundEffectHazardKeywords))
@@ -703,7 +713,8 @@ public sealed class WorldModel
 
             const int AngleCount = 16;
             const float AngleStep = 2f * MathF.PI / AngleCount;
-            ReadOnlySpan<float> stepDistances = [dodgeDistance, dodgeDistance * 0.65f];
+            // Include executable dodge-roll distance (8) alongside walk-step distances (12, 16, dodgeDistance)
+            ReadOnlySpan<float> stepDistances = [8f, 12f, MathF.Min(dodgeDistance, 16f), dodgeDistance];
 
             var hasBest = false;
             var bestScore = float.NegativeInfinity;
@@ -720,41 +731,73 @@ public sealed class WorldModel
                     var dir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
                     var cand = player + dir * stepDist;
 
-                    if (terrain is not null)
+                    // Sample full straight path every ~2.0 grid cells for wall collisions AND intermediate hazard traversal
+                    var samples = Math.Max(3, (int)MathF.Ceiling(stepDist / 2f));
+                    var pathBlocked = false;
+                    var pathHazardPenalty = 0f;
+                    for (var k = 1; k <= samples; k++)
                     {
-                        var cx = (int)MathF.Round(cand.X);
-                        var cy = (int)MathF.Round(cand.Y);
-                        if (!terrain.IsWalkable(cx, cy)) continue;
+                        var t = k / (float)samples;
+                        var pt = player + dir * (stepDist * t);
+                        if (terrain is not null)
+                        {
+                            var px = (int)MathF.Round(pt.X);
+                            var py = (int)MathF.Round(pt.Y);
+                            if (!terrain.IsWalkable(px, py))
+                            {
+                                pathBlocked = true;
+                                break;
+                            }
+                        }
 
-                        var mid = (player + cand) * 0.5f;
-                        var mx = (int)MathF.Round(mid.X);
-                        var my = (int)MathF.Round(mid.Y);
-                        if (!terrain.IsWalkable(mx, my)) continue;
+                        if (k < samples)
+                        {
+                            for (var hIdx = 0; hIdx < hazards.Count; hIdx++)
+                            {
+                                var h = hazards[hIdx];
+                                if (h.EntityId == trigger.EntityId) continue; // exiting trigger hazard itself is expected
+                                if (Vector2.Distance(pt, h.Grid) <= h.Radius + 1.0f)
+                                    pathHazardPenalty += 120f * h.ThreatWeight;
+                            }
+                        }
                     }
 
-                    var score = 0f;
-                    var minHazardClearance = float.PositiveInfinity;
+                    if (pathBlocked) continue;
+
+                    var score = -pathHazardPenalty;
+                    var minRawClearance = float.PositiveInfinity;
+                    var minMarginClearance = float.PositiveInfinity;
                     for (var hIdx = 0; hIdx < hazards.Count; hIdx++)
                     {
                         var h = hazards[hIdx];
-                        var clearance = Vector2.Distance(cand, h.Grid) - (h.Radius + safetyMargin);
-                        if (clearance < minHazardClearance)
-                            minHazardClearance = clearance;
-                        if (clearance <= 0f)
-                            score -= 1000f * h.ThreatWeight;
+                        var rawClearance = Vector2.Distance(cand, h.Grid) - h.Radius;
+                        var marginClearance = rawClearance - safetyMargin;
+                        if (rawClearance < minRawClearance) minRawClearance = rawClearance;
+                        if (marginClearance < minMarginClearance) minMarginClearance = marginClearance;
+                        if (rawClearance <= 0f)
+                            score -= 2000f * h.ThreatWeight;
+                        else if (marginClearance <= 0f)
+                            score -= 250f * h.ThreatWeight;
                     }
 
-                    if (float.IsFinite(minHazardClearance))
-                        score += MathF.Min(minHazardClearance, 25f) * 4f;
+                    // Strict honesty: NEVER claim a candidate cell that is still inside a hazard's lethal radius is safe!
+                    if (minRawClearance <= 0f)
+                        continue;
+
+                    if (float.IsFinite(minMarginClearance))
+                        score += MathF.Min(minMarginClearance, 25f) * 4f;
 
                     for (var mIdx = 0; mIdx < monsters.Count; mIdx++)
                     {
                         var mDist = Vector2.Distance(cand, monsters[mIdx]);
-                        if (mDist < 14f)
-                            score -= (14f - mDist) * 1.5f;
+                        if (mDist < 16f)
+                            score -= (16f - mDist) * 2.5f;
                     }
 
                     score += Vector2.Dot(dir, awayDir) * 8f;
+                    // Prefer closer executable escape when equally safe so a single 8-grid roll clears the hazard cleanly
+                    if (minMarginClearance > 0f)
+                        score -= stepDist * 0.4f;
 
                     if (!hasBest || score > bestScore)
                     {
@@ -771,6 +814,7 @@ public sealed class WorldModel
             if (terrain is null)
                 return (player + awayDir * MathF.Max(dodgeDistance, 1f), trigger);
 
+            // No reachable cell exits the hazard radius -> explicitly report null instead of fabricating a safe target
             return null;
         }
     }

@@ -139,6 +139,18 @@ internal static class ScriptSelfTest
         RunTest("52. Existing Core Regressions Sanity Check (BuildEngine, SnapshotReplay, PassiveTree under Zero-Real-Backend Isolation)", TestCoreRegressionsCoexistenceUnderOfflineIsolation);
         RunTest("53. Combat Safety: Ground-Hazard Dodge, Death Respawn, Wall-Corner Clearance & User Mouse Yield", TestCombatHazardDodgeDeathRespawnCornerNavAndMouseYield);
         RunTest("54. AutoLogin: DPAPI Encryption, Zero Plaintext Leak, State-Machine Flow, CAPTCHA Pause & /api/autologin/* E2E", TestAutoLoginDpapiStateMachineAndApiE2E);
+        RunTest("55. Navigation Clearance/Edge-Unstuck, Smart Multi-Skill Combat Rotation & BuildApi Auto-Progression", TestNavClearanceSmartCombatAndBuildProgression);
+        RunTest("56. Boss Tactical Profiles, Combat/Gear Analysis & Priority Ground Auto-Loot (Currency/Gold/Equipment)", TestBossTacticsCombatGearAnalysisAndAutoLoot);
+        RunTest("57. LiveQA Guards, Verified Stop & Act 1 Strict Lethal Combat Matrix (Close-In/Miss/Stall/Boss-Death)", TestLiveQaGuardsAndAct1StrictCombat);
+        RunTest("58. CombatModule: Anti-Pack Roll, Smart Flasks, Auto-Progression, JS Combat Plugins & /combat API E2E", TestCombatModuleAntiPackRollSmartFlaskProgressionAndPlugins);
+        RunTest("59. CombatRefactor: Unified Decision Service, Linear Projectile Lead, Real Act1 Chain & Feedback Honesty", TestCombatRefactorUnifiedArchitectureAndPhysicsSuite);
+        RunTest("60. CombatReauditFixes: Skill Evidence, Plugin Guards, Config Restart/Modes, Closed-Loop Feedback & Lethal Multi-Zone Act1", TestCombatReauditFiveFixesSuite);
+        RunTest("61. BuildProgression: 5-System Growth Engine, Skill Synergy, Official Passive Tree, Combo Gear, Boss Readiness & Act1 Journey", TestBuildProgressionFiveSystemsSuite);
+        RunTest("62. WitchRetest: Character Isolation, 6-Act Infernalist Progression, Anti-Bait Gear, 11 Minion Edge Cases, 3 Bosses & Full Act1", TestWitchRetestAcceptanceSuite);
+        RunTest("63. NonOccupyingInput: PostMessage, Hybrid, RemoteWorker HTTP E2E & Swappable Unfocused Execution", TestNonOccupyingInputBackendsAndUnfocusedExecution);
+        RunTest("64. AutoProgressionPlugin & CombatPluginHost: 3-Pillar Witch Progression + Custom JS Hooks", TestAutoProgressionPluginAndCustomProgressionHooks);
+        RunTest("65. Act1Campaign: Riverbank GallowsTutorialChest1, TutorialBlocker2 & Uncut Skill Gem Drop", TestAct1RiverbankSkillGemChestAndTutorialBlocker2);
+        RunTest("66. NavigatorService: Combat & Move Clicks Avoid Checkpoints & Interactable Labels", TestCombatMoveAvoidsCheckpointAndInteractableLabels);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -1124,10 +1136,11 @@ internal static class ScriptSelfTest
                 const opts = ui.dialogOptions();
                 if (opts.length !== 2) throw new Error("Expected 2 dialog options, got " + opts.length);
                 const buy = opts[0];
-                // Raw (1965.8, 871, 214x33) on 2560x1600 -> scaled to 1706x897@(0,23):
-                // centerX = (1965.8 + 107) * (1706 / 2560) = 1381.3 -> 1381
+                // Raw (1965.8, 871, 214x33) on 1600p uniform height-scaled canvas -> 1706x897@(0,23):
+                // uniform scale = 897 / 1600 = 0.560625
+                // centerX = (1965.8 + 107) * (897 / 1600) = 1162.1 -> 1162
                 // centerY = 23 + (871 + 16.5) * (897 / 1600) = 23 + 497.6 = 520.6 -> 521
-                if (buy.screenX < 1378 || buy.screenX > 1384 || buy.screenY < 518 || buy.screenY > 524) {
+                if (buy.screenX < 1159 || buy.screenX > 1165 || buy.screenY < 518 || buy.screenY > 524) {
                   throw new Error(`Unexpected scaled click point (${buy.screenX},${buy.screenY})`);
                 }
                 const res = ui.selectDialog("Buy or Sell");
@@ -1139,8 +1152,8 @@ internal static class ScriptSelfTest
             var st2 = engine.GetStatus();
             Assert(st2.LastError == null, $"highdpi_check error: {st2.LastError}");
             Assert(st2.Logs.Any(l => l.Message.Contains("HIGHDPI_VERIFY_OK")), "Missing HIGHDPI_VERIFY_OK");
-            Assert(rt.MockInput.Actions.Any(a => a is "Click:Left@1381,520" or "Click:Left@1381,521"),
-                "Expected scaled click near (1381,521), got: " + string.Join(", ", rt.MockInput.Actions));
+            Assert(rt.MockInput.Actions.Any(a => a is "Click:Left@1162,520" or "Click:Left@1162,521"),
+                "Expected uniform-height scaled click near (1162,521), got: " + string.Join(", ", rt.MockInput.Actions));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -6068,10 +6081,11 @@ internal static class ScriptSelfTest
         finally { Directory.Delete(dir, true); }
     }
 
-    private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot) : IScriptRuntime
+    private sealed class StaticSnapshotRuntime(ScriptGameSnapshot snapshot, IClock? clock = null) : IScriptRuntime
     {
         public RecordingScriptInput MockInput { get; } = new();
         public IScriptInput Input => MockInput;
+        public IClock Clock => clock ?? SystemClock.Instance;
         public bool AutoRulesEnabled { get; set; } = true;
         public ScriptGameSnapshot GetSnapshot() => snapshot;
         public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
@@ -6184,6 +6198,26 @@ internal static class ScriptSelfTest
         Assert(!WorldModel.TryClassifyGroundHazard(benignDot, out _, out _),
             "Waypoint must NOT be classified as a ground hazard");
 
+        // Regression: High-ID (0x40000001) ground explosion hazard vs benign ReviveIcon / Rain
+        var highIdExplosion = new Poe2Live.EntityDot(
+            Id: 0x40000001u, Address: 0x4001, Grid: new NumVec2(24f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Monsters/Hag/WaterExplosionBall",
+            HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+        var reviveIconDot = new Poe2Live.EntityDot(
+            Id: 0x40000002u, Address: 0x4002, Grid: new NumVec2(22f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/MiscellaneousObjects/ReviveIcon",
+            HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+        var rainDot = new Poe2Live.EntityDot(
+            Id: 0x40000003u, Address: 0x4003, Grid: new NumVec2(22f, 40f), World: default,
+            Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Environment/Rain",
+            HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+        Assert(WorldModel.TryClassifyGroundHazard(highIdExplosion, out var expRad, out var expWeight) && expRad >= 10f && expWeight >= 2.5f,
+            $"High-ID (0x40000001) WaterExplosionBall must be classified as a high-threat ground hazard (rad={expRad}, weight={expWeight})");
+        Assert(!WorldModel.TryClassifyGroundHazard(reviveIconDot, out _, out _),
+            "Metadata/MiscellaneousObjects/ReviveIcon must NOT be classified as a ground hazard");
+        Assert(!WorldModel.TryClassifyGroundHazard(rainDot, out _, out _),
+            "Metadata/Effects/Environment/Rain must NOT be classified as a ground hazard");
+
         var world = new WorldModel(clock);
         var liveSnap = new ScriptGameSnapshot(
             InGame: true, IsFocused: true, AreaCode: "G1_15", AreaLevel: 16, AreaHash: 0xA115,
@@ -6262,9 +6296,52 @@ internal static class ScriptSelfTest
         var resTick = deathPlugin.OnTick(deadSnap, world, deathArbiter, CancellationToken.None);
         Assert(resTick.Handled && resTick.Summary.Contains("在檢查點復活") && deathPlugin.ResurrectAttempts == 1,
             $"DeathRecoveryPlugin must click Checkpoint button: {resTick.Summary}");
-        // Expected scaled center: (1280 + 150) * (1920 / 2560) = 1072.5 -> 1072 (Math.Round ToEven); (1180 + 30) * (1080 / 1600) = 816.75 -> 817
-        Assert(deathInput.Actions.Any(e => e.Contains("Click:Left@1072,817")),
-            $"Expected High-DPI scaled checkpoint click at (1072,817), got: {string.Join(" | ", deathInput.Actions)}");
+        // Expected 16:9 uniform height-scaled center (1080 / 1600 = 0.675):
+        // (1280 + 150) * 0.675 = 965.25 -> 965; (1180 + 30) * 0.675 = 816.75 -> 817
+        Assert(deathInput.Actions.Any(e => e.Contains("Click:Left@965,817")),
+            $"Expected uniform height-scaled checkpoint click at (965,817), got: {string.Join(" | ", deathInput.Actions)}");
+
+        // Regression: PoE2 1.0.0c Traditional Chinese Resurrect ("在記錄點重生") + 16:9 uniform height scaling (1080 / 1600 = 0.675)
+        var resurrectDlg100c = new Poe2Live.ResurrectDialogInfo(
+            IsOpen: true,
+            Buttons:
+            [
+                new Poe2Live.UiNode(0x901, "在記錄點重生", 1337f, 1170f, 169f, 40f, true, 3),
+            ],
+            CanvasWidth: 2560f,
+            CanvasHeight: 1600f);
+        var deadSnap100c = liveSnap with { Vitals = deadVitals, ResurrectDialog = resurrectDlg100c };
+        var deathInput100c = new RecordingScriptInput();
+        using var deathArbiter100c = new InputArbiter(deathInput100c, clock);
+        var deathPlugin100c = new DeathRecoveryPlugin(clock) { PreferCheckpoint = true };
+        var resTick100c = deathPlugin100c.OnTick(deadSnap100c, world, deathArbiter100c, CancellationToken.None);
+        Assert(resTick100c.Handled && resTick100c.Summary.Contains("在記錄點重生") && deathPlugin100c.ResurrectAttempts == 1,
+            $"DeathRecoveryPlugin must click PoE2 1.0.0c '在記錄點重生': {resTick100c.Summary}");
+        var expectedX100c = (int)Math.Round((1337 + 84.5) * 0.675); // 960
+        var expectedY100c = (int)Math.Round((1170 + 20.0) * 0.675); // 803
+        Assert(expectedX100c == 960 && expectedY100c == 803, "Sanity check 16:9 uniform height scaling expected coords (960,803)");
+        Assert(deathInput100c.Actions.Any(e => e.Contains($"Click:Left@{expectedX100c},{expectedY100c}")),
+            $"Expected 16:9 uniform height-scaled click at (960,803), got: {string.Join(" | ", deathInput100c.Actions)}");
+        Assert(!deathInput100c.Actions.Any(e => e.Contains("Click:Left@1066,")),
+            $"Must NOT use broken 2560-width X=1066 scaling: {string.Join(" | ", deathInput100c.Actions)}");
+
+        // Also verify "在記錄點重生" explicitly matches CheckpointPattern ahead of Town button
+        var resurrectDlg100cBoth = new Poe2Live.ResurrectDialogInfo(
+            IsOpen: true,
+            Buttons:
+            [
+                new Poe2Live.UiNode(0x900, "在城鎮重生", 980f, 1170f, 169f, 40f, true, 3),
+                new Poe2Live.UiNode(0x901, "在記錄點重生", 1337f, 1170f, 169f, 40f, true, 3),
+            ],
+            CanvasWidth: 2560f,
+            CanvasHeight: 1600f);
+        var deathInput100cBoth = new RecordingScriptInput();
+        using var deathArbiter100cBoth = new InputArbiter(deathInput100cBoth, clock);
+        var deathPlugin100cBoth = new DeathRecoveryPlugin(clock) { PreferCheckpoint = true };
+        var resTick100cBoth = deathPlugin100cBoth.OnTick(liveSnap with { Vitals = deadVitals, ResurrectDialog = resurrectDlg100cBoth }, world, deathArbiter100cBoth, CancellationToken.None);
+        Assert(resTick100cBoth.Handled && resTick100cBoth.Summary.Contains("在記錄點重生")
+            && deathInput100cBoth.Actions.Any(e => e.Contains("Click:Left@960,803")),
+            $"CheckpointPattern must prefer '在記錄點重生' (960,803) over '在城鎮重生': {resTick100cBoth.Summary}");
 
         // Cooldown prevents click spam on immediate next tick
         var resCooldown = deathPlugin.OnTick(deadSnap, world, deathArbiter, CancellationToken.None);
@@ -6352,6 +6429,73 @@ internal static class ScriptSelfTest
         // Holding Alt immediately yields again even without mouse movement
         Assert(tracker.Evaluate(560, 500, false, false, altHeld: true, yieldClock.UtcNow, out var altNew, out _) && altNew,
             "Holding Alt must trigger instant manual override yield");
+
+        // ── 5. No Jint MemoryLimitExceededException under heavy cumulative transient allocations (~90MB) ──
+        var regDir = CreateTempDir();
+        try
+        {
+            var memStorage = new ScriptStorage(Path.Combine(regDir, "mem"));
+            var memMock = new MockScriptRuntime();
+            using (var memEngine = new ScriptEngine(memMock, memStorage))
+            {
+                const string memStressJs = """
+                    let checksum = 0;
+                    for (let i = 0; i < 360; i++) {
+                      const buf = new Uint8Array(262144);
+                      buf[0] = i & 0xff;
+                      buf[262143] = (i * 3) & 0xff;
+                      checksum += buf[0] + buf[262143];
+                    }
+                    log("MEM_STRESS_OK:" + checksum);
+                    """;
+                Assert(memEngine.RunCode(memStressJs, "mem_limit_regression.js", dryRun: true),
+                    "Failed to start heavy transient allocation script");
+                Assert(memEngine.WaitForExit(15000), "Heavy transient allocation script timed out");
+                var memStatus = memEngine.GetStatus();
+                Assert(memStatus.LastError == null,
+                    $"Heavy transient allocations (~90MB) must NOT throw MemoryLimitExceededException: {memStatus.LastError}");
+                Assert(memStatus.Logs.Any(l => l.Message.Contains("MEM_STRESS_OK:")),
+                    "Heavy transient allocation script should complete and emit MEM_STRESS_OK");
+            }
+
+            // ── 6. Unfocused NavApi.moveTo must NOT trigger false corner unstuck ──
+            var openWalk = new byte[100 * 100];
+            Array.Fill(openWalk, (byte)1);
+            var openTerrain = new Poe2Live.TerrainData(openWalk, 100, 100);
+            var unfocusedSnap = liveSnap with
+            {
+                IsFocused = false,
+                Entities = Array.Empty<Poe2Live.EntityDot>(),
+                Terrain = openTerrain,
+            };
+            var unfocusedClock = new VirtualClock(new DateTime(2026, 12, 19, 11, 0, 0, DateTimeKind.Utc));
+            var unfocusedRuntime = new StaticSnapshotRuntime(unfocusedSnap, unfocusedClock);
+            var navStorage = new ScriptStorage(Path.Combine(regDir, "unfocused_nav"));
+            using (var navEngine = new ScriptEngine(unfocusedRuntime, navStorage))
+            {
+                const string unfocusedNavJs = """
+                    const r1 = nav.moveTo(80, 80, { stuckTimeoutMs: 50, timeoutMs: 250 });
+                    const r2 = nav.moveTo(80, 80, { stuckTimeoutMs: 50, timeoutMs: 10000 });
+                    log("UNFOCUSED_NAV_DONE:" + r1.reason + "," + r2.reason);
+                    """;
+                Assert(navEngine.RunCode(unfocusedNavJs, "unfocused_nav_regression.js", dryRun: false),
+                    "Failed to start unfocused nav.moveTo regression script");
+                Assert(navEngine.WaitForExit(10000), "Unfocused nav.moveTo regression script timed out");
+                var navStatus = navEngine.GetStatus();
+                Assert(navStatus.LastError == null,
+                    $"Unfocused nav.moveTo script error: {navStatus.LastError}");
+                Assert(navStatus.Logs.Any(l => l.Message.Contains("UNFOCUSED_NAV_DONE:")),
+                    "Expected UNFOCUSED_NAV_DONE log entry");
+                Assert(!navStatus.Logs.Any(l => l.Message.Contains("检测到墙角卡位")),
+                    $"Unfocused NavApi.moveTo must NOT trigger false corner unstuck: {string.Join(" | ", navStatus.Logs.Select(l => l.Message))}");
+                Assert(unfocusedRuntime.MockInput.Actions.Count == 0,
+                    $"Unfocused NavApi.moveTo must send ZERO OS inputs, sent: {unfocusedRuntime.MockInput.Actions.Count}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(regDir, true);
+        }
 
         arbiter.Dispose();
         deathArbiter.Dispose();
@@ -7270,5 +7414,1557 @@ internal static class ScriptSelfTest
         {
             try { Directory.Delete(dir, true); } catch { }
         }
+    }
+
+    private static void TestNavClearanceSmartCombatAndBuildProgression()
+    {
+        // 1. Native PoE2 0..5 terrain nibble clearance & [0]-edge snap (Clearfell wall repro)
+        const int w = 40, h = 40;
+        var grid = new byte[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                // Right half (x >= 20) is a solid vertical wall (0), left side has PoE2 5..1 clearance gradient
+                if (x >= 20) grid[y * w + x] = 0;
+                else grid[y * w + x] = (byte)Math.Min(5, 20 - x);
+            }
+        }
+        var clearance = AStarPathfinder.ComputeWallClearanceCost(grid, w, h);
+        Assert(clearance[10 * w + 19] == 14, $"Expected nibble 1 clearance cost 14, got {clearance[10 * w + 19]}");
+        Assert(clearance[10 * w + 18] == 6, $"Expected nibble 2 clearance cost 6, got {clearance[10 * w + 18]}");
+        Assert(clearance[10 * w + 17] == 2, $"Expected nibble 3 clearance cost 2, got {clearance[10 * w + 17]}");
+        Assert(clearance[10 * w + 15] == 0, $"Expected nibble 5 clearance cost 0, got {clearance[10 * w + 15]}");
+
+        // Player pressed onto x=20 ([0] cell) must snap cleanly to walkable nibble >= 2 (x <= 18)
+        var (sx, sy) = AStarPathfinder.NearestWalkable(grid, w, h, 20, 20, minValue: 2, maxRadius: 8);
+        Assert(grid[sy * w + sx] >= 2, $"NearestWalkable(minValue=2) failed to snap out of [0] edge: ({sx},{sy}) val={grid[sy * w + sx]}");
+
+        // Disconnected walkable pocket behind solid vertical wall at x=20: FindPathWithPartial must return
+        // partial progress up to x=19 with ReachedGoal=false (instead of null).
+        for (int y = 15; y <= 25; y++)
+            for (int x = 28; x <= 36; x++)
+                grid[y * w + x] = 5;
+        var partial = AStarPathfinder.FindPathWithPartial(grid, w, h, 5, 20, 32, 20, clearance, 1.5f, 50_000);
+        Assert(partial.HasValue && !partial.Value.ReachedGoal && partial.Value.Path.Points.Count > 2,
+            "FindPathWithPartial should return partial path to closest reachable edge when goal is in disconnected pocket behind solid wall");
+
+        // 2. NavigationApi must NEVER blindly click into a solid wall when completely enclosed
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var sealedGrid = new byte[40 * 40];
+            for (int y = 8; y <= 14; y++)
+                for (int x = 8; x <= 14; x++)
+                    sealedGrid[y * 40 + x] = 5;
+            // Goal pocket at (30,30) completely disconnected
+            for (int y = 28; y <= 34; y++)
+                for (int x = 28; x <= 34; x++)
+                    sealedGrid[y * 40 + x] = 5;
+
+            var testCam = new float[16];
+            testCam[0] = 0.0005f;
+            testCam[5] = 0.0005f;
+            testCam[15] = 1f;
+
+            ScriptGameSnapshot BuildSnap(
+                string areaCode,
+                NumVec2 playerGrid,
+                Poe2Live.TerrainData terrain,
+                IReadOnlyList<Poe2Live.EntityDot>? entities = null,
+                Poe2Live.Vitals? vitals = null,
+                int playerLevel = 3,
+                Poe2Live.ProgressionUiInfo? progressionUi = null)
+            {
+                return new ScriptGameSnapshot(
+                    InGame: true,
+                    IsFocused: true,
+                    AreaCode: areaCode,
+                    AreaLevel: playerLevel,
+                    AreaHash: 0x55AA1234,
+                    MapVisible: false,
+                    PlayerGrid: playerGrid,
+                    PlayerWorld: new Vector3 { X = playerGrid.X * Poe2.WorldToGridRatio, Y = playerGrid.Y * Poe2.WorldToGridRatio, Z = 0 },
+                    PlayerName: "TestDeadeye",
+                    PlayerLevel: playerLevel,
+                    Vitals: vitals ?? new Poe2Live.Vitals(100, 100, 100, 100, 0, 0),
+                    Entities: entities ?? Array.Empty<Poe2Live.EntityDot>(),
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: terrain,
+                    ExploredCount: 100,
+                    IsCellExplored: static (_, _) => false,
+                    CameraMatrix: testCam,
+                    WindowX: 0,
+                    WindowY: 0,
+                    WindowWidth: 1920,
+                    WindowHeight: 1080,
+                    NpcDialog: Poe2Live.NpcDialogInfo.Closed,
+                    Quests: Array.Empty<Poe2Live.QuestEntry>(),
+                    ResurrectDialog: Poe2Live.ResurrectDialogInfo.Closed,
+                    ProgressionUi: progressionUi ?? Poe2Live.ProgressionUiInfo.Empty);
+            }
+
+            var sealedSnap = BuildSnap(
+                areaCode: "G1_2",
+                playerGrid: new NumVec2(14, 14),
+                terrain: new Poe2Live.TerrainData(sealedGrid, 40, 40));
+            var sealedRt = new StaticSnapshotRuntime(sealedSnap);
+            using var engine = new ScriptEngine(sealedRt, storage);
+            Assert(engine.RunCode("""
+                const r = nav.stepToward(30, 30, { arriveDist: 4 });
+                script.set("sealed_unreachable", !!r.unreachable);
+                script.set("sealed_moved", !!r.moved);
+                """, "test_sealed.js", dryRun: true), "Start sealed nav test failed");
+            Assert(WaitForCondition(() => !engine.IsRunning, 4000), "Sealed nav test timeout");
+            Assert(Equals(storage.GetState("sealed_unreachable"), true), "Completely unreachable target should report unreachable=true");
+            Assert(Equals(storage.GetState("sealed_moved"), false), "Completely unreachable target should not blindly click through wall");
+
+            // 3. Smart Multi-Skill Combat Rotation (burst/combo/clear + low-mana basic fallback) + BuildApi progression
+            var openGrid = new byte[80 * 80];
+            Array.Fill(openGrid, (byte)5);
+            var boss = new Poe2Live.EntityDot(
+                Id: 901, Address: 0x901, Grid: new NumVec2(45, 40), World: new Vector3 { X = 450, Y = 400, Z = 0 },
+                Category: Poe2Live.EntityCategory.Monster, Metadata: "Metadata/Monsters/Boss/Beira",
+                HpCur: 500, HpMax: 500, Poi: true, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true);
+            var mob = new Poe2Live.EntityDot(
+                Id: 902, Address: 0x902, Grid: new NumVec2(48, 42), World: new Vector3 { X = 480, Y = 420, Z = 0 },
+                Category: Poe2Live.EntityCategory.Monster, Metadata: "Metadata/Monsters/Wolf/Wolf1",
+                HpCur: 100, HpMax: 100, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true);
+
+            var lowManaSnap = BuildSnap(
+                areaCode: "G1_2",
+                playerGrid: new NumVec2(25, 40),
+                terrain: new Poe2Live.TerrainData(openGrid, 80, 80),
+                entities: [boss, mob],
+                vitals: new Poe2Live.Vitals(100, 100, 2, 100, 0, 0),
+                playerLevel: 6,
+                progressionUi: new Poe2Live.ProgressionUiInfo(
+                    HasUnspentPassiveIndicator: true,
+                    IsPassiveTreeOpen: false,
+                    UnspentPassivePoints: 2,
+                    UnconfirmedPassiveChanges: 0,
+                    IsSkillsPanelOpen: false,
+                    IsGemCutPanelOpen: false));
+
+            var combatRt = new StaticSnapshotRuntime(lowManaSnap);
+            using var combatEngine = new ScriptEngine(combatRt, storage);
+            Assert(combatEngine.RunCode("""
+                const profiles = build.listProfiles();
+                const stage = build.getStage(6, "G1_2");
+                const skillPlan = build.getSkillPlan(6, "G1_2");
+                const applied = build.applyRecommendedCombat();
+                const nextPassives = build.getNextPassives(4, 6, "G1_2");
+                const unspent = build.hasUnspentPassives();
+                const blockedAssist = build.assistPassiveAllocation({ safeRadius: 55 });
+                // Low mana (2%) must automatically select the 0-mana basic fallback skill
+                const cr = combat.clearNearby({ radius: 45, combatTimeoutMs: 2000 });
+                script.set("profile_count", profiles.length);
+                script.set("stage_id", stage ? stage.id : "");
+                script.set("skill_plan_ok", !!(skillPlan && skillPlan.ok && skillPlan.skills.length >= 2));
+                script.set("applied_range", applied.preferredMaxRange);
+                script.set("passive_count", nextPassives.length);
+                script.set("has_unspent", unspent);
+                script.set("blocked_reason", blockedAssist.reason);
+                script.set("low_mana_skill", cr.lastSkill || "");
+                """, "test_build_combat.js", dryRun: true), "Start build+combat test failed");
+            Assert(WaitForCondition(() => !combatEngine.IsRunning, 5000), "Build+combat test timeout");
+            Assert(Convert.ToInt32(storage.GetState("profile_count")) >= 1, "Expected >= 1 BuildProfile");
+            Assert(!string.IsNullOrWhiteSpace(storage.GetState("stage_id")?.ToString()), "Expected resolved BuildStage id");
+            Assert(Equals(storage.GetState("skill_plan_ok"), true), "Expected valid BuildApi skill plan");
+            Assert(Convert.ToDouble(storage.GetState("applied_range")) >= 30, "Expected ranged Deadeye combat maxRange >= 30");
+            Assert(Convert.ToInt32(storage.GetState("passive_count")) >= 1, "Expected >= 1 recommended passive node");
+            Assert(Equals(storage.GetState("has_unspent"), true), "Expected hasUnspentPassives=true from ProgressionUiInfo");
+            Assert(Equals(storage.GetState("blocked_reason")?.ToString(), "monsters_nearby"),
+                $"assistPassiveAllocation must block when monsters nearby, got {storage.GetState("blocked_reason")}");
+            var lowManaSkill = storage.GetState("low_mana_skill")?.ToString() ?? "";
+            Assert(lowManaSkill.Contains("Basic", StringComparison.OrdinalIgnoreCase),
+                $"Expected 0-mana basic fallback at 2% mana, got '{lowManaSkill}'");
+
+            // 4. Safe town/clear area DryRun assistPassiveAllocation + checkLevelUpProgression
+            var safeSnap = BuildSnap(
+                areaCode: "G1_town",
+                playerGrid: new NumVec2(25, 40),
+                terrain: new Poe2Live.TerrainData(openGrid, 80, 80),
+                entities: Array.Empty<Poe2Live.EntityDot>(),
+                vitals: new Poe2Live.Vitals(100, 100, 100, 100, 0, 0),
+                playerLevel: 7,
+                progressionUi: new Poe2Live.ProgressionUiInfo(
+                    HasUnspentPassiveIndicator: true,
+                    IsPassiveTreeOpen: false,
+                    UnspentPassivePoints: 3,
+                    UnconfirmedPassiveChanges: 0,
+                    IsSkillsPanelOpen: false,
+                    IsGemCutPanelOpen: false));
+            var safeRt = new StaticSnapshotRuntime(safeSnap);
+            using var safeEngine = new ScriptEngine(safeRt, storage);
+            Assert(safeEngine.RunCode("""
+                const prog = build.checkLevelUpProgression({ autoAssistInTown: true });
+                const assist = build.assistPassiveAllocation({ safeRadius: 55 });
+                script.set("prog_synced", !!prog.synced);
+                script.set("prog_unspent", !!prog.hasUnspentPassives);
+                script.set("assist_ok", !!assist.ok);
+                script.set("assist_reason", assist.reason);
+                """, "test_safe_passive.js", dryRun: true), "Start safe passive test failed");
+            Assert(WaitForCondition(() => !safeEngine.IsRunning, 4000), "Safe passive test timeout");
+            Assert(Equals(storage.GetState("prog_synced"), true), "checkLevelUpProgression must sync");
+            Assert(Equals(storage.GetState("prog_unspent"), true), "checkLevelUpProgression must report unspent passives");
+            Assert(Equals(storage.GetState("assist_ok"), true), "Safe DryRun assistPassiveAllocation must succeed");
+            Assert(Equals(storage.GetState("assist_reason")?.ToString(), "dry_run_planned"),
+                $"Expected dry_run_planned, got {storage.GetState("assist_reason")}");
+
+            // 5. Normal (non-debugMode) Run must still expose live CurrentLine while blocked inside host call
+            using var lineEngine = new ScriptEngine(safeRt, storage);
+            Assert(lineEngine.RunCode("const a = 1;\nconst b = 2;\nsleep(180);\nconst c = a + b;", "test_live_line.js", dryRun: true, debugMode: false),
+                "Start live line tracking test failed");
+            var sawLiveLine = WaitForCondition(() => lineEngine.GetStatus().CurrentLine == 3, 1500, 10);
+            Assert(WaitForCondition(() => !lineEngine.IsRunning, 3000), "Live line test timeout");
+            Assert(sawLiveLine, "Expected non-debug Run to report live CurrentLine == 3 while inside sleep(180)");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestBossTacticsCombatGearAnalysisAndAutoLoot()
+    {
+        // 1. BossStrategyRegistry matching across Acts 1-3 + Cruel fallback
+        var beira = BossStrategyRegistry.Match("Metadata/Monsters/Boss/HagWitch_Beira", "G1_2");
+        Assert(beira.Id == "a1_beira" && beira.PrimaryElement == "Cold" && beira.PrioritizeAdds && beira.HazardMarginBonus >= 5.5f,
+            $"Beira profile mismatch: {beira.Id}");
+        var geonor = BossStrategyRegistry.Match("Metadata/Monsters/Boss/CountGeonor", "G1_12");
+        Assert(geonor.Id == "a1_geonor" && geonor.OrbitStrafe && geonor.KiteHpPct >= 50f,
+            $"Geonor profile mismatch: {geonor.Id}");
+        var doryani = BossStrategyRegistry.Match("Metadata/Monsters/Boss/Doryani", "G3_15");
+        Assert(doryani.Id == "a3_doryani" && doryani.PrimaryElement == "Lightning",
+            $"Doryani profile mismatch: {doryani.Id}");
+        var cruelFallback = BossStrategyRegistry.Match("Metadata/Monsters/UnknownBoss", "C_G2_5");
+        Assert(cruelFallback.Id == "cruel_generic_boss", $"Cruel fallback mismatch: {cruelFallback.Id}");
+
+        // 2. LootClassifier priority & non-loot exclusion (ZH + EN)
+        var quest = LootClassifier.Classify("Metadata/Items/QuestItems/UnasLute", "烏娜的魯特琴");
+        var exalted = LootClassifier.Classify("Metadata/Items/Currency/CurrencyAddModToRare", "崇高石");
+        var gem = LootClassifier.Classify("Metadata/Items/Gems/UncutSkillGem", "未切割技能寶石");
+        var bow = LootClassifier.Classify("Metadata/Items/Weapons/TwoHandWeapons/Bows/Bow1", "短弓", preferredWeaponTypes: ["Bow"]);
+        var gold = LootClassifier.Classify("Metadata/Items/Currency/Gold", "54 金幣");
+        var chest = LootClassifier.Classify("Metadata/Terrain/Gallows/Act1/1_2/Objects/CampsiteChest", "廢棄儲物箱");
+
+        Assert(quest.Kind == LootKind.QuestItem && quest.ShouldPickup && quest.Priority == 100, "QuestItem classification failed");
+        Assert(exalted.Kind == LootKind.Currency && exalted.ShouldPickup && exalted.Priority > gem.Priority, "Exalted must outrank gem");
+        Assert(gem.Kind == LootKind.SkillGem && gem.ShouldPickup && gem.Priority > bow.Priority, "SkillGem must outrank weapon");
+        Assert(bow.Kind == LootKind.Equipment && bow.ShouldPickup && bow.Priority > gold.Priority, "Preferred weapon must outrank gold");
+        Assert(gold.Kind == LootKind.Gold && gold.ShouldPickup, "Gold must be pickupable");
+        Assert(!chest.ShouldPickup && chest.Kind == LootKind.Other, "CampsiteChest must be excluded from ground loot");
+
+        // 3. End-to-end JS script test: loot.findGroundItems, loot.pickupNearby (safe vs danger), combat.fightBoss & build.analyzeCombatAndGear
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var openGrid = new byte[80 * 80];
+            Array.Fill(openGrid, (byte)5);
+            var testCam = new float[16];
+            testCam[0] = 0.0005f;
+            testCam[5] = 0.0005f;
+            testCam[15] = 1f;
+
+            var labels = new List<Poe2Live.GroundLabelInfo>
+            {
+                new(0x1001, "Metadata/Terrain/Gallows/Act1/1_2/Objects/CampsiteChest", "廢棄儲物箱", 400, 500, 160, 40, 1600),
+                new(0x1002, "Metadata/Items/Currency/Gold", "88 金幣", 600, 600, 120, 36, 1600),
+                new(0x1003, "Metadata/Items/Currency/CurrencyAddModToRare", "崇高石", 800, 550, 130, 38, 1600),
+                new(0x1004, "Metadata/Items/Weapons/TwoHandWeapons/Bows/Bow1", "獵人短弓", 950, 620, 140, 38, 1600),
+            };
+
+            var beiraEnt = new Poe2Live.EntityDot(
+                Id: 777, Address: 0x777, Grid: new NumVec2(48, 40), World: new Vector3 { X = 480, Y = 400, Z = 0 },
+                Category: Poe2Live.EntityCategory.Monster, Metadata: "Metadata/Monsters/Boss/HagWitch_Beira",
+                HpCur: 500, HpMax: 500, Poi: true, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true);
+
+            var bossSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_2", AreaLevel: 3, AreaHash: 0xB055,
+                MapVisible: false, PlayerGrid: new NumVec2(25, 40),
+                PlayerWorld: new Vector3 { X = 250, Y = 400, Z = 0 }, PlayerName: "DeadeyeTest", PlayerLevel: 3,
+                Vitals: new Poe2Live.Vitals(60, 66, 40, 50, 0, 0),
+                Entities: [beiraEnt], Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: new Poe2Live.TerrainData(openGrid, 80, 80), ExploredCount: 200,
+                IsCellExplored: static (_, _) => false, CameraMatrix: testCam,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                NpcDialog: Poe2Live.NpcDialogInfo.Closed, Quests: Array.Empty<Poe2Live.QuestEntry>(),
+                ResurrectDialog: Poe2Live.ResurrectDialogInfo.Closed,
+                ProgressionUi: Poe2Live.ProgressionUiInfo.Empty,
+                GroundLabels: labels);
+
+            var bossRt = new StaticSnapshotRuntime(bossSnap);
+            using var bossEngine = new ScriptEngine(bossRt, storage);
+            Assert(bossEngine.RunCode("""
+                const strat = combat.getBossStrategy(world.findBosses(100)[0]);
+                const fr = combat.fightBoss(world.findBosses(100)[0], { timeoutMs: 3000 });
+                const analysis = combat.getLastAnalysis();
+                const gear = build.analyzeCombatAndGear("HagWitch_Beira");
+                const blockedLoot = loot.pickupNearby({ maxDist: 50, dangerRadius: 35 });
+                script.set("strat_id", strat.id);
+                script.set("fight_has_report", !!(fr && fr.report && analysis && analysis.bossProfileId === "a1_beira"));
+                script.set("gear_recs", gear.recommendationsZh.length);
+                script.set("blocked_loot_reason", blockedLoot.reason);
+                """, "test_boss_and_gear.js", dryRun: true), "Start boss+gear test failed");
+            Assert(WaitForCondition(() => !bossEngine.IsRunning, 5000), "Boss+gear test timeout");
+            Assert(Equals(storage.GetState("strat_id")?.ToString(), "a1_beira"), "Expected Beira strategy match");
+            Assert(Equals(storage.GetState("fight_has_report"), true), "Expected structured fightBoss encounter report");
+            Assert(Convert.ToInt32(storage.GetState("gear_recs")) >= 1, "Expected >= 1 gear recommendation");
+            Assert(Equals(storage.GetState("blocked_loot_reason")?.ToString(), "monsters_nearby"),
+                $"Loot must pause while Boss within dangerRadius, got {storage.GetState("blocked_loot_reason")}");
+
+            // Safe area auto-loot test: must exclude chest and pick highest priority (崇高石) first
+            var safeLootSnap = bossSnap with { Entities = Array.Empty<Poe2Live.EntityDot>() };
+            var lootRt = new StaticSnapshotRuntime(safeLootSnap);
+            using var lootEngine = new ScriptEngine(lootRt, storage);
+            Assert(lootEngine.RunCode("""
+                const found = loot.findGroundItems({ maxDist: 50 });
+                const pr = loot.pickupNearby({ maxDist: 50, maxItems: 5, dangerRadius: 28 });
+                script.set("loot_count", found.length);
+                script.set("loot_top_name", found.length > 0 ? found[0].name : "");
+                script.set("loot_picked", pr.picked);
+                script.set("loot_first_picked", pr.items.length > 0 ? pr.items[0] : "");
+                """, "test_auto_loot.js", dryRun: true), "Start auto-loot test failed");
+            Assert(WaitForCondition(() => !lootEngine.IsRunning, 4000), "Auto-loot test timeout");
+            Assert(Convert.ToInt32(storage.GetState("loot_count")) == 3, $"Expected 3 pickupable items (chest excluded), got {storage.GetState("loot_count")}");
+            Assert(Equals(storage.GetState("loot_top_name")?.ToString(), "崇高石"), $"Expected top loot 崇高石, got {storage.GetState("loot_top_name")}");
+            Assert(Convert.ToInt32(storage.GetState("loot_picked")) == 1 && Equals(storage.GetState("loot_first_picked")?.ToString(), "崇高石"),
+                "Expected DryRun pickupNearby to pick highest-priority 崇高石");
+
+            // Town portal recognition + UiRoot[8] portal label targeting + town phase-ghost NPC dedup + uniform-height dialogOptions scaling (1920x1080)
+            var portalWorld = new POE2Radar.Core.Game.Vector3 { X = 110f * Poe2.WorldToGridRatio, Y = 100f * Poe2.WorldToGridRatio, Z = 0f };
+            var townEntities = new List<Poe2Live.EntityDot>
+            {
+                new(10, 0x10, new NumVec2(374.5f, 289.5f), default, Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/Una", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, false, true, false, false, 1f, -1, Poe2Live.LeagueMechanic.None, false, true),
+                new(87, 0x87, new NumVec2(374.5f, 289.5f), default, Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/UnaVisitedAct2", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, false, true, false, false, 1f, -1, Poe2Live.LeagueMechanic.None, false, true),
+                new(46, 0x46, new NumVec2(321.5f, 284.5f), default, Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/RenlyAfterIronCount", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, false, true, false, false, 1f, -1, Poe2Live.LeagueMechanic.None, false, true),
+                new(36891, 0x9001, new NumVec2(110f, 100f), portalWorld, Poe2Live.EntityCategory.Other, "Metadata/MiscellaneousObjects/MultiplexPortal", 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false, false, true),
+            };
+            // Portal anchor projects to (1534, 247); floating UiRoot[8] label "皆伐" sits ~65px above at virtual (2220..2320, 250..290) -> screen ~(1532, 182)
+            var portalLabels = new List<Poe2Live.GroundLabelInfo>
+            {
+                new(0x9002, "PortalLabel", "皆伐", 2220f, 250f, 100f, 40f, 1600f),
+            };
+            var townDialog = new Poe2Live.NpcDialogInfo(
+                true, "瓦雷克",
+                [new Poe2Live.UiNode(0x555, "再會", 1478.67f, 863.70f, 51f, 38f, true, 5)],
+                CanvasWidth: 2560f, CanvasHeight: 1600f);
+            var townSnap = bossSnap with { AreaCode = "G1_town", Entities = townEntities, GroundLabels = portalLabels, NpcDialog = townDialog };
+            var townRt = new StaticSnapshotRuntime(townSnap);
+            using var townEngine = new ScriptEngine(townRt, storage);
+            Assert(townEngine.RunCode("""
+                const portals = world.findPortals();
+                const npcs = world.findQuestNpcs();
+                const opts = ui.dialogOptions();
+                const ir = nav.interact("MultiplexPortal", { arriveDist: 16, expectZoneChange: true });
+                script.set("town_portals", portals.length);
+                script.set("town_npcs_dedup", npcs.length);
+                script.set("town_npc0", npcs.length > 0 ? npcs[0].shortName : "");
+                script.set("town_bye_sx", opts.length > 0 ? opts[0].screenX : 0);
+                script.set("portal_interact_ok", ir && ir.ok === true);
+                """, "test_town_fixes.js", dryRun: true), "Start town fixes test failed");
+            Assert(WaitForCondition(() => !townEngine.IsRunning, 4000), "Town fixes test timeout");
+            Assert(Convert.ToInt32(storage.GetState("town_portals")) == 1, "Expected world.findPortals() to find MultiplexPortal (even when category=Other)");
+            Assert(string.Equals(storage.GetState("portal_interact_ok")?.ToString(), "true", StringComparison.OrdinalIgnoreCase), "Expected nav.interact on MultiplexPortal to succeed");
+            var townLogs = string.Join("\n", townEngine.GetStatus().Logs.Select(l => l.Message));
+            Assert(townLogs.Contains("ui_label:皆伐", StringComparison.Ordinal), $"Expected nav.interact to prioritize UiRoot[8] portal label '皆伐', logs:\n{townLogs}");
+            Assert(Convert.ToInt32(storage.GetState("town_npcs_dedup")) == 1 && Equals(storage.GetState("town_npc0")?.ToString(), "Una"),
+                $"Expected phase-ghost NPCs filtered leaving only base Una, got count={storage.GetState("town_npcs_dedup")} name={storage.GetState("town_npc0")}");
+            var byeSx = Convert.ToInt32(storage.GetState("town_bye_sx"));
+            // Uniform scale 1080/1600 = 0.675 -> (1478.67 + 25.5) * 0.675 = 1015px (NOT 1920/2560 -> 1128px!)
+            Assert(byeSx >= 1005 && byeSx <= 1025, $"Expected uniform-height scaled dialog button screenX ~1015, got {byeSx}");
+
+            // Broken / expired Town Portal (other end unavailable, AreaHash never changes): must fail-fast & report portalUnavailable=true
+            var nearPortalEntities = new List<Poe2Live.EntityDot>
+            {
+                new(35482, 0x9005, new NumVec2(45f, 36f), new POE2Radar.Core.Game.Vector3 { X = 45f * Poe2.WorldToGridRatio, Y = 36f * Poe2.WorldToGridRatio, Z = 0f },
+                    Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal", 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false, false, true),
+            };
+            var brokenPortalSnap = townSnap with { Entities = nearPortalEntities, GroundLabels = Array.Empty<Poe2Live.GroundLabelInfo>() };
+            var brokenPortalRt = new StaticSnapshotRuntime(brokenPortalSnap);
+            using var brokenPortalEngine = new ScriptEngine(brokenPortalRt, storage);
+            Assert(brokenPortalEngine.RunCode("""
+                const pr = nav.interact("MultiplexPortal|TownPortal", { arriveDist: 22, expectZoneChange: true, retries: 2, zoneChangeWaitMs: 120 });
+                script.set("broken_portal_ok", pr && pr.ok === true);
+                script.set("broken_portal_unavail", pr && pr.portalUnavailable === true);
+                script.set("broken_portal_reason", pr ? pr.reason : "");
+                """, "test_broken_portal.js", dryRun: false), "Start broken portal test failed");
+            Assert(WaitForCondition(() => !brokenPortalEngine.IsRunning, 5000), "Broken portal fail-fast test timed out");
+            Assert(string.Equals(storage.GetState("broken_portal_ok")?.ToString(), "false", StringComparison.OrdinalIgnoreCase), "Broken portal must return ok=false");
+            Assert(string.Equals(storage.GetState("broken_portal_unavail")?.ToString(), "true", StringComparison.OrdinalIgnoreCase), "Broken portal must report portalUnavailable=true");
+            Assert(Equals(storage.GetState("broken_portal_reason")?.ToString(), "portal_destination_unavailable"),
+                $"Expected reason=portal_destination_unavailable, got '{storage.GetState("broken_portal_reason")}'");
+
+            // Entry-gate backtrack guard: 01_campaign_auto.js in G1_2 with spawn gate AreaTransition_Animate (dist=32) must NOT click back into town!
+            var entryGateEntities = new List<Poe2Live.EntityDot>
+            {
+                new(15, 0x9015, new NumVec2(55f, 42f), new POE2Radar.Core.Game.Vector3 { X = 55f * Poe2.WorldToGridRatio, Y = 42f * Poe2.WorldToGridRatio, Z = 0f },
+                    Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate", 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false, false, true),
+            };
+            var g12Snap = townSnap with { AreaCode = "G1_2", AreaHash = 0x55551234, Entities = entryGateEntities, GroundLabels = Array.Empty<Poe2Live.GroundLabelInfo>() };
+            var g12Rt = new StaticSnapshotRuntime(g12Snap);
+            var g12Dir = CreateTempDir();
+            try
+            {
+                var g12Storage = new ScriptStorage(g12Dir);
+                using var g12Engine = new ScriptEngine(g12Rt, g12Storage);
+                Assert(g12Engine.RunFile("01_campaign_auto.js", dryRun: true), "Start 01_campaign_auto entry-gate guard test failed");
+                Assert(WaitForCondition(() => !g12Engine.IsRunning, 4000), "01_campaign_auto entry-gate guard test timed out");
+                var g12Logs = string.Join("\n", g12Engine.GetStatus().Logs.Select(l => l.Message));
+                Assert(!g12Logs.Contains("[NAV-INTERACT] 点击 AreaTransition_Animate", StringComparison.Ordinal),
+                    $"01_campaign_auto.js must NOT click the spawn entry gate back to town! Logs:\n{g12Logs}");
+            }
+            finally
+            {
+                try { Directory.Delete(g12Dir, true); } catch { }
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestLiveQaGuardsAndAct1StrictCombat()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var scenario = SimScenarios.ClearfellCampaign();
+
+            // 1) Side-effect interception at host capability boundary in QA test mode
+            var qaOpts = new QaHostOptions
+            {
+                QaTestMode = true,
+                InstanceId = "selftest-57-guard",
+                TerminateOnSideEffect = true,
+                ScriptWhitelist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "side_effect_probe.js", "stuck_probe.js" },
+            };
+            var sim1 = new OfflineSimulatorRuntime(scenario) { AutoRulesEnabled = false };
+            using (var engine1 = new ScriptEngine(sim1, storage, qaOpts))
+            {
+                storage.Save("side_effect_probe.js", """
+                    combat.setAutoRules(true);
+                    loot.pickupNearby({ maxDist: 40 });
+                    """);
+                Assert(engine1.RunFile("side_effect_probe.js", dryRun: false), "Expected whitelisted script start");
+                Assert(WaitForCondition(() => !engine1.IsRunning, 3000), "Expected side-effect violation to terminate session");
+                var st = engine1.GetStatus();
+                Assert((st.BlockedSideEffects?.Count ?? 0) >= 1, $"Expected >=1 blocked side effect, got {st.BlockedSideEffects?.Count ?? 0}");
+                Assert(!sim1.AutoRulesEnabled, "AutoRulesEnabled must remain false when intercepted");
+            }
+
+            // 2) Honest StopVerified reporting on simulated stuck worker thread (never lies!)
+            var stuckOpts = new QaHostOptions
+            {
+                QaTestMode = true,
+                InstanceId = "selftest-57-stuck",
+                SimulateStuckStopMs = 800,
+                ScriptWhitelist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "stuck_probe.js" },
+            };
+            var sim2 = new OfflineSimulatorRuntime(scenario);
+            using (var engine2 = new ScriptEngine(sim2, storage, stuckOpts))
+            {
+                storage.Save("stuck_probe.js", "while (isRunning()) { sleep(20); }");
+                Assert(engine2.RunFile("stuck_probe.js", dryRun: false), "Expected stuck probe start");
+                Thread.Sleep(80);
+                var stopRes = engine2.StopVerified(joinTimeoutMs: 120);
+                Assert(!stopRes.WorkerExited, "StopVerified(120ms) MUST honestly report WorkerExited=false while worker is still stuck for 800ms");
+                var finalStop = engine2.StopVerified(joinTimeoutMs: 1500);
+                Assert(finalStop.WorkerExited, "StopVerified(1500ms) must confirm real worker exit once stuck delay finishes");
+            }
+
+            // 3) Full Act 1 strict lethal combat benchmark (unified acceptance gate shared with Program.cs)
+            var report = Act1CombatBenchmark.RunFullSuite("selftest_57");
+            var acceptance = report.Acceptance ?? Act1CombatBenchmark.EvaluateAcceptance(report);
+            Assert(acceptance.Passed, $"Act 1 combat benchmark acceptance failed: {string.Join(" | ", acceptance.FailureReasons)}");
+            Assert(report.PairedSummary.TargetHitRatePct >= 85.0, $"Expected target hit rate >= 85%, got {report.PairedSummary.TargetHitRatePct}%");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestCombatModuleAntiPackRollSmartFlaskProgressionAndPlugins()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            // 1) Anti-monster-pack roll & ranged walk-kite proof
+            var arena = Act1CombatBenchmark.CreateOpenArena(120, 120);
+            var terrain = new Poe2Live.TerrainData(arena, 120, 120);
+            var deadeye = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            var playerPos = new NumVec2(60f, 60f);
+            // Hazard centered just West (57,60) -> naive away vector points straight East (+X) into monster pack (69..72, 58..62)!
+            var packEast = new NumVec2[] { new(69f, 60f), new(71f, 62f), new(71f, 58f), new(72f, 60f) };
+            var haz = new GroundHazard(9001, "Metadata/Effects/Spells/ground_effects/IceExplosion", "IceExplosion", new NumVec2(57f, 60f), 8f, 1.5f, 3f);
+
+            var esc = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                playerPos, terrain, [haz], haz, packEast, deadeye.Range, deadeye.Evasion, canDodgeRoll: true);
+            Assert(esc.IsHazardSafe, $"Expected hazard-safe escape, got {esc}");
+            Assert(esc.IsMonsterSafe && esc.LandingNearbyEnemies == 0 && esc.LandingMinMonsterDist >= 11.5f,
+                $"Ranged escape MUST NOT roll into East monster pack! Got target=({esc.TargetGrid.X:F1},{esc.TargetGrid.Y:F1}) minMob={esc.LandingMinMonsterDist:F1} nearby={esc.LandingNearbyEnemies}");
+
+            // Normal spacing kite should walk-kite (not waste roll) and move strictly further from monsters
+            var kite = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                playerPos, terrain, Array.Empty<GroundHazard>(), packEast, packEast[0], deadeye.Range, deadeye.Evasion,
+                emergencyLowHp: false, canDodgeRoll: true);
+            Assert(kite.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && kite.LandingMinMonsterDist > 14f,
+                $"Expected WalkKite moving safely away from pack, got {kite}");
+
+            // 2) Smart Flask manager: zero town/OOC waste, burst reaction, recovery-window anti-double-chug, emergency trigger
+            var vClock = new VirtualClock();
+            var fm = new POE2Radar.Core.Combat.SmartFlaskManager(vClock);
+            var townDec = fm.Evaluate(deadeye.Flasks, new POE2Radar.Core.Combat.SmartFlaskTelemetry(35f, 50f, 0f, false, IsTown: true, NearbyEnemies: 0, BossNearby: false, InHazard: false));
+            Assert(!townDec.ShouldUse, "Must never drink flasks in town");
+
+            var oocDec = fm.Evaluate(deadeye.Flasks, new POE2Radar.Core.Combat.SmartFlaskTelemetry(52f, 50f, 0f, false, IsTown: false, NearbyEnemies: 0, BossNearby: false, InHazard: false));
+            Assert(!oocDec.ShouldUse, "CombatOnly smart flask must save charges out of combat at 52% HP");
+
+            // Sudden burst hit 100 -> 74 (26% drop >= 15%) triggers life_burst immediately
+            fm.Evaluate(deadeye.Flasks, new POE2Radar.Core.Combat.SmartFlaskTelemetry(100f, 80f, 0f, false, false, 3, false, false));
+            vClock.AdvanceMs(200);
+            var burstDec = fm.Evaluate(deadeye.Flasks, new POE2Radar.Core.Combat.SmartFlaskTelemetry(74f, 80f, 0f, false, false, 3, false, false));
+            Assert(burstDec.ShouldUse && burstDec.Kind == "life_burst", $"Expected life_burst on 26% burst drop, got {burstDec}");
+
+            // Recovery window suppresses double-chug while HP is rising (54 -> 58 -> 62)
+            fm.Reset();
+            int drinks = 0;
+            float[] recoveryTrace = [100f, 52f, 56f, 60f, 64f];
+            for (int i = 0; i < recoveryTrace.Length; i++)
+            {
+                if (i > 0) vClock.AdvanceMs(500);
+                var d = fm.Evaluate(deadeye.Flasks, new POE2Radar.Core.Combat.SmartFlaskTelemetry(recoveryTrace[i], 80f, 0f, false, false, 3, false, false));
+                if (d.ShouldUse && d.Kind.StartsWith("life", StringComparison.Ordinal)) drinks++;
+            }
+            Assert(drinks == 1, $"Expected exactly 1 smart life flask during recovery window, got {drinks}");
+
+            // 3) Auto-Progression Planner: skills (non-LMB basic), connected passive tree path, requirement-safe gear upgrades
+            var registry = new BuildProfileRegistry(Path.Combine(dir, "builds"), loadEmbedded: true);
+            var bp = registry.GetProfile("deadeye_leveling");
+            Assert(bp is not null, "Expected embedded deadeye_leveling BuildProfile");
+            var ch = new CharacterState { ProfileId = bp!.Id, ClassName = bp.ClassName, Level = 8, Act = 1, AreaCode = "G1_2", BaseAttributes = new AttributeSet(24, 42, 22) };
+            if (!string.IsNullOrWhiteSpace(bp.PassiveTree.ClassStartNodeId)) ch.AllocatedPassiveIds.Add(bp.PassiveTree.ClassStartNodeId);
+            var bag = new List<EquipmentItem>
+            {
+                new()
+                {
+                    Id = "good_bow", Name = "Lightning Shortbow", Slot = EquipmentSlot.MainHand, ItemType = "Bow",
+                    RequiredLevel = 6, RequiredAttributes = new AttributeSet(Dexterity: 20),
+                    Stats = new StatBlock { FlatAddedAttackDamage = 30, IncreasedDamagePct = 35, AttackSpeedPct = 12 },
+                },
+                new()
+                {
+                    Id = "bad_helm", Name = "Impossible Int Helm", Slot = EquipmentSlot.Helm, ItemType = "Helm",
+                    RequiredLevel = 6, RequiredAttributes = new AttributeSet(Intelligence: 220),
+                    Stats = new StatBlock { Life = 60 },
+                },
+            };
+            var plan = POE2Radar.Core.Combat.AutoProgressionPlanner.BuildPlan(bp, ch, bag, deadeye.Progression, unspentPassivePoints: 3);
+            Assert(plan.GeneratedRotation.All(r => !r.Key.Equals("LMB", StringComparison.OrdinalIgnoreCase)), "Generated rotation must NEVER bind LMB");
+            Assert(plan.PassivePlan.Count >= 3, $"Expected >=3 ordered passive steps, got {plan.PassivePlan.Count}");
+            Assert(plan.EquipmentSwaps.First(s => s.CandidateName == "Lightning Shortbow").ShouldEquip, "Expected Lightning Shortbow upgrade approved");
+            Assert(!plan.EquipmentSwaps.First(s => s.CandidateName == "Impossible Int Helm").ShouldEquip, "Expected Impossible Int Helm rejected for broken Int requirement");
+            var (updatedCh, passivesApplied, itemsApplied) = POE2Radar.Core.Combat.AutoProgressionPlanner.ApplyPlanToCharacterState(bp, ch, bag, deadeye.Progression, unspentPassivePoints: 3);
+            Assert(passivesApplied == 3 && itemsApplied == 1 && updatedCh.EquippedItems.ContainsKey(EquipmentSlot.MainHand),
+                $"Expected 3 passives + 1 item applied, got passives={passivesApplied} items={itemsApplied}");
+
+            // 4) CombatProfileStore + Sandboxed JS CombatPluginHost + ModularCombatRoutine
+            var profStore = new POE2Radar.Overlay.Combat.CombatProfileStore(Path.Combine(dir, "combat_profiles"));
+            var plugHost = new POE2Radar.Overlay.Combat.CombatPluginHost(Path.Combine(dir, "combat_plugins"));
+            Assert(profStore.List().Count >= 5, "Expected >=5 built-in class combat presets");
+            Assert(plugHost.List().Count >= 2, "Expected >=2 seeded combat plugins");
+
+            var (okSave, errSave, infoSave) = plugHost.Save("user_test.plugin.js", """
+                const PLUGIN_META = { name: "User Test", nameZh: "用户测试插件", author: "QA", archetype: "RangedKite" };
+                function onDecide(ctx) {
+                  if (ctx.primaryTarget) return { action: "attack", key: "Q", targetId: ctx.primaryTarget.id, reason: "user_plugin_q" };
+                  return null;
+                }
+                function onFlask(ctx) { return null; }
+                """);
+            Assert(okSave && errSave is null && infoSave is { Valid: true }, $"Custom plugin save failed: {errSave}");
+
+            // Verify infinite-loop plugin is safely bounded by Jint timeout without crashing
+            plugHost.Save("hang_test.plugin.js", "function onDecide(ctx) { while (true) {} }");
+            var (hangDec, hangErr) = plugHost.InvokeOnDecide("hang_test.plugin.js", new { });
+            Assert(hangDec is null && !string.IsNullOrEmpty(hangErr), "Infinite-loop plugin must be terminated safely by sandbox timeout");
+
+            // Verify ModularCombatRoutine executes user plugin override
+            var customProfile = profStore.Get("deadeye_ranged_kite")!;
+            customProfile.Id = "qa_custom_ranger";
+            customProfile.IsBuiltIn = false;
+            customProfile.CustomPluginName = "user_test.plugin.js";
+            profStore.Save(customProfile);
+            Assert(profStore.SetActive("qa_custom_ranger"), "Expected activating custom profile");
+
+            var routine = new POE2Radar.Overlay.Combat.ModularCombatRoutine(profStore, plugHost, vClock);
+            var mockRt = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign());
+            var snap = mockRt.GetSnapshot() with
+            {
+                AreaCode = "G1_2",
+                PlayerGrid = new NumVec2(30f, 30f),
+                Entities =
+                [
+                    new Poe2Live.EntityDot(701, 0x701, new NumVec2(55f, 30f), new POE2Radar.Core.Game.Vector3 { X = 55f * Poe2.WorldToGridRatio, Y = 30f * Poe2.WorldToGridRatio, Z = 0 },
+                        Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Wolf/Wolf", 120, 120, Poi: false, Reaction: 0, Poe2Live.Rarity.Rare, Opened: false, IsBoss: false, IsTargetable: true),
+                ],
+            };
+            var wm = new WorldModel(vClock);
+            wm.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", snap.AreaHash), 2, snap.PlayerGrid, snap.Vitals, snap.Entities, snap.Landmarks, snap.Terrain, snap.NpcDialog, snap.Quests, snap.ResurrectDialog));
+            var recInput = new RecordingScriptInput();
+            var arbiter = new InputArbiter(recInput);
+            var navSvc = new NavigatorService(vClock);
+            var tickRes = routine.EvaluateTick(snap, wm, arbiter, navSvc, CancellationToken.None);
+            Assert(tickRes.Handled && tickRes.Summary.Contains("plugin_attack:Q(user_plugin_q)", StringComparison.Ordinal),
+                $"Expected user plugin override 'plugin_attack:Q(user_plugin_q)', got '{tickRes.Summary}'");
+
+            // 5) /combat page & /api/combat/* HTTP E2E
+            int port;
+            using (var portProbe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                portProbe.Start();
+                port = ((IPEndPoint)portProbe.LocalEndpoint).Port;
+            }
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var autoRules = new AutoRuleEngine(Path.Combine(dir, "auto_rules.json"));
+            using var api = new ApiServer(() => RadarState.Empty, watched, settings, pathing, autoRules, port: port,
+                buildRegistry: registry, combatProfiles: profStore, combatPlugins: plugHost);
+            api.Start();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            var pageHtml = http.GetStringAsync("/combat").GetAwaiter().GetResult();
+            Assert(pageHtml.Contains("战斗模块", StringComparison.Ordinal) && pageHtml.Contains("/api/combat/profiles", StringComparison.Ordinal), "Expected /combat bilingual UI HTML");
+
+            var profJson = http.GetStringAsync("/api/combat/profiles").GetAwaiter().GetResult();
+            Assert(profJson.Contains("deadeye_ranged_kite", StringComparison.Ordinal) && profJson.Contains("warrior_melee_slam", StringComparison.Ordinal), "Expected presets in /api/combat/profiles");
+
+            var simResp = http.PostAsync("/api/combat/simulate", new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            var simBody = simResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(simResp.IsSuccessStatusCode && simBody.Contains("\"isMonsterSafe\":true", StringComparison.Ordinal) && simBody.Contains("\"chargesSaved\":2", StringComparison.Ordinal),
+                $"Expected /api/combat/simulate monster-safe & flask-saving proof, got: {simBody}");
+
+            var progResp = http.PostAsync("/api/combat/progression/plan", new StringContent("{\"buildProfileId\":\"deadeye_leveling\",\"level\":8,\"unspentPassivePoints\":3}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            var progBody = progResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(progResp.IsSuccessStatusCode && progBody.Contains("\"passivePlan\"", StringComparison.Ordinal) && progBody.Contains("\"equipmentSwaps\"", StringComparison.Ordinal),
+                $"Expected /api/combat/progression/plan response, got: {progBody}");
+
+            var testPlugResp = http.PostAsync("/api/combat/plugins/test", new StringContent("{\"fileName\":\"deadeye_safe_kite.plugin.js\"}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            var testPlugBody = testPlugResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(testPlugResp.IsSuccessStatusCode && testPlugBody.Contains("\"ok\":true", StringComparison.Ordinal) && testPlugBody.Contains("plugin_boss_rod", StringComparison.Ordinal),
+                $"Expected /api/combat/plugins/test response, got: {testPlugBody}");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestCombatRefactorUnifiedArchitectureAndPhysicsSuite()
+    {
+        // Live-discovered regressions: real PoE2 Beira metadata "UrchinHagBoss@2" must match a1_beira
+        var beiraLiveStrat = BossStrategyRegistry.Match("Metadata/Monsters/Hags/UrchinHagBoss@2", "G1_2");
+        Assert(beiraLiveStrat.Id == "a1_beira", $"Expected UrchinHagBoss@2 to match a1_beira, got {beiraLiveStrat.Id}");
+
+        var p1 = CombatPhysicsBenchmark.RunSuite("selftest_59_p1");
+        foreach (var c in p1.Cases)
+            Assert(c.PassedExpectation, $"Phase 1 physics case {c.CaseId} ({c.Category}) failed: {c.ExpectationNote} [killed={c.Metrics.TargetBossKilled} hits={c.Metrics.HitsDamaged}/{c.Metrics.AttackAttempts} miss={c.Metrics.Misses} closeIn={c.Metrics.UnexpectedCloseInMoves}]");
+
+        var acc = CombatRefactorAcceptanceSuite.RunAll("selftest_59_acc");
+        foreach (var c in acc.Checks)
+            Assert(c.Passed, $"Phase 4 acceptance check {c.Id} ({c.Category}) failed: {c.Summary}");
+    }
+
+    private static void TestCombatReauditFiveFixesSuite()
+    {
+        var rep = CombatReauditFixSuite.RunAll("selftest_60_reaudit");
+        foreach (var c in rep.Checks)
+            Assert(c.Passed, $"Reaudit fix check {c.Id} ({c.Area}) failed: {c.Summary}");
+    }
+
+    private static void TestBuildProgressionFiveSystemsSuite()
+    {
+        var rep = BuildProgressionAcceptanceSuite.RunAll("selftest_61_growth");
+        foreach (var c in rep.Checks)
+            Assert(c.Passed, $"Build progression check {c.Id} ({c.System}) failed: {c.Summary}");
+        Assert(rep.ContinuousAct1Journey.Count >= 5, $"Expected continuous Act 1 growth log >= 5 steps, got {rep.ContinuousAct1Journey.Count}");
+    }
+
+    private static void TestWitchRetestAcceptanceSuite()
+    {
+        var rep = WitchRetestAcceptanceSuite.RunAll("selftest_62_witch");
+        foreach (var c in rep.Checks)
+            Assert(c.Passed, $"Witch retest check {c.Id} ({c.Category}) failed: {c.Summary}");
+        Assert(rep.BossBeforeAfter.Count == 3, $"Expected 3 Act 1 boss before/after comparisons, got {rep.BossBeforeAfter.Count}");
+        Assert(rep.ContinuousWitchJourney.Count >= 4, $"Expected continuous Witch Act 1 journey >= 4 steps, got {rep.ContinuousWitchJourney.Count}");
+    }
+
+    private sealed class CustomInputSnapshotRuntime(ScriptGameSnapshot snapshot, IScriptInput input, IClock? clock = null) : IScriptRuntime
+    {
+        public IScriptInput Input => input;
+        public IClock Clock => clock ?? SystemClock.Instance;
+        public bool AutoRulesEnabled { get; set; } = true;
+        public ScriptGameSnapshot GetSnapshot() => snapshot;
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+    }
+
+    private static void TestNonOccupyingInputBackendsAndUnfocusedExecution()
+    {
+        const uint WM_KEYDOWN = 0x0100;
+        const uint WM_KEYUP = 0x0101;
+        const uint WM_MOUSEMOVE = 0x0200;
+        const uint WM_LBUTTONDOWN = 0x0201;
+        const uint WM_LBUTTONUP = 0x0202;
+        const uint WM_RBUTTONDOWN = 0x0204;
+        const uint WM_RBUTTONUP = 0x0205;
+        const nint fakeHwnd = 0x123456;
+
+        // 1) WindowMessageScriptInput: mock postMessage & screenToClient, exact Win32 messages & capabilities
+        var posted = new List<(nint Hwnd, uint Msg, nint WParam, nint LParam)>();
+        var bgInput = new WindowMessageScriptInput(
+            getHwnd: () => fakeHwnd,
+            postMessage: (h, m, w, l) => { posted.Add((h, m, w, l)); return true; },
+            screenToClient: (_, sx, sy) => (sx - 100, sy - 50));
+
+        var bgCaps = bgInput.Capabilities;
+        Assert(bgCaps.Mode == InputExecutionMode.BackgroundMessage, $"Expected BackgroundMessage mode, got {bgCaps.Mode}");
+        Assert(!bgCaps.RequiresForegroundFocus, "WindowMessageScriptInput must have RequiresForegroundFocus == false");
+        Assert(!bgCaps.RequiresMouseForegroundFocus, "WindowMessageScriptInput must have RequiresMouseForegroundFocus == false");
+        Assert(!bgCaps.OccupiesPhysicalMouse, "WindowMessageScriptInput must have OccupiesPhysicalMouse == false");
+        Assert(!bgCaps.OccupiesPhysicalKeyboard, "WindowMessageScriptInput must have OccupiesPhysicalKeyboard == false");
+        Assert(bgCaps.SupportsBackgroundKeyboard, "WindowMessageScriptInput must support background keyboard");
+
+        bgInput.KeyDown(0x51); // Q
+        bgInput.KeyUp(0x51);
+        bgInput.Tap(0x52, 5, CancellationToken.None); // R
+        bgInput.MouseMove(500, 400); // client (400, 350)
+        bgInput.MouseDown(MouseButton.Left);
+        bgInput.MouseUp(MouseButton.Left);
+        bgInput.MouseClick(620, 480, MouseButton.Left, 5, CancellationToken.None); // client (520, 430)
+        bgInput.KeyDown(0x31); // held '1'
+        bgInput.MouseDown(MouseButton.Right); // held RMB
+        bgInput.ReleaseAll();
+
+        Assert(posted.All(p => p.Hwnd == fakeHwnd), "All posted messages must target fakeHwnd");
+        var expectedDownQ = WindowMessageScriptInput.BuildKeyLParam(0x51, isKeyUp: false);
+        var expectedUpQ = WindowMessageScriptInput.BuildKeyLParam(0x51, isKeyUp: true);
+        Assert(((uint)unchecked((int)expectedDownQ) & 0xFFFFu) == 1u && ((uint)unchecked((int)expectedDownQ) & 0xC0000000u) == 0u,
+            $"WM_KEYDOWN lParam repeat/transition bits wrong: 0x{(uint)unchecked((int)expectedDownQ):X8}");
+        Assert(((uint)unchecked((int)expectedUpQ) & 0xC0000000u) == 0xC0000000u,
+            $"WM_KEYUP lParam transition/previous bits must be set: 0x{(uint)unchecked((int)expectedUpQ):X8}");
+
+        Assert(posted[0] == (fakeHwnd, WM_KEYDOWN, (nint)0x51, expectedDownQ), $"KeyDown(Q) mismatch: {posted[0]}");
+        Assert(posted[1] == (fakeHwnd, WM_KEYUP, (nint)0x51, expectedUpQ), $"KeyUp(Q) mismatch: {posted[1]}");
+        Assert(posted[2].Msg == WM_KEYDOWN && posted[2].WParam == (nint)0x52
+            && posted[3].Msg == WM_KEYUP && posted[3].WParam == (nint)0x52,
+            "Tap(R) must emit WM_KEYDOWN then WM_KEYUP for 0x52");
+
+        var pos400x350 = WindowMessageScriptInput.MakePosLParam(400, 350);
+        Assert(posted[4] == (fakeHwnd, WM_MOUSEMOVE, (nint)0, pos400x350), $"MouseMove mismatch: {posted[4]}");
+        Assert(posted[5] == (fakeHwnd, WM_LBUTTONDOWN, (nint)0x0001, pos400x350), $"MouseDown(LMB) mismatch: {posted[5]}");
+        Assert(posted[6] == (fakeHwnd, WM_LBUTTONUP, (nint)0, pos400x350), $"MouseUp(LMB) mismatch: {posted[6]}");
+
+        var pos520x430 = WindowMessageScriptInput.MakePosLParam(520, 430);
+        Assert(posted[7] == (fakeHwnd, WM_MOUSEMOVE, (nint)0, pos520x430)
+            && posted[8] == (fakeHwnd, WM_LBUTTONDOWN, (nint)0x0001, pos520x430)
+            && posted[9] == (fakeHwnd, WM_LBUTTONUP, (nint)0, pos520x430),
+            "MouseClick must emit WM_MOUSEMOVE -> WM_LBUTTONDOWN -> WM_LBUTTONUP with client coords (520, 430)");
+
+        Assert(posted[10].Msg == WM_KEYDOWN && posted[10].WParam == (nint)0x31, "Expected held KeyDown(1)");
+        Assert(posted[11].Msg == WM_RBUTTONDOWN && posted[11].WParam == (nint)0x0002, "Expected held MouseDown(RMB)");
+        var releaseSlice = posted.Skip(12).ToList();
+        Assert(releaseSlice.Any(p => p.Msg == WM_KEYUP && p.WParam == (nint)0x31), "ReleaseAll must emit WM_KEYUP for held '1'");
+        Assert(releaseSlice.Any(p => p.Msg == WM_RBUTTONUP && p.WParam == (nint)0), "ReleaseAll must emit WM_RBUTTONUP for held RMB");
+
+        // 2) HybridScriptInput: keyboard routes to WindowMessageScriptInput (RequiresFocusFor(false)==false), mouse requires foreground focus
+        var hybridPosted = new List<(nint Hwnd, uint Msg, nint WParam, nint LParam)>();
+        var hybridBg = new WindowMessageScriptInput(
+            getHwnd: () => fakeHwnd,
+            postMessage: (h, m, w, l) => { hybridPosted.Add((h, m, w, l)); return true; },
+            screenToClient: (_, sx, sy) => (sx, sy));
+        var fgStub = new ForegroundNativeInput { RestoreCursorAfterClick = true };
+        var hybrid = new HybridScriptInput(hybridBg, fgStub);
+
+        Assert(hybrid.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys, "Hybrid mode mismatch");
+        Assert(!hybrid.Capabilities.RequiresFocusFor(needsMouse: false), "Hybrid keyboard ops must have RequiresFocusFor(false) == false");
+        Assert(hybrid.Capabilities.RequiresFocusFor(needsMouse: true), "Hybrid mouse ops must have RequiresFocusFor(true) == true");
+        Assert(!hybrid.Capabilities.OccupiesPhysicalKeyboard && hybrid.Capabilities.OccupiesPhysicalMouse,
+            "Hybrid must not occupy physical keyboard while marking physical mouse occupied");
+        Assert(hybrid.Capabilities.SupportsCursorRestore, "Hybrid must reflect RestoreCursorAfterClick=true");
+
+        hybrid.KeyDown(0x51);
+        hybrid.KeyUp(0x51);
+        hybrid.Tap(0x31, 5, CancellationToken.None);
+        Assert(hybridPosted.Count == 4
+            && hybridPosted[0].Msg == WM_KEYDOWN && hybridPosted[0].WParam == (nint)0x51
+            && hybridPosted[1].Msg == WM_KEYUP && hybridPosted[1].WParam == (nint)0x51
+            && hybridPosted[2].Msg == WM_KEYDOWN && hybridPosted[2].WParam == (nint)0x31
+            && hybridPosted[3].Msg == WM_KEYUP && hybridPosted[3].WParam == (nint)0x31,
+            $"Hybrid keyboard ops must route directly to WindowMessageScriptInput, got {hybridPosted.Count} msgs");
+
+        // 3) RemoteWorkerScriptInput + RemoteInputWorkerServer Loopback HTTP E2E (zero real OS input)
+        int workerPort;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            workerPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        var workerUrl = $"http://127.0.0.1:{workerPort}";
+        const string sharedToken = "qa_remote_worker_token_63";
+        var remoteExecutor = new RecordingScriptInput();
+
+        using var workerServer = new RemoteInputWorkerServer(workerUrl + "/", remoteExecutor, token: sharedToken);
+        using var badRemote = new RemoteWorkerScriptInput(workerUrl, token: "wrong_token");
+        using var goodRemote = new RemoteWorkerScriptInput(workerUrl, token: sharedToken);
+
+        Assert(!badRemote.CheckHealth(out var badHealth) && badHealth.Contains("401", StringComparison.Ordinal),
+            $"Unauthorized CheckHealth must return 401, got: {badHealth}");
+        badRemote.Tap(0x51, 10, CancellationToken.None);
+        Assert(badRemote.ErrorCount >= 1 && badRemote.LastError.Contains("401", StringComparison.Ordinal),
+            $"Unauthorized action must record 401 error, got count={badRemote.ErrorCount} err='{badRemote.LastError}'");
+        Assert(remoteExecutor.Actions.Count == 0, "Unauthorized request must NOT execute any action");
+
+        Assert(goodRemote.Capabilities.Mode == InputExecutionMode.RemoteWorker
+            && !goodRemote.Capabilities.RequiresForegroundFocus
+            && !goodRemote.Capabilities.RequiresMouseForegroundFocus
+            && !goodRemote.Capabilities.OccupiesPhysicalMouse
+            && !goodRemote.Capabilities.OccupiesPhysicalKeyboard
+            && goodRemote.Capabilities.SupportsBackgroundMouse,
+            "RemoteWorker capabilities mismatch");
+        Assert(goodRemote.CheckHealth(out var okHealth) && okHealth.Contains("\"ok\":true", StringComparison.Ordinal),
+            $"Authorized CheckHealth failed: {okHealth}");
+
+        goodRemote.Tap(0x51, 12, CancellationToken.None);
+        goodRemote.MouseClick(640, 360, MouseButton.Right, 12, CancellationToken.None);
+        goodRemote.ReleaseAll();
+
+        Assert(remoteExecutor.Actions.Contains("Tap:0x51"), "Remote Tap(Q) did not reach executor");
+        Assert(remoteExecutor.Actions.Contains("Click:Right@640,360"), "Remote MouseClick did not reach executor");
+        Assert(remoteExecutor.ReleaseAllCalls == 1, $"Expected ReleaseAllCalls=1 on remote executor, got {remoteExecutor.ReleaseAllCalls}");
+        Assert(workerServer.HandledCount == 3 && goodRemote.SentCount == 3 && goodRemote.ErrorCount == 0,
+            $"Expected handled=3 sent=3 errors=0, got handled={workerServer.HandledCount} sent={goodRemote.SentCount} errors={goodRemote.ErrorCount}");
+
+        // 4) SwappableScriptInput live hot-swap + ScriptHostContext.EnsureInputReady & unfocused script execution
+        using var swappable = new SwappableScriptInput(
+            getHwnd: () => 0,
+            initialOptions: new InputExecutionOptions(Mode: InputExecutionMode.ForegroundShared, RestoreCursorAfterClick: true));
+
+        Assert(swappable.Capabilities.Mode == InputExecutionMode.ForegroundShared
+            && swappable.Capabilities.RequiresForegroundFocus
+            && swappable.Capabilities.OccupiesPhysicalMouse
+            && swappable.Capabilities.OccupiesPhysicalKeyboard,
+            "Swappable ForegroundShared capabilities mismatch");
+
+        swappable.Configure(new InputExecutionOptions(Mode: InputExecutionMode.BackgroundMessage));
+        Assert(swappable.Capabilities.Mode == InputExecutionMode.BackgroundMessage
+            && !swappable.Capabilities.RequiresForegroundFocus
+            && !swappable.Capabilities.OccupiesPhysicalMouse
+            && !swappable.Capabilities.OccupiesPhysicalKeyboard,
+            "Swappable BackgroundMessage capabilities mismatch");
+
+        swappable.Configure(new InputExecutionOptions(Mode: InputExecutionMode.HybridBackgroundKeys, RestoreCursorAfterClick: true));
+        Assert(swappable.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys
+            && !swappable.Capabilities.RequiresFocusFor(false)
+            && swappable.Capabilities.RequiresFocusFor(true)
+            && !swappable.Capabilities.OccupiesPhysicalKeyboard
+            && swappable.Capabilities.OccupiesPhysicalMouse,
+            "Swappable HybridBackgroundKeys capabilities mismatch");
+
+        swappable.Configure(new InputExecutionOptions(
+            Mode: InputExecutionMode.RemoteWorker,
+            RemoteEndpoint: workerUrl,
+            RemoteToken: sharedToken));
+        Assert(swappable.Capabilities.Mode == InputExecutionMode.RemoteWorker
+            && !swappable.Capabilities.RequiresForegroundFocus
+            && !swappable.Capabilities.OccupiesPhysicalMouse
+            && !swappable.Capabilities.OccupiesPhysicalKeyboard
+            && swappable.Capabilities.SupportsBackgroundMouse,
+            "Swappable RemoteWorker capabilities mismatch");
+        var swapStatusJson = JsonSerializer.Serialize(swappable.GetStatusSnapshot());
+        Assert(swapStatusJson.Contains("\"remoteHealthy\":true", StringComparison.Ordinal),
+            $"Expected Swappable RemoteWorker status remoteHealthy=true, got: {swapStatusJson}");
+
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+            var openGrid = new byte[40 * 40];
+            Array.Fill(openGrid, (byte)5);
+            var unfocusedSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: false,
+                AreaCode: "G1_2",
+                AreaLevel: 3,
+                AreaHash: 0x6363,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(20, 20),
+                PlayerWorld: new Vector3 { X = 200, Y = 200, Z = 0 },
+                PlayerName: "UnfocusedTester",
+                PlayerLevel: 5,
+                Vitals: new Poe2Live.Vitals(100, 100, 100, 100, 0, 0),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: new Poe2Live.TerrainData(openGrid, 40, 40),
+                ExploredCount: 100,
+                IsCellExplored: static (_, _) => true,
+                CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+            // 4a) BackgroundMessage unfocused script execution: input.tap("Q") & input.mode() run without focus wait
+            var bgScriptPosted = new List<(nint Hwnd, uint Msg, nint WParam, nint LParam)>();
+            var bgScriptInput = new WindowMessageScriptInput(
+                getHwnd: () => fakeHwnd,
+                postMessage: (h, m, w, l) => { bgScriptPosted.Add((h, m, w, l)); return true; },
+                screenToClient: (_, sx, sy) => (sx, sy));
+            var bgRt = new CustomInputSnapshotRuntime(unfocusedSnap, bgScriptInput, new VirtualClock());
+            using (var bgEngine = new ScriptEngine(bgRt, storage))
+            {
+                var sw = Stopwatch.StartNew();
+                Assert(bgEngine.RunCode("""
+                    const m = input.mode();
+                    const caps = input.capabilities();
+                    input.tap("Q", 10);
+                    script.set("bg_mode", m);
+                    script.set("bg_req_focus", caps.requiresForegroundFocus);
+                    script.set("bg_occ_kb", caps.occupiesPhysicalKeyboard);
+                    """, "unfocused_bg.js", dryRun: false), "Failed to run unfocused BackgroundMessage script");
+                Assert(bgEngine.WaitForExit(3000), "Unfocused BackgroundMessage script timed out");
+                sw.Stop();
+
+                var st = bgEngine.GetStatus();
+                Assert(st.LastError == null, $"Unfocused BackgroundMessage error: {st.LastError}");
+                Assert(st.Logs.All(l => !l.Message.Contains("[WAIT]", StringComparison.Ordinal)),
+                    "BackgroundMessage must NOT wait for foreground focus");
+                Assert(Equals(storage.GetState("bg_mode")?.ToString(), "BackgroundMessage"),
+                    $"Expected bg_mode=BackgroundMessage, got {storage.GetState("bg_mode")}");
+                Assert(Equals(storage.GetState("bg_req_focus"), false), "Expected requiresForegroundFocus=false");
+                Assert(Equals(storage.GetState("bg_occ_kb"), false), "Expected occupiesPhysicalKeyboard=false");
+                Assert(bgScriptPosted.Any(p => p.Msg == WM_KEYDOWN && p.WParam == (nint)0x51)
+                    && bgScriptPosted.Any(p => p.Msg == WM_KEYUP && p.WParam == (nint)0x51),
+                    "Unfocused script input.tap('Q') must post WM_KEYDOWN/WM_KEYUP for Q");
+                Assert(sw.ElapsedMilliseconds < 1500, $"Unfocused BackgroundMessage took too long: {sw.ElapsedMilliseconds}ms");
+            }
+
+            // 4b) RemoteWorker unfocused script execution: input.tap("Q") & input.mode() round-trip via HTTP without focus wait
+            var actionsBefore = remoteExecutor.Actions.Count;
+            var remRt = new CustomInputSnapshotRuntime(unfocusedSnap, goodRemote, new VirtualClock());
+            using (var remEngine = new ScriptEngine(remRt, storage))
+            {
+                var sw = Stopwatch.StartNew();
+                Assert(remEngine.RunCode("""
+                    const m = input.mode();
+                    const caps = input.capabilities();
+                    input.tap("Q", 10);
+                    input.click(320, 240, "LMB", 10);
+                    script.set("rem_mode", m);
+                    script.set("rem_bg_mouse", caps.supportsBackgroundMouse);
+                    """, "unfocused_remote.js", dryRun: false), "Failed to run unfocused RemoteWorker script");
+                Assert(remEngine.WaitForExit(4000), "Unfocused RemoteWorker script timed out");
+                sw.Stop();
+
+                var st = remEngine.GetStatus();
+                Assert(st.LastError == null, $"Unfocused RemoteWorker error: {st.LastError}");
+                Assert(st.Logs.All(l => !l.Message.Contains("[WAIT]", StringComparison.Ordinal)),
+                    "RemoteWorker must NOT wait for foreground focus");
+                Assert(Equals(storage.GetState("rem_mode")?.ToString(), "RemoteWorker"),
+                    $"Expected rem_mode=RemoteWorker, got {storage.GetState("rem_mode")}");
+                Assert(Equals(storage.GetState("rem_bg_mouse"), true), "Expected supportsBackgroundMouse=true");
+                var newActions = remoteExecutor.Actions.Skip(actionsBefore).ToList();
+                Assert(newActions.Contains("Tap:0x51") && newActions.Contains("Click:Left@320,240"),
+                    $"Unfocused RemoteWorker script actions missing: [{string.Join(", ", newActions)}]");
+                Assert(sw.ElapsedMilliseconds < 2000, $"Unfocused RemoteWorker took too long: {sw.ElapsedMilliseconds}ms");
+            }
+
+            // 4c) Direct ScriptHostContext.EnsureInputReady check on HybridScriptInput (unfocused keyboard allowed, unfocused mouse blocked)
+            var hybridLogs = new List<string>();
+            var hybridRt = new CustomInputSnapshotRuntime(unfocusedSnap, hybrid, new VirtualClock());
+            var hybridHostCtx = new ScriptHostContext(
+                hybridRt,
+                storage,
+                msg => hybridLogs.Add(msg),
+                _ => { },
+                dryRun: false,
+                CancellationToken.None);
+            Assert(hybridHostCtx.EnsureInputReady("tap Q", needsMouse: false),
+                "HybridScriptInput EnsureInputReady(needsMouse: false) must return true when unfocused");
+            Assert(!hybridHostCtx.EnsureInputReady("click", needsMouse: true),
+                "HybridScriptInput EnsureInputReady(needsMouse: true) must return false when unfocused");
+            Assert(hybridLogs.Any(l => l.Contains("[WAIT]", StringComparison.Ordinal)),
+                "HybridScriptInput unfocused mouse check should log [WAIT]");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestAutoProgressionPluginAndCustomProgressionHooks()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(dir, "hub"));
+            var witchProfile = hub.Builds.GetProfile("witch_minion_leveling");
+            Assert(witchProfile is not null, "Expected embedded witch_minion_leveling BuildProfile");
+
+            var witchChar = new CharacterState
+            {
+                CharacterId = "selftest_64_witch_01",
+                Name = "WitchProgQA",
+                ProfileId = witchProfile!.Id,
+                ClassName = "Witch",
+                Level = 3,
+                Act = 1,
+                AreaCode = "G1_2",
+                SpiritMax = 30,
+                BaseAttributes = new AttributeSet(14, 18, 28),
+                AvailablePassivePoints = 3,
+                IsSynthetic = true,
+            };
+            if (!string.IsNullOrWhiteSpace(witchProfile.PassiveTree.ClassStartNodeId))
+                witchChar.AllocatedPassiveIds.Add(witchProfile.PassiveTree.ClassStartNodeId);
+            witchChar.EquippedItems[EquipmentSlot.OffHand] = new EquipmentItem
+            {
+                Id = "rattling_sceptre_base",
+                Name = "Rattling Sceptre",
+                NameZh = "响骨权杖",
+                Slot = EquipmentSlot.OffHand,
+                ItemType = "Sceptre",
+                ItemLevel = 6,
+                RequiredLevel = 1,
+                GrantedFreeMinionCount = 2,
+                GrantedSkillIds = ["skeletal_warrior"],
+                GrantedSkillLevel = 3,
+                Stats = new StatBlock { Spirit = 100, MinionSkillLevels = 1, MinionDamagePct = 15 },
+            };
+            witchChar.EquippedItems[EquipmentSlot.Boots] = new EquipmentItem
+            {
+                Id = "plain_boots_base",
+                Name = "Wrapped Boots",
+                NameZh = "布鞋",
+                Slot = EquipmentSlot.Boots,
+                ItemType = "Boots",
+                ItemLevel = 2,
+                RequiredLevel = 1,
+                Stats = new StatBlock { EnergyShield = 12 },
+            };
+
+            hub.SwitchCharacter(witchChar, combatProfileId: "witch_minion_safe", buildProfileId: witchProfile.Id);
+
+            // Bag gear candidates: anti-bait high-spell-DPS wand (drops 100 Spirit & 2 free warriors) + legal upgrades
+            var baitSpellWand = new EquipmentItem
+            {
+                Id = "bait_spell_wand",
+                Name = "High Spell DPS Caster Wand",
+                NameZh = "高法伤陷阱法杖",
+                Slot = EquipmentSlot.OffHand,
+                ItemType = "Wand",
+                ItemLevel = 12,
+                RequiredLevel = 2,
+                Stats = new StatBlock { SpellDamagePct = 65, FlatAddedSpellDamage = 28, SpellSkillLevels = 2, CastSpeedPct = 18 },
+            };
+            var legalUpgradeSceptre = new EquipmentItem
+            {
+                Id = "upgrade_rattling_sceptre",
+                Name = "Commander's Rattling Sceptre",
+                NameZh = "指挥官响骨权杖",
+                Slot = EquipmentSlot.OffHand,
+                ItemType = "Sceptre",
+                ItemLevel = 12,
+                RequiredLevel = 2,
+                GrantedFreeMinionCount = 2,
+                GrantedSkillIds = ["skeletal_warrior"],
+                GrantedSkillLevel = 5,
+                Stats = new StatBlock { Spirit = 130, MinionSkillLevels = 2, MinionDamagePct = 32, Life = 20 },
+            };
+            var legalUpgradeBoots = new EquipmentItem
+            {
+                Id = "upgrade_ms_cold_boots",
+                Name = "Froststep Scholar Boots",
+                NameZh = "冰抗移速学者靴",
+                Slot = EquipmentSlot.Boots,
+                ItemType = "Boots",
+                ItemLevel = 10,
+                RequiredLevel = 2,
+                Stats = new StatBlock { MovementSpeedPct = 15, Life = 38, EnergyShield = 28, ColdRes = 22 },
+            };
+
+            var vClock = new VirtualClock();
+            var logs = new List<string>();
+            var plugin = new AutoProgressionPlugin(hub, vClock, msg => logs.Add(msg));
+            plugin.UpdateBagCandidates([baitSpellWand, legalUpgradeSceptre, legalUpgradeBoots]);
+
+            var openGrid = new byte[60 * 60];
+            Array.Fill(openGrid, (byte)5);
+            var terrain = new Poe2Live.TerrainData(openGrid, 60, 60);
+            var wm = new WorldModel(vClock);
+            var recInput = new RecordingScriptInput();
+            var arbiter = new InputArbiter(recInput, vClock);
+
+            ScriptGameSnapshot MakeWitchSnap(string area, uint hash, int level, int unspent, int unconfirmed) => new(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: area,
+                AreaLevel: level,
+                AreaHash: hash,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(30, 30),
+                PlayerWorld: new Vector3 { X = 300, Y = 300, Z = 0 },
+                PlayerName: "WitchProgQA",
+                PlayerLevel: level,
+                Vitals: new Poe2Live.Vitals(120, 120, 90, 90, 40, 40),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: terrain,
+                ExploredCount: 150,
+                IsCellExplored: static (_, _) => true,
+                CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                ProgressionUi: new Poe2Live.ProgressionUiInfo(
+                    HasUnspentPassiveIndicator: unspent > 0,
+                    IsPassiveTreeOpen: unconfirmed > 0,
+                    UnspentPassivePoints: unspent,
+                    UnconfirmedPassiveChanges: unconfirmed,
+                    IsSkillsPanelOpen: false,
+                    IsGemCutPanelOpen: false,
+                    PassiveApplyButton: unconfirmed > 0 ? new Poe2Live.UiNode(0x901, "Apply", 1200, 1450, 160, 48, true, 1) : null,
+                    CanvasHeight: 1600f));
+
+            // Tick 1: Lv 3 on G1_2 with 3 unspent passives + 2 unconfirmed Apply changes
+            var snapLv3 = MakeWitchSnap("G1_2", 0x6401, level: 3, unspent: 3, unconfirmed: 2);
+            wm.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", snapLv3.AreaHash), 3, snapLv3.PlayerGrid, snapLv3.Vitals, snapLv3.Entities, snapLv3.Landmarks, snapLv3.Terrain, snapLv3.NpcDialog, snapLv3.Quests, snapLv3.ResurrectDialog));
+            var tick1 = plugin.OnTick(snapLv3, wm, arbiter, CancellationToken.None);
+
+            Assert(tick1.Handled && tick1.Summary.StartsWith("auto_apply_passives:2", StringComparison.Ordinal),
+                $"Expected safe passive Apply click on Tick 1, got handled={tick1.Handled} summary='{tick1.Summary}'");
+            Assert(plugin.AutoAppliedPassivesCount == 2, $"Expected AutoAppliedPassivesCount=2, got {plugin.AutoAppliedPassivesCount}");
+            Assert(recInput.Actions.Any(a => a.StartsWith("Click:Left@", StringComparison.Ordinal)),
+                "Expected arbiter MouseClick on PassiveApplyButton");
+
+            Assert(plugin.NextPassives.Count >= 3, $"Expected >= 3 planned passive steps, got {plugin.NextPassives.Count}");
+            Assert(plugin.UnspentPassivePoints == 3, $"Expected UnspentPassivePoints=3, got {plugin.UnspentPassivePoints}");
+
+            var baitEval = plugin.PendingEquipActions.FirstOrDefault(e => e.ItemId == "bait_spell_wand");
+            var sceptreEval = plugin.PendingEquipActions.FirstOrDefault(e => e.ItemId == "upgrade_rattling_sceptre");
+            var bootsEval = plugin.PendingEquipActions.FirstOrDefault(e => e.ItemId == "upgrade_ms_cold_boots");
+            Assert(baitEval is not null && !baitEval.Approved, $"Bait spell wand MUST be rejected, got: {baitEval}");
+            Assert(sceptreEval is not null && sceptreEval.Approved, $"Legal sceptre upgrade MUST be recommended, got: {sceptreEval}");
+            Assert(bootsEval is not null && bootsEval.Approved, $"Legal boots upgrade MUST be recommended, got: {bootsEval}");
+
+            Assert(plugin.SyncedRotationCount >= 1, $"Expected rotation synced on Tick 1, got {plugin.SyncedRotationCount}");
+            var syncedProfile = hub.Profiles.Get("witch_minion_safe")!;
+            Assert(syncedProfile.Rotation.Count >= 1 && syncedProfile.Rotation.All(r => !r.Key.Equals("LMB", StringComparison.OrdinalIgnoreCase)),
+                "Synced Witch combat rotation must be non-empty and never bind LMB");
+
+            // Tick 2: Level-up transition Lv 3 -> Lv 10 on G1_12 (unlocks new skills/supports)
+            vClock.AdvanceMs(2000);
+            var snapLv10 = MakeWitchSnap("G1_12", 0x6402, level: 10, unspent: 5, unconfirmed: 0);
+            wm.Update(new WorldFrameInput(true, new AreaIdentity("G1_12", snapLv10.AreaHash), 10, snapLv10.PlayerGrid, snapLv10.Vitals, snapLv10.Entities, snapLv10.Landmarks, snapLv10.Terrain, snapLv10.NpcDialog, snapLv10.Quests, snapLv10.ResurrectDialog));
+            plugin.OnZoneChanged(new AreaIdentity("G1_12", snapLv10.AreaHash));
+            plugin.OnTick(snapLv10, wm, arbiter, CancellationToken.None);
+
+            Assert(plugin.LastEvaluatedLevel == 10, $"Expected LastEvaluatedLevel=10 after level-up, got {plugin.LastEvaluatedLevel}");
+            Assert(plugin.PendingSkillGemActions.Count >= 2, $"Expected >= 2 skill gem actions at Lv10, got {plugin.PendingSkillGemActions.Count}");
+            Assert(plugin.PendingSkillGemActions.Any(g => g.NewlyUnlocked),
+                "Expected at least one NewlyUnlocked skill/support gem on Lv 3 -> Lv 10 transition");
+
+            // Verify GetStatusSnapshot() JSON exposes all 3 pillars cleanly
+            var statusJson = JsonSerializer.Serialize(plugin.GetStatusSnapshot());
+            using (var doc = JsonDocument.Parse(statusJson))
+            {
+                var root = doc.RootElement;
+                Assert(root.GetProperty("enabled").GetBoolean(), "status.enabled must be true");
+                Assert(root.GetProperty("profileId").GetString() == "witch_minion_leveling", "status.profileId mismatch");
+                Assert(root.GetProperty("combatProfileId").GetString() == "witch_minion_safe", "status.combatProfileId mismatch");
+                Assert(root.GetProperty("lastEvaluatedLevel").GetInt32() == 10, "status.lastEvaluatedLevel mismatch");
+                Assert(root.GetProperty("unspentPassivePoints").GetInt32() == 5, "status.unspentPassivePoints mismatch");
+                Assert(root.GetProperty("nextPassives").GetArrayLength() >= 3, "status.nextPassives missing");
+                Assert(root.GetProperty("pendingEquipActions").GetArrayLength() == 3, "status.pendingEquipActions missing");
+                Assert(root.GetProperty("pendingSkillGemActions").GetArrayLength() >= 2, "status.pendingSkillGemActions missing");
+                Assert(!string.IsNullOrWhiteSpace(root.GetProperty("lastSummaryZh").GetString()), "status.lastSummaryZh missing");
+            }
+
+            // 2) CombatPluginHost: save custom .plugin.js with onPassivePlan, onEquipCheck, onSkillSetup
+            var plugHost = hub.Plugins;
+            var preferredPassiveId = plugin.NextPassives.Count > 1 ? plugin.NextPassives[1].NodeId : plugin.NextPassives[0].NodeId;
+            var customPluginCode = $$"""
+                const PLUGIN_META = {
+                  name: "QA Progression Hooks",
+                  nameZh: "测试自动配装钩子插件",
+                  author: "QA",
+                  archetype: "Minion"
+                };
+
+                function onPassivePlan(ctx) {
+                  return { preferredNodeIds: ["{{preferredPassiveId}}"], reason: "qa_passive_priority" };
+                }
+
+                function onEquipCheck(ctx) {
+                  if (ctx.itemId === "upgrade_ms_cold_boots") {
+                    return { approve: false, prioritySlot: "OffHand", reason: "qa_veto_boots" };
+                  }
+                  if (ctx.itemId === "bait_spell_wand") {
+                    // Attempt to force-approve illegal bait wand; core legality guard must block!
+                    return { approve: true, prioritySlot: "OffHand", reason: "qa_try_force_bait" };
+                  }
+                  return { approve: true, prioritySlot: "OffHand", reason: "qa_prefer_sceptre" };
+                }
+
+                function onSkillSetup(ctx) {
+                  return { preferredSkills: ["skeletal_sniper", "essence_drain"], spiritReserveCap: 60, reason: "qa_spirit_cap" };
+                }
+                """;
+
+            var (savedOk, savedErr, savedInfo) = plugHost.Save("qa_progression_hooks.plugin.js", customPluginCode);
+            Assert(savedOk && savedErr is null && savedInfo is not null, $"Custom progression plugin save failed: {savedErr}");
+            Assert(savedInfo!.Valid && savedInfo.HasPassiveHook && savedInfo.HasEquipHook && savedInfo.HasSkillHook,
+                $"CombatPluginInfo must detect all 3 hooks: valid={savedInfo.Valid} passive={savedInfo.HasPassiveHook} equip={savedInfo.HasEquipHook} skill={savedInfo.HasSkillHook}");
+
+            var lookedUp = plugHost.GetInfo("qa_progression_hooks.plugin.js");
+            Assert(lookedUp is { Valid: true, HasPassiveHook: true, HasEquipHook: true, HasSkillHook: true },
+                "GetInfo must return cached CombatPluginInfo with all 3 progression hooks");
+
+            var (pNodes, pReason, pErr) = plugHost.InvokeOnPassivePlan("qa_progression_hooks.plugin.js", new { level = 10 });
+            Assert(pErr is null && pNodes is { Count: 1 } && pNodes[0] == preferredPassiveId && pReason == "qa_passive_priority",
+                $"InvokeOnPassivePlan mismatch: err={pErr} nodes={string.Join(",", pNodes ?? [])} reason={pReason}");
+
+            var (eApprove, eSlot, eReason, eErr) = plugHost.InvokeOnEquipCheck("qa_progression_hooks.plugin.js", new { itemId = "upgrade_ms_cold_boots", slot = "Boots" });
+            Assert(eErr is null && eApprove == false && eSlot == "OffHand" && eReason == "qa_veto_boots",
+                $"InvokeOnEquipCheck mismatch: err={eErr} approve={eApprove} slot={eSlot} reason={eReason}");
+
+            var (sSkills, sCap, sReason, sErr) = plugHost.InvokeOnSkillSetup("qa_progression_hooks.plugin.js", new { level = 10, spiritMax = 130 });
+            Assert(sErr is null && sSkills is { Count: 2 } && sSkills[0] == "skeletal_sniper" && sCap == 60 && sReason == "qa_spirit_cap",
+                $"InvokeOnSkillSetup mismatch: err={sErr} cap={sCap} reason={sReason}");
+
+            // Verify sandbox timeout enforcement on progression hook
+            plugHost.Save("qa_progression_hang.plugin.js", "function onPassivePlan(ctx) { while (true) {} }");
+            var (hangNodes, _, hangErr) = plugHost.InvokeOnPassivePlan("qa_progression_hang.plugin.js", new { });
+            Assert(hangNodes is null && !string.IsNullOrEmpty(hangErr),
+                "Infinite-loop onPassivePlan must be terminated safely by Jint sandbox");
+
+            // Integrate custom progression hooks live into AutoProgressionPlugin:
+            // - plugin veto on legal boots takes effect (PluginOverride=true)
+            // - plugin attempt to force-approve illegal bait wand is BLOCKED by anti-bait legality protection!
+            var (setPlugOk, _, _) = hub.SetManualPlugin("qa_progression_hooks.plugin.js");
+            Assert(setPlugOk, "SetManualPlugin(qa_progression_hooks.plugin.js) failed");
+            plugin.OnTick(snapLv10, wm, arbiter, CancellationToken.None);
+
+            Assert(plugin.NextPassives[0].NodeId == preferredPassiveId && plugin.NextPassives[0].ReasonZh.Contains("qa_passive_priority", StringComparison.Ordinal),
+                $"Expected onPassivePlan to prioritize {preferredPassiveId}, got {plugin.NextPassives[0]}");
+            var bootsAfterPlug = plugin.PendingEquipActions.First(e => e.ItemId == "upgrade_ms_cold_boots");
+            Assert(!bootsAfterPlug.Approved && bootsAfterPlug.PluginOverride,
+                $"Expected onEquipCheck veto on boots, got {bootsAfterPlug}");
+            var baitAfterPlug = plugin.PendingEquipActions.First(e => e.ItemId == "bait_spell_wand");
+            Assert(!baitAfterPlug.Approved && !baitAfterPlug.PluginOverride,
+                $"Anti-bait legality guard MUST block plugin force-approving bait_spell_wand, got {baitAfterPlug}");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private sealed class RiverbankSkillGemChestMockRuntime : IScriptRuntime
+    {
+        private readonly object _lock = new();
+        private readonly Poe2Live.TerrainData _terrain;
+        private readonly float[] _camMatrix;
+        private readonly NumVec2 _chestGrid = new(42f, 50f);
+        private readonly NumVec2 _blocker2Grid = new(75f, 50f);
+        private readonly int _chestScreenX;
+        private readonly int _chestScreenY;
+        private readonly int _gemScreenX;
+        private readonly int _gemScreenY;
+        private NumVec2 _playerGrid = new(30f, 50f);
+
+        public VirtualClock VirtualClock { get; } = new(new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc));
+        public IClock Clock => VirtualClock;
+        public RecordingScriptInput MockInput { get; } = new();
+        public IScriptInput Input => MockInput;
+        public bool AutoRulesEnabled { get; set; } = true;
+
+        public bool ChestOpened { get; private set; }
+        public int ChestClickCount { get; private set; }
+        public bool SkillGemDropped { get; private set; }
+        public bool SkillGemPickedUp { get; private set; }
+        public int GemClickCount { get; private set; }
+
+        public RiverbankSkillGemChestMockRuntime()
+        {
+            const int W = 120, H = 100;
+            var walk = new byte[W * H];
+            Array.Fill(walk, (byte)5);
+            _terrain = new Poe2Live.TerrainData(walk, W, H);
+
+            _camMatrix = new float[16];
+            _camMatrix[0] = 0.0005f;
+            _camMatrix[5] = 0.0005f;
+            _camMatrix[15] = 1f;
+
+            // Compute exact screen coordinates matching WorldApi.gridToScreen / LootApi ground label scaling (1920x1080, canvas 1600)
+            var chestWorldX = _chestGrid.X * Poe2.WorldToGridRatio;
+            var chestWorldY = _chestGrid.Y * Poe2.WorldToGridRatio;
+            _chestScreenX = (int)Math.Round((1.0 + chestWorldX * 0.0005) * 0.5 * 1920.0);
+            _chestScreenY = (int)Math.Round((1.0 - chestWorldY * 0.0005) * 0.5 * 1080.0);
+
+            // Ground label virtual rect: (1280, 760, 160, 42) on CanvasHeight=1600 -> scale 1080/1600 = 0.675 -> (918, 527)
+            _gemScreenX = (int)Math.Round((1280.0 + 80.0) * (1080.0 / 1600.0));
+            _gemScreenY = (int)Math.Round((760.0 + 21.0) * (1080.0 / 1600.0));
+
+            MockInput.OnAction = OnInputAction;
+        }
+
+        private void OnInputAction(string action)
+        {
+            if (!action.StartsWith("Click:Left@", StringComparison.Ordinal)) return;
+            var coords = action["Click:Left@".Length..].Split(',');
+            if (coords.Length != 2 || !int.TryParse(coords[0], out var sx) || !int.TryParse(coords[1], out var sy))
+                return;
+
+            lock (_lock)
+            {
+                if (!ChestOpened && Math.Abs(sx - _chestScreenX) <= 45 && Math.Abs(sy - _chestScreenY) <= 45)
+                {
+                    ChestClickCount++;
+                    ChestOpened = true;
+                    SkillGemDropped = true;
+                    return;
+                }
+
+                if (SkillGemDropped && !SkillGemPickedUp && Math.Abs(sx - _gemScreenX) <= 45 && Math.Abs(sy - _gemScreenY) <= 45)
+                {
+                    GemClickCount++;
+                    SkillGemPickedUp = true;
+                }
+            }
+        }
+
+        public ScriptGameSnapshot GetSnapshot()
+        {
+            lock (_lock)
+            {
+                var entities = new List<Poe2Live.EntityDot>
+                {
+                    new(
+                        Id: 48,
+                        Address: 0x4800,
+                        Grid: _chestGrid,
+                        World: new Vector3 { X = _chestGrid.X * Poe2.WorldToGridRatio, Y = _chestGrid.Y * Poe2.WorldToGridRatio, Z = 0 },
+                        Category: Poe2Live.EntityCategory.Chest,
+                        Metadata: "Metadata/Chests/GallowsTutorialChest1",
+                        HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster,
+                        Opened: ChestOpened, IsBoss: false, IsTargetable: !ChestOpened, IsLocked: true, IsLarge: true),
+                    new(
+                        Id: 6,
+                        Address: 0x0600,
+                        Grid: _blocker2Grid,
+                        World: new Vector3 { X = _blocker2Grid.X * Poe2.WorldToGridRatio, Y = _blocker2Grid.Y * Poe2.WorldToGridRatio, Z = 0 },
+                        Category: Poe2Live.EntityCategory.Object,
+                        Metadata: "Metadata/Terrain/Gallows/Act1/1_1/Objects/TutorialBlocker2",
+                        HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster,
+                        Opened: false, IsBoss: false, IsTargetable: true),
+                };
+
+                var groundLabels = new List<Poe2Live.GroundLabelInfo>();
+                if (SkillGemDropped && !SkillGemPickedUp)
+                {
+                    groundLabels.Add(new Poe2Live.GroundLabelInfo(
+                        Address: 0x7701,
+                        Metadata: "Metadata/Items/Gems/UncutSkillGem",
+                        Text: "未切割技能寶石",
+                        X: 1280f, Y: 760f, Width: 160f, Height: 42f, CanvasHeight: 1600f));
+                    entities.Add(new Poe2Live.EntityDot(
+                        Id: 49,
+                        Address: 0x4900,
+                        Grid: new NumVec2(43f, 51f),
+                        World: new Vector3 { X = 43f * Poe2.WorldToGridRatio, Y = 51f * Poe2.WorldToGridRatio, Z = 0 },
+                        Category: Poe2Live.EntityCategory.Loot,
+                        Metadata: "Metadata/Items/Gems/UncutSkillGem",
+                        HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster,
+                        Opened: false, IsBoss: false, IsTargetable: true));
+                }
+
+                return new ScriptGameSnapshot(
+                    InGame: true,
+                    IsFocused: true,
+                    AreaCode: "G1_1",
+                    AreaLevel: 1,
+                    AreaHash: 0xA1C5E571,
+                    MapVisible: false,
+                    PlayerGrid: _playerGrid,
+                    PlayerWorld: new Vector3 { X = _playerGrid.X * Poe2.WorldToGridRatio, Y = _playerGrid.Y * Poe2.WorldToGridRatio, Z = 0 },
+                    PlayerName: "RiverbankQA",
+                    PlayerLevel: 1,
+                    Vitals: new Poe2Live.Vitals(60, 60, 40, 40, 0, 0),
+                    Entities: entities,
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: _terrain,
+                    ExploredCount: 120,
+                    IsCellExplored: static (_, _) => true,
+                    CameraMatrix: _camMatrix,
+                    WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    NpcDialog: Poe2Live.NpcDialogInfo.Closed,
+                    Quests: Array.Empty<Poe2Live.QuestEntry>(),
+                    ResurrectDialog: Poe2Live.ResurrectDialogInfo.Closed,
+                    ProgressionUi: Poe2Live.ProgressionUiInfo.Empty,
+                    GroundLabels: groundLabels);
+            }
+        }
+
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+    }
+
+    private static void TestAct1RiverbankSkillGemChestAndTutorialBlocker2()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(dir);
+
+            // 1) Verify WorldQueryApi.findChests(onlyClosed=true vs false) on live-observed GallowsTutorialChest1 flags
+            var openGrid = new byte[80 * 80];
+            Array.Fill(openGrid, (byte)5);
+            var chestSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_1", AreaLevel: 1, AreaHash: 0x1111,
+                MapVisible: false, PlayerGrid: new NumVec2(30, 50), PlayerWorld: new Vector3 { X = 300, Y = 500, Z = 0 },
+                PlayerName: "ChestFlagQA", PlayerLevel: 1, Vitals: new Poe2Live.Vitals(60, 60, 40, 40, 0, 0),
+                Entities:
+                [
+                    new Poe2Live.EntityDot(48, 0x4800, new NumVec2(39, 50), new Vector3 { X = 390, Y = 500, Z = 0 },
+                        Poe2Live.EntityCategory.Chest, "Metadata/Chests/GallowsTutorialChest1", 0, 0, false, 0,
+                        Poe2Live.Rarity.NonMonster, Opened: true, IsBoss: false, IsTargetable: true, IsLocked: true, IsLarge: true),
+                    new Poe2Live.EntityDot(49, 0x4900, new NumVec2(45, 50), new Vector3 { X = 450, Y = 500, Z = 0 },
+                        Poe2Live.EntityCategory.Chest, "Metadata/Chests/NormalChest1", 0, 0, false, 0,
+                        Poe2Live.Rarity.NonMonster, Opened: false, IsBoss: false, IsTargetable: true, IsLocked: false, IsLarge: false),
+                ],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: new Poe2Live.TerrainData(openGrid, 80, 80),
+                ExploredCount: 50, IsCellExplored: static (_, _) => true, CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            var flagRt = new StaticSnapshotRuntime(chestSnap, new VirtualClock());
+            using (var flagEngine = new ScriptEngine(flagRt, storage))
+            {
+                Assert(flagEngine.RunCode("""
+                    const closedOnly = world.findChests(true);
+                    const allTargetable = world.findChests(false);
+                    script.set("closed_count", closedOnly.length);
+                    script.set("all_targetable_count", allTargetable.length);
+                    script.set("has_gallows_chest", allTargetable.some(c => c.id === 48));
+                    """, "test_find_chests.js", dryRun: true), "Failed to run findChests test");
+                Assert(flagEngine.WaitForExit(3000), "findChests test timed out");
+                Assert(Convert.ToInt32(storage.GetState("closed_count")) == 1,
+                    $"findChests(true) must remain backward compatible (only !Opened), got {storage.GetState("closed_count")}");
+                Assert(Convert.ToInt32(storage.GetState("all_targetable_count")) == 2 && Equals(storage.GetState("has_gallows_chest"), true),
+                    "findChests(false) must return all targetable chests including GallowsTutorialChest1");
+            }
+
+            // 2) Full G1_1 offline simulation of campaign_act1.js with GallowsTutorialChest1 + TutorialBlocker2 + Uncut Skill Gem drop
+            var act1Dir = CreateTempDir();
+            try
+            {
+                var act1Storage = new ScriptStorage(act1Dir);
+                act1Storage.SetState("max_ticks", 4);
+                var rt = new RiverbankSkillGemChestMockRuntime();
+                using var engine = new ScriptEngine(rt, act1Storage);
+
+                Assert(engine.RunFile("campaign_act1.js", dryRun: false), "Failed to start campaign_act1.js");
+                Assert(engine.WaitForExit(8000), "campaign_act1.js Riverbank skill gem chest test timed out");
+
+                var st = engine.GetStatus();
+                var allLogs = string.Join("\n", st.Logs.Select(l => l.Message));
+                Assert(st.LastError == null, $"campaign_act1.js error: {st.LastError}\nLogs:\n{allLogs}");
+
+                Assert(rt.ChestClickCount >= 1 && rt.ChestOpened,
+                    $"Expected campaign_act1.js to click & open GallowsTutorialChest1 (#48), clicks={rt.ChestClickCount} opened={rt.ChestOpened}\nLogs:\n{allLogs}");
+                Assert(rt.SkillGemDropped && rt.SkillGemPickedUp && rt.GemClickCount >= 1,
+                    $"Expected campaign_act1.js to pick up dropped Uncut Skill Gem, dropped={rt.SkillGemDropped} picked={rt.SkillGemPickedUp} clicks={rt.GemClickCount}\nLogs:\n{allLogs}");
+                Assert(!rt.MockInput.Actions.Contains("Tap:0x49"),
+                    $"TutorialBlocker2 must NOT trigger Stage 1 inventory-open ('I') loop! Actions: [{string.Join(", ", rt.MockInput.Actions)}]");
+                Assert(allLogs.Contains("[A1-CHEST]", StringComparison.Ordinal) && allLogs.Contains("#48", StringComparison.Ordinal),
+                    $"Expected [A1-CHEST] log for GallowsTutorialChest1 #48.\nLogs:\n{allLogs}");
+                Assert(allLogs.Contains("TutorialBlocker2", StringComparison.Ordinal),
+                    $"Expected TutorialBlocker2 handling log after opening skill gem chest.\nLogs:\n{allLogs}");
+            }
+            finally
+            {
+                try { Directory.Delete(act1Dir, true); } catch { }
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void TestCombatMoveAvoidsCheckpointAndInteractableLabels()
+    {
+        // Build a synthetic snapshot with no camera matrix (isometric fallback) where a Checkpoint
+        // UiRoot[8] floating label sits directly on the raw fallback click point.
+        var baseSnap = new ScriptGameSnapshot(
+            InGame: true,
+            IsFocused: true,
+            AreaCode: "G1_1",
+            AreaLevel: 1,
+            AreaHash: 0xCAFE1234,
+            MapVisible: false,
+            PlayerGrid: new NumVec2(100, 100),
+            PlayerWorld: default,
+            PlayerName: "Witch",
+            PlayerLevel: 2,
+            Vitals: null,
+            Entities: Array.Empty<Poe2Live.EntityDot>(),
+            Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: null,
+            ExploredCount: 100,
+            IsCellExplored: (_, _) => true,
+            CameraMatrix: null,
+            WindowX: 0,
+            WindowY: 0,
+            WindowWidth: 1920,
+            WindowHeight: 1080,
+            GroundLabels: Array.Empty<Poe2Live.GroundLabelInfo>());
+
+        var (rawX, rawY) = Modules.NavigatorService.ComputeSafeScreenPoint(baseSnap, 118, 100);
+
+        // Place a Checkpoint UiRoot[8] label (1600p virtual coords) centered directly on (rawX, rawY)
+        var invScale = 1600.0f / 1080.0f;
+        var labelW = 220f;
+        var labelH = 56f;
+        var cpLabel = new Poe2Live.GroundLabelInfo(
+            Address: 0x123456,
+            Metadata: "Metadata/Terrain/Gallows/Objects/Checkpoint",
+            Text: "檢查點",
+            X: rawX * invScale - labelW * 0.5f,
+            Y: rawY * invScale - labelH * 0.5f,
+            Width: labelW,
+            Height: labelH,
+            CanvasHeight: 1600f);
+
+        var snapWithLabel = baseSnap with { GroundLabels = [cpLabel] };
+        var (safeX, safeY) = Modules.NavigatorService.ComputeSafeScreenPoint(snapWithLabel, 118, 100);
+
+        var scale = 1080.0 / 1600.0;
+        var lLeft = (int)Math.Round(cpLabel.X * scale) - 16;
+        var lTop = (int)Math.Round(cpLabel.Y * scale) - 16;
+        var lRight = (int)Math.Round((cpLabel.X + cpLabel.Width) * scale) + 16;
+        var lBottom = (int)Math.Round((cpLabel.Y + cpLabel.Height) * scale) + 16;
+
+        var hitLabel = safeX >= lLeft && safeX <= lRight && safeY >= lTop && safeY <= lBottom;
+        Assert(!hitLabel,
+            $"ComputeSafeScreenPoint must deflect off Checkpoint label [{lLeft},{lTop}..{lRight},{lBottom}], got ({safeX},{safeY}) from raw ({rawX},{rawY})");
+        Assert(safeX >= (int)(1920 * 0.14f) && safeX <= (int)(1920 * 0.86f)
+            && safeY >= (int)(1080 * 0.14f) && safeY <= (int)(1080 * 0.78f),
+            $"Deflected point ({safeX},{safeY}) must remain inside playable viewport bounds");
     }
 }

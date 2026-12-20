@@ -1,3 +1,4 @@
+using POE2Radar.Core.Combat;
 using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Scripting;
 
@@ -37,6 +38,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
     private readonly int _maxActionsPerSecond;
     private readonly InputPriority _defaultPriority;
     private readonly Func<DateTime, bool>? _isUserYielding;
+    private readonly bool _explicitUserYielding;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Queue<DateTime> _actionTimestamps = new();
 
@@ -61,13 +63,41 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         _clock = clock ?? SystemClock.Instance;
         _maxActionsPerSecond = Math.Max(1, maxActionsPerSecond);
         _defaultPriority = defaultPriority;
-        _isUserYielding = isUserYielding ?? (backend is NativeScriptInput ? SendInputNative.IsUserMouseYielding : null);
+        _explicitUserYielding = isUserYielding is not null;
+        _isUserYielding = isUserYielding
+            ?? (backend is NativeScriptInput or ForegroundNativeInput or HybridScriptInput or SwappableScriptInput
+                ? SendInputNative.IsUserMouseYielding
+                : null);
+    }
+
+    public InputCapabilities Capabilities => _backend.Capabilities;
+
+    internal IScriptInput Backend => _backend;
+
+    internal static T? FindBackend<T>(IScriptInput? input) where T : class
+    {
+        for (int depth = 0; depth < 8 && input is not null; depth++)
+        {
+            if (input is T match) return match;
+            if (input is InputArbiter arb) { input = arb._backend; continue; }
+            if (input is ScopedScriptInput scoped) { input = scoped.Owner; continue; }
+            break;
+        }
+        return null;
     }
 
     public bool IsSurvivalActive =>
         Volatile.Read(ref _activeSurvivalCount) > 0 || Volatile.Read(ref _survivalPending) > 0;
 
-    public bool Execute(InputPriority priority, Action<IScriptInput> action, CancellationToken ct = default)
+    public bool Execute(InputPriority priority, Action<IScriptInput> action, CancellationToken ct = default, bool requiresMouse = true)
+        => ExecuteDetailed(priority, action, ct, decisionActionId: 0, requiresMouse: requiresMouse).Accepted;
+
+    public ActionDispatchResult ExecuteDetailed(
+        InputPriority priority,
+        Action<IScriptInput> action,
+        CancellationToken ct = default,
+        int decisionActionId = 0,
+        bool requiresMouse = true)
     {
         ArgumentNullException.ThrowIfNull(action);
         ct.ThrowIfCancellationRequested();
@@ -84,7 +114,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
                 try
                 {
                     DispatchLocked(priority, isSurvival: true, action);
-                    return true;
+                    return new ActionDispatchResult(true, ActionDispatchOutcome.Accepted, "survival_dispatched", decisionActionId);
                 }
                 finally
                 {
@@ -102,13 +132,13 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         if (IsSurvivalActive)
         {
             Interlocked.Increment(ref _rejectedByPriority);
-            return false;
+            return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByPriority, "preempted_by_survival", decisionActionId);
         }
 
-        if (_isUserYielding is not null && _isUserYielding(_clock.UtcNow))
+        if (_isUserYielding is not null && ShouldCheckUserMouseYield(requiresMouse) && _isUserYielding(_clock.UtcNow))
         {
             Interlocked.Increment(ref _rejectedByPriority);
-            return false;
+            return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByUserYield, "user_mouse_yielding", decisionActionId);
         }
 
         _gate.Wait(ct);
@@ -117,17 +147,17 @@ public sealed class InputArbiter : IScriptInput, IDisposable
             if (IsSurvivalActive)
             {
                 Interlocked.Increment(ref _rejectedByPriority);
-                return false;
+                return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByPriority, "preempted_by_survival", decisionActionId);
             }
 
             if (!TryConsumeRateLimitSlot())
             {
                 Interlocked.Increment(ref _rejectedByRateLimit);
-                return false;
+                return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByRateLimit, "rate_limited", decisionActionId);
             }
 
             DispatchLocked(priority, isSurvival: false, action);
-            return true;
+            return new ActionDispatchResult(true, ActionDispatchOutcome.Accepted, "dispatched", decisionActionId);
         }
         finally
         {
@@ -136,7 +166,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
     }
 
     public bool TapWithPriority(ushort vk, int holdMs, InputPriority priority, CancellationToken ct = default)
-        => Execute(priority, backend => backend.Tap(vk, holdMs, ct), ct);
+        => Execute(priority, backend => backend.Tap(vk, holdMs, ct), ct, requiresMouse: false);
 
     public bool MouseClickWithPriority(
         int screenX,
@@ -145,7 +175,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         int holdMs,
         InputPriority priority,
         CancellationToken ct = default)
-        => Execute(priority, backend => backend.MouseClick(screenX, screenY, button, holdMs, ct), ct);
+        => Execute(priority, backend => backend.MouseClick(screenX, screenY, button, holdMs, ct), ct, requiresMouse: true);
 
     public void ReleaseAll(bool includeSurvival)
     {
@@ -166,17 +196,17 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         }
     }
 
-    public void KeyDown(ushort vk) => Execute(_defaultPriority, backend => backend.KeyDown(vk));
+    public void KeyDown(ushort vk) => Execute(_defaultPriority, backend => backend.KeyDown(vk), requiresMouse: false);
 
-    public void KeyUp(ushort vk) => Execute(_defaultPriority, backend => backend.KeyUp(vk));
+    public void KeyUp(ushort vk) => Execute(_defaultPriority, backend => backend.KeyUp(vk), requiresMouse: false);
 
     public void Tap(ushort vk, int holdMs, CancellationToken ct) => TapWithPriority(vk, holdMs, _defaultPriority, ct);
 
-    public void MouseMove(int screenX, int screenY) => Execute(_defaultPriority, backend => backend.MouseMove(screenX, screenY));
+    public void MouseMove(int screenX, int screenY) => Execute(_defaultPriority, backend => backend.MouseMove(screenX, screenY), requiresMouse: true);
 
-    public void MouseDown(MouseButton button) => Execute(_defaultPriority, backend => backend.MouseDown(button));
+    public void MouseDown(MouseButton button) => Execute(_defaultPriority, backend => backend.MouseDown(button), requiresMouse: true);
 
-    public void MouseUp(MouseButton button) => Execute(_defaultPriority, backend => backend.MouseUp(button));
+    public void MouseUp(MouseButton button) => Execute(_defaultPriority, backend => backend.MouseUp(button), requiresMouse: true);
 
     public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct)
         => MouseClickWithPriority(screenX, screenY, button, holdMs, _defaultPriority, ct);
@@ -193,6 +223,16 @@ public sealed class InputArbiter : IScriptInput, IDisposable
     public IScriptInput CreateScopedInput(InputPriority priority) => new ScopedScriptInput(this, priority);
 
     public void Dispose() => _gate.Dispose();
+
+    private bool ShouldCheckUserMouseYield(bool requiresMouse)
+    {
+        if (!requiresMouse) return false;
+        var caps = _backend.Capabilities;
+        if (caps.OccupiesPhysicalMouse) return true;
+        // Preserve test doubles (e.g. RecordingScriptInput / StrictCombatSimulator) that inherit
+        // default InputCapabilities.Virtual while explicitly passing a custom isUserYielding probe.
+        return _explicitUserYielding && ReferenceEquals(caps, InputCapabilities.Virtual);
+    }
 
     private void DispatchLocked(InputPriority priority, bool isSurvival, Action<IScriptInput> action)
     {
@@ -219,17 +259,21 @@ public sealed class InputArbiter : IScriptInput, IDisposable
 
     private sealed class ScopedScriptInput(InputArbiter arbiter, InputPriority priority) : IScriptInput
     {
-        public void KeyDown(ushort vk) => arbiter.Execute(priority, backend => backend.KeyDown(vk));
+        internal InputArbiter Owner => arbiter;
 
-        public void KeyUp(ushort vk) => arbiter.Execute(priority, backend => backend.KeyUp(vk));
+        public InputCapabilities Capabilities => arbiter.Capabilities;
+
+        public void KeyDown(ushort vk) => arbiter.Execute(priority, backend => backend.KeyDown(vk), requiresMouse: false);
+
+        public void KeyUp(ushort vk) => arbiter.Execute(priority, backend => backend.KeyUp(vk), requiresMouse: false);
 
         public void Tap(ushort vk, int holdMs, CancellationToken ct) => arbiter.TapWithPriority(vk, holdMs, priority, ct);
 
-        public void MouseMove(int screenX, int screenY) => arbiter.Execute(priority, backend => backend.MouseMove(screenX, screenY));
+        public void MouseMove(int screenX, int screenY) => arbiter.Execute(priority, backend => backend.MouseMove(screenX, screenY), requiresMouse: true);
 
-        public void MouseDown(MouseButton button) => arbiter.Execute(priority, backend => backend.MouseDown(button));
+        public void MouseDown(MouseButton button) => arbiter.Execute(priority, backend => backend.MouseDown(button), requiresMouse: true);
 
-        public void MouseUp(MouseButton button) => arbiter.Execute(priority, backend => backend.MouseUp(button));
+        public void MouseUp(MouseButton button) => arbiter.Execute(priority, backend => backend.MouseUp(button), requiresMouse: true);
 
         public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct)
             => arbiter.MouseClickWithPriority(screenX, screenY, button, holdMs, priority, ct);

@@ -588,7 +588,20 @@ function engageMatchingBoss(areaInfo, spec, areaHash) {
     }
   }
 
-  combat.clearNearby(combatOpts(Math.max(CONFIG.combatRadius, 60)));
+  if (typeof combat.fightBoss === "function") {
+    const br = combat.fightBoss(chosen, { timeoutMs: CONFIG.bossCombatTimeoutMs || 30000 });
+    if (br && (br.defeated || br.reason === "player_died") && typeof build !== "undefined" && typeof build.analyzeCombatAndGear === "function") {
+      const gearDiag = build.analyzeCombatAndGear(chosen.metadata);
+      if (gearDiag && gearDiag.recommendationsZh && gearDiag.recommendationsZh.length > 0) {
+        log("[GEAR-DIAG] " + gearDiag.recommendationsZh.join(" | "));
+      }
+    }
+  } else {
+    combat.clearNearby(combatOpts(Math.max(CONFIG.combatRadius, 60)));
+  }
+  if (typeof loot !== "undefined" && typeof loot.pickupNearby === "function") {
+    loot.pickupNearby({ maxDist: 55, maxItems: 8, dangerRadius: 24 });
+  }
 
   if (!script.isDryRun() && spec.bossMilestone) {
     const remaining = world.findBosses(CONFIG.bossSearchRadius);
@@ -848,6 +861,10 @@ function runCombatZoneStep(areaInfo, spec, areaHash) {
         log("[A2-LM] 前往地标 " + lm.name + " (" + lm.x + "," + lm.y + ") d=" + lm.dist);
         const mr = nav.moveTo(lm.x, lm.y, navOpts("LM: " + lm.name, 16));
         if (mr && mr.arrived) markHashDone(areaHash, "lm:" + lmSpec.id);
+        else if (mr && (mr.reason === "stuck_aborted" || mr.reason === "unreachable")) {
+          log("[NAV-FALLBACK] 地标 " + lm.name + " 暂时受阻(" + mr.reason + ")，先探索周边开阔路径");
+          nav.exploreNext({ moveKey: CONFIG.moveKey, label: "Detour " + lm.name });
+        }
         return true;
       }
     }
@@ -903,6 +920,27 @@ function runAct2Campaign() {
         log("[A2] 当前未进入游戏，安全退出。");
         break;
       }
+    }
+
+    // 启动/每拍生存自检：死亡自动重生 + 地面爆炸/预警主动翻滚躲避
+    if ((typeof player.isDead === "function" && player.isDead()) ||
+        (typeof ui.isResurrectOpen === "function" && ui.isResurrectOpen())) {
+      script.setStep("检测到角色死亡，正在点击重生...");
+      log("[生存] 检测到角色死亡，尝试点击重生");
+      if (typeof ui.clickResurrect === "function") ui.clickResurrect();
+      if (!script.isDryRun()) sleep(600);
+      continue;
+    }
+    if (typeof world.inHazard === "function" && world.inHazard()) {
+      script.setStep("检测到地面危险技能，翻滚躲避...");
+      if (typeof combat.dodgeHazard === "function") combat.dodgeHazard();
+      if (!script.isDryRun()) sleep(140);
+      continue;
+    }
+
+    // 构筑引擎联动：按角色等级/章节自动同步多技能战斗循环、提示新解锁宝石并检测未分配天赋点
+    if (typeof build !== "undefined" && typeof build.checkLevelUpProgression === "function") {
+      build.checkLevelUpProgression({ autoAssistInTown: true });
     }
 
     const areaInfo = normalizeArea(game.areaCode());

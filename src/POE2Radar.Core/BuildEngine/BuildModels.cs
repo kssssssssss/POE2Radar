@@ -318,6 +318,41 @@ public sealed class StatScalingRules
     public int TargetChaosRes { get; set; }
     public int RespecGoldBasePerPoint { get; set; } = 150;
     public int RespecGoldPerLevel { get; set; } = 60;
+    public string? UnarmedKeystoneNodeId { get; set; }
+    public double UnarmedBaseDamagePerSkillLevel { get; set; } = 6.5;
+    public double UnarmedEvasionPerMoreAttackSpeedPct { get; set; } = 75.0;
+    public double UnarmedEsPerFlatCritPct { get; set; } = 10.0;
+}
+
+public sealed class CampaignRewardSpec
+{
+    public string Id { get; set; } = "";
+    public int Act { get; set; } = 1;
+    public string AreaCode { get; set; } = "";
+    public string MilestoneKey { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string TitleZh { get; set; } = "";
+    public string Category { get; set; } = "Stat"; // ColdRes | Spirit | PassivePoints | MaxLife | Quest
+    public StatBlock RewardStats { get; set; } = StatBlock.Empty;
+    public int GrantedPassivePoints { get; set; }
+    public int GrantedSpirit { get; set; }
+    public string Source { get; set; } = "";
+    public string SkipWhenZh { get; set; } = "";
+}
+
+public sealed class StageTransitionGate
+{
+    public int MinLevel { get; set; }
+    public List<int> RequiredActs { get; set; } = [];
+    public List<string> RequiredMilestones { get; set; } = [];
+    public List<string> RequiredGemIds { get; set; } = [];
+    public int RequiredMinSockets { get; set; }
+    public AttributeSet RequiredAttributes { get; set; } = AttributeSet.Zero;
+    public int RequiredSpirit { get; set; }
+    public List<string> RequiredPassiveIds { get; set; } = [];
+    public bool RequireUnarmed { get; set; }
+    public bool RequireUnarmedViabilityCheck { get; set; }
+    public string FallbackStageId { get; set; } = "";
 }
 
 public sealed class BuildProfile
@@ -326,6 +361,8 @@ public sealed class BuildProfile
     public string Name { get; set; } = "";
     public string NameZh { get; set; } = "";
     public string GameVersion { get; set; } = "POE2 1.0";
+    public string OfficialTreeVersion { get; set; } = "1.0.0";
+    public int OfficialClassIndex { get; set; } = -1;
     public string ClassName { get; set; } = "";
     public string ClassNameZh { get; set; } = "";
     public string Ascendancy { get; set; } = "";
@@ -337,6 +374,7 @@ public sealed class BuildProfile
     public List<GemSpec> Gems { get; set; } = [];
     public List<BuildStage> Stages { get; set; } = [];
     public PassiveTreeGraph PassiveTree { get; set; } = new();
+    public List<CampaignRewardSpec> CampaignRewards { get; set; } = [];
     public List<string> Sources { get; set; } = [];
 
     public GemSpec? FindGem(string gemId) =>
@@ -399,6 +437,8 @@ public sealed class BuildStage
     public int TargetColdRes { get; set; }
     public int TargetLightningRes { get; set; }
     public int TargetLife { get; set; }
+    public bool RequireUnarmed { get; set; }
+    public StageTransitionGate? TransitionGate { get; set; }
     public List<GearCheckpoint> GearCheckpoints { get; set; } = [];
     public List<BilingualText> PlaystyleTips { get; set; } = [];
     public List<BilingualText> SkipRules { get; set; } = [];
@@ -442,6 +482,7 @@ public sealed class PassiveTreeGraph
 public sealed class PassiveNode
 {
     public string Id { get; set; } = "";
+    public string? OfficialTreeNodeId { get; set; }
     public string Name { get; set; } = "";
     public string NameZh { get; set; } = "";
     public PassiveNodeKind Kind { get; set; } = PassiveNodeKind.Small;
@@ -484,7 +525,14 @@ public sealed class EquipmentItem
     public AttributeSet RequiredAttributes { get; set; } = AttributeSet.Zero;
     public StatBlock Stats { get; set; } = StatBlock.Empty;
     public WeaponDamageProfile? Weapon { get; set; }
+    public bool IsTwoHanded { get; set; }
     public List<string> Runes { get; set; } = [];
+    public List<string> UnknownAffixes { get; set; } = [];
+    /// <summary>Skill IDs inherently granted by this item (e.g. Rattling Sceptre -> skeletal_warrior).</summary>
+    public List<string> GrantedSkillIds { get; set; } = [];
+    public int GrantedSkillLevel { get; set; } = 1;
+    /// <summary>Number of free persistent minions granted at 0 Spirit cost by this item (e.g. 2 Skeletal Warriors).</summary>
+    public int GrantedFreeMinionCount { get; set; }
 
     public EquipmentItem Clone() => new()
     {
@@ -498,7 +546,12 @@ public sealed class EquipmentItem
         RequiredAttributes = RequiredAttributes with { },
         Stats = Stats with { },
         Weapon = Weapon is null ? null : Weapon with { },
-        Runes = [.. Runes]
+        IsTwoHanded = IsTwoHanded,
+        Runes = [.. Runes],
+        UnknownAffixes = [.. UnknownAffixes],
+        GrantedSkillIds = [.. GrantedSkillIds],
+        GrantedSkillLevel = GrantedSkillLevel,
+        GrantedFreeMinionCount = GrantedFreeMinionCount
     };
 }
 
@@ -520,8 +573,74 @@ public sealed class OwnedGemState
     };
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MinionAvailabilityState
+{
+    Unknown,
+    NotUnlocked,
+    UnlockedDisabled,
+    Active,
+    AllDeadRespawning,
+    ZeroConfirmed,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MinionOriginKind
+{
+    Unknown,
+    SkillGem,
+    ItemGranted,
+    TemporaryTrigger,
+    PersistentSpirit,
+}
+
+public sealed class MinionUnitStatus
+{
+    public string SkillId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string NameZh { get; set; } = "";
+    public string OwnerCharacterId { get; set; } = "";
+    public MinionOriginKind Origin { get; set; } = MinionOriginKind.Unknown;
+    public bool IsPersistent { get; set; } = true;
+    public MinionAvailabilityState State { get; set; } = MinionAvailabilityState.Unknown;
+    public int MaxCap { get; set; }
+    public int PlannedCount { get; set; }
+    public int AliveCount { get; set; }
+    public int SpiritPerUnit { get; set; }
+    public int TotalSpiritReserved { get; set; }
+    public double? DurationSec { get; set; }
+    public double? ReviveRemainingSec { get; set; }
+    public string SourceItemId { get; set; } = "";
+    public double EstimatedUnitDps { get; set; }
+
+    public MinionUnitStatus Clone() => new()
+    {
+        SkillId = SkillId,
+        Name = Name,
+        NameZh = NameZh,
+        OwnerCharacterId = OwnerCharacterId,
+        Origin = Origin,
+        IsPersistent = IsPersistent,
+        State = State,
+        MaxCap = MaxCap,
+        PlannedCount = PlannedCount,
+        AliveCount = AliveCount,
+        SpiritPerUnit = SpiritPerUnit,
+        TotalSpiritReserved = TotalSpiritReserved,
+        DurationSec = DurationSec,
+        ReviveRemainingSec = ReviveRemainingSec,
+        SourceItemId = SourceItemId,
+        EstimatedUnitDps = EstimatedUnitDps,
+    };
+}
+
 public sealed class CharacterState
 {
+    /// <summary>Stable unique character identifier (never merge solely by ClassName or display Name).</summary>
+    public string CharacterId { get; set; } = "";
+    public string League { get; set; } = "";
+    public string Mode { get; set; } = "";
+    public bool IsSynthetic { get; set; }
     public string Name { get; set; } = "";
     public string ProfileId { get; set; } = "";
     public string ClassName { get; set; } = "";
@@ -542,11 +661,44 @@ public sealed class CharacterState
     public Dictionary<EquipmentSlot, EquipmentItem> EquippedItems { get; set; } = new();
     public int LifeFlaskLevel { get; set; } = 1;
     public int ManaFlaskLevel { get; set; } = 1;
+    public int StateVersion { get; set; } = 1;
+    public string DataSource { get; set; } = "unknown";
+    public DateTimeOffset? ObservedAtUtc { get; set; }
+    public HashSet<string> CompletedMilestones { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> KnownMissingFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<EquipmentItem> BagCandidates { get; set; } = [];
+    public string LastExecutableStageId { get; set; } = "";
+    /// <summary>Observed or simulated minion roster owned strictly by this character.</summary>
+    public List<MinionUnitStatus> MinionRoster { get; set; } = [];
+    public string MinionObservationState { get; set; } = "Unknown"; // Unknown | Verified | Simulated
+
+    /// <summary>
+    /// Computes a canonical character isolation scope key from stable identity + league + mode.
+    /// Returns empty string if no stable identity exists (callers must NOT merge by ClassName/display Name).
+    /// </summary>
+    public string ResolveCharacterScopeKey()
+    {
+        if (string.IsNullOrWhiteSpace(CharacterId)) return "";
+        var parts = new List<string>(3) { SanitizeScopePart(CharacterId) };
+        if (!string.IsNullOrWhiteSpace(League)) parts.Add(SanitizeScopePart(League));
+        if (!string.IsNullOrWhiteSpace(Mode)) parts.Add(SanitizeScopePart(Mode));
+        return string.Join("__", parts);
+    }
+
+    private static string SanitizeScopePart(string raw)
+    {
+        var chars = raw.Trim().Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? char.ToLowerInvariant(c) : '_').ToArray();
+        return new string(chars);
+    }
 
     public CharacterState Clone()
     {
         var clone = new CharacterState
         {
+            CharacterId = CharacterId,
+            League = League,
+            Mode = Mode,
+            IsSynthetic = IsSynthetic,
             Name = Name,
             ProfileId = ProfileId,
             ClassName = ClassName,
@@ -566,7 +718,16 @@ public sealed class CharacterState
             AllocatedAscendancyIds = [.. AllocatedAscendancyIds],
             EquippedItems = new Dictionary<EquipmentSlot, EquipmentItem>(),
             LifeFlaskLevel = LifeFlaskLevel,
-            ManaFlaskLevel = ManaFlaskLevel
+            ManaFlaskLevel = ManaFlaskLevel,
+            StateVersion = StateVersion,
+            DataSource = DataSource,
+            ObservedAtUtc = ObservedAtUtc,
+            CompletedMilestones = new HashSet<string>(CompletedMilestones, StringComparer.OrdinalIgnoreCase),
+            KnownMissingFields = new HashSet<string>(KnownMissingFields, StringComparer.OrdinalIgnoreCase),
+            BagCandidates = BagCandidates.Select(b => b.Clone()).ToList(),
+            LastExecutableStageId = LastExecutableStageId,
+            MinionRoster = MinionRoster.Select(m => m.Clone()).ToList(),
+            MinionObservationState = MinionObservationState
         };
 
         foreach (var (slot, item) in EquippedItems)
@@ -593,6 +754,10 @@ public sealed record ComputedCharacterStats
     public int SpiritUsed { get; init; }
     public int SpiritRemaining { get; init; }
     public double EstimatedDps { get; init; }
+    public double DirectDps { get; init; }
+    public double MinionDps { get; init; }
+    public int ActivePersistentMinionCap { get; init; }
+    public int ItemGrantedFreeMinions { get; init; }
     public double EstimatedEhp { get; init; }
     public int NormalPassivesSpent { get; init; }
     public int AscendancyPassivesSpent { get; init; }
