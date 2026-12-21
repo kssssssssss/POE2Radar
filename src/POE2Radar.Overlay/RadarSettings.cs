@@ -272,7 +272,7 @@ public sealed class RadarSettings
 
     // Input execution & auto-progression plugin
     public string InputExecutionMode { get; set; } = "HybridBackgroundKeys";
-    public bool AutoFocusOnStart { get; set; } = false;
+    public bool AutoFocusOnStart { get; set; } = true;
     public bool RestoreCursorAfterClick { get; set; } = true;
     public string RemoteInputEndpoint { get; set; } = "http://127.0.0.1:7788";
     public string RemoteInputToken { get; set; } = "";

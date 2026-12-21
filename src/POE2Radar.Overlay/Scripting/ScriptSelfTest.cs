@@ -19,6 +19,7 @@ using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
+using POE2Radar.Overlay.Postmortem;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Simulation;
 using POE2Radar.Overlay.Web;
@@ -151,6 +152,16 @@ internal static class ScriptSelfTest
         RunTest("64. AutoProgressionPlugin & CombatPluginHost: 3-Pillar Witch Progression + Custom JS Hooks", TestAutoProgressionPluginAndCustomProgressionHooks);
         RunTest("65. Act1Campaign: Riverbank GallowsTutorialChest1, TutorialBlocker2 & Uncut Skill Gem Drop", TestAct1RiverbankSkillGemChestAndTutorialBlocker2);
         RunTest("66. NavigatorService: Combat & Move Clicks Avoid Checkpoints & Interactable Labels", TestCombatMoveAvoidsCheckpointAndInteractableLabels);
+        RunTest("67. ProactiveBossThreat: Non-Entity Cleave/Charge/DoubleSlam, Projectile VO, Whiff Punish & Unknown Visual Telemetry", Test67_ProactiveBossThreatPerceptionAndEvasion);
+        RunTest("68. Postmortem: FlightRecorder, Blame Assignment, Counterfactual Replay, Conditional Breakpoint & APR Patch Gate", Test68_PostmortemFlightRecorderBlameCounterfactualAndAprLoop);
+        RunTest("69. SimToReal SwollenMillerBoss: Clock Rebase, Hindsight Efficiency, Hard Safety Filter & Live Masking/Flask Breaker", Test69_LiveDerivedSwollenMillerSimToRealFixes);
+        RunTest("70. Observability & POMDP: ProjectileLOS, Miller Add-Priority, Unobserved Lock-On Stutter-Strafe & ExternalHazard Fusion", Test70_ObservabilityLosCleanupAndPomdpStutterStrafe);
+        RunTest("71. Angular Evasion, Perpendicular BossCharge Roll, Fast-Chasing Miller Kill & BossSysId Differential Probe", Test71_AngularEvasionPerpendicularChargeRollAndBossSysId);
+        RunTest("72. Live-Verified Actor State Machine (+0x2B0..+0x2D4), Generic Effect Instancing & Open-Space Corner Breakout", Test72_LiveActorStateMachineGenericEffectAndCornerBreakout);
+        RunTest("73. Checkpoint Keepout, Supervisory Modal Guard/Watchdog, Preemptive Move, Roll-In-Flight Dedup & Visual Servoing", Test73_ModalGuardPreemptiveEvasionAndServoedBossLock);
+        RunTest("74. Cone Shockwave 2D Sector SDF, Swept-Segment CCD, BossEffect IFF & Minimum-Intervention DPS Uptime", Test74_ConeShockwaveSdfSweptCcdAndMinimumInterventionDps);
+        RunTest("75. LOS Visibility Footprint, Frontier Commitment Hysteresis, Blacklisting & Anti-Backtracking Corridor Sweep", Test75_LosVisibilityFootprintFrontierCommitmentAndAntiOscillation);
+        RunTest("76. Known-Map AOI Coverage/Rare-Tile Prior, Global Modal Guard, Pack-Safe Dodge & Declarative Mission DSL", Test76_KnownMapCoverageGlobalModalPackSafeRollAndDeclarativeMissionDsl);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -8966,5 +8977,3203 @@ internal static class ScriptSelfTest
         Assert(safeX >= (int)(1920 * 0.14f) && safeX <= (int)(1920 * 0.86f)
             && safeY >= (int)(1080 * 0.14f) && safeY <= (int)(1080 * 0.78f),
             $"Deflected point ({safeX},{safeY}) must remain inside playable viewport bounds");
+    }
+
+    private static void Test67_ProactiveBossThreatPerceptionAndEvasion()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(dir, "hub"));
+            hub.SetManualProfile("deadeye_ranged_kite");
+            var openArena = Act1CombatBenchmark.CreateOpenArena(120, 120);
+
+            (POE2Radar.Overlay.Combat.CombatEncounterResult Enc, StrictSimulationMetrics Metrics, POE2Radar.Overlay.Combat.CombatSessionState Session) RunBossScenario(
+                StrictScenarioConfig cfg,
+                long sessionId,
+                int timeoutMs,
+                bool disableAutoFlask = false)
+            {
+                var sim = new StrictCombatSimulator(cfg);
+                var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, sim.Clock);
+                var session = new POE2Radar.Overlay.Combat.CombatSessionState(sessionId, sim.Clock);
+                var arbiter = new InputArbiter(sim.Input, sim.Clock);
+                var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                    Caller: cfg.Name,
+                    IsBossEncounter: true,
+                    EngageRadius: 52f,
+                    AllowChase: true,
+                    DodgeHazards: true,
+                    AutoResurrect: false,
+                    TimeoutMs: timeoutMs);
+                var enc = svc.RunEncounterLoop(sim, arbiter, spec, session, dryRun: false, disableAutoFlask: disableAutoFlask, ct: CancellationToken.None);
+                return (enc, sim.BuildMetrics(), session);
+            }
+
+            // 1. Non-Entity Boss Cleave Cone + Whiff Punish
+            var s1Cfg = new StrictScenarioConfig(
+                Name: "T67_S1_BossConeCleaveAndWhiffPunish",
+                AreaCode: "G1_test",
+                AreaHash: 0x6701,
+                Seed: 6701,
+                GridWidth: 120,
+                GridHeight: 120,
+                Walkable: openArena,
+                SpawnX: 60f,
+                SpawnY: 60f,
+                PlayerHpMax: 240,
+                PlayerManaStart: 180,
+                PlayerManaMax: 180,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6710,
+                        Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                        X: 79f,
+                        Y: 60f,
+                        HpMax: 2400,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 0f,
+                        BossActions:
+                        [
+                            new StrictBossActionSpec(300, "boss_heavy_cleave", "Cone", 560f, 240f, 950f, 26f, 0f, 42f, 180),
+                            new StrictBossActionSpec(2200, "boss_heavy_cleave", "Cone", 560f, 240f, 950f, 26f, 0f, 42f, 180),
+                        ]),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                BudgetMs: 4200);
+
+            var (e1, m1, s1) = RunBossScenario(s1Cfg, sessionId: 6701, timeoutMs: 4200);
+            Assert(!m1.PlayerDied, $"Scenario 1 player died: fatal='{m1.FirstFatalEvent}' at {m1.FirstDeathAtMs}ms");
+            Assert(m1.BossActionHazardsTotal >= 2, $"Scenario 1 expected >=2 boss action hazards, got {m1.BossActionHazardsTotal}");
+            Assert(m1.BossActionHazardsHit == 0, $"Scenario 1 expected 0 boss cleave hits, got {m1.BossActionHazardsHit} ({string.Join(" | ", m1.PreDeathRingBuffer.TakeLast(6))})");
+            Assert(e1.HazardsDodgedConfirmed >= 1, $"Scenario 1 expected >=1 confirmed hazard dodge, got {e1.HazardsDodgedConfirmed}");
+            Assert(s1.WhiffPunishAttacks >= 1, $"Scenario 1 expected >=1 whiff punish attack during boss recovery, got {s1.WhiffPunishAttacks}");
+
+            // 2. High-Speed Linear Boss Charge + Monster Pack Avoidance
+            var s2Cfg = new StrictScenarioConfig(
+                Name: "T67_S2_BossLinearChargeAndPackAvoid",
+                AreaCode: "G1_test",
+                AreaHash: 0x6702,
+                Seed: 6702,
+                GridWidth: 120,
+                GridHeight: 120,
+                Walkable: openArena,
+                SpawnX: 60f,
+                SpawnY: 60f,
+                PlayerHpMax: 240,
+                PlayerManaStart: 180,
+                PlayerManaMax: 180,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6720,
+                        Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                        X: 84f,
+                        Y: 60f,
+                        HpMax: 2400,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 0f,
+                        BossActions:
+                        [
+                            new StrictBossActionSpec(50, "boss_linear_charge", "Line", 360f, 650f, 600f, 38f, 5.5f, 0f, 180,
+                                AimAtPlayerOnStart: true, IsChargeDash: true, ChargeSpeed: 38f),
+                        ]),
+                    new StrictEnemySpec(6721, "Metadata/Monsters/Wolf/WolfPack1", 60f, 68f, 400, IsBoss: false, Rarity: Poe2Live.Rarity.Normal, MoveSpeed: 0f),
+                    new StrictEnemySpec(6722, "Metadata/Monsters/Wolf/WolfPack2", 63f, 69f, 400, IsBoss: false, Rarity: Poe2Live.Rarity.Normal, MoveSpeed: 0f),
+                    new StrictEnemySpec(6723, "Metadata/Monsters/Wolf/WolfPack3", 57f, 69f, 400, IsBoss: false, Rarity: Poe2Live.Rarity.Normal, MoveSpeed: 0f),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                BudgetMs: 2400);
+
+            var (_, m2, _) = RunBossScenario(s2Cfg, sessionId: 6702, timeoutMs: 2400);
+            Assert(!m2.PlayerDied, $"Scenario 2 player died: fatal='{m2.FirstFatalEvent}' at {m2.FirstDeathAtMs}ms");
+            Assert(m2.BossActionHazardsTotal >= 1, $"Scenario 2 expected >=1 boss charge hazard, got {m2.BossActionHazardsTotal}");
+            Assert(m2.BossActionHazardsHit == 0, $"Scenario 2 expected 0 boss charge hits, got {m2.BossActionHazardsHit} ({string.Join(" | ", m2.PreDeathRingBuffer.TakeLast(6))})");
+            Assert(m2.RollsIntoMonsterPack == 0, $"Scenario 2 must NEVER roll into +Y monster pack, got RollsIntoMonsterPack={m2.RollsIntoMonsterPack}");
+
+            // 3. Two-Hit Double Slam (TTC Tiered Walk-Out + Roll Preservation)
+            var s3Cfg = new StrictScenarioConfig(
+                Name: "T67_S3_DoubleSlamTtcTiering",
+                AreaCode: "G1_test",
+                AreaHash: 0x6703,
+                Seed: 6703,
+                GridWidth: 120,
+                GridHeight: 120,
+                Walkable: openArena,
+                SpawnX: 60f,
+                SpawnY: 60f,
+                PlayerHpMax: 240,
+                PlayerManaStart: 180,
+                PlayerManaMax: 180,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6730,
+                        Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                        X: 86f,
+                        Y: 60f,
+                        HpMax: 2400,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 0f,
+                        BossActions:
+                        [
+                            new StrictBossActionSpec(500, "boss_slam_1", "Circle", 780f, 200f, 200f, 24f, 12f, 0f, 160),
+                            new StrictBossActionSpec(1500, "boss_slam_2", "Circle", 300f, 220f, 700f, 24f, 12f, 0f, 160),
+                        ]),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                DodgeRollMaxDistance: 10.5f,
+                DodgeRollCooldownMs: 600,
+                BudgetMs: 3200);
+
+            var (e3, m3, _) = RunBossScenario(s3Cfg, sessionId: 6703, timeoutMs: 3200);
+            Assert(!m3.PlayerDied, $"Scenario 3 player died: fatal='{m3.FirstFatalEvent}' at {m3.FirstDeathAtMs}ms");
+            Assert(m3.BossActionHazardsTotal >= 2, $"Scenario 3 expected >=2 double-slam hazards, got {m3.BossActionHazardsTotal}");
+            Assert(m3.BossActionHazardsHit == 0, $"Scenario 3 expected 0 double-slam hits, got {m3.BossActionHazardsHit} ({string.Join(" | ", m3.PreDeathRingBuffer.TakeLast(6))})");
+            Assert(e3.HazardsDodgedConfirmed >= 1, $"Scenario 3 expected >=1 confirmed hazard dodge, got {e3.HazardsDodgedConfirmed}");
+
+            // 4. Long-Range Projectile Barrage (Velocity Obstacle + Dead Reckoning)
+            var s4Cfg = new StrictScenarioConfig(
+                Name: "T67_S4_LongRangeProjectileBarrage",
+                AreaCode: "G1_test",
+                AreaHash: 0x6704,
+                Seed: 6704,
+                GridWidth: 120,
+                GridHeight: 120,
+                Walkable: openArena,
+                SpawnX: 48f,
+                SpawnY: 60f,
+                PlayerHpMax: 240,
+                PlayerManaStart: 180,
+                PlayerManaMax: 180,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6740,
+                        Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                        X: 80f,
+                        Y: 60f,
+                        HpMax: 2800,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 0f),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                BudgetMs: 4200,
+                HostileProjectiles:
+                [
+                    new StrictHostileProjectileSpec(6741, "Metadata/Projectiles/BossBarrageOrb", 80f, 60f, 32f, 4.0f, 400, 140, AimAtPlayerOnSpawn: true),
+                    new StrictHostileProjectileSpec(6742, "Metadata/Projectiles/BossBarrageOrb", 80f, 60f, 32f, 4.0f, 1300, 140, AimAtPlayerOnSpawn: true),
+                    new StrictHostileProjectileSpec(6743, "Metadata/Projectiles/BossBarrageOrb", 80f, 60f, 32f, 4.0f, 2200, 140, AimAtPlayerOnSpawn: true),
+                ]);
+
+            var (_, m4, _) = RunBossScenario(s4Cfg, sessionId: 6704, timeoutMs: 4200);
+            Assert(!m4.PlayerDied, $"Scenario 4 player died: fatal='{m4.FirstFatalEvent}' at {m4.FirstDeathAtMs}ms");
+            Assert(m4.HostileProjectilesTotal >= 3, $"Scenario 4 expected >=3 hostile projectiles, got {m4.HostileProjectilesTotal}");
+            Assert(m4.HostileProjectilesHit == 0, $"Scenario 4 expected 0 hostile projectile hits, got {m4.HostileProjectilesHit} ({string.Join(" | ", m4.PreDeathRingBuffer.TakeLast(6))})");
+
+            // 5a. Unknown Visual Entity Telemetry on Boss HP Drop
+            var s5Cfg = new StrictScenarioConfig(
+                Name: "T67_S5_UnknownVisualTelemetry",
+                AreaCode: "G1_test",
+                AreaHash: 0x6705,
+                Seed: 6705,
+                GridWidth: 120,
+                GridHeight: 120,
+                Walkable: openArena,
+                SpawnX: 50f,
+                SpawnY: 60f,
+                PlayerHpMax: 240,
+                PlayerManaStart: 140,
+                PlayerManaMax: 140,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6750,
+                        Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                        X: 75f,
+                        Y: 60f,
+                        HpMax: 2000,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 0f,
+                        BossActions:
+                        [
+                            new StrictBossActionSpec(300, "boss_void_pulse", "Circle", 0f, 120f, 300f, 45f, 45f, 0f, 60),
+                        ]),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                BudgetMs: 900,
+                UnknownVisuals:
+                [
+                    new StrictUnknownVisualSpec(99001, "Metadata/Effects/Spells/boss_unknown_void_glyph", 52f, 60f, 2.35f, SpawnAtMs: 100, ExpireAtMs: 1200),
+                ]);
+
+            var (_, m5, s5) = RunBossScenario(s5Cfg, sessionId: 6705, timeoutMs: 900, disableAutoFlask: true);
+            Assert(!m5.PlayerDied, $"Check 5a player died unexpectedly: {m5.FirstFatalEvent}");
+            Assert(s5.UnknownVisualTelemetryCount >= 1,
+                $"Check 5a expected UnknownVisualTelemetryCount >= 1 on Boss HP drop, got {s5.UnknownVisualTelemetryCount}");
+            Assert(s5.UnknownVisualTelemetryEvents.Any(ev =>
+                    ev.Contains("boss_unknown_void_glyph", StringComparison.Ordinal)
+                    && ev.Contains("2.35", StringComparison.Ordinal)),
+                $"Check 5a telemetry must include 'boss_unknown_void_glyph' and scale '2.35', got: [{string.Join(" | ", s5.UnknownVisualTelemetryEvents)}]");
+
+            // 5b. HazardDodgePlugin direct tick on non-entity Boss Cone cleave Startup
+            var vClock = new VirtualClock(new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc));
+            var wm = new WorldModel(vClock);
+            var terrain = new Poe2Live.TerrainData(openArena, 120, 120);
+            var coneBoss = new Poe2Live.EntityDot(
+                Id: 6751,
+                Address: 0x6751,
+                Grid: new NumVec2(68f, 60f),
+                World: new Vector3 { X = 68f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                HpCur: 800,
+                HpMax: 800,
+                Poi: true,
+                Reaction: 0,
+                Rarity: Poe2Live.Rarity.Unique,
+                Opened: false,
+                IsBoss: true,
+                IsTargetable: true,
+                Rotation: MathF.PI,
+                Action: new Poe2Live.EntityActionState(
+                    SkillName: "boss_heavy_cleave",
+                    SkillId: 1001,
+                    Phase: Poe2Live.ActorActionPhase.Startup,
+                    ElapsedMs: 300f,
+                    StartupMs: 560f,
+                    ActiveMs: 240f,
+                    RecoveryMs: 950f,
+                    DestinationGrid: new NumVec2(42f, 60f),
+                    ShapeHint: "Cone",
+                    Range: 26f,
+                    WidthOrRadius: 0f,
+                    HalfAngleDeg: 42f));
+
+            var coneSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: "G1_test",
+                AreaLevel: 4,
+                AreaHash: 0x6751,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(50f, 60f),
+                PlayerWorld: new Vector3 { X = 50f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                PlayerName: "DeadeyeTest",
+                PlayerLevel: 4,
+                Vitals: new Poe2Live.Vitals(240, 240, 160, 160, 0, 0),
+                Entities: [coneBoss],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: terrain,
+                ExploredCount: 200,
+                IsCellExplored: static (_, _) => true,
+                CameraMatrix: null,
+                WindowX: 0,
+                WindowY: 0,
+                WindowWidth: 1920,
+                WindowHeight: 1080,
+                CapturedAtUtc: vClock.UtcNow);
+
+            wm.Update(new WorldFrameInput(
+                true, new AreaIdentity("G1_test", coneSnap.AreaHash), 4,
+                coneSnap.PlayerGrid, coneSnap.Vitals, coneSnap.Entities,
+                coneSnap.Landmarks, coneSnap.Terrain, coneSnap.NpcDialog,
+                coneSnap.Quests, coneSnap.ResurrectDialog));
+
+            var recInput = new RecordingScriptInput();
+            var pluginArbiter = new InputArbiter(recInput, vClock);
+            var hazardPlugin = new HazardDodgePlugin(vClock);
+            var pluginTick = hazardPlugin.OnTick(coneSnap, wm, pluginArbiter, CancellationToken.None);
+            Assert(pluginTick.Handled && pluginTick.Band == DecisionBand.HazardDodge,
+                $"Check 5b HazardDodgePlugin must handle non-entity Boss Cone startup, got Handled={pluginTick.Handled} Band={pluginTick.Band} Summary='{pluginTick.Summary}'");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void Test68_PostmortemFlightRecorderBlameCounterfactualAndAprLoop()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_postmortem_t68_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            var t0 = new DateTime(2026, 12, 20, 15, 0, 0, DateTimeKind.Utc);
+            var clock = new VirtualClock(t0);
+
+            // =========================================================================
+            // Pillar 1: Ring-Buffer Flight Recorder (15s cap) + Auto-Dump + Watchdog
+            // =========================================================================
+            var incidentsDir = Path.Combine(rootDir, "incidents");
+            var flightRecorder = new FlightRecorderService(incidentsDir, clock: clock)
+            {
+                WindowMs = 15_000,
+                SampleIntervalMs = 50,
+            };
+
+            var walkable60 = new byte[60 * 60];
+            Array.Fill(walkable60, (byte)1);
+            var terrain60 = new Poe2Live.TerrainData(walkable60, 60, 60);
+
+            ScriptGameSnapshot MakeRecorderSnap(int hpCur, int hpUnreserved, float px, float py)
+            {
+                var ratio = Poe2.WorldToGridRatio;
+                return new ScriptGameSnapshot(
+                    InGame: true,
+                    IsFocused: true,
+                    AreaCode: "G1_1",
+                    AreaLevel: 4,
+                    AreaHash: 0x6801,
+                    MapVisible: false,
+                    PlayerGrid: new NumVec2(px, py),
+                    PlayerWorld: new Vector3 { X = px * ratio, Y = py * ratio, Z = 0f },
+                    PlayerName: "PostmortemExile",
+                    PlayerLevel: 8,
+                    Vitals: new Poe2Live.Vitals(hpCur, hpUnreserved, 100, 100, 0, 0),
+                    Entities:
+                    [
+                        new Poe2Live.EntityDot(
+                            Id: 6801,
+                            Address: 0x6801,
+                            Grid: new NumVec2(42f, 30f),
+                            World: new Vector3 { X = 42f * ratio, Y = 30f * ratio, Z = 0f },
+                            Category: Poe2Live.EntityCategory.Monster,
+                            Metadata: "Metadata/Monsters/Zombie/Zombie1",
+                            HpCur: 120,
+                            HpMax: 120,
+                            Poi: false,
+                            Reaction: 0,
+                            Rarity: Poe2Live.Rarity.Normal,
+                            Opened: false,
+                            IsBoss: false,
+                            IsTargetable: true),
+                    ],
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: terrain60,
+                    ExploredCount: 80,
+                    IsCellExplored: static (_, _) => true,
+                    CameraMatrix: null,
+                    WindowX: 0,
+                    WindowY: 0,
+                    WindowWidth: 1920,
+                    WindowHeight: 1080,
+                    CapturedAtUtc: clock.UtcNow);
+            }
+
+            // Feed 20 frames across 18_000ms (every 900ms) -> frames older than 15_000ms must be pruned
+            for (int i = 0; i < 20; i++)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(900));
+                var tickDump = flightRecorder.ObserveTick(MakeRecorderSnap(200, 200, 20f + i * 0.6f, 30f));
+                Assert(tickDump is null, $"Pillar 1: alive tick {i} must not trigger auto-dump");
+            }
+            Assert(flightRecorder.BufferedFrameCount > 0 && flightRecorder.BufferedFrameCount <= 18,
+                $"Pillar 1: ring buffer must drop frames older than 15s cap (<= 18), got {flightRecorder.BufferedFrameCount}");
+
+            // Feed player death frame -> must auto-dump IncidentBundle with cached terrain to IncidentStore
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            var dumped = flightRecorder.ObserveTick(MakeRecorderSnap(hpCur: 0, hpUnreserved: 200, px: 32f, py: 30f));
+            Assert(dumped is not null, "Pillar 1: player death frame must auto-dump IncidentBundle");
+            Assert(dumped!.TriggerKind == IncidentTriggerKind.PlayerDeath,
+                $"Pillar 1: expected PlayerDeath trigger, got {dumped.TriggerKind}");
+            Assert(dumped.Terrain is not null && dumped.Terrain.Width == 60 && dumped.Terrain.Height == 60,
+                "Pillar 1: dumped IncidentBundle must retain 60x60 terrain");
+            Assert(flightRecorder.Store.Load(dumped.IncidentId) is not null,
+                $"Pillar 1: IncidentStore.Load('{dumped.IncidentId}') returned null");
+
+            // Watchdog pattern (a): Progress Stall (< 1 cell movement over 9000ms at line 42 step "wait_portal")
+            var stallWatchdog = new ProgressLivelockWatchdog();
+            WatchdogEvidence? stallEv = null;
+            for (int step = 0; step <= 9; step++)
+            {
+                var ev = stallWatchdog.Observe(
+                    virtualMs: step * 1000L,
+                    areaCode: "G1_1",
+                    playerGrid: new NumVec2(30f + (step % 2) * 0.25f, 30f),
+                    scriptRunning: true,
+                    scriptPaused: false,
+                    scriptName: "act1_campaign.js",
+                    scriptStep: "wait_portal",
+                    scriptLine: 42,
+                    activeQuestCount: 1);
+                if (ev is { Triggered: true })
+                    stallEv ??= ev;
+            }
+            Assert(stallEv is not null && stallEv.Triggered
+                && stallEv.Kind == IncidentTriggerKind.ProgressStall
+                && stallEv.ScriptLine == 42,
+                $"Pillar 1a: expected ProgressStall at line 42, got Kind={stallEv?.Kind} Line={stallEv?.ScriptLine}");
+
+            // Watchdog pattern (b): State Oscillation Livelock (3 full cycles of G1_town/enter_portal <-> G1_1/return_town)
+            var livelockWatchdog = new ProgressLivelockWatchdog();
+            WatchdogEvidence? livelockEv = null;
+            for (int cycle = 0; cycle < 3; cycle++)
+            {
+                var evA = livelockWatchdog.Observe(
+                    virtualMs: (cycle * 2 + 1) * 1000L,
+                    areaCode: "G1_town",
+                    playerGrid: new NumVec2(20f, 20f),
+                    scriptRunning: true,
+                    scriptPaused: false,
+                    scriptName: "act1_campaign.js",
+                    scriptStep: "enter_portal",
+                    scriptLine: 77,
+                    activeQuestCount: 1);
+                if (evA is { Triggered: true })
+                    livelockEv ??= evA;
+
+                var evB = livelockWatchdog.Observe(
+                    virtualMs: (cycle * 2 + 2) * 1000L,
+                    areaCode: "G1_1",
+                    playerGrid: new NumVec2(45f, 45f),
+                    scriptRunning: true,
+                    scriptPaused: false,
+                    scriptName: "act1_campaign.js",
+                    scriptStep: "return_town",
+                    scriptLine: 88,
+                    activeQuestCount: 1);
+                if (evB is { Triggered: true })
+                    livelockEv ??= evB;
+            }
+            Assert(livelockEv is not null && livelockEv.Triggered && livelockEv.Kind == IncidentTriggerKind.ScriptLivelock,
+                $"Pillar 1b: expected ScriptLivelock after 3 full oscillation cycles, got Kind={livelockEv?.Kind}");
+            Assert(livelockEv!.LivelockCycle.Count >= 2
+                && livelockEv.LivelockCycle.Contains("G1_town|enter_portal")
+                && livelockEv.LivelockCycle.Contains("G1_1|return_town")
+                && livelockEv.Summary.Contains("3x", StringComparison.Ordinal),
+                $"Pillar 1b: expected 3x oscillation cycle between G1_town|enter_portal and G1_1|return_town, got [{string.Join(", ", livelockEv.LivelockCycle)}] summary='{livelockEv.Summary}'");
+
+            // =========================================================================
+            // Pillar 2: Automated Blame Assignment + Reverse Time-Travel Inspection
+            // =========================================================================
+            FlightRecorderFrame MakeFrame(
+                long vMs,
+                int hpCur,
+                int hpMax,
+                bool isDead,
+                float px = 60f,
+                float py = 60f,
+                string areaCode = "G1_1",
+                IReadOnlyList<RecordedEntityState>? entities = null,
+                IReadOnlyList<RecordedUnknownVisual>? unknownVisuals = null,
+                string scriptName = "act1_campaign.js",
+                string scriptStep = "combat",
+                int scriptLine = 10)
+            {
+                return new FlightRecorderFrame(
+                    TimestampUtc: t0.AddMilliseconds(vMs),
+                    VirtualMs: vMs,
+                    AreaCode: areaCode,
+                    AreaHash: 0x6802,
+                    InGame: true,
+                    IsFocused: true,
+                    PlayerX: px,
+                    PlayerY: py,
+                    HpCur: hpCur,
+                    HpMax: hpMax,
+                    HpPct: hpMax > 0 ? hpCur * 100f / hpMax : 0f,
+                    ManaCur: 120f,
+                    ManaMax: 120f,
+                    ManaPct: 100f,
+                    EsPct: 0f,
+                    IsDead: isDead,
+                    ActiveQuestCount: 1,
+                    Entities: entities ?? Array.Empty<RecordedEntityState>(),
+                    UnknownVisuals: unknownVisuals ?? Array.Empty<RecordedUnknownVisual>(),
+                    ScriptRunning: true,
+                    ScriptName: scriptName,
+                    ScriptStep: scriptStep,
+                    ScriptLine: scriptLine,
+                    ScriptPaused: false,
+                    CallStack: Array.Empty<DebugFrame>(),
+                    Variables: Array.Empty<DebugVariable>());
+            }
+
+            POE2Radar.Core.Combat.CombatDecisionTrace MakeCombatTrace(
+                int seq,
+                long vMs,
+                POE2Radar.Core.Combat.CombatDecisionKind kind,
+                string key,
+                string reason,
+                string hazardState,
+                IReadOnlyList<POE2Radar.Core.Combat.CombatCandidateRecord>? candidates = null,
+                POE2Radar.Core.Combat.ActionDispatchResult? dispatch = null)
+            {
+                return new POE2Radar.Core.Combat.CombatDecisionTrace(
+                    TickSeq: seq,
+                    VirtualMs: vMs,
+                    SessionId: 68,
+                    Caller: "t68",
+                    ProfileId: "deadeye_ranged_kite",
+                    ConfigVersion: 1,
+                    RoutineName: "UnifiedCombat",
+                    PluginName: "",
+                    BindingSource: POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+                    SnapshotAgeMs: 10,
+                    PrimaryTargetId: 6810,
+                    PrimaryTargetName: "TestApexBoss",
+                    PrimaryTargetDist: 18f,
+                    ChosenKind: kind,
+                    ChosenKey: key,
+                    ChosenReason: reason,
+                    MovementInitiator: "none",
+                    Candidates: candidates ?? Array.Empty<POE2Radar.Core.Combat.CombatCandidateRecord>(),
+                    Dispatch: dispatch,
+                    HazardState: hazardState);
+            }
+
+            IncidentBundle MakeBundle(
+                string id,
+                IncidentTriggerKind trigger,
+                IReadOnlyList<FlightRecorderFrame> frames,
+                IReadOnlyList<POE2Radar.Core.Combat.CombatDecisionTrace>? combatTraces = null,
+                WatchdogEvidence? watchdog = null,
+                FlightRecorderTerrain? terrain = null,
+                string scriptName = "act1_campaign.js",
+                int scriptLine = 10,
+                string scriptStep = "combat")
+            {
+                return new IncidentBundle(
+                    IncidentId: id,
+                    CreatedAtUtc: t0.AddSeconds(20),
+                    TriggerKind: trigger,
+                    TriggerSummary: id,
+                    AreaCode: "G1_1",
+                    AreaHash: 0x6802,
+                    ScriptName: scriptName,
+                    ScriptLine: scriptLine,
+                    ScriptStep: scriptStep,
+                    WindowX: 0,
+                    WindowY: 0,
+                    WindowWidth: 1920,
+                    WindowHeight: 1080,
+                    Terrain: terrain,
+                    Frames: frames,
+                    CombatTraces: combatTraces ?? Array.Empty<POE2Radar.Core.Combat.CombatDecisionTrace>(),
+                    DecisionTraces: Array.Empty<DecisionTrace>(),
+                    UnknownVisualTelemetry: Array.Empty<string>(),
+                    Watchdog: watchdog,
+                    ScriptLogs: Array.Empty<ScriptLogEntry>());
+            }
+
+            // 2a. PerceptionGap: unseen RecordedUnknownVisual within 400ms & 15 cells while HazardState == "clear(0)"
+            var bundlePerception = MakeBundle(
+                id: "inc_t68_perception_gap",
+                trigger: IncidentTriggerKind.PlayerDeath,
+                frames:
+                [
+                    MakeFrame(4400, 240, 240, isDead: false),
+                    MakeFrame(4700, 240, 240, isDead: false,
+                        unknownVisuals: [new RecordedUnknownVisual(99101, "Metadata/Effects/Spells/unknown_void_rune", 68f, 60f, 2.1f, t0.AddMilliseconds(4700))]),
+                    MakeFrame(5000, 0, 240, isDead: true),
+                ],
+                combatTraces:
+                [
+                    MakeCombatTrace(1, 4750, POE2Radar.Core.Combat.CombatDecisionKind.Attack, "RMB", "attack_primary", "clear(0)",
+                        dispatch: new POE2Radar.Core.Combat.ActionDispatchResult(true, POE2Radar.Core.Combat.ActionDispatchOutcome.Accepted, "ok")),
+                ]);
+            var repPerception = PostmortemBlameAnalyzer.Analyze(bundlePerception);
+            Assert(repPerception.PrimaryCategory == BlameCategory.PerceptionGap && repPerception.UnseenVisualsNearDeath.Count >= 1,
+                $"Pillar 2a: expected PerceptionGap with >=1 unseen visual, got {repPerception.PrimaryCategory} count={repPerception.UnseenVisualsNearDeath.Count}");
+
+            // 2b. ThreatModelGap: Boss with Startup/Active Cone Action within 22 cells near death, zero HazardEscape dispatches
+            var bossStartup = new RecordedEntityState(
+                Id: 6810, Category: "Monster", Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                X: 78f, Y: 60f, HpCur: 2400, HpMax: 2400, IsBoss: true, IsFriendly: false, IsTargetable: true,
+                Rarity: "Unique", Scale: 1.2f, Rotation: MathF.PI,
+                Action: new RecordedEntityAction("boss_heavy_cleave", 1001, "Startup", 280f, 540f, 240f, 800f, 60f, 60f, "Cone", 26f, 0f, 42f));
+            var bossActive = bossStartup with
+            {
+                Action = bossStartup.Action! with { Phase = "Active", ElapsedMs = 580f },
+            };
+            var bundleThreat = MakeBundle(
+                id: "inc_t68_threat_model_gap",
+                trigger: IncidentTriggerKind.PlayerDeath,
+                frames:
+                [
+                    MakeFrame(4200, 240, 240, isDead: false, entities: [bossStartup]),
+                    MakeFrame(4600, 240, 240, isDead: false, entities: [bossActive]),
+                    MakeFrame(5000, 0, 240, isDead: true, entities: [bossActive]),
+                ],
+                combatTraces:
+                [
+                    MakeCombatTrace(1, 4500, POE2Radar.Core.Combat.CombatDecisionKind.Attack, "RMB", "attack_primary", "clear(0)",
+                        dispatch: new POE2Radar.Core.Combat.ActionDispatchResult(true, POE2Radar.Core.Combat.ActionDispatchOutcome.Accepted, "ok")),
+                ]);
+            var repThreat = PostmortemBlameAnalyzer.Analyze(bundleThreat);
+            Assert(repThreat.PrimaryCategory == BlameCategory.ThreatModelGap,
+                $"Pillar 2b: expected ThreatModelGap, got {repThreat.PrimaryCategory}");
+
+            // 2c. PlannerBlocked: CombatDecisionTrace near death has no_safe_escape in Candidates
+            var bundlePlanner = MakeBundle(
+                id: "inc_t68_planner_blocked",
+                trigger: IncidentTriggerKind.PlayerDeath,
+                frames:
+                [
+                    MakeFrame(4500, 240, 240, isDead: false),
+                    MakeFrame(5000, 0, 240, isDead: true),
+                ],
+                combatTraces:
+                [
+                    MakeCombatTrace(1, 4650, POE2Radar.Core.Combat.CombatDecisionKind.None, "", "no_safe_escape", "hazard(2)",
+                        candidates:
+                        [
+                            new POE2Radar.Core.Combat.CombatCandidateRecord("HazardEscape", POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape, "Space", "hazard", "no_safe_escape", false, "no_safe_escape"),
+                        ]),
+                ]);
+            var repPlanner = PostmortemBlameAnalyzer.Analyze(bundlePlanner);
+            Assert(repPlanner.PrimaryCategory == BlameCategory.PlannerBlocked && repPlanner.NoSafeEscapeCount >= 1,
+                $"Pillar 2c: expected PlannerBlocked with NoSafeEscapeCount>=1, got {repPlanner.PrimaryCategory} count={repPlanner.NoSafeEscapeCount}");
+
+            // 2d. InputRejected: HazardEscape with Dispatch.Accepted == false, Reason == "window_unfocused"
+            var bundleInputRej = MakeBundle(
+                id: "inc_t68_input_rejected",
+                trigger: IncidentTriggerKind.PlayerDeath,
+                frames:
+                [
+                    MakeFrame(4500, 240, 240, isDead: false),
+                    MakeFrame(5000, 0, 240, isDead: true),
+                ],
+                combatTraces:
+                [
+                    MakeCombatTrace(1, 4700, POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape, "Space", "dodge_hazard", "hazard(1)",
+                        dispatch: new POE2Radar.Core.Combat.ActionDispatchResult(false, POE2Radar.Core.Combat.ActionDispatchOutcome.RejectedNotFocused, "window_unfocused")),
+                ]);
+            var repInputRej = PostmortemBlameAnalyzer.Analyze(bundleInputRej);
+            Assert(repInputRej.PrimaryCategory == BlameCategory.InputRejected && repInputRej.RejectedInputsNearDeath.Count >= 1,
+                $"Pillar 2d: expected InputRejected with >=1 rejected input, got {repInputRej.PrimaryCategory} count={repInputRej.RejectedInputsNearDeath.Count}");
+
+            // 2e. ScriptLivelock: Watchdog ScriptLivelock at line 77 + reverse time-travel inspection
+            var livelockBundleWd = new WatchdogEvidence(
+                Triggered: true,
+                Kind: IncidentTriggerKind.ScriptLivelock,
+                Summary: "Script livelock oscillating between town and field",
+                WindowMs: 6000,
+                MaxDisplacementCells: 2.0f,
+                AreaCode: "G1_town",
+                ScriptName: "act1_town.js",
+                ScriptStep: "enter_portal",
+                ScriptLine: 77,
+                LivelockCycle: ["G1_town|enter_portal", "G1_1|return_town", "G1_town|enter_portal", "G1_1|return_town"]);
+            var bundleLivelock = MakeBundle(
+                id: "inc_t68_script_livelock",
+                trigger: IncidentTriggerKind.ScriptLivelock,
+                frames:
+                [
+                    MakeFrame(4000, 240, 240, isDead: false, areaCode: "G1_town", scriptName: "act1_town.js", scriptStep: "enter_portal", scriptLine: 77),
+                    MakeFrame(5000, 240, 240, isDead: false, areaCode: "G1_1", scriptName: "act1_town.js", scriptStep: "return_town", scriptLine: 77),
+                ],
+                watchdog: livelockBundleWd,
+                scriptName: "act1_town.js",
+                scriptLine: 77,
+                scriptStep: "enter_portal");
+            var repLivelock = PostmortemBlameAnalyzer.Analyze(bundleLivelock);
+            Assert(repLivelock.PrimaryCategory == BlameCategory.ScriptLivelock
+                && repLivelock.SuspectScriptLine == 77
+                && repLivelock.LivelockCycle.Count >= 4
+                && repLivelock.TimeTravelTimeline.Count >= 1
+                && repLivelock.TimeTravelTimeline.All(e => e.RelativeToIncidentMs <= 0),
+                $"Pillar 2e: expected ScriptLivelock line=77 cycle>=4 timeline>=1 all<=0, got Cat={repLivelock.PrimaryCategory} Line={repLivelock.SuspectScriptLine} Cycle={repLivelock.LivelockCycle.Count} Timeline={repLivelock.TimeTravelTimeline.Count}");
+
+            // =========================================================================
+            // Pillar 3: 5s Delta-Minimized Replay + Counterfactual Replay + Regression
+            // =========================================================================
+            var openArena120 = Act1CombatBenchmark.CreateOpenArena(120, 120);
+            var arenaTerrain = new FlightRecorderTerrain(120, 120, TerrainRle.Encode(openArena120));
+
+            var farEntities = new List<RecordedEntityState>(8);
+            for (int k = 0; k < 8; k++)
+            {
+                farEntities.Add(new RecordedEntityState(
+                    Id: (uint)(8001 + k),
+                    Category: "Monster",
+                    Metadata: $"Metadata/Monsters/Zombie/FarIrrelevant_{k}",
+                    X: 150f + k, // dist >= 90 (> 85 cells) from player at (60, 60)
+                    Y: 60f,
+                    HpCur: 150,
+                    HpMax: 150,
+                    IsBoss: false,
+                    IsFriendly: false,
+                    IsTargetable: true,
+                    Rarity: "Normal",
+                    Scale: 1f,
+                    Rotation: 0f));
+            }
+
+            var bossIdle = new RecordedEntityState(
+                Id: 6850,
+                Category: "Monster",
+                Metadata: "Metadata/Monsters/Boss/TestApexBoss",
+                X: 78f,
+                Y: 60f,
+                HpCur: 2400,
+                HpMax: 2400,
+                IsBoss: true,
+                IsFriendly: false,
+                IsTargetable: true,
+                Rarity: "Unique",
+                Scale: 1.2f,
+                Rotation: MathF.PI,
+                Action: null);
+            var bossCastStart = bossIdle with
+            {
+                Action = new RecordedEntityAction(
+                    SkillName: "boss_heavy_cleave",
+                    SkillId: 1001,
+                    Phase: "Startup",
+                    ElapsedMs: 0f,
+                    StartupMs: 540f,
+                    ActiveMs: 240f,
+                    RecoveryMs: 800f,
+                    DestX: 60f,
+                    DestY: 60f,
+                    ShapeHint: "Cone",
+                    Range: 26f,
+                    WidthOrRadius: 0f,
+                    HalfAngleDeg: 42f),
+            };
+            var bossCastMid = bossCastStart with
+            {
+                Action = bossCastStart.Action! with { ElapsedMs = 300f },
+            };
+            var bossCastActive = bossCastStart with
+            {
+                Action = bossCastStart.Action! with { Phase = "Active", ElapsedMs = 600f },
+            };
+
+            IReadOnlyList<RecordedEntityState> WithFar(RecordedEntityState boss)
+            {
+                var list = new List<RecordedEntityState>(9) { boss };
+                list.AddRange(farEntities);
+                return list;
+            }
+
+            var p3Frames = new List<FlightRecorderFrame>();
+            // 11 pre-window frames spanning 0..10_000ms (must be pruned by 5s minimization)
+            for (int sec = 0; sec <= 10; sec++)
+                p3Frames.Add(MakeFrame(sec * 1000L, 240, 240, isDead: false, px: 60f, py: 60f, entities: WithFar(bossIdle)));
+            // Last 5s window frames: cast at 14_800ms -> player dies at 15_500ms, bundle spans 16_000ms
+            p3Frames.Add(MakeFrame(14_500, 240, 240, isDead: false, px: 60f, py: 60f, entities: WithFar(bossIdle)));
+            p3Frames.Add(MakeFrame(14_800, 240, 240, isDead: false, px: 60f, py: 60f, entities: WithFar(bossCastStart)));
+            p3Frames.Add(MakeFrame(15_100, 240, 240, isDead: false, px: 60f, py: 60f, entities: WithFar(bossCastMid)));
+            p3Frames.Add(MakeFrame(15_400, 240, 240, isDead: false, px: 60f, py: 60f, entities: WithFar(bossCastActive)));
+            p3Frames.Add(MakeFrame(15_500, 0, 240, isDead: true, px: 60f, py: 60f, entities: WithFar(bossCastActive)));
+            p3Frames.Add(MakeFrame(16_000, 0, 240, isDead: true, px: 60f, py: 60f, entities: WithFar(bossIdle)));
+
+            var p3Bundle = MakeBundle(
+                id: "inc_t68_boss_cone_replay",
+                trigger: IncidentTriggerKind.PlayerDeath,
+                frames: p3Frames,
+                terrain: arenaTerrain);
+
+            var fixture = IncidentMinimizerAndReplay.MinimizeToFixture(p3Bundle, maxWindowMs: 5000);
+            Assert(fixture.WindowDurationMs <= 5000,
+                $"Pillar 3: minimized WindowDurationMs must be <= 5000, got {fixture.WindowDurationMs}");
+            Assert(fixture.MinimizedFrameCount < fixture.OriginalFrameCount,
+                $"Pillar 3: MinimizedFrameCount ({fixture.MinimizedFrameCount}) must be < OriginalFrameCount ({fixture.OriginalFrameCount})");
+            Assert(fixture.MinimizedEntityCount < fixture.OriginalEntityCount,
+                $"Pillar 3: MinimizedEntityCount ({fixture.MinimizedEntityCount}) must be < OriginalEntityCount ({fixture.OriginalEntityCount})");
+            Assert(fixture.Enemies.Any(e => e.IsBoss && e.BossActions is { Count: >= 1 }),
+                "Pillar 3: minimized fixture must retain Boss with >= 1 extracted BossAction");
+
+            var baselineProfile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            baselineProfile.Id = "deadeye_t68_baseline_no_evasion";
+            baselineProfile.Evasion.Enabled = false;
+
+            var candidateProfile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            candidateProfile.Id = "deadeye_t68_candidate_evasion_on";
+            candidateProfile.Evasion.Enabled = true;
+
+            var cf = IncidentMinimizerAndReplay.RunCounterfactualReplay(
+                fixture,
+                baselineProfile,
+                candidateProfile,
+                tempWorkDir: Path.Combine(rootDir, "cf_work"));
+            Assert(cf.BaselineDied || cf.BaselineBossActionHits >= 1,
+                $"Pillar 3: baseline (Evasion=false) must die or be hit by Boss cone: {cf.DeltaSummary}");
+            Assert(cf.CandidateSurvived && cf.CandidateBossActionHits == 0 && cf.ImprovedOverBaseline,
+                $"Pillar 3: candidate (Evasion=true) must survive with 0 Boss hits and improve over baseline: {cf.DeltaSummary}");
+
+            // Promote incident to permanent regression store and run regression suite
+            flightRecorder.Store.Save(p3Bundle);
+            var combatHub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "combat_hub"));
+            combatHub.SetManualProfile("deadeye_ranged_kite", POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+            var storage = new ScriptStorage(Path.Combine(rootDir, "scripts"));
+            var mockRuntime = new MockScriptRuntime();
+            using var scriptEngine = new ScriptEngine(mockRuntime, storage, combatHub: combatHub);
+            var repairService = new AgentDebugRepairService(
+                flightRecorder,
+                scriptEngine,
+                combatHub,
+                Path.Combine(rootDir, "postmortem"),
+                clock);
+
+            var promotedFixture = repairService.PromoteIncidentToRegression(p3Bundle.IncidentId);
+            Assert(promotedFixture is not null, "Pillar 3: PromoteIncidentToRegression returned null");
+            var regResult = repairService.Regressions.RunAll(candidateProfile);
+            Assert(regResult.Total >= 1 && regResult.AllPassed,
+                $"Pillar 3: expected Regressions.RunAll to pass >=1 fixture, got total={regResult.Total} passed={regResult.Passed} failed={regResult.Failed}");
+
+            // =========================================================================
+            // Pillar 4: DAP Conditional Breakpoint + ACI Debug State + APR Patch Gate + HTTP API E2E
+            // =========================================================================
+            const string loopScript =
+                "function runLoop() {\n" +             // line 1
+                "  var total = 0;\n" +                 // line 2
+                "  for (var i = 0; i < 6; i++) {\n" +  // line 3
+                "    var doubled = i * 2;\n" +         // line 4 (conditional breakpoint: i === 3)
+                "    total += doubled;\n" +            // line 5
+                "  }\n" +                              // line 6
+                "  log('T68_LOOP_DONE=' + total);\n" + // line 7
+                "}\n" +                                // line 8
+                "runLoop();\n";                        // line 9
+            const int loopBodyLine = 4;
+            storage.Save("t68_loop.js", loopScript);
+
+            repairService.SetBreakpoint(loopBodyLine, "i === 3");
+            Assert(scriptEngine.RunFile("t68_loop.js", dryRun: true, debugMode: true),
+                "Pillar 4: RunFile('t68_loop.js', dryRun: true, debugMode: true) failed to start");
+
+            var pausedInTime = scriptEngine.WaitUntilPaused(2500);
+            Assert(pausedInTime && scriptEngine.IsPaused,
+                "Pillar 4: ScriptEngine did not pause at conditional breakpoint within 2500ms");
+
+            var debugState = repairService.CaptureAciDebugState();
+            Assert(debugState.Paused && debugState.CurrentLine == loopBodyLine,
+                $"Pillar 4: expected pause on line {loopBodyLine}, got Paused={debugState.Paused} Line={debugState.CurrentLine}");
+            Assert(debugState.ConditionalBreakpoints.TryGetValue(loopBodyLine, out var cond) && cond == "i === 3",
+                $"Pillar 4: ConditionalBreakpoints missing line {loopBodyLine} -> 'i === 3'");
+            var varI = debugState.Variables.FirstOrDefault(v => v.Name == "i");
+            Assert(varI is not null && varI.Value == "3",
+                $"Pillar 4: expected paused variable i == '3' (proving i=0,1,2 did not pause), got '{varI?.Value ?? "<missing>"}'");
+
+            var evalRes = repairService.Eval("i * 10");
+            Assert(evalRes.Ok && evalRes.Value == "30",
+                $"Pillar 4: Eval('i * 10') expected Ok=true Value='30', got Ok={evalRes.Ok} Value='{evalRes.Value}' Error='{evalRes.Error}'");
+
+            repairService.Continue();
+            Assert(scriptEngine.WaitForExit(3000), "Pillar 4: t68_loop.js did not finish cleanly after Continue()");
+            var completedSt = scriptEngine.GetStatus();
+            Assert(completedSt.LastError is null, $"Pillar 4: t68_loop.js failed with error: {completedSt.LastError}");
+            Assert(completedSt.Logs.Any(l => l.Message.Contains("T68_LOOP_DONE=30", StringComparison.Ordinal)),
+                "Pillar 4: t68_loop.js missing T68_LOOP_DONE=30 log");
+            Assert(repairService.RemoveBreakpoint(loopBodyLine), "Pillar 4: RemoveBreakpoint must return true");
+            Assert(!scriptEngine.GetConditionalBreakpoints().ContainsKey(loopBodyLine),
+                "Pillar 4: GetConditionalBreakpoints must no longer contain removed line");
+
+            // Sandboxed APR Patch Gate on "t68_loop.js"
+            var originalLoopCode = storage.Read("t68_loop.js")!;
+
+            // Case A: Invalid JS syntax -> GateFailed, ApproveAndApplyPatch rejected, file unchanged
+            var badSyntaxProposal = repairService.ProposeAndVerifyScriptPatch(
+                incidentId: dumped.IncidentId,
+                scriptName: "t68_loop.js",
+                patchedCode: "for (;; {",
+                description: "Broken syntax candidate",
+                descriptionZh: "语法错误候选补丁");
+            Assert(badSyntaxProposal.Status == RepairPatchStatus.GateFailed && !badSyntaxProposal.SyntaxValid,
+                $"Pillar 4 Case A: expected GateFailed & SyntaxValid=false, got Status={badSyntaxProposal.Status} SyntaxValid={badSyntaxProposal.SyntaxValid}");
+            var applyBadSyntax = repairService.ApproveAndApplyPatch(badSyntaxProposal.PatchId);
+            Assert(!applyBadSyntax.Ok, "Pillar 4 Case A: ApproveAndApplyPatch must reject GateFailed syntax patch");
+            Assert(string.Equals(storage.Read("t68_loop.js"), originalLoopCode, StringComparison.Ordinal),
+                "Pillar 4 Case A: t68_loop.js must remain unchanged after syntax gate failure");
+
+            // Case B: Valid JS but failing regression gate -> GateFailed, ApproveAndApplyPatch rejected, file unchanged
+            var fixedLoopCode = loopScript.Replace("T68_LOOP_DONE=", "T68_LOOP_FIXED=", StringComparison.Ordinal);
+            var regFailProposal = repairService.ProposeAndVerifyScriptPatch(
+                incidentId: dumped.IncidentId,
+                scriptName: "t68_loop.js",
+                patchedCode: fixedLoopCode,
+                description: "Overfitted patch failing regression gate",
+                descriptionZh: "回归测试失败补丁",
+                sandboxVerifier: static _ => (true, "sandbox_ok"),
+                regressionGateRunner: static () => (false, "overfitted_regression_fail"));
+            Assert(regFailProposal.Status == RepairPatchStatus.GateFailed && regFailProposal.SyntaxValid && !regFailProposal.RegressionGatePassed,
+                $"Pillar 4 Case B: expected GateFailed on failing regression gate, got Status={regFailProposal.Status}");
+            var applyRegFail = repairService.ApproveAndApplyPatch(regFailProposal.PatchId);
+            Assert(!applyRegFail.Ok, "Pillar 4 Case B: ApproveAndApplyPatch must reject regression-failed patch");
+            Assert(string.Equals(storage.Read("t68_loop.js"), originalLoopCode, StringComparison.Ordinal),
+                "Pillar 4 Case B: t68_loop.js must remain unchanged after regression gate failure");
+
+            // Case C: Verified patch + explicit approval + backup creation
+            var verifiedProposal = repairService.ProposeAndVerifyScriptPatch(
+                incidentId: dumped.IncidentId,
+                scriptName: "t68_loop.js",
+                patchedCode: fixedLoopCode,
+                description: "Verified loop fix",
+                descriptionZh: "已验证循环修复补丁",
+                sandboxVerifier: static code => (code.Contains("T68_LOOP_FIXED=", StringComparison.Ordinal), "repro_resolved"),
+                regressionGateRunner: static () => (true, "all_regressions_green"));
+            Assert(verifiedProposal.Status == RepairPatchStatus.GatePassed
+                && verifiedProposal.SyntaxValid
+                && verifiedProposal.IncidentReproResolved
+                && verifiedProposal.RegressionGatePassed,
+                $"Pillar 4 Case C: expected GatePassed, got Status={verifiedProposal.Status} Summary='{verifiedProposal.VerificationSummary}'");
+            Assert(string.Equals(storage.Read("t68_loop.js"), originalLoopCode, StringComparison.Ordinal),
+                "Pillar 4 Case C: t68_loop.js must NOT be mutated before explicit approval");
+
+            var applyVerified = repairService.ApproveAndApplyPatch(verifiedProposal.PatchId);
+            Assert(applyVerified.Ok && applyVerified.Patch is not null && applyVerified.Patch.Status == RepairPatchStatus.Applied,
+                $"Pillar 4 Case C: ApproveAndApplyPatch failed: {applyVerified.Message}");
+            Assert(!string.IsNullOrEmpty(applyVerified.Patch!.BackupPath) && File.Exists(applyVerified.Patch.BackupPath),
+                $"Pillar 4 Case C: expected backup file at '{applyVerified.Patch.BackupPath}'");
+            Assert(string.Equals(storage.Read("t68_loop.js"), fixedLoopCode, StringComparison.Ordinal),
+                "Pillar 4 Case C: t68_loop.js must equal patched code after approval");
+
+            // HTTP ACI / Postmortem API E2E on ephemeral free localhost port
+            var port = GetFreeLoopbackPort();
+            var settings = RadarSettings.Load(Path.Combine(rootDir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(rootDir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(rootDir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(rootDir, "rules.json"));
+            var treeRepo = new PassiveTreeRepository(Path.Combine(rootDir, "passive_tree"));
+            var runProfileStore = new RunProfileStore(Path.Combine(rootDir, "run_profiles"), combatHub.Builds);
+
+            ApiServer? api = null;
+            try
+            {
+                api = new ApiServer(
+                    state: () => RadarState.Empty,
+                    watched: watched,
+                    settings: settings,
+                    pathing: pathing,
+                    autoRules: rules,
+                    scripts: scriptEngine,
+                    port: port,
+                    buildRegistry: combatHub.Builds,
+                    treeRepository: treeRepo,
+                    runProfileStore: runProfileStore,
+                    combatHub: combatHub,
+                    postmortemRepair: repairService);
+                api.Start();
+
+                using var http = new HttpClient
+                {
+                    BaseAddress = new Uri($"http://localhost:{port}"),
+                    Timeout = TimeSpan.FromSeconds(5),
+                };
+
+                string AssertGetValidJson200(string path)
+                {
+                    var resp = http.GetAsync(path).GetAwaiter().GetResult();
+                    var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    Assert(resp.StatusCode == HttpStatusCode.OK,
+                        $"Pillar 4 HTTP: GET {path} expected 200 OK, got {(int)resp.StatusCode}: {body}");
+                    using var doc = JsonDocument.Parse(body);
+                    Assert(doc.RootElement.ValueKind is JsonValueKind.Object or JsonValueKind.Array,
+                        $"Pillar 4 HTTP: GET {path} returned unexpected JSON root kind {doc.RootElement.ValueKind}");
+                    return body;
+                }
+
+                var statusJson = AssertGetValidJson200("/api/postmortem/status");
+                Assert(statusJson.Length > 2, "Pillar 4 HTTP: /api/postmortem/status returned empty JSON");
+
+                var incidentsJson = AssertGetValidJson200("/api/postmortem/incidents");
+                Assert(incidentsJson.Contains(dumped.IncidentId, StringComparison.Ordinal),
+                    $"Pillar 4 HTTP: /api/postmortem/incidents missing dumped incident '{dumped.IncidentId}'");
+
+                var inspectJson = AssertGetValidJson200($"/api/postmortem/inspect?id={Uri.EscapeDataString(dumped.IncidentId)}");
+                Assert(inspectJson.Contains(dumped.IncidentId, StringComparison.Ordinal)
+                    && inspectJson.Contains("blame", StringComparison.OrdinalIgnoreCase),
+                    $"Pillar 4 HTTP: /api/postmortem/inspect missing blame report for '{dumped.IncidentId}'");
+
+                var aciDebugJson = AssertGetValidJson200("/api/aci/debug/state");
+                Assert(aciDebugJson.Contains("breakpoints", StringComparison.OrdinalIgnoreCase)
+                    && aciDebugJson.Contains("variables", StringComparison.OrdinalIgnoreCase),
+                    "Pillar 4 HTTP: /api/aci/debug/state missing breakpoints/variables fields");
+            }
+            finally
+            {
+                api?.Dispose();
+            }
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void Test69_LiveDerivedSwollenMillerSimToRealFixes()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_sim2real_t69_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            // =========================================================================
+            // Part 1: Clock-Domain Rebase + Benign Prop Filter + Hindsight Efficiency
+            // =========================================================================
+            var t0 = new DateTime(2026, 12, 20, 15, 45, 0, DateTimeKind.Utc);
+            var clock = new VirtualClock(t0);
+            var acceptedDispatch = new POE2Radar.Core.Combat.ActionDispatchResult(
+                true, POE2Radar.Core.Combat.ActionDispatchOutcome.Accepted, "ok");
+
+            POE2Radar.Core.Combat.CombatDecisionTrace MakeEncounterTrace(
+                int seq,
+                long encounterMs,
+                POE2Radar.Core.Combat.CombatDecisionKind kind,
+                string key,
+                string reason,
+                POE2Radar.Core.Combat.ActionDispatchResult? dispatch,
+                IReadOnlyList<POE2Radar.Core.Combat.CombatCandidateRecord>? candidates = null)
+            {
+                return new POE2Radar.Core.Combat.CombatDecisionTrace(
+                    TickSeq: seq,
+                    VirtualMs: encounterMs,
+                    SessionId: 69,
+                    Caller: "t69_miller",
+                    ProfileId: "witch_minion_safe",
+                    ConfigVersion: 1,
+                    RoutineName: "UnifiedCombat",
+                    PluginName: "",
+                    BindingSource: POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+                    SnapshotAgeMs: 12,
+                    PrimaryTargetId: 6901,
+                    PrimaryTargetName: "SwollenMillerBoss",
+                    PrimaryTargetDist: 27f,
+                    ChosenKind: kind,
+                    ChosenKey: key,
+                    ChosenReason: reason,
+                    MovementInitiator: kind is POE2Radar.Core.Combat.CombatDecisionKind.Kite or POE2Radar.Core.Combat.CombatDecisionKind.OrbitStrafe ? "kite_walk" : "none",
+                    Candidates: candidates ?? Array.Empty<POE2Radar.Core.Combat.CombatCandidateRecord>(),
+                    Dispatch: dispatch,
+                    HazardState: "clear(0)");
+            }
+
+            // Encounter-relative combat traces spanning 9_000..11_000ms (mismatched vs ~175_000ms recorder frames!)
+            // 12 traces total: 3 accepted Attack (dutyCycle=0.25), 4 wasted casts, 3 empty flasks (1 consecutive zero-HP + 2 suppressed).
+            var encounterTraces = new List<POE2Radar.Core.Combat.CombatDecisionTrace>
+            {
+                MakeEncounterTrace(1, 9_000, POE2Radar.Core.Combat.CombatDecisionKind.Attack, "RMB", "attack:Wand Shot(RMB)", acceptedDispatch),
+                MakeEncounterTrace(2, 9_200, POE2Radar.Core.Combat.CombatDecisionKind.Buff, "R", "buff:Offering(R) zero_effect", acceptedDispatch),
+                MakeEncounterTrace(3, 9_400, POE2Radar.Core.Combat.CombatDecisionKind.SmartFlask, "1", "life_combat", acceptedDispatch),
+                MakeEncounterTrace(4, 9_600, POE2Radar.Core.Combat.CombatDecisionKind.Attack, "RMB", "attack:Wand Shot(RMB)", acceptedDispatch,
+                    candidates: [new POE2Radar.Core.Combat.CombatCandidateRecord("combo", POE2Radar.Core.Combat.CombatDecisionKind.Attack, "Q", "SwollenMillerBoss", "Curse", false, "masked_zero_effect_slot")]),
+                MakeEncounterTrace(5, 9_800, POE2Radar.Core.Combat.CombatDecisionKind.Kite, "LMB", "walk_kite(mob:31.6->26.0)", acceptedDispatch,
+                    candidates: [new POE2Radar.Core.Combat.CombatCandidateRecord("buff", POE2Radar.Core.Combat.CombatDecisionKind.Buff, "R", "SwollenMillerBoss", "Offering", false, "masked_zero_effect_slot")]),
+                MakeEncounterTrace(6, 10_000, POE2Radar.Core.Combat.CombatDecisionKind.SmartFlask, "1", "life_combat", acceptedDispatch),
+                MakeEncounterTrace(7, 10_200, POE2Radar.Core.Combat.CombatDecisionKind.Attack, "RMB", "attack:Wand Shot(RMB)", acceptedDispatch,
+                    candidates: [new POE2Radar.Core.Combat.CombatCandidateRecord("Survival", POE2Radar.Core.Combat.CombatDecisionKind.SmartFlask, "1", "", "life_flask", false, "suppressed_empty_life_flask")]),
+                MakeEncounterTrace(8, 10_400, POE2Radar.Core.Combat.CombatDecisionKind.Kite, "LMB", "walk_kite", acceptedDispatch,
+                    candidates: [new POE2Radar.Core.Combat.CombatCandidateRecord("Survival", POE2Radar.Core.Combat.CombatDecisionKind.SmartFlask, "1", "", "life_flask", false, "empty_flask_cooldown")]),
+                MakeEncounterTrace(9, 10_600, POE2Radar.Core.Combat.CombatDecisionKind.WaitCooldownOrMana, "", "cooldown", null,
+                    candidates: [new POE2Radar.Core.Combat.CombatCandidateRecord("combo", POE2Radar.Core.Combat.CombatDecisionKind.Attack, "Q", "SwollenMillerBoss", "Curse", false, "masked_zero_effect_slot")]),
+                MakeEncounterTrace(10, 10_750, POE2Radar.Core.Combat.CombatDecisionKind.Kite, "LMB", "walk_kite", acceptedDispatch),
+                MakeEncounterTrace(11, 10_900, POE2Radar.Core.Combat.CombatDecisionKind.OrbitStrafe, "LMB", "safe_orbit", acceptedDispatch),
+                MakeEncounterTrace(12, 11_000, POE2Radar.Core.Combat.CombatDecisionKind.WaitCooldownOrMana, "", "cooldown", null),
+            };
+
+            var incidentsDir = Path.Combine(rootDir, "incidents");
+            var recorder = new FlightRecorderService(
+                incidentsDir,
+                clock: clock,
+                getCombatTraces: () => encounterTraces)
+            {
+                WindowMs = 15_000,
+                SampleIntervalMs = 50,
+            };
+
+            var walkable160 = Act1CombatBenchmark.CreateOpenArena(160, 160);
+            var terrain160 = new Poe2Live.TerrainData(walkable160, 160, 160);
+
+            ScriptGameSnapshot MakeMillerSnap(float px, float py, int hpCur)
+            {
+                var ratio = Poe2.WorldToGridRatio;
+                return new ScriptGameSnapshot(
+                    InGame: true,
+                    IsFocused: true,
+                    AreaCode: "G1_1",
+                    AreaLevel: 1,
+                    AreaHash: 0x6901,
+                    MapVisible: false,
+                    PlayerGrid: new NumVec2(px, py),
+                    PlayerWorld: new Vector3 { X = px * ratio, Y = py * ratio, Z = 0f },
+                    PlayerName: "Lv1Witch",
+                    PlayerLevel: 1,
+                    Vitals: new Poe2Live.Vitals(hpCur, 54, 60, 60, 0, 0),
+                    Entities:
+                    [
+                        new Poe2Live.EntityDot(
+                            Id: 6901,
+                            Address: 0x6901,
+                            Grid: new NumVec2(131.6f, 60f),
+                            World: new Vector3 { X = 131.6f * ratio, Y = 60f * ratio, Z = 0f },
+                            Category: Poe2Live.EntityCategory.Monster,
+                            Metadata: "Metadata/Monsters/Boss/SwollenMillerBoss",
+                            HpCur: 435,
+                            HpMax: 435,
+                            Poi: true,
+                            Reaction: 0,
+                            Rarity: Poe2Live.Rarity.Unique,
+                            Opened: false,
+                            IsBoss: false,
+                            IsTargetable: true),
+                    ],
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: terrain160,
+                    ExploredCount: 120,
+                    IsCellExplored: static (_, _) => true,
+                    CameraMatrix: null,
+                    WindowX: 0,
+                    WindowY: 0,
+                    WindowWidth: 1920,
+                    WindowHeight: 1080,
+                    CapturedAtUtc: clock.UtcNow,
+                    RecentUnknownVisuals:
+                    [
+                        new Poe2Live.UnknownVisualSample(
+                            EntityId: 69901,
+                            Metadata: "Metadata/MiscellaneousObjects/Doodad",
+                            Grid: new NumVec2(104f, 60f),
+                            Scale: 1.0f,
+                            ObservedAtUtc: clock.UtcNow),
+                    ]);
+            }
+
+            // Advance recorder virtual clock to 173_000ms -> 175_000ms while player walks inward d=31.6 -> d=16.1 and dies
+            clock.Advance(TimeSpan.FromMilliseconds(173_000));
+            Assert(recorder.ObserveTick(MakeMillerSnap(100.0f, 60f, hpCur: 25)) is null, "Part 1: alive frame 1 must not dump");
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            Assert(recorder.ObserveTick(MakeMillerSnap(103.0f, 60f, hpCur: 25)) is null, "Part 1: alive frame 2 must not dump");
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            Assert(recorder.ObserveTick(MakeMillerSnap(107.0f, 60f, hpCur: 25)) is null, "Part 1: alive frame 3 must not dump");
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            Assert(recorder.ObserveTick(MakeMillerSnap(115.5f, 60f, hpCur: 25)) is null, "Part 1: alive frame 4 must not dump");
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            var dumped = recorder.ObserveTick(MakeMillerSnap(115.5f, 60f, hpCur: 0));
+            Assert(dumped is not null && dumped.TriggerKind == IncidentTriggerKind.PlayerDeath,
+                "Part 1: death tick must auto-dump IncidentBundle");
+
+            // Verify clock rebase aligned combat traces from 9_000..11_000ms onto 173_000..175_000ms preserving intervals
+            Assert(dumped!.CombatTraces.Count == 12,
+                $"Part 1: expected 12 rebased combat traces, got {dumped.CombatTraces.Count}");
+            Assert(Math.Abs(dumped.CombatTraces[^1].VirtualMs - 175_000L) <= 50L
+                && dumped.CombatTraces[^1].VirtualMs - dumped.CombatTraces[0].VirtualMs == 2_000L,
+                $"Part 1: combat traces not rebased onto 175_000ms (first={dumped.CombatTraces[0].VirtualMs}, last={dumped.CombatTraces[^1].VirtualMs})");
+            Assert(dumped.Frames.All(f => f.UnknownVisuals.Count == 0),
+                "Part 1: FlightRecorder must filter benign Metadata/MiscellaneousObjects/Doodad out of frame UnknownVisuals");
+
+            var report = PostmortemBlameAnalyzer.Analyze(dumped);
+            Assert(report.TimeTravelTimeline.Any(e => e.Channel == "combat"),
+                "Part 1: PostmortemBlameAnalyzer TimeTravelTimeline must include rebased 'combat' events");
+            Assert(report.UnseenVisualsNearDeath.Count == 0,
+                $"Part 1: benign Doodad must not appear in UnseenVisualsNearDeath, got {report.UnseenVisualsNearDeath.Count}");
+            Assert(report.SafetyEnvelopeViolations >= 1,
+                $"Part 1: expected SafetyEnvelopeViolations >= 1 for d=31.6->16.1 inward walk, got {report.SafetyEnvelopeViolations}");
+            Assert(Math.Abs(report.AttackDutyCycle - 0.25) < 0.001,
+                $"Part 1: expected AttackDutyCycle == 0.25, got {report.AttackDutyCycle}");
+            Assert(report.WastedCastCount == 4,
+                $"Part 1: expected WastedCastCount == 4, got {report.WastedCastCount}");
+            Assert(report.EmptyFlaskCount == 3,
+                $"Part 1: expected EmptyFlaskCount == 3, got {report.EmptyFlaskCount}");
+            Assert(report.RecommendedActions.Any(a => a.Contains("safety envelope", StringComparison.OrdinalIgnoreCase)),
+                "Part 1: expected safety envelope recommendation");
+            Assert(report.RecommendedActions.Any(a => a.Contains("attack duty cycle", StringComparison.OrdinalIgnoreCase)),
+                "Part 1: expected low attack duty cycle recommendation");
+
+            // Also verify PostmortemBlameAnalyzer filters benign Doodad on pre-existing/legacy bundles that still contain it
+            var legacyFramesWithDoodad = dumped.Frames
+                .Select(f => f with
+                {
+                    UnknownVisuals = [new RecordedUnknownVisual(69901, "Metadata/MiscellaneousObjects/Doodad", 104f, 60f, 1.0f, f.TimestampUtc)],
+                })
+                .ToArray();
+            var legacyReport = PostmortemBlameAnalyzer.Analyze(dumped with { Frames = legacyFramesWithDoodad });
+            Assert(legacyReport.UnseenVisualsNearDeath.Count == 0
+                && !legacyReport.TimeTravelTimeline.Any(e => e.Channel == "visual")
+                && legacyReport.PrimaryCategory != BlameCategory.PerceptionGap,
+                $"Part 1 legacy filter: benign Doodad caused false visual/PerceptionGap (unseen={legacyReport.UnseenVisualsNearDeath.Count}, cat={legacyReport.PrimaryCategory})");
+
+            // =========================================================================
+            // Part 2: Hard Safety Filter (PlanRangedKite & PlanSafeOrbitStrafe)
+            // =========================================================================
+            var rangedRangePolicy = new POE2Radar.Core.Combat.CombatRangePolicy
+            {
+                EngageRadius = 56f,
+                PreferredMinRange = 26f,
+                IdealBandMin = 30f,
+                IdealBandMax = 48f,
+                PreferredMaxRange = 52f,
+                ForbidRollIntoMonsters = true,
+                MinLandingMonsterClearance = 15f,
+                MaxAcceptableLandingEnemies = 0,
+                RollOnlyOnEmergencyOrHazard = true,
+                KiteHpPct = 52f,
+                KiteCooldownMs = 480,
+            };
+            var rangedEvasionPolicy = new POE2Radar.Core.Combat.CombatEvasionPolicy
+            {
+                Enabled = true,
+                BaseHazardMargin = 4.5f,
+                MaxHazardMargin = 7.0f,
+                PreferWalkOutWhenSafe = true,
+                DodgeRollCooldownMs = 550,
+                DodgeRollDistance = 9f,
+                OrbitStrafeEnabled = true,
+                OrbitIntervalMs = 3400,
+                MonsterDensityPenaltyWeight = 180f,
+                WallClearanceWeight = 12f,
+            };
+
+            static Poe2Live.TerrainData BuildCorridorTerrain(int w, int h, int xMin, int xMax, int yMin, int yMax)
+            {
+                var grid = new byte[w * h];
+                for (var y = yMin; y <= yMax; y++)
+                {
+                    for (var x = xMin; x <= xMax; x++)
+                        grid[y * w + x] = 1;
+                }
+                return new Poe2Live.TerrainData(grid, w, h);
+            }
+
+            var playerAt100 = new NumVec2(100f, 60f);
+            var bossAt127 = new NumVec2(127f, 60f); // d = 27.0f
+            IReadOnlyList<GroundHazard> noHazards = Array.Empty<GroundHazard>();
+            IReadOnlyList<NumVec2> singleBoss = [bossAt127];
+
+            // 2a. Narrow corridor open behind (x in [50..150], y in [57..63]) -> must retreat west (> 27f), never step east (< 26.5f)
+            var openBehindCorridor = BuildCorridorTerrain(160, 120, 50, 150, 57, 63);
+            var kiteOpen = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                playerAt100, openBehindCorridor, noHazards, singleBoss, bossAt127,
+                rangedRangePolicy, rangedEvasionPolicy, emergencyLowHp: true, canDodgeRoll: true);
+            Assert(kiteOpen.Kind == POE2Radar.Core.Combat.PositioningMoveKind.NoSafeEscape
+                || (kiteOpen.LandingMinMonsterDist >= 26.5f && kiteOpen.TargetGrid.X < playerAt100.X),
+                $"Part 2a: PlanRangedKite in open corridor must retreat west (>=26.5f), got Kind={kiteOpen.Kind} Target=({kiteOpen.TargetGrid.X:F1},{kiteOpen.TargetGrid.Y:F1}) LandingDist={kiteOpen.LandingMinMonsterDist:F1} Reason={kiteOpen.Reason}");
+
+            // 2b. Dead-end behind player (x in [99..145], y in [58..62]) -> only east toward Boss is walkable; must NEVER walk inward to ~19.4!
+            var blockedBehindCorridor = BuildCorridorTerrain(160, 120, 99, 145, 58, 62);
+            var kiteBlocked = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                playerAt100, blockedBehindCorridor, noHazards, singleBoss, bossAt127,
+                rangedRangePolicy, rangedEvasionPolicy, emergencyLowHp: true, canDodgeRoll: true);
+            Assert(kiteBlocked.Kind == POE2Radar.Core.Combat.PositioningMoveKind.NoSafeEscape
+                || kiteBlocked.LandingMinMonsterDist >= 26.5f,
+                $"Part 2b: PlanRangedKite when blocked behind MUST return NoSafeEscape or LandingMinMonsterDist>=26.5f (never walk inward to ~19.4), got Kind={kiteBlocked.Kind} LandingDist={kiteBlocked.LandingMinMonsterDist:F1} Reason={kiteBlocked.Reason}");
+
+            // 2c. PlanSafeOrbitStrafe on ranged profile (PreferredMinRange=26f) must NEVER orbit closer than 22f to Boss
+            foreach (var orbitTerrain in new[] { terrain160, openBehindCorridor, blockedBehindCorridor })
+            {
+                foreach (var sign in new[] { 1, -1 })
+                {
+                    var orb = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        playerAt100, orbitTerrain, noHazards, singleBoss, bossAt127,
+                        sign, rangedRangePolicy, rangedEvasionPolicy);
+                    if (orb.Kind == POE2Radar.Core.Combat.PositioningMoveKind.OrbitStrafe)
+                    {
+                        var actualDist = NumVec2.Distance(orb.TargetGrid, bossAt127);
+                        Assert(orb.LandingMinMonsterDist >= 22f && actualDist >= 22f,
+                            $"Part 2c: PlanSafeOrbitStrafe (sign={sign}) must never land <22f from Boss, got LandingDist={orb.LandingMinMonsterDist:F1} actual={actualDist:F1} Target=({orb.TargetGrid.X:F1},{orb.TargetGrid.Y:F1})");
+                    }
+                }
+            }
+
+            // =========================================================================
+            // Part 3: Live-Mode Invalid Action Masking + Empty Flask Breaker + Boss Kill
+            // =========================================================================
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "combat_hub"));
+
+            var lv1WitchProfile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "witch_minion_safe");
+            lv1WitchProfile.Id = "witch_lv1_swollen_miller_sim";
+            lv1WitchProfile.Range.PreferredMinRange = 26f;
+            lv1WitchProfile.Range.IdealBandMin = 30f;
+            lv1WitchProfile.Range.IdealBandMax = 46f;
+            lv1WitchProfile.Range.PreferredMaxRange = 50f;
+            lv1WitchProfile.Range.KiteHpPct = 52f;
+            lv1WitchProfile.Range.KiteCooldownMs = 480;
+            lv1WitchProfile.Flasks.Enabled = true;
+            lv1WitchProfile.Flasks.LifeFlaskKey = "1";
+            lv1WitchProfile.Flasks.LifeCombatHpPct = 62f;
+            lv1WitchProfile.Flasks.LifeEmergencyHpPct = 35f;
+            lv1WitchProfile.Flasks.LifeMinCooldownMs = 900;
+            lv1WitchProfile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Offering", Key = "R", Role = "buff", CooldownMs = 1000, MinManaPct = 0f, MaxRange = 54f, HoldMs = 70, Priority = 92 },
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Curse", Key = "Q", Role = "combo", CooldownMs = 800, MinManaPct = 0f, MaxRange = 54f, HoldMs = 80, Priority = 84 },
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Wand Shot", Key = "RMB", Role = "clear", CooldownMs = 420, MinManaPct = 0f, MaxRange = 48f, HoldMs = 85, Priority = 66 },
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Wand Basic", Key = "T", Role = "basic", CooldownMs = 420, MinManaPct = 0f, MaxRange = 46f, HoldMs = 80, Priority = 15 },
+            ];
+            hub.Profiles.Save(lv1WitchProfile);
+            hub.SetManualProfile(lv1WitchProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var arena140 = Act1CombatBenchmark.CreateOpenArena(140, 140);
+            var millerCfg = new StrictScenarioConfig(
+                Name: "T69_SwollenMillerBoss_LiveMaskingAndEmptyFlask",
+                AreaCode: "G1_1",
+                AreaHash: 0x6903,
+                Seed: 6903,
+                GridWidth: 140,
+                GridHeight: 140,
+                Walkable: arena140,
+                SpawnX: 70f,
+                SpawnY: 70f,
+                PlayerHpMax: 54,
+                PlayerManaStart: 60,
+                PlayerManaMax: 60,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 6901,
+                        Metadata: "Metadata/Monsters/Boss/SwollenMillerBoss",
+                        X: 102f,
+                        Y: 70f,
+                        HpMax: 435,
+                        IsBoss: false,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 10f,
+                        MeleeDamage: 21f,
+                        MeleeIntervalMs: 900,
+                        BossActions: null),
+                ],
+                Hazards:
+                [
+                    // Immediate chip hazard at spawn (detonates at t=1ms, fades at t=25ms) to start encounter at 25/54 HP (46.3%)
+                    new StrictHazardSpec(
+                        Id: 6999,
+                        Metadata: "Metadata/Effects/Spells/initial_chip_damage",
+                        X: 70f,
+                        Y: 70f,
+                        Radius: 4f,
+                        VisibleAtMs: 0,
+                        DetonateAtMs: 1,
+                        FadeAtMs: 25,
+                        Damage: 29),
+                ],
+                UseProjectileFlight: true,
+                HideSkillBarFromStrategy: true,
+                SkillBar: new Dictionary<string, SimSkillSlot>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Q"] = new SimSkillSlot("Curse", ManaCost: 0, CooldownMs: 0, Delivery: SimSkillDelivery.InstantPoint, Damage: 0, IsEmpty: true, EmptyOrBlockedReason: "unequipped_slot"),
+                    ["R"] = new SimSkillSlot("Offering", ManaCost: 0, CooldownMs: 0, Delivery: SimSkillDelivery.InstantPoint, Damage: 0, IsEmpty: true, EmptyOrBlockedReason: "unequipped_slot"),
+                    ["RMB"] = new SimSkillSlot("Wand Shot", ManaCost: 0, CooldownMs: 0, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 48f, Damage: 35),
+                    ["T"] = new SimSkillSlot("Wand Basic", ManaCost: 0, CooldownMs: 0, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 46f, Damage: 25),
+                },
+                BudgetMs: 30_000);
+
+            var sim = new StrictCombatSimulator(millerCfg);
+            sim.AdvanceTime(25);
+            Assert(sim.CurrentHp == 25, $"Part 3 setup: expected starting HP=25/54 (46.3%), got {sim.CurrentHp}/54");
+
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, sim.Clock);
+            var session = new POE2Radar.Overlay.Combat.CombatSessionState(6903, sim.Clock)
+            {
+                SessionOverrideProfile = lv1WitchProfile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var arbiter = new InputArbiter(sim.Input, sim.Clock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: millerCfg.Name,
+                IsBossEncounter: true,
+                EngageRadius: 52f,
+                AllowChase: true,
+                DodgeHazards: true,
+                AutoResurrect: false,
+                TimeoutMs: 30_000);
+
+            var enc = svc.RunEncounterLoop(sim, arbiter, spec, session, dryRun: false, disableAutoFlask: false, ct: CancellationToken.None);
+            var metrics = sim.BuildMetrics();
+            var millerAlive = sim.GetSnapshot().Entities.Any(e => e.Id == 6901 && e.IsAlive);
+
+            Assert(session.SkillMaskedUntilUtc.ContainsKey("Q") || session.SkillMaskedUntilUtc.ContainsKey("R"),
+                $"Part 3: expected empty slot Q or R to be auto-masked in live mode (HideSkillBarFromStrategy=true), masked=[{string.Join(",", session.SkillMaskedUntilUtc.Keys)}]");
+            Assert(session.MaskedSkillSkipCount >= 1,
+                $"Part 3: expected MaskedSkillSkipCount >= 1, got {session.MaskedSkillSkipCount}");
+            Assert(session.EmptyFlaskSuppressCount >= 1,
+                $"Part 3: expected EmptyFlaskSuppressCount >= 1 on empty life flask at 25/54 HP, got {session.EmptyFlaskSuppressCount}");
+            Assert(!metrics.PlayerDied,
+                $"Part 3: player must survive SwollenMillerBoss, died at {metrics.FirstDeathAtMs}ms fatal='{metrics.FirstFatalEvent}'");
+            Assert(metrics.MinDistToBoss >= 16.0,
+                $"Part 3: player must stay outside SwollenMillerBoss melee envelope (>=16.0), got MinDistToBoss={metrics.MinDistToBoss:F1}");
+            Assert((metrics.TargetBossKilled || (enc.ConfirmedKilled && enc.Defeated)) && !millerAlive,
+                $"Part 3: SwollenMillerBoss must be killed (TargetBossKilled={metrics.TargetBossKilled}, ConfirmedKilled={enc.ConfirmedKilled}, Defeated={enc.Defeated}, Outcome={enc.Outcome}, Alive={millerAlive}, Hits={metrics.HitsDamaged})");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void Test70_ObservabilityLosCleanupAndPomdpStutterStrafe()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_pomdp_t70_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            // =========================================================================
+            // Part 1: HasProjectileLineOfSight vs legacy HasLineOfSight
+            // =========================================================================
+            var losGrid = Act1CombatBenchmark.CreateOpenArena(120, 120);
+            losGrid[60 * 120 + 80] = 0; // Boss stands on unwalkable cell (80, 60)
+            losGrid[60 * 120 + 70] = 0; // 2-cell shallow puddle (70..71, 60)
+            losGrid[60 * 120 + 71] = 0;
+
+            Assert(!AStarPathfinder.HasLineOfSight(losGrid, 120, 120, 55, 60, 80, 60),
+                "Part 1: legacy HasLineOfSight must return false across 2-cell puddle and unwalkable endpoint");
+            Assert(AStarPathfinder.HasProjectileLineOfSight(losGrid, 120, 120, 55, 60, 80, 60),
+                "Part 1: HasProjectileLineOfSight must return true across 2-cell shallow puddle onto unwalkable Boss cell");
+
+            for (int wx = 68; wx <= 72; wx++)
+                losGrid[60 * 120 + wx] = 0; // Thick 5-cell solid wall (68..72, 60)
+            Assert(!AStarPathfinder.HasProjectileLineOfSight(losGrid, 120, 120, 55, 60, 80, 60),
+                "Part 1: HasProjectileLineOfSight must return false across a 5-cell solid wall");
+
+            // =========================================================================
+            // Part 2: a1_miller PrioritizeAdds == true
+            // =========================================================================
+            var millerStrat = POE2Radar.Core.Domain.BossStrategyRegistry.Match(
+                "Metadata/Monsters/SwollenMiller/SwollenMillerBoss", "G1_1");
+            Assert(millerStrat is { PrioritizeAdds: true },
+                $"Part 2: SwollenMillerBoss strategy must have PrioritizeAdds=true, got id={millerStrat?.Id ?? "<null>"} prioritizeAdds={millerStrat?.PrioritizeAdds}");
+
+            // =========================================================================
+            // Part 3: POMDP Shoot-and-Strafe avoids Unobservable Lock-On Boss Slams
+            // =========================================================================
+            const string unobservedLockOnMeta = "Metadata/ServerSkill/UnobservedLockOn";
+            var probeDot = new Poe2Live.EntityDot(
+                Id: 7099,
+                Address: 0x7099,
+                Grid: new NumVec2(70f, 70f),
+                World: new Vector3 { X = 70f * Poe2.WorldToGridRatio, Y = 70f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Other,
+                Metadata: unobservedLockOnMeta,
+                HpCur: 0,
+                HpMax: 0,
+                Poi: false,
+                Reaction: 0,
+                Rarity: Poe2Live.Rarity.NonMonster,
+                Opened: false,
+                IsBoss: false,
+                IsTargetable: false);
+            Assert(!WorldModel.TryClassifyGroundHazard(probeDot, out _, out _),
+                $"Part 3 setup: '{unobservedLockOnMeta}' must NOT be classified by WorldModel.TryClassifyGroundHazard");
+
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "combat_hub"));
+            var rangedProfile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            rangedProfile.Id = "ranged_t70_pomdp_stutter";
+            rangedProfile.Range.PreferredMinRange = 26f;
+            rangedProfile.Range.IdealBandMin = 28f;
+            rangedProfile.Range.IdealBandMax = 44f;
+            rangedProfile.Range.PreferredMaxRange = 48f;
+            rangedProfile.Range.KiteHpPct = 40f;
+            rangedProfile.Range.KiteCooldownMs = 480;
+            rangedProfile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Shot",
+                    Key = "RMB",
+                    Role = "clear",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 48f,
+                    HoldMs = 80,
+                    Priority = 70,
+                },
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Basic",
+                    Key = "T",
+                    Role = "basic",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 46f,
+                    HoldMs = 80,
+                    Priority = 15,
+                },
+            ];
+            hub.Profiles.Save(rangedProfile);
+            hub.SetManualProfile(rangedProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var arena140 = Act1CombatBenchmark.CreateOpenArena(140, 140);
+            var pomdpCfg = new StrictScenarioConfig(
+                Name: "T70_POMDP_UnobservedLockOnSlams",
+                AreaCode: "G1_1",
+                AreaHash: 0x7003,
+                Seed: 7003,
+                GridWidth: 140,
+                GridHeight: 140,
+                Walkable: arena140,
+                SpawnX: 70f,
+                SpawnY: 70f,
+                PlayerHpMax: 60,
+                PlayerManaStart: 80,
+                PlayerManaMax: 80,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 7001,
+                        Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss",
+                        X: 106f,
+                        Y: 70f,
+                        HpMax: 435,
+                        IsBoss: false,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 6f,
+                        MeleeDamage: 21f,
+                        MeleeIntervalMs: 900,
+                        BossActions: null),
+                ],
+                Hazards:
+                [
+                    new StrictHazardSpec(7011, unobservedLockOnMeta, 70f, 70f, 4.5f, VisibleAtMs: 900, DetonateAtMs: 1500, FadeAtMs: 1600, Damage: 18, TrackPlayerOnSpawn: true),
+                    new StrictHazardSpec(7012, unobservedLockOnMeta, 70f, 70f, 4.5f, VisibleAtMs: 2300, DetonateAtMs: 2900, FadeAtMs: 3000, Damage: 18, TrackPlayerOnSpawn: true),
+                    new StrictHazardSpec(7013, unobservedLockOnMeta, 70f, 70f, 4.5f, VisibleAtMs: 3700, DetonateAtMs: 4300, FadeAtMs: 4400, Damage: 18, TrackPlayerOnSpawn: true),
+                ],
+                UseProjectileFlight: true,
+                SkillBar: new Dictionary<string, SimSkillSlot>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["RMB"] = new SimSkillSlot("Wand Shot", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 48f, Damage: 35),
+                    ["T"] = new SimSkillSlot("Wand Basic", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 46f, Damage: 25),
+                },
+                BudgetMs: 25_000);
+
+            var sim = new StrictCombatSimulator(pomdpCfg);
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, sim.Clock);
+            var session = new POE2Radar.Overlay.Combat.CombatSessionState(7003, sim.Clock)
+            {
+                SessionOverrideProfile = rangedProfile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var arbiter = new InputArbiter(sim.Input, sim.Clock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: pomdpCfg.Name,
+                IsBossEncounter: true,
+                EngageRadius: 52f,
+                AllowChase: true,
+                DodgeHazards: true,
+                AutoResurrect: false,
+                TimeoutMs: 25_000);
+
+            var enc = svc.RunEncounterLoop(sim, arbiter, spec, session, dryRun: false, disableAutoFlask: true, ct: CancellationToken.None);
+            var metrics = sim.BuildMetrics();
+            var millerAlive = sim.GetSnapshot().Entities.Any(e => e.Id == 7001 && e.IsAlive);
+
+            Assert(enc.HazardsDodgeRequested == 0,
+                $"Part 3: unobserved lock-on slams must yield 0 entity hazard dodges (proving haz=clear(0)), got HazardsDodgeRequested={enc.HazardsDodgeRequested}");
+            Assert(session.StutterStepsExecuted >= 2 && enc.StutterStepsExecuted == session.StutterStepsExecuted,
+                $"Part 3: expected StutterStepsExecuted >= 2, got session={session.StutterStepsExecuted} enc={enc.StutterStepsExecuted}");
+            Assert(metrics.AvoidableHazardsHit <= 1,
+                $"Part 3: POMDP stutter-strafe must avoid at least 2 of 3 invisible lock-on slams (AvoidableHazardsHit <= 1), got {metrics.AvoidableHazardsHit}/{metrics.AvoidableHazardsTotal}");
+            Assert(!metrics.PlayerDied,
+                $"Part 3: player must survive SwollenMillerBoss, died at {metrics.FirstDeathAtMs}ms fatal='{metrics.FirstFatalEvent}'");
+            Assert(metrics.MinDistToBoss >= 18.0,
+                $"Part 3: player must stay >= 18.0 from Boss, got MinDistToBoss={metrics.MinDistToBoss:F1}");
+            Assert((metrics.TargetBossKilled || (enc.ConfirmedKilled && enc.Defeated)) && !millerAlive,
+                $"Part 3: SwollenMillerBoss must be killed (ConfirmedKilled={enc.ConfirmedKilled}, Defeated={enc.Defeated}, Outcome={enc.Outcome}, Alive={millerAlive})");
+
+            // =========================================================================
+            // Part 4: Dual-Channel ExternalHazards Sensor Fusion
+            // =========================================================================
+            var extClock = new VirtualClock(new DateTime(2026, 12, 20, 16, 20, 0, DateTimeKind.Utc));
+            var extWorld = new WorldModel(extClock);
+            var terrain140 = new Poe2Live.TerrainData(arena140, 140, 140);
+            var ratio = Poe2.WorldToGridRatio;
+            var bossOnlyDot = new Poe2Live.EntityDot(
+                Id: 7041,
+                Address: 0x7041,
+                Grid: new NumVec2(104f, 70f),
+                World: new Vector3 { X = 104f * ratio, Y = 70f * ratio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss",
+                HpCur: 435,
+                HpMax: 435,
+                Poi: true,
+                Reaction: 0,
+                Rarity: Poe2Live.Rarity.Unique,
+                Opened: false,
+                IsBoss: true,
+                IsTargetable: true);
+
+            var extHazard = new GroundHazard(
+                EntityId: 70901,
+                Metadata: "ExternalVisual/OpticalFlowRedZone",
+                ShortName: "OpticalFlowRedZone",
+                Grid: new NumVec2(70f, 70f),
+                Radius: 10f,
+                ThreatWeight: 3.5f,
+                DistanceFromPlayer: 0f,
+                Shape: HazardShapeKind.Circle,
+                TimeToImpactMs: 200f);
+
+            var extSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: "G1_1",
+                AreaLevel: 1,
+                AreaHash: 0x7004,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(70f, 70f),
+                PlayerWorld: new Vector3 { X = 70f * ratio, Y = 70f * ratio, Z = 0f },
+                PlayerName: "SensorFusionRanged",
+                PlayerLevel: 4,
+                Vitals: new Poe2Live.Vitals(120, 120, 80, 80, 0, 0),
+                Entities: [bossOnlyDot],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: terrain140,
+                ExploredCount: 150,
+                IsCellExplored: static (_, _) => true,
+                CameraMatrix: null,
+                WindowX: 0,
+                WindowY: 0,
+                WindowWidth: 1920,
+                WindowHeight: 1080,
+                CapturedAtUtc: extClock.UtcNow,
+                ExternalHazards: [extHazard]);
+
+            extWorld.Update(new WorldFrameInput(
+                InGame: true,
+                Area: new AreaIdentity("G1_1", extSnap.AreaHash),
+                AreaLevel: 1,
+                PlayerGrid: extSnap.PlayerGrid,
+                Vitals: extSnap.Vitals,
+                Entities: extSnap.Entities,
+                Landmarks: extSnap.Landmarks,
+                Terrain: extSnap.Terrain,
+                NpcDialog: extSnap.NpcDialog,
+                Quests: extSnap.Quests,
+                ResurrectDialog: extSnap.ResurrectDialog));
+            Assert(extWorld.FindGroundHazards(54f).Count == 0,
+                "Part 4 setup: snapshot must have ZERO entity hazards in WorldModel");
+
+            var extInput = new RecordingScriptInput();
+            var extArbiter = new InputArbiter(extInput, extClock);
+            var extSvc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, extClock);
+            var extSession = new POE2Radar.Overlay.Combat.CombatSessionState(7004, extClock)
+            {
+                SessionOverrideProfile = rangedProfile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var extRuntime = new MockScriptRuntime();
+            var extSpec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: "T70_ExternalHazardFusion",
+                IsBossEncounter: true,
+                EngageRadius: 52f,
+                AllowChase: true,
+                DodgeHazards: true,
+                AutoResurrect: false,
+                TimeoutMs: 5000);
+
+            var outcome = extSvc.EvaluateSingleTick(
+                extSnap, extWorld, extArbiter, extSpec, extSession, extRuntime,
+                dryRun: false, disableAutoFlask: true, ct: CancellationToken.None);
+            Assert(outcome.Kind == POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape && outcome.DodgedHazard,
+                $"Part 4: ExternalHazards must trigger HazardEscape with DodgedHazard=true, got Kind={outcome.Kind} DodgedHazard={outcome.DodgedHazard} Summary='{outcome.Summary}'");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void Test71_AngularEvasionPerpendicularChargeRollAndBossSysId()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_angular_sysid_t71_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            // =========================================================================
+            // Part 1: Angular Evasion vs Collinear Retreat (PlanRangedKite)
+            // =========================================================================
+            var arena160 = Act1CombatBenchmark.CreateOpenArena(160, 160);
+            var terrain160 = new Poe2Live.TerrainData(arena160, 160, 160);
+            var player = new NumVec2(100f, 60f);
+            var bossNorth = new NumVec2(100f, 36f); // d = 24 directly north
+            IReadOnlyList<GroundHazard> noHazards = Array.Empty<GroundHazard>();
+
+            var rangedPolicy = new POE2Radar.Core.Combat.CombatRangePolicy
+            {
+                EngageRadius = 56f,
+                PreferredMinRange = 26f,
+                IdealBandMin = 28f,
+                IdealBandMax = 44f,
+                PreferredMaxRange = 48f,
+                ForbidRollIntoMonsters = true,
+                MinLandingMonsterClearance = 15f,
+                MaxAcceptableLandingEnemies = 0,
+                RollOnlyOnEmergencyOrHazard = true,
+                KiteHpPct = 52f,
+                KiteCooldownMs = 450,
+            };
+            var evasionPolicy = new POE2Radar.Core.Combat.CombatEvasionPolicy
+            {
+                Enabled = true,
+                BaseHazardMargin = 4.5f,
+                MaxHazardMargin = 7.0f,
+                PreferWalkOutWhenSafe = true,
+                DodgeRollCooldownMs = 550,
+                DodgeRollDistance = 9.5f,
+                OrbitStrafeEnabled = true,
+                OrbitIntervalMs = 3000,
+                MonsterDensityPenaltyWeight = 180f,
+                WallClearanceWeight = 12f,
+            };
+
+            var kitePlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                player,
+                terrain160,
+                noHazards,
+                [bossNorth],
+                bossNorth,
+                rangedPolicy,
+                evasionPolicy,
+                emergencyLowHp: false,
+                canDodgeRoll: true);
+
+            Assert(kitePlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite,
+                $"Part 1: PlanRangedKite must return WalkKite (preserving Test #59 invariant), got Kind={kitePlan.Kind} Reason='{kitePlan.Reason}'");
+
+            var kiteDelta = kitePlan.TargetGrid - player;
+            Assert(kiteDelta.Length() > 1e-3f,
+                $"Part 1: PlanRangedKite returned degenerate zero delta Target=({kitePlan.TargetGrid.X:F2},{kitePlan.TargetGrid.Y:F2})");
+            var kiteMoveDir = NumVec2.Normalize(kiteDelta);
+            var straightSouth = new NumVec2(0f, 1f);
+            var kiteDot = NumVec2.Dot(kiteMoveDir, straightSouth);
+            Assert(MathF.Abs(kiteDot) < 0.85f && MathF.Abs(kitePlan.TargetGrid.X - 100f) >= 4.0f,
+                $"Part 1: PlanRangedKite must rotate angularly instead of collinear south retreat (|dot|<0.85 & |dx|>=4.0), got dot={kiteDot:F3} Target=({kitePlan.TargetGrid.X:F2},{kitePlan.TargetGrid.Y:F2}) Reason='{kitePlan.Reason}'");
+
+            // =========================================================================
+            // Part 2: Immediate Perpendicular RollEscape on BossCharge (Line, TTC=850ms)
+            // =========================================================================
+            var chargeOrigin = new NumVec2(100f, 40f);
+            var chargeHazard = new GroundHazard(
+                EntityId: 7102,
+                Metadata: "ActorAction/BossCharge:SwollenMillerBoss",
+                ShortName: "BossCharge:SwollenMillerBoss",
+                Grid: chargeOrigin,
+                Radius: 6.5f,
+                ThreatWeight: 4.0f,
+                DistanceFromPlayer: 20f,
+                Shape: HazardShapeKind.Line,
+                Direction: new NumVec2(0f, 1f),
+                Length: 36f,
+                HalfAngleRad: 0f,
+                TimeToImpactMs: 850f,
+                Velocity: new NumVec2(0f, 35f),
+                IsFromActorAction: true);
+
+            var chargePlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                player,
+                terrain160,
+                [chargeHazard],
+                chargeHazard,
+                [chargeOrigin],
+                rangedPolicy,
+                evasionPolicy,
+                canDodgeRoll: true);
+
+            Assert(chargePlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape,
+                $"Part 2: BossCharge Line (TTC=850ms) must trigger immediate RollEscape (not WalkKite), got Kind={chargePlan.Kind} Reason='{chargePlan.Reason}'");
+            var chargeDelta = chargePlan.TargetGrid - player;
+            Assert(chargeDelta.Length() > 1e-3f,
+                $"Part 2: BossCharge RollEscape returned zero delta Target=({chargePlan.TargetGrid.X:F2},{chargePlan.TargetGrid.Y:F2})");
+            var chargeAxisDot = NumVec2.Dot(NumVec2.Normalize(chargeDelta), new NumVec2(0f, 1f));
+            Assert(MathF.Abs(chargeAxisDot) < 0.45f,
+                $"Part 2: BossCharge RollEscape must be strictly perpendicular to charge axis (|dot|<0.45), got dot={chargeAxisDot:F3} Target=({chargePlan.TargetGrid.X:F2},{chargePlan.TargetGrid.Y:F2}) Reason='{chargePlan.Reason}'");
+
+            // =========================================================================
+            // Part 3: Fast Chasing SwollenMillerBoss (30 cells/s vs 20 cells/s Lv1 Player)
+            // =========================================================================
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "combat_hub"));
+            var fastMillerProfile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            fastMillerProfile.Id = "ranged_t71_fast_miller";
+            fastMillerProfile.Range.PreferredMinRange = 22f;
+            fastMillerProfile.Range.IdealBandMin = 24f;
+            fastMillerProfile.Range.IdealBandMax = 38f;
+            fastMillerProfile.Range.PreferredMaxRange = 40f;
+            fastMillerProfile.Range.KiteHpPct = 55f;
+            fastMillerProfile.Range.KiteCooldownMs = 450;
+            fastMillerProfile.Evasion.Enabled = true;
+            fastMillerProfile.Evasion.DodgeRollDistance = 9.5f;
+            fastMillerProfile.Evasion.DodgeRollCooldownMs = 550;
+            fastMillerProfile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Shot",
+                    Key = "RMB",
+                    Role = "clear",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 44f,
+                    HoldMs = 80,
+                    Priority = 70,
+                },
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Basic",
+                    Key = "T",
+                    Role = "basic",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 42f,
+                    HoldMs = 80,
+                    Priority = 15,
+                },
+            ];
+            hub.Profiles.Save(fastMillerProfile);
+            hub.SetManualProfile(fastMillerProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var arena140 = Act1CombatBenchmark.CreateOpenArena(140, 140);
+            var fastMillerCfg = new StrictScenarioConfig(
+                Name: "T71_FastChasingSwollenMillerBoss",
+                AreaCode: "G1_1",
+                AreaHash: 0x7103,
+                Seed: 7103,
+                GridWidth: 140,
+                GridHeight: 140,
+                Walkable: arena140,
+                SpawnX: 70f,
+                SpawnY: 70f,
+                PlayerHpMax: 60,
+                PlayerManaStart: 80,
+                PlayerManaMax: 80,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 7101,
+                        Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss",
+                        X: 104f,
+                        Y: 70f,
+                        HpMax: 435,
+                        IsBoss: false,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 30f,
+                        MeleeDamage: 20f,
+                        MeleeIntervalMs: 900,
+                        BossActions: null),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                UseProjectileFlight: true,
+                DodgeRollMaxDistance: 9.5f,
+                DodgeRollCooldownMs: 550,
+                SkillBar: new Dictionary<string, SimSkillSlot>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["RMB"] = new SimSkillSlot("Wand Shot", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 44f, Damage: 38),
+                    ["T"] = new SimSkillSlot("Wand Basic", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 42f, Damage: 30),
+                },
+                BudgetMs: 30_000);
+
+            var sim = new StrictCombatSimulator(fastMillerCfg);
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, sim.Clock);
+            var session = new POE2Radar.Overlay.Combat.CombatSessionState(7103, sim.Clock)
+            {
+                SessionOverrideProfile = fastMillerProfile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var arbiter = new InputArbiter(sim.Input, sim.Clock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: fastMillerCfg.Name,
+                IsBossEncounter: true,
+                EngageRadius: 52f,
+                AllowChase: true,
+                DodgeHazards: true,
+                AutoResurrect: false,
+                TimeoutMs: 30_000);
+
+            var enc = svc.RunEncounterLoop(sim, arbiter, spec, session, dryRun: false, disableAutoFlask: true, ct: CancellationToken.None);
+            var metrics = sim.BuildMetrics();
+            var millerAlive = sim.GetSnapshot().Entities.Any(e => e.Id == 7101 && e.IsAlive);
+
+            Assert(!metrics.PlayerDied,
+                $"Part 3: Lv1 ranged player must survive 30 cells/s SwollenMillerBoss, died at {metrics.FirstDeathAtMs}ms fatal='{metrics.FirstFatalEvent}' (DodgeRolls={metrics.DodgeRolls}, MinDist={metrics.MinDistToBoss:F1})");
+            Assert(metrics.DodgeRolls >= 1,
+                $"Part 3: expected DodgeRolls >= 1 against fast-closing 30 cells/s SwollenMillerBoss, got DodgeRolls={metrics.DodgeRolls}");
+            Assert((metrics.TargetBossKilled || (enc.ConfirmedKilled && enc.Defeated)) && !millerAlive,
+                $"Part 3: fast-chasing SwollenMillerBoss must be killed (TargetBossKilled={metrics.TargetBossKilled}, ConfirmedKilled={enc.ConfirmedKilled}, Defeated={enc.Defeated}, Outcome={enc.Outcome}, Alive={millerAlive}, Hits={metrics.HitsDamaged})");
+
+            // =========================================================================
+            // Part 4: LiveBossSystemIdProbe.AnalyzeDifferentialBuffers Offline Unit Test
+            // =========================================================================
+            const long mockActionPtr = 0x0000032E56201000L;
+            var posSamples = new List<byte[]>(20);
+            var actorSamples = new List<byte[]>(20);
+
+            for (var i = 0; i < 20; i++)
+            {
+                var posBuf = new byte[LiveBossSystemIdProbe.PositionedBufferLength];
+                var smoothAngle = 0.1f + (1.8f * i / 19f); // 0.1 -> 1.9 rad smoothly
+                BitConverter.TryWriteBytes(posBuf.AsSpan(0x234, 4), smoothAngle);
+                BitConverter.TryWriteBytes(posBuf.AsSpan(0x1E8, 4), 3.5e11f + i * 1e9f); // garbage float
+                posSamples.Add(posBuf);
+
+                var actorBuf = new byte[LiveBossSystemIdProbe.ActorBufferLength];
+                var actionInt = i < 5 ? 0 : (i < 10 ? 42 : (i < 15 ? 0 : 57)); // 0 -> 42 -> 0 -> 57
+                BitConverter.TryWriteBytes(actorBuf.AsSpan(0x104, 4), actionInt);
+                var actionPtr = i < 8 ? 0L : mockActionPtr; // 0 -> 0x0000032E56201000
+                BitConverter.TryWriteBytes(actorBuf.AsSpan(0x110, 8), actionPtr);
+                actorSamples.Add(actorBuf);
+            }
+
+            byte[]? ReadMockHeapSnippet(nint ptr)
+            {
+                if (ptr.ToInt64() != mockActionPtr)
+                    return null;
+                var snippet = new byte[LiveBossSystemIdProbe.HeapSnippetLength];
+                BitConverter.TryWriteBytes(snippet.AsSpan(0x18, 4), 100);
+                BitConverter.TryWriteBytes(snippet.AsSpan(0x1C, 4), 60);
+                BitConverter.TryWriteBytes(snippet.AsSpan(0x24, 4), 0.45f);
+                BitConverter.TryWriteBytes(snippet.AsSpan(0x28, 4), 1.20f);
+                return snippet;
+            }
+
+            var diff = LiveBossSystemIdProbe.AnalyzeDifferentialBuffers(posSamples, actorSamples, ReadMockHeapSnippet);
+
+            Assert(diff.PositionedSampleCount == 20 && diff.ActorSampleCount == 20,
+                $"Part 4: expected 20/20 sample counts, got pos={diff.PositionedSampleCount} actor={diff.ActorSampleCount}");
+            Assert(diff.PositionedFloatCandidates.Any(c => c.Offset == 0x234 && c.ChangeCount == 19),
+                $"Part 4: PositionedFloatCandidates must isolate +0x234 (chg=19), got [{string.Join(",", diff.PositionedFloatCandidates.Select(c => $"{c.OffsetHex}:{c.ChangeCount}"))}]");
+            Assert(!diff.PositionedFloatCandidates.Any(c => c.Offset == 0x1E8),
+                "Part 4: PositionedFloatCandidates must reject garbage 3.5e11f at +0x1E8");
+            Assert(diff.ActorIntCandidates.Any(c => c.Offset == 0x104 && c.ChangeCount == 3 && c.FlipsZeroNonZero),
+                $"Part 4: ActorIntCandidates must isolate +0x104 (chg=3, flipsZeroNonZero=true), got [{string.Join(",", diff.ActorIntCandidates.Select(c => $"{c.OffsetHex}:{c.ChangeCount}"))}]");
+
+            var ptrCand = diff.ActorPtrCandidates.FirstOrDefault(c => c.Offset == 0x110);
+            Assert(ptrCand is not null && ptrCand.SawZero && ptrCand.DistinctValidPtrCount == 1 && ptrCand.Derefs.Count == 1,
+                $"Part 4: ActorPtrCandidates must isolate +0x110 with 1 deref, got count={diff.ActorPtrCandidates.Count} cand={ptrCand?.OffsetHex ?? "<null>"} derefs={ptrCand?.Derefs.Count ?? 0}");
+            var derefFloats = ptrCand!.Derefs[0].FloatsIn0To30;
+            Assert(derefFloats.Any(f => MathF.Abs(f.Value - 0.45f) < 0.001f)
+                && derefFloats.Any(f => MathF.Abs(f.Value - 1.20f) < 0.001f),
+                $"Part 4: dereferenced +0x110 heap snippet must extract 0.45f & 1.20f, got [{string.Join(",", derefFloats.Select(f => $"{f.OffsetHex}={f.Value}"))}]");
+            var derefInts = ptrCand.Derefs[0].NearbyInts;
+            Assert(derefInts.Any(v => v.Value == 100) && derefInts.Any(v => v.Value == 60),
+                $"Part 4: dereferenced +0x110 heap snippet must extract nearby ints 100 & 60, got [{string.Join(",", derefInts.Select(v => $"{v.OffsetHex}={v.Value}"))}]");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Test 72: Live-derived perception &amp; anti-corner-trap regression suite from
+    /// boss_probe_20261220_165355_SwollenMillerBoss.json and inc_20261220_165504_671_playerdeath.json:
+    /// 1) Real-device ActorComponent (+0x2B0 ActionFlags 0x0080 casting bit, +0x2CC ActionSeq,
+    ///    +0x2D0 30Hz float ElapsedSec, +0x2D4 SkillId) Startup -> Active -> Recovery state machine + Whiff Punish.
+    /// 2) Generic Effect Instancing (Metadata/Effects/Effect, id >= 0xC0000000, react == 0, excluding PermanentEffect)
+    ///    multi-shape hazard synthesis during Boss fights (Circle / Cone / Line) with zero non-boss false positives.
+    /// 3) 8-direction dual-ring ComputeOpenSpaceScore wall-clearance scoring &amp; Corner Breakout i-frame roll
+    ///    escaping a pinned SE corner alcove back to open arena center and surviving SwollenMillerBoss.
+    /// </summary>
+    private static void Test72_LiveActorStateMachineGenericEffectAndCornerBreakout()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_live_perception_t72_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            // =========================================================================
+            // Part 1: Real-Device ActorComponent State Machine (+0x2B0..+0x2D4)
+            // =========================================================================
+            Assert(Poe2.ActorComponent.ActionFlags == 0x2B0
+                && Poe2.ActorComponent.ActionFlagCastingBit == 0x0080u
+                && Poe2.ActorComponent.ActionSeq == 0x2CC
+                && Poe2.ActorComponent.ElapsedSec == 0x2D0
+                && Poe2.ActorComponent.SkillId == 0x2D4
+                && Poe2.EntityList.DynamicEffectIdThreshold == 0xC0000000u,
+                $"Part 1: Poe2Offsets live constants mismatch (Flags=0x{Poe2.ActorComponent.ActionFlags:X}, Seq=0x{Poe2.ActorComponent.ActionSeq:X}, Elapsed=0x{Poe2.ActorComponent.ElapsedSec:X}, Skill=0x{Poe2.ActorComponent.SkillId:X})");
+
+            static byte[] BuildActorBuf(uint flags, uint seq, float elapsedSec, ushort skillId)
+            {
+                var buf = new byte[Poe2.ActorComponent.StateReadLength];
+                BitConverter.TryWriteBytes(buf.AsSpan(0, 4), flags);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ActionSeq - Poe2.ActorComponent.StateReadStart, 4), seq);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ElapsedSec - Poe2.ActorComponent.StateReadStart, 4), elapsedSec);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart, 2), skillId);
+                return buf;
+            }
+
+            var track = default(Poe2Live.ActorActionTrack);
+            var t0 = new DateTime(2026, 12, 20, 16, 53, 55, DateTimeKind.Utc);
+
+            // 1a. Walking / combat-ready (0x00400002 / 0x00401002) with running stopwatch MUST NOT false-trigger cast
+            var idleWalk1 = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00400002u, 0u, 0.297f, 0), ref track, t0, isBossOrUnique: true);
+            var idleWalk2 = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401002u, 0u, 0.363f, 0), ref track, t0.AddMilliseconds(50), isBossOrUnique: true);
+            Assert(idleWalk1 is null && idleWalk2 is null,
+                $"Part 1a: non-casting ActionFlags (0x00400002/0x00401002) must decode to null, got {idleWalk1?.Phase} / {idleWalk2?.Phase}");
+
+            // 1b. Boss raises weapon: 0x00401080, ActionSeq=0x40000001, ElapsedSec=0.066 (2 frames @ 30Hz), SkillId=32825
+            var startup = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401080u, 0x40000001u, 0.066f, 32825), ref track, t0.AddMilliseconds(100), isBossOrUnique: true);
+            Assert(startup is not null
+                && startup.Phase == Poe2Live.ActorActionPhase.Startup
+                && startup.SkillId == 32825
+                && startup.SkillName == "skill_32825"
+                && MathF.Abs(startup.ElapsedMs - 66f) < 1.5f
+                && startup.ShapeHint == "Cone",
+                $"Part 1b: expected Startup skill_32825 @ ~66ms Cone, got {startup}");
+
+            // Verify Startup immediately triggers SynthesizeActionAndVelocityHazards predictive Cone evasion
+            var bossPos = new NumVec2(100f, 60f);
+            var playerNearBoss = new NumVec2(100f, 75f); // 15 cells away, inside 22-cell cone
+            var castingBoss = new Poe2Live.EntityDot(
+                Id: 50, Address: 0, Grid: bossPos, World: default, Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss@1",
+                HpCur: 400, HpMax: 500, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Action: startup);
+            var startupHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [castingBoss], playerNearBoss, velocityTracker: null, latencyBudgetMs: 120f);
+            Assert(startupHazards.Count == 1
+                && startupHazards[0].Shape == HazardShapeKind.Cone
+                && startupHazards[0].IsFromActorAction
+                && startupHazards[0].TimeToImpactMs > 0f
+                && WorldModel.IsPointInsideHazard(playerNearBoss, startupHazards[0], 0f),
+                $"Part 1b: Boss Startup must synthesize predictive Cone hazard covering player, got count={startupHazards.Count} h0={(startupHazards.Count > 0 ? startupHazards[0].ToString() : "<none>")}");
+
+            // 1c. Mid-swing Active phase (0.528s @ 30Hz)
+            var active = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401080u, 0x40000001u, 0.528f, 32825), ref track, t0.AddMilliseconds(560), isBossOrUnique: true);
+            Assert(active is not null
+                && active.Phase == Poe2Live.ActorActionPhase.Active
+                && MathF.Abs(active.ElapsedMs - 528f) < 1.5f,
+                $"Part 1c: expected Active @ ~528ms, got {active}");
+
+            // 1d. Late-cast Recovery while 0x0080 high (0.858s) -> NO hazard synthesized, Whiff Punish window open!
+            var recoveryInCast = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401080u, 0x40000001u, 0.858f, 32825), ref track, t0.AddMilliseconds(890), isBossOrUnique: true);
+            Assert(recoveryInCast is not null
+                && recoveryInCast.Phase == Poe2Live.ActorActionPhase.Recovery
+                && MathF.Abs(recoveryInCast.ElapsedMs - 858f) < 1.5f,
+                $"Part 1d: expected Recovery @ ~858ms, got {recoveryInCast}");
+
+            var recoveryBoss = castingBoss with { Action = recoveryInCast };
+            var recoveryHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [recoveryBoss], playerNearBoss, velocityTracker: null, latencyBudgetMs: 120f);
+            Assert(recoveryHazards.Count == 0,
+                $"Part 1d: Boss Recovery must NOT emit hazard (must allow Whiff Punish), got {recoveryHazards.Count}");
+
+            // 1e. Casting bit clears (0x00401080 -> 0x00401002): brief post-cast Recovery grace then clean Idle
+            var postRecovery = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401002u, 0x40000001u, 0.033f, 32825), ref track, t0.AddMilliseconds(940), isBossOrUnique: true);
+            Assert(postRecovery is not null && postRecovery.Phase == Poe2Live.ActorActionPhase.Recovery,
+                $"Part 1e: expected post-cast Recovery grace right after 0x0080 clears, got {postRecovery}");
+            var postIdle = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401002u, 0x40000001u, 0.450f, 32825), ref track, t0.AddMilliseconds(1450), isBossOrUnique: true);
+            Assert(postIdle is null,
+                $"Part 1e: expected Idle (null) after Recovery grace expires, got {postIdle}");
+
+            // 1f. Consecutive cast with new ActionSeq=0x40000007, SkillId=32965 resets immediately to Startup
+            var nextCast = Poe2Live.DecodeActorActionState(BuildActorBuf(0x00401080u, 0x40000007u, 0.033f, 32965), ref track, t0.AddMilliseconds(1500), isBossOrUnique: true);
+            Assert(nextCast is not null
+                && nextCast.Phase == Poe2Live.ActorActionPhase.Startup
+                && nextCast.SkillId == 32965
+                && MathF.Abs(nextCast.ElapsedMs - 33f) < 1.5f,
+                $"Part 1f: consecutive cast must immediately reset to Startup skill_32965 @ 33ms, got {nextCast}");
+
+            // =========================================================================
+            // Part 2: Generic Effect Instancing (Metadata/Effects/Effect vs PermanentEffect)
+            // =========================================================================
+            Assert(Poe2Live.IsDynamicGenericEffectMetadata("Metadata/Effects/Effect"),
+                "Part 2: Metadata/Effects/Effect must match IsDynamicGenericEffectMetadata");
+            Assert(!Poe2Live.IsDynamicGenericEffectMetadata("Metadata/Effects/PermanentEffect"),
+                "Part 2: Metadata/Effects/PermanentEffect must be excluded");
+
+            var permEffect = new Poe2Live.EntityDot(
+                Id: 0xC000007Cu, Address: 0, Grid: playerNearBoss, World: default, Category: Poe2Live.EntityCategory.Other,
+                Metadata: "Metadata/Effects/PermanentEffect", HpCur: 0, HpMax: 0, Poi: false, Reaction: 0,
+                Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var closeDynamicEffect = new Poe2Live.EntityDot(
+                Id: 0xC0000081u, Address: 0, Grid: playerNearBoss + new NumVec2(3.5f, 1.5f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var friendlyDynamicEffect = closeDynamicEffect with { Id = 0xC0000090u, Reaction = 1 };
+
+            Assert(!WorldModel.TryClassifyGroundHazard(permEffect, out _, out _),
+                "Part 2: PermanentEffect must NEVER classify as GroundHazard");
+            Assert(!WorldModel.TryClassifyGroundHazard(closeDynamicEffect, out _, out _),
+                "Part 2: standalone Metadata/Effects/Effect must not unconditionally trigger outside Boss context");
+
+            // Outside Boss fight (no Boss entity present): no generic effect hazards synthesized
+            var nonBossHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [permEffect, closeDynamicEffect, friendlyDynamicEffect], playerNearBoss, velocityTracker: null);
+            Assert(nonBossHazards.Count == 0,
+                $"Part 2: non-boss fight must not trigger on generic Metadata/Effects/Effect, got {nonBossHazards.Count}");
+
+            // During Boss fight (idle Boss + close-range 0xC0000081 + PermanentEffect + friendly): ONLY 0xC0000081 triggers!
+            var idleBoss = castingBoss with { Action = null };
+            var bossCloseEffHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [idleBoss, permEffect, closeDynamicEffect, friendlyDynamicEffect], playerNearBoss, velocityTracker: null);
+            Assert(bossCloseEffHazards.Count == 1
+                && bossCloseEffHazards[0].EntityId == 0xC0000081u
+                && bossCloseEffHazards[0].Shape == HazardShapeKind.Circle
+                && !bossCloseEffHazards[0].IsFromActorAction
+                && WorldModel.IsPointInsideHazard(playerNearBoss, bossCloseEffHazards[0], 0f),
+                $"Part 2: close-range Metadata/Effects/Effect (0xC0000081) during Boss fight must synthesize Circle hazard excluding PermanentEffect/friendly, got count={bossCloseEffHazards.Count}");
+
+            // Concurrent with Boss cast: effect spawned along Boss->Player ray at 18 cells triggers Cone hazard
+            var playerFarther = new NumVec2(100f, 82f); // 22 cells south of boss
+            var midRayEffect = new Poe2Live.EntityDot(
+                Id: 0xC0000085u, Address: 0, Grid: new NumVec2(100f, 70f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var bossCastEffHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [castingBoss, midRayEffect], playerFarther, velocityTracker: null);
+            Assert(bossCastEffHazards.Any(h => h.EntityId == 0xC0000085u && h.Shape == HazardShapeKind.Cone),
+                $"Part 2: generic Metadata/Effects/Effect concurrent with Boss cast along Boss->Player ray must synthesize Cone hazard, got [{string.Join(", ", bossCastEffHazards.Select(h => $"{h.EntityId:X}:{h.Shape}"))}]");
+
+            // Fast-moving generic effect via velocityTracker triggers Line hazard
+            var velTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            velTracker.ObserveOne(0, 0xC0000088u, new NumVec2(100f, 64f));
+            velTracker.ObserveOne(100, 0xC0000088u, new NumVec2(100f, 67f)); // 30 cells/s south
+            var fastEffect = new Poe2Live.EntityDot(
+                Id: 0xC0000088u, Address: 0, Grid: new NumVec2(100f, 67f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var bossFastEffHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [idleBoss, fastEffect], playerNearBoss, velTracker, latencyBudgetMs: 100f);
+            Assert(bossFastEffHazards.Any(h => h.EntityId == 0xC0000088u && h.Shape == HazardShapeKind.Line),
+                $"Part 2: fast-moving Metadata/Effects/Effect during Boss fight must synthesize Line hazard, got [{string.Join(", ", bossFastEffHazards.Select(h => $"{h.EntityId:X}:{h.Shape}"))}]");
+
+            // =========================================================================
+            // Part 3: 8-Direction Dual-Ring Openness Score + SE Corner Alcove Breakout
+            // =========================================================================
+            // Build a 120x120 arena with walkable interior [16..100] x [16..100], plus a tight SE corner alcove
+            // mimicking inc_20261220_165504_671_playerdeath.json (solid walls E & S, narrow pocket at (97, 97)).
+            const int mapW = 120, mapH = 120;
+            var cornerArena = new byte[mapW * mapH];
+            for (int y = 16; y <= 100; y++)
+            {
+                for (int x = 16; x <= 100; x++)
+                    cornerArena[y * mapW + x] = 1;
+            }
+            var cornerTerrain = new Poe2Live.TerrainData(cornerArena, mapW, mapH);
+
+            var centerPt = new NumVec2(58f, 58f);
+            var flatWallPt = new NumVec2(98f, 58f);
+            var seCornerPt = new NumVec2(98f, 98f);
+
+            var openCenter = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(cornerTerrain, centerPt);
+            var openFlatWall = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(cornerTerrain, flatWallPt);
+            var openSeCorner = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(cornerTerrain, seCornerPt);
+
+            Assert(openCenter >= 0.95f && openFlatWall < 0.70f && openSeCorner < 0.42f && openCenter > openFlatWall && openFlatWall > openSeCorner,
+                $"Part 3a: ComputeOpenSpaceScore hierarchy violated (center={openCenter:F2}, flatWall={openFlatWall:F2}, seCorner={openSeCorner:F2})");
+
+            var trapped = POE2Radar.Core.Combat.TacticalPositioningEngine.IsCornerTrapped(cornerTerrain, seCornerPt, out var trappedOpen, out var openDir);
+            Assert(trapped && trappedOpen < 0.42f && openDir.X < -0.45f && openDir.Y < -0.45f,
+                $"Part 3a: SE corner (98,98) must report IsCornerTrapped=true with NW breakout dir, got trapped={trapped} open={trappedOpen:F2} dir=({openDir.X:F2},{openDir.Y:F2})");
+
+            var rangedPolicy = new POE2Radar.Core.Combat.CombatRangePolicy
+            {
+                EngageRadius = 56f,
+                PreferredMinRange = 26f,
+                IdealBandMin = 28f,
+                IdealBandMax = 44f,
+                PreferredMaxRange = 48f,
+                ForbidRollIntoMonsters = true,
+                MinLandingMonsterClearance = 15f,
+                MaxAcceptableLandingEnemies = 0,
+                RollOnlyOnEmergencyOrHazard = true,
+                KiteHpPct = 52f,
+                KiteCooldownMs = 450,
+            };
+            var evasionPolicy = new POE2Radar.Core.Combat.CombatEvasionPolicy
+            {
+                Enabled = true,
+                BaseHazardMargin = 4.5f,
+                MaxHazardMargin = 7.0f,
+                PreferWalkOutWhenSafe = true,
+                DodgeRollCooldownMs = 550,
+                DodgeRollDistance = 9.5f,
+                OrbitStrafeEnabled = true,
+                OrbitIntervalMs = 3000,
+                MonsterDensityPenaltyWeight = 180f,
+                WallClearanceWeight = 12f,
+            };
+
+            // 3b. When pinned in SE corner (98,98) with Boss blocking WNW at (84, 88),
+            // PlanCornerBreakout must trigger an i-frame RollEscape into genuinely open arena space!
+            var blockingBoss = new NumVec2(84f, 88f);
+            var breakoutPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanCornerBreakout(
+                seCornerPt, cornerTerrain, Array.Empty<GroundHazard>(), [blockingBoss], blockingBoss,
+                rangedPolicy, evasionPolicy, canDodgeRoll: true);
+            var landingOpen = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(cornerTerrain, breakoutPlan.TargetGrid);
+            Assert(breakoutPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape
+                && breakoutPlan.Reason.StartsWith("corner_breakout_roll", StringComparison.Ordinal)
+                && landingOpen >= 0.55f
+                && NumVec2.Distance(breakoutPlan.TargetGrid, blockingBoss) >= 5.5f,
+                $"Part 3b: PlanCornerBreakout must i-frame roll out of SE corner to open arena (open>=0.55, mobDist>=5.5), got Kind={breakoutPlan.Kind} Target=({breakoutPlan.TargetGrid.X:F1},{breakoutPlan.TargetGrid.Y:F1}) landingOpen={landingOpen:F2} mobDist={NumVec2.Distance(breakoutPlan.TargetGrid, blockingBoss):F1} Reason='{breakoutPlan.Reason}'");
+
+            // 3c. End-to-end StrictCombatSimulator: start pinned in SE corner (97, 97) with SwollenMillerBoss at (80, 84)
+            // Player MUST execute Corner Breakout, escape the corner, survive, and kill SwollenMillerBoss!
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "combat_hub"));
+            var profile = POE2Radar.Core.Combat.CombatStrategyProfile
+                .CreateBuiltInPresets()
+                .First(p => p.Id == "deadeye_ranged_kite");
+            profile.Id = "ranged_t72_corner_breakout";
+            profile.Range.PreferredMinRange = 22f;
+            profile.Range.IdealBandMin = 24f;
+            profile.Range.IdealBandMax = 38f;
+            profile.Range.PreferredMaxRange = 42f;
+            profile.Range.KiteHpPct = 55f;
+            profile.Range.KiteCooldownMs = 450;
+            profile.Evasion.Enabled = true;
+            profile.Evasion.DodgeRollDistance = 9.5f;
+            profile.Evasion.DodgeRollCooldownMs = 550;
+            profile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Shot",
+                    Key = "RMB",
+                    Role = "clear",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 44f,
+                    HoldMs = 80,
+                    Priority = 70,
+                },
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Wand Basic",
+                    Key = "T",
+                    Role = "basic",
+                    CooldownMs = 300,
+                    MinManaPct = 0f,
+                    MaxRange = 42f,
+                    HoldMs = 80,
+                    Priority = 15,
+                },
+            ];
+            hub.Profiles.Save(profile);
+            hub.SetManualProfile(profile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var cornerSimCfg = new StrictScenarioConfig(
+                Name: "T72_CornerPinnedSwollenMillerBreakout",
+                AreaCode: "G1_1",
+                AreaHash: 0x7201,
+                Seed: 7201,
+                GridWidth: mapW,
+                GridHeight: mapH,
+                Walkable: cornerArena,
+                SpawnX: 97f,
+                SpawnY: 97f,
+                PlayerHpMax: 60,
+                PlayerManaStart: 80,
+                PlayerManaMax: 80,
+                Enemies:
+                [
+                    new StrictEnemySpec(
+                        Id: 7201,
+                        Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss",
+                        X: 80f,
+                        Y: 84f,
+                        HpMax: 420,
+                        IsBoss: true,
+                        Rarity: Poe2Live.Rarity.Unique,
+                        MoveSpeed: 24f,
+                        MeleeDamage: 20f,
+                        MeleeIntervalMs: 950,
+                        BossActions:
+                        [
+                            new StrictBossActionSpec(
+                                TriggerAtMs: 900,
+                                SkillName: "skill_32825",
+                                ShapeHint: "Cone",
+                                StartupMs: 450f,
+                                ActiveMs: 300f,
+                                RecoveryMs: 450f,
+                                Range: 22f,
+                                WidthOrRadius: 14f,
+                                HalfAngleDeg: 45f,
+                                Damage: 27),
+                        ]),
+                ],
+                Hazards: Array.Empty<StrictHazardSpec>(),
+                UseProjectileFlight: true,
+                DodgeRollMaxDistance: 9.5f,
+                DodgeRollCooldownMs: 550,
+                SkillBar: new Dictionary<string, SimSkillSlot>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["RMB"] = new SimSkillSlot("Wand Shot", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 44f, Damage: 38),
+                    ["T"] = new SimSkillSlot("Wand Basic", ManaCost: 0, CooldownMs: 300, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 2.8f, Range: 42f, Damage: 30),
+                },
+                BudgetMs: 30_000);
+
+            var sim = new StrictCombatSimulator(cornerSimCfg);
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, sim.Clock);
+            var session = new POE2Radar.Overlay.Combat.CombatSessionState(7201, sim.Clock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var arbiter = new InputArbiter(sim.Input, sim.Clock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: cornerSimCfg.Name,
+                IsBossEncounter: true,
+                EngageRadius: 54f,
+                AllowChase: true,
+                DodgeHazards: true,
+                AutoResurrect: false,
+                TimeoutMs: 30_000);
+
+            var enc = svc.RunEncounterLoop(sim, arbiter, spec, session, dryRun: false, disableAutoFlask: true, ct: CancellationToken.None);
+            var metrics = sim.BuildMetrics();
+            var finalPlayer = sim.GetSnapshot().PlayerGrid;
+            var finalOpenness = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(cornerTerrain, finalPlayer);
+            var traces = session.SnapshotTraces();
+            var usedCornerBreakout = traces.Any(t =>
+                t.MovementInitiator is "corner_breakout_roll" or "corner_breakout_walk");
+
+            Assert(usedCornerBreakout,
+                $"Part 3c: expected corner_breakout_roll/walk when starting pinned in SE corner (97,97), traces={traces.Count}");
+            Assert(!metrics.PlayerDied,
+                $"Part 3c: player pinned in SE corner must break out and survive SwollenMillerBoss, died at {metrics.FirstDeathAtMs}ms fatal='{metrics.FirstFatalEvent}' (finalPos=({finalPlayer.X:F1},{finalPlayer.Y:F1}) open={finalOpenness:F2})");
+            Assert(metrics.TargetBossKilled || (enc.ConfirmedKilled && enc.Defeated),
+                $"Part 3c: SwollenMillerBoss must be killed after Corner Breakout (Outcome={enc.Outcome}, Hits={metrics.HitsDamaged})");
+            Assert(finalOpenness >= 0.55f,
+                $"Part 3c: player must finish in open arena interior (open>=0.55), got finalPos=({finalPlayer.X:F1},{finalPlayer.Y:F1}) open={finalOpenness:F2}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class T73MockInput : IScriptInput
+    {
+        public readonly List<(int X, int Y)> MouseMoves = new();
+        public readonly List<ushort> TappedKeys = new();
+        public readonly List<MouseButton> MouseDowns = new();
+        public readonly List<MouseButton> MouseUps = new();
+        public readonly List<ushort> KeyDowns = new();
+        public readonly List<ushort> KeyUps = new();
+        public InputCapabilities Capabilities => InputCapabilities.Foreground(restoreCursor: false);
+        public void KeyDown(ushort vk) => KeyDowns.Add(vk);
+        public void KeyUp(ushort vk) => KeyUps.Add(vk);
+        public void Tap(ushort vk, int holdMs, CancellationToken ct) => TappedKeys.Add(vk);
+        public void MouseMove(int screenX, int screenY) => MouseMoves.Add((screenX, screenY));
+        public void MouseDown(MouseButton button) => MouseDowns.Add(button);
+        public void MouseUp(MouseButton button) => MouseUps.Add(button);
+        public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct)
+        {
+            MouseMoves.Add((screenX, screenY));
+            MouseDowns.Add(button);
+            MouseUps.Add(button);
+        }
+        public void ReleaseAll() { }
+    }
+
+    private sealed class T73DynamicRuntime : IScriptRuntime
+    {
+        private readonly Func<ScriptGameSnapshot> _snapshotFactory;
+        public T73DynamicRuntime(Func<ScriptGameSnapshot> snapshotFactory, IScriptInput input, IClock clock)
+        {
+            _snapshotFactory = snapshotFactory;
+            Input = input;
+            Clock = clock;
+        }
+        public ScriptGameSnapshot GetSnapshot() => _snapshotFactory();
+        public IScriptInput Input { get; }
+        public IClock Clock { get; }
+        public bool AutoRulesEnabled { get; set; }
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+    }
+
+    /// <summary>
+    /// Test 73: Live-derived behavioral tests for:
+    /// 1) Checkpoint EntityCategory.Other Keepout Filter &amp; inflated screen hitbox deflection.
+    /// 2) Supervisory Modal Guard (explicit UiRoot Checkpoint/Waypoint/Pause detection excluding death screen,
+    ///    closed-loop Esc dismissal, zero blind Esc) + Zero-Displacement Watchdog near interactables.
+    /// 3) Per-SkillId Frame Data (4415/5095/37510 + EMA), tightened Dead-Time TTC RollEscape threshold,
+    ///    Roll-In-Flight duplicate hazard_walk suppression, and 20ms-sliced preemptible movement holds.
+    /// 4) 3D Centroid Torso Projection (ModelBounds + fallback), AimMode classification (HoverEntityLock /
+    ///    BallisticLead / GroundAoE), stationary-Boss zero-lead attenuation, and Closed-Loop Visual Servoing.
+    /// </summary>
+    private static void Test73_ModalGuardPreemptiveEvasionAndServoedBossLock()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_modal_servo_t73_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            // =========================================================================
+            // Part 1: Checkpoint EntityCategory.Other Keepout Filter & Screen Deflection
+            // =========================================================================
+            var liveCheckpoint = new Poe2Live.EntityDot(
+                Id: 14, Address: 0x1001, Grid: new NumVec2(100f, 60f), World: new Vector3 { X = 100f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/MiscellaneousObjects/Checkpoint",
+                HpCur: 0, HpMax: 0, Poi: true, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false,
+                IsBoss: false, IsTargetable: true);
+            Assert(POE2Radar.Overlay.Modules.NavigatorService.IsAccidentalInteractRisk(liveCheckpoint),
+                "Part 1: EntityCategory.Other Metadata/MiscellaneousObjects/Checkpoint must be flagged by IsAccidentalInteractRisk");
+
+            // Build a simple orthographic-like camera matrix projecting player (90,60) -> center (960,540) and checkpoint (100,60) -> (1152,540)
+            static float[] BuildTestCamera(float centerGridX, float centerGridY)
+            {
+                float wx = centerGridX * Poe2.WorldToGridRatio;
+                float wy = centerGridY * Poe2.WorldToGridRatio;
+                const float scale = 0.0018f;
+                return
+                [
+                    scale, 0f, 0f, 0f,
+                    0f, scale, 0f, 0f,
+                    0f, -scale * 0.65f, 0f, 0f,
+                    -wx * scale, -wy * scale, 0f, 1f,
+                ];
+            }
+
+            var cam = BuildTestCamera(90f, 60f);
+            var cpProj = POE2Radar.Core.Geometry.CameraProjection.GridToScreen(100f, 60f, 0f, cam, 0, 0, 1920, 1080);
+            var cpSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_1", AreaLevel: 2, AreaHash: 0x7301, MapVisible: false,
+                PlayerGrid: new NumVec2(90f, 60f), PlayerWorld: new Vector3 { X = 90f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                PlayerName: "TestWitch", PlayerLevel: 2, Vitals: new Poe2Live.Vitals(54, 54, 68, 68, 0, 0),
+                Entities: [liveCheckpoint], Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(160, 160), 160, 160),
+                ExploredCount: 100, IsCellExplored: static (_, _) => true,
+                CameraMatrix: cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            var (safeX, safeY) = POE2Radar.Overlay.Modules.NavigatorService.ComputeSafeScreenPoint(cpSnap, 100f, 60f);
+            var deflectDistPx = MathF.Sqrt((safeX - cpProj.ScreenX) * (safeX - cpProj.ScreenX) + (safeY - cpProj.ScreenY) * (safeY - cpProj.ScreenY));
+            Assert(deflectDistPx >= 75f,
+                $"Part 1: ComputeSafeScreenPoint must deflect LMB click away from Category.Other Checkpoint inflated hitbox (>=75px), got deflect={deflectDistPx:F1}px safe=({safeX},{safeY}) cp=({cpProj.ScreenX},{cpProj.ScreenY})");
+
+            // =========================================================================
+            // Part 2: Modal Classifier (Excluding Death Screen) + Supervisory Modal Guard + Watchdog
+            // =========================================================================
+            var cpModal = Poe2Live.ClassifyModalOverlayCandidate("checkpoint_travel_panel", ["傳送到記憶點", "選擇目的地"], 31);
+            Assert(cpModal.IsOpen && cpModal.Kind == "Checkpoint",
+                $"Part 2a: Checkpoint modal must classify as Open/Checkpoint, got {cpModal}");
+
+            var deathScreen = Poe2Live.ClassifyModalOverlayCandidate("death_screen", ["You have died", "Resurrect at Checkpoint"], 42);
+            var deathZh = Poe2Live.ClassifyModalOverlayCandidate("", ["你已死亡", "在記錄點重生"], 42);
+            var hud = Poe2Live.ClassifyModalOverlayCandidate("HUD", ["Checkpoint"], 103);
+            Assert(!deathScreen.IsOpen && !deathZh.IsOpen && !hud.IsOpen,
+                $"Part 2a: Death screen and HUD must NEVER misclassify as blocking modals (death={deathScreen.IsOpen}, deathZh={deathZh.IsOpen}, hud={hud.IsOpen})");
+
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "hub"));
+            var profile = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
+            profile.Id = "t73_witch";
+            profile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Minion Command / Dot",
+                    Key = "RMB",
+                    Role = "clear",
+                    SkillCategory = "MinionCommand",
+                    CooldownMs = 250,
+                    MinManaPct = 0f,
+                    MaxRange = 46f,
+                    HoldMs = 75,
+                    Priority = 70,
+                },
+            ];
+            hub.Profiles.Save(profile);
+            hub.SetManualProfile(profile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var vClock = new VirtualClock();
+            var mockInput = new T73MockInput();
+            var world = new WorldModel(vClock);
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, vClock);
+            var session = new POE2Radar.Overlay.Combat.CombatSessionState(7301, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var arbiter = new InputArbiter(mockInput, vClock);
+            var boss = new Poe2Live.EntityDot(
+                Id: 50, Address: 0x5050, Grid: new NumVec2(124f, 60f),
+                World: new Vector3 { X = 124f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss@1",
+                HpCur: 400, HpMax: 500, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, ModelHeightWorld: 120f);
+
+            var modalOpenSnap = cpSnap with
+            {
+                Entities = [liveCheckpoint, boss],
+                ModalOverlay = cpModal,
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var runtime = new T73DynamicRuntime(() => modalOpenSnap, mockInput, vClock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: "T73_ModalGuard", IsBossEncounter: true, EngageRadius: 56f, AllowChase: true, DodgeHazards: true);
+
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, modalOpenSnap.PlayerGrid, modalOpenSnap.Vitals, modalOpenSnap.Entities, modalOpenSnap.Landmarks, modalOpenSnap.Terrain, null, null, null));
+            var tModal = svc.EvaluateSingleTick(modalOpenSnap, world, arbiter, spec, session, runtime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tModal.Trace.ChosenKey == "Esc"
+                && tModal.Trace.MovementInitiator == "modal_dismiss"
+                && mockInput.TappedKeys.Contains((ushort)0x1B)
+                && session.ModalDismissCount == 1,
+                $"Part 2b: Open Checkpoint modal must dispatch Esc via Bucket 0 modal_dismiss, got key={tModal.Trace.ChosenKey} init={tModal.Trace.MovementInitiator} count={session.ModalDismissCount}");
+
+            // Once modal closes, MUST NOT send blind Esc — must resume normal combat!
+            vClock.Advance(TimeSpan.FromMilliseconds(300));
+            mockInput.TappedKeys.Clear();
+            var modalClosedSnap = modalOpenSnap with { ModalOverlay = Poe2Live.ModalOverlayInfo.Closed, CapturedAtUtc = vClock.UtcNow };
+            var runtimeClosed = new T73DynamicRuntime(() => modalClosedSnap, mockInput, vClock);
+            var tResumed = svc.EvaluateSingleTick(modalClosedSnap, world, arbiter, spec, session, runtimeClosed, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tResumed.Trace.ChosenKey != "Esc" && !mockInput.TappedKeys.Contains((ushort)0x1B),
+                $"Part 2b: Closed modal must NEVER fire blind Esc, got key={tResumed.Trace.ChosenKey} reason={tResumed.Trace.ChosenReason}");
+
+            // Zero-Displacement Watchdog: 2 unobstructed moves near Checkpoint with 0 displacement over >=280ms -> fires 1 Esc
+            var wdSession = new POE2Radar.Overlay.Combat.CombatSessionState(7302, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var closeBoss = boss with { Grid = new NumVec2(106f, 60f), World = new Vector3 { X = 106f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f } };
+            var wdSnap = modalClosedSnap with { Entities = [liveCheckpoint, closeBoss], CapturedAtUtc = vClock.UtcNow };
+            var wdRuntime = new T73DynamicRuntime(() => wdSnap, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, wdSnap.PlayerGrid, wdSnap.Vitals, wdSnap.Entities, wdSnap.Landmarks, wdSnap.Terrain, null, null, null));
+            mockInput.TappedKeys.Clear();
+            svc.EvaluateSingleTick(wdSnap, world, arbiter, spec, wdSession, wdRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(500));
+            wdSnap = wdSnap with { CapturedAtUtc = vClock.UtcNow };
+            svc.EvaluateSingleTick(wdSnap, world, arbiter, spec, wdSession, wdRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(320));
+            wdSnap = wdSnap with { CapturedAtUtc = vClock.UtcNow };
+            var tWatchdog = svc.EvaluateSingleTick(wdSnap, world, arbiter, spec, wdSession, wdRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tWatchdog.Trace.ChosenKey == "Esc" && tWatchdog.Trace.MovementInitiator == "modal_watchdog" && wdSession.ModalWatchdogTriggers == 1,
+                $"Part 2c: Zero-displacement watchdog near Checkpoint must fire bounded Esc, got key={tWatchdog.Trace.ChosenKey} init={tWatchdog.Trace.MovementInitiator} triggers={wdSession.ModalWatchdogTriggers}");
+
+            // =========================================================================
+            // Part 3: Per-SkillId Frame Data, Dead-Time TTC, Roll-In-Flight Dedup & Preemptible Move
+            // =========================================================================
+            var fp4415 = Poe2Live.ResolveSkillFrameProfile(4415);
+            var fp37510 = Poe2Live.ResolveSkillFrameProfile(37510);
+            var fpLearned = Poe2Live.ResolveSkillFrameProfile(99999, learnedTotalMs: 1600f);
+            Assert(fp4415.StartupMs == 320f && fp37510.StartupMs == 400f && fp37510.ActiveMs == 460f
+                && fpLearned.StartupMs >= 450f && fpLearned.ActiveMs >= 350f,
+                $"Part 3a: SkillFrameProfile mismatch (4415={fp4415}, 37510={fp37510}, learned={fpLearned})");
+
+            // Dead-Time TTC: 420ms TTC with 180ms walk exit must now choose RollEscape (was WalkKite under old 360ms threshold)
+            var ttcHaz = new GroundHazard(8801, "Metadata/Effects/Effect", "BossEffect", new NumVec2(90f, 60f), 9.5f, 3.8f, 0f, TimeToImpactMs: 420f);
+            var ttcPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                new NumVec2(90f, 60f), cpSnap.Terrain, [ttcHaz], ttcHaz, [boss.Grid],
+                profile.Range, profile.Evasion, canDodgeRoll: true);
+            Assert(ttcPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape,
+                $"Part 3b: Tightened Dead-Time TTC (420ms) must trigger RollEscape, got {ttcPlan.Kind} ({ttcPlan.Reason})");
+
+            // Roll-In-Flight Dedup: follow-up tick 100ms after hazard_roll on SAME hazard must NOT dispatch hazard_walk!
+            var dedupSession = new POE2Radar.Overlay.Combat.CombatSessionState(7303, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var bossEff = new Poe2Live.EntityDot(
+                Id: 0xC0000088u, Address: 0x8888, Grid: new NumVec2(92f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var hazSnap = modalClosedSnap with { Entities = [boss, bossEff], CapturedAtUtc = vClock.UtcNow };
+            var hazRuntime = new T73DynamicRuntime(() => hazSnap, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, hazSnap.PlayerGrid, hazSnap.Vitals, hazSnap.Entities, hazSnap.Landmarks, hazSnap.Terrain, null, null, null));
+            var tRoll = svc.EvaluateSingleTick(hazSnap, world, arbiter, spec, dedupSession, hazRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tRoll.Trace.MovementInitiator == "hazard_roll",
+                $"Part 3c: First tick on close BossEffect must fire hazard_roll, got {tRoll.Trace.MovementInitiator}");
+            vClock.Advance(TimeSpan.FromMilliseconds(100));
+            hazSnap = hazSnap with { CapturedAtUtc = vClock.UtcNow };
+            var tDedup = svc.EvaluateSingleTick(hazSnap, world, arbiter, spec, dedupSession, hazRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tDedup.Trace.MovementInitiator != "hazard_walk" && dedupSession.RollInFlightDedupSkips >= 1,
+                $"Part 3c: 100ms post-roll tick on same hazard must suppress duplicate hazard_walk, got init={tDedup.Trace.MovementInitiator} skips={dedupSession.RollInFlightDedupSkips}");
+
+            // Preemptible Live Move Hold: inject urgent Boss Startup hazard during a 185ms kite_walk -> must preempt early!
+            var preemptSession = new POE2Radar.Overlay.Combat.CombatSessionState(7304, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var preemptInput = new T73MockInput();
+            var preemptArbiter = new InputArbiter(preemptInput, vClock);
+            int pollCount = 0;
+            var kiteBoss = boss with { Grid = new NumVec2(109f, 60f), World = new Vector3 { X = 109f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f } };
+            var castingBossAction = new Poe2Live.EntityActionState("skill_4415", 4415, Poe2Live.ActorActionPhase.Startup, 33f, 320f, 260f, 510f, ShapeHint: "Cone", Range: 24f, WidthOrRadius: 14f, HalfAngleDeg: 45f);
+            var preemptSnapBase = modalClosedSnap with { Entities = [kiteBoss], CapturedAtUtc = vClock.UtcNow };
+            var preemptRuntime = new T73DynamicRuntime(() =>
+            {
+                pollCount++;
+                return pollCount >= 2
+                    ? preemptSnapBase with { Entities = [kiteBoss with { Action = castingBossAction }], CapturedAtUtc = vClock.UtcNow }
+                    : preemptSnapBase;
+            }, preemptInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, preemptSnapBase.PlayerGrid, preemptSnapBase.Vitals, preemptSnapBase.Entities, preemptSnapBase.Landmarks, preemptSnapBase.Terrain, null, null, null));
+            var tPreempt = svc.EvaluateSingleTick(preemptSnapBase, world, preemptArbiter, spec, preemptSession, preemptRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(preemptSession.PreemptedMovesCount >= 1
+                && preemptInput.MouseDowns.Contains(MouseButton.Left)
+                && preemptInput.MouseUps.Contains(MouseButton.Left)
+                && tPreempt.SuggestedSleepMs <= 20,
+                $"Part 3d: Preemptible move hold must abort on Boss Startup and release LMB cleanly (preempted={preemptSession.PreemptedMovesCount}, sleep={tPreempt.SuggestedSleepMs}, init={tPreempt.Trace.MovementInitiator}, polls={pollCount}, reason={tPreempt.Trace.ChosenReason})");
+
+            // =========================================================================
+            // Part 4: 3D Centroid Projection, AimMode Split, Stationary Zero-Lead & Visual Servoing
+            // =========================================================================
+            Assert(MathF.Abs(boss.TorsoZOffsetWorld - 120f * 0.52f) < 0.1f,
+                $"Part 4a: EntityDot.TorsoZOffsetWorld must use ModelHeightWorld * 0.52 (62.4), got {boss.TorsoZOffsetWorld:F2}");
+            var zHover = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeAimWorldZ(boss, POE2Radar.Core.Combat.SkillAimMode.HoverEntityLock, 0f);
+            var zBallistic = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeAimWorldZ(boss, POE2Radar.Core.Combat.SkillAimMode.BallisticLead, 0f);
+            var zAoE = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeAimWorldZ(boss, POE2Radar.Core.Combat.SkillAimMode.GroundAoE, 0f);
+            Assert(zHover > zBallistic && zBallistic > zAoE && zAoE == 0f,
+                $"Part 4a: AimWorldZ ordering violated (hover={zHover:F1}, ballistic={zBallistic:F1}, aoe={zAoE:F1})");
+
+            var hoverSlot = new POE2Radar.Core.Combat.VerifiedSkillSlot(profile.Rotation[0], POE2Radar.Core.Combat.SkillBindingState.Confirmed, "ok", 46f, 0f, false, false, false, POE2Radar.Core.Combat.SkillDeliveryKind.InstantPoint);
+            var projSlot = new POE2Radar.Core.Combat.VerifiedSkillSlot(new POE2Radar.Core.Combat.CombatSkillRule { Name = "Lightning Arrow", Key = "RMB", Role = "clear" }, POE2Radar.Core.Combat.SkillBindingState.Confirmed, "ok", 46f, 70f, true, false, false, POE2Radar.Core.Combat.SkillDeliveryKind.LinearProjectile);
+            var aoeSlot = new POE2Radar.Core.Combat.VerifiedSkillSlot(new POE2Radar.Core.Combat.CombatSkillRule { Name = "Frost Bomb", Key = "W", Role = "combo" }, POE2Radar.Core.Combat.SkillBindingState.Confirmed, "ok", 46f, 0f, false, true, false, POE2Radar.Core.Combat.SkillDeliveryKind.GroundAoE);
+            Assert(POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveSkillAimMode(hoverSlot) == POE2Radar.Core.Combat.SkillAimMode.HoverEntityLock
+                && POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveSkillAimMode(projSlot) == POE2Radar.Core.Combat.SkillAimMode.BallisticLead
+                && POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveSkillAimMode(aoeSlot) == POE2Radar.Core.Combat.SkillAimMode.GroundAoE,
+                "Part 4b: ResolveSkillAimMode must classify MinionCommand->HoverEntityLock, LinearProjectile->BallisticLead, GroundAoE->GroundAoE");
+
+            var vel = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            vel.ObserveOne(0, boss.Id, new NumVec2(120f, 60f));
+            vel.ObserveOne(100, boss.Id, new NumVec2(120f, 63f)); // 30 cells/s south
+            var (aimHover, leadHover, _) = vel.ComputeModeAwareAimPoint(POE2Radar.Core.Combat.SkillAimMode.HoverEntityLock, new NumVec2(90f, 60f), boss.Id, new NumVec2(120f, 63f), 70f, 100, cpSnap.Terrain, isTargetStationaryAction: false, snapshotAgeSec: 0f);
+            var (aimBallistic, leadBallistic, _) = vel.ComputeModeAwareAimPoint(POE2Radar.Core.Combat.SkillAimMode.BallisticLead, new NumVec2(90f, 60f), boss.Id, new NumVec2(120f, 63f), 70f, 100, cpSnap.Terrain, isTargetStationaryAction: false, snapshotAgeSec: 0f);
+            var (aimStationary, leadStationary, _) = vel.ComputeModeAwareAimPoint(POE2Radar.Core.Combat.SkillAimMode.BallisticLead, new NumVec2(90f, 60f), boss.Id, new NumVec2(120f, 63f), 70f, 100, cpSnap.Terrain, isTargetStationaryAction: true, snapshotAgeSec: 0f);
+            Assert(leadHover == 0f && NumVec2.Distance(aimHover, new NumVec2(120f, 63f)) < 0.01f
+                && leadBallistic > 0.25f && aimBallistic.Y > 70f
+                && leadStationary == 0f && NumVec2.Distance(aimStationary, new NumVec2(120f, 63f)) < 0.01f,
+                $"Part 4c: Mode-aware aiming failed (hover={aimHover}, leadH={leadHover:F2}; ballistic={aimBallistic}, leadB={leadBallistic:F2}; stationary={aimStationary}, leadS={leadStationary:F2})");
+
+            // Closed-Loop Visual Servoing: moving Boss during an 80ms cast hold must trigger continuous MouseMove servo updates!
+            var servoSession = new POE2Radar.Overlay.Combat.CombatSessionState(7305, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var servoInput = new T73MockInput();
+            var servoArbiter = new InputArbiter(servoInput, vClock);
+            int servoPolls = 0;
+            var servoSnapBase = modalClosedSnap with { Entities = [boss], CapturedAtUtc = vClock.UtcNow };
+            var servoRuntime = new T73DynamicRuntime(() =>
+            {
+                var step = ++servoPolls;
+                var movedBoss = boss with
+                {
+                    Grid = new NumVec2(124f, 60f + step * 3.5f),
+                    World = new Vector3 { X = 124f * Poe2.WorldToGridRatio, Y = (60f + step * 3.5f) * Poe2.WorldToGridRatio, Z = 0f },
+                };
+                return servoSnapBase with { Entities = [movedBoss], CapturedAtUtc = DateTime.UtcNow };
+            }, servoInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, servoSnapBase.PlayerGrid, servoSnapBase.Vitals, servoSnapBase.Entities, servoSnapBase.Landmarks, servoSnapBase.Terrain, null, null, null));
+            var tServo = svc.EvaluateSingleTick(servoSnapBase, world, servoArbiter, spec, servoSession, servoRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tServo.CastAccepted
+                && servoSession.ServoAimAdjustments >= 2
+                && servoInput.MouseMoves.Count >= 3
+                && servoInput.MouseDowns.Contains(MouseButton.Right)
+                && servoInput.MouseUps.Contains(MouseButton.Right),
+                $"Part 4d: Closed-loop visual servoing must track moving Boss during cast hold (accepted={tServo.CastAccepted}, servoAdj={servoSession.ServoAimAdjustments}, moves={servoInput.MouseMoves.Count})");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Test 74: Live-derived behavioral tests from inc_20261221_001351_460_playerdeath.json:
+    /// 1) Long-range fan shockwave (skill_36057/3559/35554) 2D Sector SDF Cone detection + tangential sidestep escape.
+    /// 2) Swept-Segment CCD + Hard Danger Mask forbidding rolls that pass underneath/through the Boss exclusion zone.
+    /// 3) BossEffect IFF false-alarm suppression (idle Boss distant ambient effect ignored) + Control Effort (exitMs<=80ms -> WalkKite).
+    /// 4) Minimum-Intervention roll budgeting & Deadband/Hysteresis (no emergency_roll_kite at dist=25, no corner_breakout_roll at dist=47).
+    /// </summary>
+    private static void Test74_ConeShockwaveSdfSweptCcdAndMinimumInterventionDps()
+    {
+        var rootDir = Path.Combine(Path.GetTempPath(), $"poe2_min_interv_t74_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            var openTerrain = new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(160, 160), 160, 160);
+            var profile = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
+
+            // =========================================================================
+            // Part 1: Fan Shockwave 2D Sector SDF (Cone) & Tangential Sidestep Escape
+            // =========================================================================
+            var p36057 = Poe2Live.ResolveSkillFrameProfile(36057);
+            var p3559 = Poe2Live.ResolveSkillFrameProfile(3559);
+            var p35554 = Poe2Live.ResolveSkillFrameProfile(35554);
+            Assert(p36057.ShapeHint == "Cone" && p36057.Range >= 36f && p36057.HalfAngleDeg >= 45f
+                && p3559.ShapeHint == "Cone" && p3559.Range >= 36f
+                && p35554.ShapeHint == "Cone" && p35554.Range >= 36f,
+                $"Part 1a: Live shockwave SkillIds must map to long-range Cone profiles (36057={p36057}, 3559={p3559}, 35554={p35554})");
+
+            var shockwaveAct = new Poe2Live.EntityActionState(
+                "skill_36057", 36057, Poe2Live.ActorActionPhase.Startup,
+                ElapsedMs: 66f, StartupMs: p36057.StartupMs, ActiveMs: p36057.ActiveMs, RecoveryMs: p36057.RecoveryMs,
+                DestinationGrid: null, ShapeHint: p36057.ShapeHint, Range: p36057.Range,
+                WidthOrRadius: p36057.WidthOrRadius, HalfAngleDeg: p36057.HalfAngleDeg);
+            var bossAt100 = new Poe2Live.EntityDot(
+                Id: 50, Address: 0x5050, Grid: new NumVec2(100f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/SwollenMiller/SwollenMillerBoss@1",
+                HpCur: 400, HpMax: 500, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Rotation: float.NaN, Action: shockwaveAct);
+            var playerAt26 = new NumVec2(126f, 60f); // 26 cells east of Boss: outside old 22-cell cone, inside 38-cell shockwave!
+
+            var coneHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [bossAt100], playerAt26, velocityTracker: null, latencyBudgetMs: 120f);
+            Assert(coneHazards.Count == 1
+                && coneHazards[0].Shape == HazardShapeKind.Cone
+                && coneHazards[0].Direction.X > 0.95f
+                && WorldModel.IsPointInsideHazard(playerAt26, coneHazards[0], 0f),
+                $"Part 1b: skill_36057 at 26 cells must synthesize player-aimed Cone covering player, got count={coneHazards.Count}");
+
+            var conePlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                playerAt26, openTerrain, coneHazards, coneHazards[0], [bossAt100.Grid],
+                profile.Range, profile.Evasion, canDodgeRoll: true);
+            var coneEscapeDir = NumVec2.Normalize(conePlan.TargetGrid - playerAt26);
+            var radialAlign = MathF.Abs(NumVec2.Dot(coneEscapeDir, coneHazards[0].Direction));
+            Assert(conePlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape
+                && radialAlign < 0.45f,
+                $"Part 1c: Cone shockwave escape must sidestep tangentially (|dot|<0.45), NOT retreat radially (kind={conePlan.Kind}, align={radialAlign:F2}, target={conePlan.TargetGrid})");
+
+            // =========================================================================
+            // Part 2: Swept-Segment CCD + Hard Danger Mask (Never Roll Under Boss!)
+            // =========================================================================
+            // Build arena where West is walled off behind player at (90,60), Boss stands East at (100,60),
+            // and a hazard sits behind/on player at (86,60): a naive 22-cell endpoint planner would pick (112,60)
+            // directly PAST the Boss, making an 8-cell roll plunge straight into Boss feet at (98,60)!
+            var ccdCells = Act1CombatBenchmark.CreateOpenArena(160, 160);
+            for (int y = 0; y < 160; y++)
+                for (int x = 0; x <= 84; x++)
+                    ccdCells[y * 160 + x] = 0;
+            var ccdTerrain = new Poe2Live.TerrainData(ccdCells, 160, 160);
+            var playerAt90 = new NumVec2(90f, 60f);
+            var bossEast = new NumVec2(100f, 60f);
+            var westHazard = new GroundHazard(7401, "Metadata/Effects/Slam", "Slam", new NumVec2(86f, 60f), 8.5f, 4.0f, 4f, TimeToImpactMs: 250f);
+
+            var ccdPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                playerAt90, ccdTerrain, [westHazard], westHazard, [bossEast],
+                profile.Range, profile.Evasion, canDodgeRoll: true);
+            var ccdDir = NumVec2.Normalize(ccdPlan.TargetGrid - playerAt90);
+            var rollEnd = playerAt90 + ccdDir * MathF.Min(profile.Evasion.DodgeRollDistance, NumVec2.Distance(playerAt90, ccdPlan.TargetGrid));
+            var sweptBossClear = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeSweptMinMonsterDist(playerAt90, rollEnd, [bossEast]);
+            Assert(ccdPlan.Kind is POE2Radar.Core.Combat.PositioningMoveKind.RollEscape or POE2Radar.Core.Combat.PositioningMoveKind.WalkKite
+                && sweptBossClear >= 7.5f
+                && NumVec2.Dot(ccdDir, new NumVec2(1f, 0f)) < 0.55f,
+                $"Part 2: Swept-Segment CCD must forbid rolling through Boss at (100,60) (kind={ccdPlan.Kind}, sweptMinMob={sweptBossClear:F1}, dir={ccdDir}, target={ccdPlan.TargetGrid})");
+
+            // =========================================================================
+            // Part 3: BossEffect IFF False-Alarm Suppression + Control Effort (exitMs<=80ms)
+            // =========================================================================
+            var idleBossFar = bossAt100 with { Action = null, Grid = new NumVec2(138f, 60f) }; // 38 cells from player at (100,60)
+            var playerAt100 = new NumVec2(100f, 60f);
+            var phantomEffect = new Poe2Live.EntityDot(
+                Id: 0xC00000A1u, Address: 0, Grid: new NumVec2(110f, 60f), World: default, // dp=10, db=28, idle Boss -> friendly/ambient noise!
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var iffHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [idleBossFar, phantomEffect], playerAt100, velocityTracker: null);
+            Assert(iffHazards.Count == 0,
+                $"Part 3a: Idle Boss distant Metadata/Effects/Effect (dp=10, db=28) must be rejected by IFF gate, got {iffHazards.Count}");
+
+            // Edge-graze hazard: radius=9.5, center at (109.5, 60) -> player at (100, 60) has clearance=0, exitDist=2.5 cells -> exitMs=96ms?
+            // Put center at (111.3, 60): clearance=+1.8 (inside margin 3.2), exitDist=2.5-1.8=0.7 cells -> exitMs=27ms, ttc=160ms -> MUST WalkKite, NOT RollEscape!
+            var grazeHaz = new GroundHazard(7402, "Metadata/Effects/Effect", "BossEffect", new NumVec2(111.3f, 60f), 9.5f, 3.8f, 11.3f, TimeToImpactMs: 160f);
+            var grazePlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                playerAt100, openTerrain, [grazeHaz], grazeHaz, [idleBossFar.Grid],
+                profile.Range, profile.Evasion, canDodgeRoll: true);
+            Assert(grazePlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite,
+                $"Part 3b: Control Effort Cost must choose WalkKite (not Space roll) for tiny edge graze (exit=27ms, ttc=160ms), got {grazePlan.Kind} ({grazePlan.Reason})");
+
+            // =========================================================================
+            // Part 4: Minimum-Intervention Roll Budgeting & Deadband / Hysteresis
+            // =========================================================================
+            var hub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "hub"));
+            profile.Id = "t74_witch";
+            profile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule
+                {
+                    Name = "Minion Command / Dot",
+                    Key = "RMB",
+                    Role = "clear",
+                    SkillCategory = "MinionCommand",
+                    CooldownMs = 200,
+                    MinManaPct = 0f,
+                    MaxRange = 46f,
+                    HoldMs = 60,
+                    Priority = 70,
+                },
+            ];
+            hub.Profiles.Save(profile);
+            hub.SetManualProfile(profile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
+            var vClock = new VirtualClock();
+            var mockInput = new T73MockInput();
+            var arbiter = new InputArbiter(mockInput, vClock);
+            var world = new WorldModel(vClock);
+            var svc = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub, vClock);
+            var spec = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: "T74_MinIntervention", IsBossEncounter: true, EngageRadius: 56f, AllowChase: true, DodgeHazards: true);
+
+            static float[] BuildT74Cam(float cx, float cy)
+            {
+                float wx = cx * Poe2.WorldToGridRatio, wy = cy * Poe2.WorldToGridRatio;
+                const float s = 0.0018f;
+                return [s, 0f, 0f, 0f, 0f, s, 0f, 0f, 0f, -s * 0.65f, 0f, 0f, -wx * s, -wy * s, 0f, 1f];
+            }
+
+            // 4a: Low HP (40% < 52%) at safe mid-range (dist = 25 cells) -> MUST Attack in Deadband, NEVER kite_roll!
+            var session4a = new POE2Radar.Overlay.Combat.CombatSessionState(7401, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var midBoss = bossAt100 with { Action = null, Grid = new NumVec2(125f, 60f), World = new Vector3 { X = 125f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f } };
+            var snap4a = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_1", AreaLevel: 2, AreaHash: 0x7401, MapVisible: false,
+                PlayerGrid: playerAt100, PlayerWorld: new Vector3 { X = 100f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                PlayerName: "TestWitch", PlayerLevel: 2, Vitals: new Poe2Live.Vitals(22, 54, 68, 68, 0, 0),
+                Entities: [midBoss], Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: openTerrain, ExploredCount: 100, IsCellExplored: static (_, _) => true,
+                CameraMatrix: BuildT74Cam(100f, 60f), WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                CapturedAtUtc: vClock.UtcNow);
+            var rt4a = new T73DynamicRuntime(() => snap4a, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7401), 2, snap4a.PlayerGrid, snap4a.Vitals, snap4a.Entities, snap4a.Landmarks, snap4a.Terrain, null, null, null));
+            var tick4a = svc.EvaluateSingleTick(snap4a, world, arbiter, spec, session4a, rt4a, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick4a.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack
+                && tick4a.Trace.MovementInitiator != "kite_roll",
+                $"Part 4a: Low HP (40%) at safe dist=25 must Attack in Deadband instead of kite_roll, got kind={tick4a.Trace.ChosenKind} init={tick4a.Trace.MovementInitiator} reason={tick4a.Trace.ChosenReason}");
+
+            // 4b: Corner-trapped at safe distance (dist = 47 cells, mimicking 758792ms live trace) -> MUST NOT fire corner_breakout_roll!
+            var cornerCells = new byte[120 * 120];
+            for (int y = 16; y <= 100; y++)
+                for (int x = 16; x <= 100; x++)
+                    cornerCells[y * 120 + x] = 1;
+            var cornerTerrain = new Poe2Live.TerrainData(cornerCells, 120, 120);
+            var playerCorner = new NumVec2(97f, 97f);
+            var farBoss = bossAt100 with { Action = null, Grid = new NumVec2(64f, 64f), World = new Vector3 { X = 64f * Poe2.WorldToGridRatio, Y = 64f * Poe2.WorldToGridRatio, Z = 0f } }; // dist = 46.7 cells
+            var session4b = new POE2Radar.Overlay.Combat.CombatSessionState(7402, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var snap4b = snap4a with
+            {
+                PlayerGrid = playerCorner,
+                PlayerWorld = new Vector3 { X = 97f * Poe2.WorldToGridRatio, Y = 97f * Poe2.WorldToGridRatio, Z = 0f },
+                Vitals = new Poe2Live.Vitals(54, 54, 68, 68, 0, 0),
+                Entities = [farBoss],
+                Terrain = cornerTerrain,
+                CameraMatrix = BuildT74Cam(97f, 97f),
+            };
+            var rt4b = new T73DynamicRuntime(() => snap4b, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7401), 2, snap4b.PlayerGrid, snap4b.Vitals, snap4b.Entities, snap4b.Landmarks, snap4b.Terrain, null, null, null));
+            var tick4b = svc.EvaluateSingleTick(snap4b, world, arbiter, spec, session4b, rt4b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick4b.Trace.MovementInitiator != "corner_breakout_roll",
+                $"Part 4b: Corner-trapped at safe dist=46.7 must NEVER fire corner_breakout_roll, got kind={tick4b.Trace.ChosenKind} init={tick4b.Trace.MovementInitiator}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Test 75: Live-derived behavioral tests from inc_20261221_051707_138_scriptlivelock.json:
+    /// 1) LOS-clipped Visibility Footprint (radius 36 covers full wide corridor without revealing through solid walls).
+    /// 2) Connected Frontier Clustering + tiny-sliver filtering + Heading Continuity + Spawn anti-backtracking.
+    /// 3) FrontierCommitmentController persistence across brief combat kite detours + progress-timeout blacklisting.
+    /// 4) End-to-end 220x60 wide-corridor exploration sweep with zero backtracking toward spawn.
+    /// </summary>
+    private static void Test75_LosVisibilityFootprintFrontierCommitmentAndAntiOscillation()
+    {
+        // =========================================================================
+        // Part 1: LOS-Clipped Visibility Footprint & Wall Occlusion
+        // =========================================================================
+        const int w1 = 120, h1 = 120;
+        var walk1 = new byte[w1 * h1];
+        for (int y = 10; y <= 109; y++)
+            for (int x = 10; x <= 109; x++)
+                walk1[y * w1 + x] = 1;
+        // Solid wall at x = 70 separating eastern room (x > 70) from player at (60, 60)
+        for (int y = 10; y <= 109; y++)
+            walk1[y * w1 + 70] = 0;
+
+        var terrain1 = new Poe2Live.TerrainData(walk1, w1, h1);
+        var tracker = new ExplorationTracker();
+        tracker.Update(60f, 60f, new AreaIdentity("G1_1", 0x7501), terrain1);
+
+        Assert(tracker.IsExplored(60, 34) && tracker.IsExplored(60, 86) && tracker.IsExplored(30, 60),
+            "Part 1a: LOS Visibility Footprint (r=36) must reveal open corridor >= 26 cells away (eliminating 12-cell side fringes)");
+        Assert(!tracker.IsExplored(78, 60) && !tracker.IsExplored(82, 60),
+            "Part 1b: LOS Visibility Footprint must NEVER reveal cells behind a solid wall (x=70)");
+        Assert(tracker.SpawnOrigin is { } sp && NumVec2.Distance(sp, new NumVec2(60f, 60f)) < 0.5f,
+            "Part 1c: ExplorationTracker must record SpawnOrigin on zone entry");
+        Assert(tracker.GetSectorVisitCount(60, 60) >= 1,
+            "Part 1c: ExplorationTracker must increment coarse visit heatmap");
+
+        // =========================================================================
+        // Part 2: Connected Frontier Clustering, Sliver Filtering & Heading Continuity
+        // =========================================================================
+        const int w2 = 160, h2 = 100;
+        var walk2 = new byte[w2 * h2];
+        for (int y = 10; y < 90; y++)
+            for (int x = 10; x < 150; x++)
+                walk2[y * w2 + x] = 1;
+
+        // Player at (80, 50), heading East (+1, 0), spawn at (20, 50).
+        // Everything explored EXCEPT:
+        // - Tiny 2-cell wall sliver behind player at (60, 50) (dist=20)
+        // - Large macro unexplored wing ahead East at x >= 112 (dist=32)
+        bool IsExp2(int gx, int gy)
+        {
+            if (gx >= 112) return false;
+            if (gx is >= 59 and <= 61 && gy is >= 49 and <= 51) return false; // tiny sliver behind player
+            return true;
+        }
+        var ctx2 = new FrontierSearchContext(
+            HeadingX: 1f, HeadingY: 0f,
+            SpawnX: 20f, SpawnY: 50f,
+            MinClusterCells: 6);
+        var ft2 = FrontierExplorer.FindBestFrontier(walk2, w2, h2, 80, 50, IsExp2, minDist: 18, maxDist: 260, context: ctx2);
+        Assert(ft2 is { } f2 && f2.X >= 110 && f2.ClusterSize >= 20,
+            $"Part 2a: Connected Frontier Clustering must ignore nearby tiny sliver behind player and pick East macro wing, got {ft2}");
+
+        // Symmetric West (x <= 40) vs East (x >= 120) wings with East heading -> must pick East, not oscillate West!
+        bool IsExpSym(int gx, int gy) => gx > 40 && gx < 120;
+        var ftSym = FrontierExplorer.FindBestFrontier(walk2, w2, h2, 80, 50, IsExpSym, minDist: 18, maxDist: 260,
+            context: new FrontierSearchContext(HeadingX: 1f, HeadingY: 0f));
+        Assert(ftSym is { } fSym && fSym.X >= 118,
+            $"Part 2b: Heading Continuity must choose East wing over symmetric West wing, got {ftSym}");
+
+        // =========================================================================
+        // Part 3: FrontierCommitmentController Persistence Across Kite Detour & Blacklisting
+        // =========================================================================
+        var ctrl = new FrontierCommitmentController();
+        var t0 = new DateTime(2026, 12, 21, 13, 0, 0, DateTimeKind.Utc);
+        // Move player East from (70,50) -> (80,50) so East heading is established and East wing is committed
+        ctrl.SelectOrMaintainTarget(0x7502, walk2, w2, h2, 70f, 50f, IsExpSym, t0, minDist: 18, maxDist: 260);
+        var committedEast = ctrl.SelectOrMaintainTarget(0x7502, walk2, w2, h2, 80f, 50f, IsExpSym, t0.AddMilliseconds(400), minDist: 18, maxDist: 260);
+        Assert(committedEast is { } ce && ce.X >= 118,
+            $"Part 3a: Controller must commit to East wing after moving East, got {committedEast}");
+
+        // Combat kite pulls player 14 cells West to (66,50) (closer to West wing at x=40 than East wing at x=120!):
+        // Commitment hysteresis + heading EMA must still resist flipping West on the very next tick!
+        var afterDetour = ctrl.SelectOrMaintainTarget(0x7502, walk2, w2, h2, 66f, 50f, IsExpSym, t0.AddMilliseconds(900), minDist: 18, maxDist: 260);
+        Assert(afterDetour is { } ad && ad.X >= 118,
+            $"Part 3b: Committed East frontier must survive a brief 14-cell combat kite detour without flipping West, got {afterDetour}");
+
+        // Progress timeout (4.0s stalled at (66,50)): must blacklist East neighborhood and reroute cleanly to West wing!
+        var afterTimeout = ctrl.SelectOrMaintainTarget(0x7502, walk2, w2, h2, 66f, 50f, IsExpSym, t0.AddMilliseconds(5000), minDist: 18, maxDist: 260);
+        Assert(ctrl.ActiveBlacklistCount >= 1 && afterTimeout is { } at && at.X <= 42,
+            $"Part 3c: Stalled committed frontier must be blacklisted after progress timeout and reroute to West wing (bl={ctrl.ActiveBlacklistCount}, target={afterTimeout})");
+
+        // =========================================================================
+        // Part 4: End-to-End 220x56 Wide-Corridor Sweep With Zero Backtracking to Spawn
+        // =========================================================================
+        const int w4 = 220, h4 = 56;
+        var walk4 = new byte[w4 * h4];
+        for (int y = 6; y < h4 - 6; y++)
+            for (int x = 6; x < w4 - 6; x++)
+                walk4[y * w4 + x] = 1;
+        var terrain4 = new Poe2Live.TerrainData(walk4, w4, h4);
+        var exp4 = new ExplorationTracker();
+        var ctrl4 = new FrontierCommitmentController();
+        var pos = new NumVec2(18f, 28f);
+        var now4 = t0;
+        var maxX = pos.X;
+        var backtrackCount = 0;
+
+        for (int step = 0; step < 30; step++)
+        {
+            exp4.Update(pos.X, pos.Y, new AreaIdentity("G1_1", 0x7504), terrain4);
+            var target = ctrl4.SelectOrMaintainTarget(0x7504, walk4, w4, h4, pos.X, pos.Y, exp4.IsExplored, now4, minDist: 18, maxDist: 260);
+            if (target is null) break;
+            var dir = new NumVec2(target.Value.X - pos.X, target.Value.Y - pos.Y);
+            var len = dir.Length();
+            if (len < 1f) break;
+            var prevX = pos.X;
+            pos += (dir / len) * MathF.Min(12f, len);
+            if (pos.X > maxX) maxX = pos.X;
+            if (prevX >= 50f && pos.X < prevX - 3f)
+                backtrackCount++;
+            now4 = now4.AddMilliseconds(350);
+            if (pos.X >= 185f) break;
+        }
+
+        Assert(maxX >= 185f && backtrackCount == 0,
+            $"Part 4: Wide 44-cell corridor sweep must advance monotonically to East end (maxX={maxX:F1} >= 185) with ZERO backtracking to spawn (backtracks={backtrackCount})");
+    }
+
+    /// <summary>
+    /// Test 76: Unified verification of:
+    /// 1) KnownMapCoveragePlanner (AOI-radius Set Cover + 2-opt TSP + Rare .tdt Semantic Tile Prior + connected component filter).
+    /// 2) Global Supervisory Modal Guard inside ScriptHostContext.EnsureInputReady (closes Checkpoint UI outside combat, never blind-Escs).
+    /// 3) Multi-monster pack density Hard Mask in TacticalPositioningEngine (never rolls into a denser monster pack).
+    /// 4) Declarative Honorbuddy-style Mission DSL (KillBoss/NavTo/TalkTo/EnterZone/RunMission) &amp; concise 00_act1_mission.js.
+    /// </summary>
+    private static void Test76_KnownMapCoverageGlobalModalPackSafeRollAndDeclarativeMissionDsl()
+    {
+        var t0 = new DateTime(2026, 12, 21, 14, 0, 0, DateTimeKind.Utc);
+
+        // =========================================================================
+        // Part 1: Known-Map Global Coverage (AOI Set Cover + TSP + Rare .tdt Prior)
+        // =========================================================================
+        const int w = 520, h = 220;
+        var walk = new byte[w * h];
+        // Main connected corridor (x=20..480, y=40..160) with native clearance nibbles 1..5
+        for (int y = 40; y < 160; y++)
+        {
+            for (int x = 20; x < 480; x++)
+            {
+                var wallDist = Math.Min(Math.Min(x - 20, 479 - x), Math.Min(y - 40, 159 - y));
+                walk[y * w + x] = (byte)Math.Clamp(wallDist + 1, 1, 5);
+            }
+        }
+        // Disconnected unreachable island (x=20..80, y=180..210) separated by solid wall y=160..179
+        for (int y = 180; y < 210; y++)
+            for (int x = 20; x < 80; x++)
+                walk[y * w + x] = 3;
+
+        var terrain = new Poe2Live.TerrainData(walk, w, h);
+        var tilePaths = new List<Poe2Live.TilePathEntry>
+        {
+            new("Art/Models/Terrain/Road_Straight_01.tdt", new NumVec2(240f, 100f), 85),        // boring + frequent
+            new("Art/Models/Terrain/Act1/SwollenBossChamber.tdt", new NumVec2(430f, 100f), 1), // rare singleton POI!
+            new("Art/Models/Terrain/Act1/IslandDecoration.tdt", new NumVec2(50f, 195f), 1),    // unreachable island
+        };
+
+        var rarePois = KnownMapCoveragePlanner.ExtractRareTilePois(tilePaths);
+        Assert(rarePois.Count == 2 && rarePois.Any(r => r.Label == "SwollenBossChamber"),
+            $"Part 1a: Rare tile prior must extract singleton .tdt POIs and exclude boring Road tiles, got count={rarePois.Count}");
+
+        var planner = new KnownMapCoveragePlanner();
+        var wp1 = planner.SelectNextWaypoint(0x7601, terrain, 40f, 100f, t0, tilePaths: tilePaths);
+        var allWps = planner.SnapshotRemainingWaypoints(40f, 100f);
+        Assert(wp1.HasValue && allWps.Count is >= 2 and <= 12,
+            $"Part 1b: 520x220 known map must compress into compact AOI Watchman Route (2..12 waypoints), got {allWps.Count}");
+        Assert(allWps.All(wp => wp.Y < 165),
+            "Part 1c: Connected-component filter must exclude waypoints on unreachable map islands");
+        Assert(allWps.Any(wp => wp.Kind == CoverageWaypointKind.RareTilePoi && wp.Label.Contains("SwollenBossChamber")),
+            "Part 1d: Known-map tour must include reachable rare .tdt Boss chamber POI");
+
+        // Dynamic obstacle blacklist: blocking wp1 must immediately advance to a different waypoint
+        planner.MarkBlockedNear(wp1!.Value.X, wp1.Value.Y, t0.AddMilliseconds(200));
+        var wpAfterBlock = planner.SelectNextWaypoint(0x7601, terrain, 40f, 100f, t0.AddMilliseconds(300), tilePaths: tilePaths);
+        Assert(wpAfterBlock.HasValue && (wpAfterBlock.Value.X != wp1.Value.X || wpAfterBlock.Value.Y != wp1.Value.Y),
+            $"Part 1e: Blocking active waypoint must immediately advance to next tour waypoint (prev=({wp1.Value.X},{wp1.Value.Y}), next={wpAfterBlock})");
+
+        // =========================================================================
+        // Part 2: Global Supervisory Modal Guard outside combat
+        // =========================================================================
+        var modalOpen = true;
+        var escTaps = 0;
+        var modalInput = new T73MockInput();
+        var vClock = new VirtualClock(t0);
+        var modalSnap = () => new ScriptGameSnapshot(
+            InGame: true, IsFocused: true, AreaCode: "G1_1", AreaLevel: 2, AreaHash: 0x7602, MapVisible: false,
+            PlayerGrid: new NumVec2(60f, 60f), PlayerWorld: default, PlayerName: "ModalTest", PlayerLevel: 2,
+            Vitals: new Poe2Live.Vitals(100, 100, 50, 50, 0, 0),
+            Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: terrain, ExploredCount: 10, IsCellExplored: static (_, _) => true,
+            CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+            ModalOverlay: modalOpen
+                ? new Poe2Live.ModalOverlayInfo(true, "checkpoint_travel_panel", "CheckpointTravel", 41)
+                : Poe2Live.ModalOverlayInfo.Closed);
+
+        var modalRuntime = new T73DynamicRuntime(() =>
+        {
+            if (modalInput.TappedKeys.Count > escTaps && modalInput.TappedKeys[^1] == 0x1B)
+            {
+                escTaps = modalInput.TappedKeys.Count;
+                modalOpen = false;
+            }
+            return modalSnap();
+        }, modalInput, vClock);
+
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(tmpDir);
+            var ctx = new ScriptHostContext(modalRuntime, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            Assert(ctx.EnsureInputReady("nav:stepToward", needsMouse: true), "Part 2a: EnsureInputReady must succeed while focused");
+            Assert(ctx.GlobalModalDismissCount == 1 && !modalOpen,
+                $"Part 2b: Global Modal Guard must send Esc to close Checkpoint modal (dismisses={ctx.GlobalModalDismissCount}, stillOpen={modalOpen})");
+
+            // Calling EnsureInputReady again with modal closed must NEVER blind-press Esc
+            var tapsBefore = modalInput.TappedKeys.Count;
+            vClock.Advance(TimeSpan.FromSeconds(1));
+            Assert(ctx.EnsureInputReady("nav:stepToward2", needsMouse: true), "Part 2c: EnsureInputReady must succeed when modal is closed");
+            Assert(modalInput.TappedKeys.Count == tapsBefore,
+                "Part 2d: Global Modal Guard must NEVER blind-press Esc when no modal panel is open");
+
+            // =========================================================================
+            // Part 3: Multi-Monster Pack Repulsion (never roll into dense monster pack)
+            // =========================================================================
+            var arenaWalk = new byte[120 * 120];
+            for (int y = 10; y < 110; y++)
+                for (int x = 10; x < 110; x++)
+                    arenaWalk[y * 120 + x] = 5;
+            var arenaTerrain = new Poe2Live.TerrainData(arenaWalk, 120, 120);
+            var playerPos = new NumVec2(60f, 60f);
+            // Urgent Circle slam centered slightly West of player so East looks slightly shorter to exit,
+            // BUT East (+X) has a dense 5-monster pack at (70..75, 58..62) while West/South is open!
+            var slamHazard = new GroundHazard(
+                EntityId: 7601,
+                Metadata: "Metadata/Effects/BossSlam",
+                ShortName: "BossSlam",
+                Grid: new NumVec2(58f, 60f),
+                Radius: 9.5f,
+                DistanceFromPlayer: 2.0f,
+                ThreatWeight: 3.0f,
+                Shape: HazardShapeKind.Circle,
+                TimeToImpactMs: 260f);
+            var denseEastPack = new NumVec2[]
+            {
+                new(70f, 60f), new(72f, 58f), new(72f, 62f), new(74f, 60f), new(71f, 60f),
+            };
+            var rangedPolicy = new POE2Radar.Core.Combat.CombatRangePolicy
+            {
+                PreferredMinRange = 20f,
+                PreferredMaxRange = 42f,
+                ForbidRollIntoMonsters = true,
+                MinLandingMonsterClearance = 10f,
+                MaxAcceptableLandingEnemies = 0,
+            };
+            var evasionPolicy = new POE2Radar.Core.Combat.CombatEvasionPolicy
+            {
+                Enabled = true,
+                BaseHazardMargin = 2.5f,
+                DodgeRollDistance = 8f,
+                MonsterDensityPenaltyWeight = 80f,
+            };
+
+            var escapePlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                playerPos, arenaTerrain, [slamHazard], slamHazard, denseEastPack,
+                rangedPolicy, evasionPolicy, canDodgeRoll: true);
+            Assert(escapePlan.Kind is POE2Radar.Core.Combat.PositioningMoveKind.RollEscape or POE2Radar.Core.Combat.PositioningMoveKind.WalkKite,
+                $"Part 3a: Must find valid hazard escape, got {escapePlan.Kind} ({escapePlan.Reason})");
+            Assert(escapePlan.LandingNearbyEnemies == 0 && escapePlan.TargetGrid.X <= 65f,
+                $"Part 3b: Pack-safe evasion must NEVER escape into the dense East monster pack (target=({escapePlan.TargetGrid.X:F1},{escapePlan.TargetGrid.Y:F1}), nearby={escapePlan.LandingNearbyEnemies})");
+
+            // =========================================================================
+            // Part 4: Declarative Honorbuddy-style Mission DSL & 00_act1_mission.js
+            // =========================================================================
+            var missionCode = storage.Read("00_act1_mission.js");
+            Assert(!string.IsNullOrWhiteSpace(missionCode) && missionCode!.Split('\n').Length <= 50,
+                $"Part 4a: Built-in 00_act1_mission.js must be concise (<= 50 lines), got {missionCode?.Split('\n').Length ?? 0}");
+            var syn = ScriptEngine.ValidateSyntax(missionCode!);
+            Assert(syn.Ok, $"Part 4b: 00_act1_mission.js syntax error: {syn.Error}");
+
+            var simScenario = SimScenarios.ClearfellCampaign();
+            var simRt = new OfflineSimulatorRuntime(simScenario, t0);
+            using var engine = new ScriptEngine(simRt, storage);
+            const string dslTestScript = """
+                const r1 = NavTo("Una|乌娜|烏娜", { timeoutMs: 3000 });
+                const r2 = LootNearby({ maxDist: 30 });
+                const r3 = AllocatePassives({});
+                const r4 = RunMission([
+                  { zone: "G1_town", action: "TalkTo", target: "Una|乌娜|烏娜", milestone: "t76_una" }
+                ], { maxPasses: 1 });
+                script.set("t76_ok", !!(r1 && r2 && r3 && r4 && r4.ok));
+                """;
+            Assert(engine.RunCode(dslTestScript, "t76_dsl.js", dryRun: true), "Part 4c: Failed to run Mission DSL script");
+            Assert(engine.WaitForExit(10_000), "Part 4d: Mission DSL script timed out");
+            var status = engine.GetStatus();
+            Assert(status.LastError == null, $"Part 4e: Mission DSL script threw error: {status.LastError}");
+            Assert(storage.GetState("t76_ok", false) is true, "Part 4f: All Mission DSL top-level verbs (NavTo/LootNearby/AllocatePassives/RunMission) must execute cleanly");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 }

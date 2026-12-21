@@ -117,10 +117,11 @@ public sealed record InputCapabilities(
 
 public sealed record InputExecutionOptions(
     InputExecutionMode Mode = InputExecutionMode.HybridBackgroundKeys,
-    bool AutoFocusOnStart = false,
+    bool AutoFocusOnStart = true,
     bool RestoreCursorAfterClick = true,
     string RemoteEndpoint = "http://127.0.0.1:7788",
-    string RemoteToken = "");
+    string RemoteToken = "",
+    bool AutoRefocusOnLoss = true);
 
 /// <summary>
 /// Foreground SendInput driver with optional instant cursor save-and-restore around clicks so
@@ -689,6 +690,7 @@ public sealed class SwappableScriptInput : IScriptInput, IDisposable
     public InputCapabilities Capabilities => Volatile.Read(ref _active).Capabilities;
 
     public bool AutoFocusOnStart => Options.AutoFocusOnStart;
+    public bool AutoRefocusOnLoss => Options.AutoRefocusOnLoss;
 
     public void Configure(InputExecutionOptions options)
     {

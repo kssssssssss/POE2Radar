@@ -19,6 +19,7 @@ internal sealed class ScriptHostApi
     public QuestApi Quest { get; }
     public BuildApi Build { get; }
     public LootApi Loot { get; }
+    public MissionApi Mission { get; }
     public ScriptMetaApi Script { get; }
     public DryRunInputGuard? DryRunGuard => _ctx.DryRunGuard;
     public CombatSessionState CombatSession => _ctx.CombatSession;
@@ -50,6 +51,8 @@ internal sealed class ScriptHostApi
         Combat.BindStepToward(Nav.stepToward);
         Build = new BuildApi(_ctx, Game, Player, World, Combat, Input, _ctx.CombatHub.Builds);
         Loot = new LootApi(_ctx, Player, World, Nav, Input, Build.GetPreferredWeaponTypes);
+        Combat.BindLoot(Loot.pickupNearby);
+        Mission = new MissionApi(_ctx, Game, Player, World, Nav, Combat, Ui, Loot, Build);
         Script = new ScriptMetaApi(_ctx);
     }
 

@@ -51,7 +51,9 @@ public sealed record CombatEncounterResult(
     int HazardsDodgeDisplaced = 0,
     int HazardsDodgedConfirmed = 0,
     int HazardsDodgeFailedHit = 0,
-    int HazardsDodgeUnconfirmed = 0);
+    int HazardsDodgeUnconfirmed = 0,
+    int WhiffPunishAttacks = 0,
+    int StutterStepsExecuted = 0);
 
 internal sealed class PendingActionEvidence
 {
@@ -62,12 +64,19 @@ internal sealed class PendingActionEvidence
     public uint? TargetId { get; init; }
     public int TargetHpBefore { get; init; }
     public uint HazardId { get; init; }
+    public BossForecast? Forecast { get; init; }
+    public GroundHazard? TriggerHazard { get; init; }
     public NumVec2 HazardCenter { get; init; }
     public float HazardRadius { get; init; }
     public NumVec2 PlayerPosBefore { get; init; }
     public int PlayerHpBefore { get; init; }
+    public string SkillKey { get; init; } = "";
+    public string SkillRole { get; init; } = "";
+    public int PlayerManaBefore { get; init; }
+    public bool HadObservedSkillBar { get; init; }
     public long DispatchedAtMs { get; init; }
     public bool DisplacedRecorded { get; set; }
+    public bool ZeroEffectEvaluated { get; set; }
     public bool Settled { get; set; }
 }
 
@@ -90,15 +99,30 @@ public sealed class CombatSessionState
     private const int MaxTraces = 200;
     private const int MaxPendingEvidence = 32;
     private const int MaxComboAnchors = 16;
+    private const int MaxUnknownVisualTelemetry = 128;
     private readonly List<CombatDecisionTrace> _traces = new();
+    private readonly List<string> _unknownVisualTelemetry = new();
+    private readonly Dictionary<uint, long> _unknownVisualTelemetryLastMs = new();
+    private readonly IClock _clock;
     internal readonly List<PendingActionEvidence> PendingEvidence = new();
     internal readonly List<ActiveComboAnchor> ComboAnchors = new();
 
     public long SessionId { get; }
     public TargetVelocityTracker Velocity { get; } = new();
+    internal BossMovePredictor BossMoves { get; } = new();
     public SmartFlaskManager Flasks { get; }
     public Dictionary<string, DateTime> SkillLastUsedUtc { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, DateTime> SkillRetryAfterUtc { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> SkillZeroEffectStreak { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, DateTime> SkillMaskedUntilUtc { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyCollection<string> CurrentlyMaskedSkillKeys =>
+        SkillMaskedUntilUtc.Where(kv => _clock.UtcNow < kv.Value).Select(kv => kv.Key).ToArray();
+    public int MaskedSkillSkipCount { get; set; }
+    public int EmptyFlaskSuppressCount { get; set; }
+    internal DateTime LastLifeFlaskCheckUtc { get; set; } = DateTime.MinValue;
+    internal int LastLifeFlaskHpBefore { get; set; }
+    internal int ConsecutiveEmptyLifeFlaskUses { get; set; }
+    internal DateTime EmptyLifeFlaskUntilUtc { get; set; } = DateTime.MinValue;
     public HashSet<uint> SeenAliveEnemyIds { get; } = new();
     public HashSet<uint> ConfirmedDeadEnemyIds { get; } = new();
     public Dictionary<uint, int> LastSeenEnemyHp { get; } = new();
@@ -108,8 +132,14 @@ public sealed class CombatSessionState
     public DateTime LastHazardDodgeUtc { get; set; } = DateTime.MinValue;
     public DateTime LastKiteUtc { get; set; } = DateTime.MinValue;
     public DateTime LastOrbitUtc { get; set; } = DateTime.MinValue;
+    public DateTime LastStutterStrafeUtc { get; set; } = DateTime.MinValue;
     public int OrbitSign { get; set; } = 1;
     public int LosSideSign { get; set; } = 1;
+    public int ConsecutiveLosRepositions { get; set; }
+    internal DateTime LosRepositionCooldownUntilUtc { get; set; } = DateTime.MinValue;
+    public int AttacksSinceLastStrafe { get; set; }
+    public int StutterStepsExecuted { get; set; }
+    internal int PendingStutterSubSteps { get; set; }
     public int TickSeq { get; set; }
     public int ActionSeq { get; set; }
     public DateTime? TrackedTargetMissingSinceUtc { get; set; }
@@ -127,10 +157,29 @@ public sealed class CombatSessionState
     public int HazardsDodgedConfirmed { get; set; }
     public int HazardsDodgeFailedHit { get; set; }
     public int HazardsDodgeUnconfirmed { get; set; }
+    public int WhiffPunishAttacks { get; set; }
+    public int LastBossFightPlayerHp { get; set; } = -1;
+    public DateTime LastModalDismissUtc { get; set; } = DateTime.MinValue;
+    public int ModalDismissCount { get; set; }
+    internal DateTime LastWatchdogEscUtc { get; set; } = DateTime.MinValue;
+    internal int ConsecutiveZeroMoveNearInteractable { get; set; }
+    internal DateTime ZeroMoveStreakStartUtc { get; set; } = DateTime.MinValue;
+    internal NumVec2? LastMoveCommandOriginGrid { get; set; }
+    public int ModalWatchdogTriggers { get; set; }
+    internal uint LastRollEscapeHazardId { get; set; }
+    internal DateTime LastRollEscapeUtc { get; set; } = DateTime.MinValue;
+    internal NumVec2? LastRollEscapeOriginGrid { get; set; }
+    public int RollInFlightDedupSkips { get; set; }
+    public int PreemptedMovesCount { get; set; }
+    public int ServoAimAdjustments { get; set; }
+    internal bool KiteHysteresisActive { get; set; }
+    public IReadOnlyList<string> UnknownVisualTelemetryEvents => _unknownVisualTelemetry;
+    public int UnknownVisualTelemetryCount => _unknownVisualTelemetry.Count;
 
     public CombatSessionState(long sessionId, IClock clock)
     {
         SessionId = sessionId;
+        _clock = clock;
         Flasks = new SmartFlaskManager(clock);
     }
 
@@ -150,12 +199,19 @@ public sealed class CombatSessionState
                     TargetId = PendingEvidence[i].TargetId,
                     TargetHpBefore = PendingEvidence[i].TargetHpBefore,
                     HazardId = PendingEvidence[i].HazardId,
+                    Forecast = PendingEvidence[i].Forecast,
+                    TriggerHazard = PendingEvidence[i].TriggerHazard,
                     HazardCenter = PendingEvidence[i].HazardCenter,
                     HazardRadius = PendingEvidence[i].HazardRadius,
                     PlayerPosBefore = PendingEvidence[i].PlayerPosBefore,
                     PlayerHpBefore = PendingEvidence[i].PlayerHpBefore,
+                    SkillKey = PendingEvidence[i].SkillKey,
+                    SkillRole = PendingEvidence[i].SkillRole,
+                    PlayerManaBefore = PendingEvidence[i].PlayerManaBefore,
+                    HadObservedSkillBar = PendingEvidence[i].HadObservedSkillBar,
                     DispatchedAtMs = PendingEvidence[i].DispatchedAtMs,
                     DisplacedRecorded = PendingEvidence[i].DisplacedRecorded,
+                    ZeroEffectEvaluated = PendingEvidence[i].ZeroEffectEvaluated,
                     Settled = PendingEvidence[i].Settled,
                 };
             PendingEvidence.RemoveAll(p => p.TraceIndex < 0);
@@ -264,8 +320,22 @@ public sealed class CombatSessionState
         ComboAnchors.RemoveAll(a => a.Consumed || a.ExpiresAtMs <= nowMs);
     }
 
+    internal bool ShouldLogUnknownVisualTelemetry(uint entityId, long vMs)
+        => !_unknownVisualTelemetryLastMs.TryGetValue(entityId, out var lastMs)
+            || vMs < lastMs
+            || (vMs - lastMs) >= 2000;
+
+    public void RecordUnknownVisualTelemetry(uint entityId, long vMs, string entry)
+    {
+        _unknownVisualTelemetryLastMs[entityId] = vMs;
+        _unknownVisualTelemetry.Add(entry);
+        while (_unknownVisualTelemetry.Count > MaxUnknownVisualTelemetry)
+            _unknownVisualTelemetry.RemoveAt(0);
+    }
+
     public void ResetTransientEncounterState()
     {
+        BossMoves.Reset();
         TrackedTargetMissingSinceUtc = null;
         TrackedTargetId = null;
         TrackedTargetName = "";
@@ -277,11 +347,36 @@ public sealed class CombatSessionState
         HazardsDodgedConfirmed = 0;
         HazardsDodgeFailedHit = 0;
         HazardsDodgeUnconfirmed = 0;
+        WhiffPunishAttacks = 0;
+        ConsecutiveLosRepositions = 0;
+        LosRepositionCooldownUntilUtc = DateTime.MinValue;
+        AttacksSinceLastStrafe = 0;
+        LastStutterStrafeUtc = DateTime.MinValue;
+        StutterStepsExecuted = 0;
+        PendingStutterSubSteps = 0;
+        LastBossFightPlayerHp = -1;
+        LastModalDismissUtc = DateTime.MinValue;
+        ModalDismissCount = 0;
+        LastWatchdogEscUtc = DateTime.MinValue;
+        ConsecutiveZeroMoveNearInteractable = 0;
+        ZeroMoveStreakStartUtc = DateTime.MinValue;
+        LastMoveCommandOriginGrid = null;
+        ModalWatchdogTriggers = 0;
+        LastRollEscapeHazardId = 0;
+        LastRollEscapeUtc = DateTime.MinValue;
+        LastRollEscapeOriginGrid = null;
+        RollInFlightDedupSkips = 0;
+        PreemptedMovesCount = 0;
+        ServoAimAdjustments = 0;
+        KiteHysteresisActive = false;
+        _unknownVisualTelemetry.Clear();
+        _unknownVisualTelemetryLastMs.Clear();
     }
 
     public void OnZoneChangedOrDeath(uint newAreaHash)
     {
         LastObservedAreaHash = newAreaHash;
+        BossMoves.Reset();
         Velocity.Clear();
         SeenAliveEnemyIds.Clear();
         ConfirmedDeadEnemyIds.Clear();
@@ -291,6 +386,31 @@ public sealed class CombatSessionState
         TrackedTargetName = "";
         PendingEvidence.Clear();
         ComboAnchors.Clear();
+        LastBossFightPlayerHp = -1;
+        _unknownVisualTelemetryLastMs.Clear();
+        SkillZeroEffectStreak.Clear();
+        SkillMaskedUntilUtc.Clear();
+        MaskedSkillSkipCount = 0;
+        EmptyFlaskSuppressCount = 0;
+        LastLifeFlaskCheckUtc = DateTime.MinValue;
+        LastLifeFlaskHpBefore = 0;
+        ConsecutiveEmptyLifeFlaskUses = 0;
+        EmptyLifeFlaskUntilUtc = DateTime.MinValue;
+        ConsecutiveLosRepositions = 0;
+        LosRepositionCooldownUntilUtc = DateTime.MinValue;
+        AttacksSinceLastStrafe = 0;
+        LastStutterStrafeUtc = DateTime.MinValue;
+        StutterStepsExecuted = 0;
+        PendingStutterSubSteps = 0;
+        LastModalDismissUtc = DateTime.MinValue;
+        LastWatchdogEscUtc = DateTime.MinValue;
+        ConsecutiveZeroMoveNearInteractable = 0;
+        ZeroMoveStreakStartUtc = DateTime.MinValue;
+        LastMoveCommandOriginGrid = null;
+        LastRollEscapeHazardId = 0;
+        LastRollEscapeUtc = DateTime.MinValue;
+        LastRollEscapeOriginGrid = null;
+        KiteHysteresisActive = false;
     }
 }
 
@@ -303,6 +423,7 @@ public sealed class CombatSessionState
 public sealed class UnifiedCombatService
 {
     private const ushort DodgeRollVk = 0x20;
+    private const ushort EscapeVk = 0x1B; // VK_ESCAPE: closed-loop modal overlay dismissal
     private const ushort ShiftAttackInPlaceVk = 0xA0; // VK_LSHIFT: forces PoE2 Attack-In-Place for ranged casts
     private const int MissingBossGraceMs = 1200;
     private const int MaxSkillBarAgeMs = 5000;
@@ -472,6 +593,30 @@ public sealed class UnifiedCombatService
             return new VerifiedSkillSlot(r, SkillBindingState.MovementSkill, $"movement_rule_on_{r.Key}:{r.Name}",
                 r.MaxRange, 0f, false, false, true,
                 SkillDeliveryKind.Movement, SkillBindingSource.ProfileConfig, SkillConfirmationState.Configured, r.Name);
+        }
+
+        // 1b) Invalid Action Masking for unverified live skill slots that repeatedly produced zero effect
+        if (session.SkillMaskedUntilUtc.TryGetValue(r.Key, out var maskUntil))
+        {
+            if (now < maskUntil)
+            {
+                session.MaskedSkillSkipCount++;
+                return new VerifiedSkillSlot(
+                    r,
+                    SkillBindingState.OnCooldown,
+                    "masked_zero_effect_slot",
+                    r.MaxRange,
+                    0f,
+                    IsProjectile: false,
+                    IsGroundAoE: false,
+                    IsMovementSkill: false,
+                    DeliveryKind: r.DeliveryKind,
+                    BindingSource: SkillBindingSource.Unknown,
+                    ConfirmationState: SkillConfirmationState.Unknown,
+                    SkillId: r.Name);
+            }
+            session.SkillMaskedUntilUtc.Remove(r.Key);
+            session.SkillZeroEffectStreak[r.Key] = 0;
         }
 
         // 2) If profile explicitly declares trusted DeliveryKind != Unknown, use it;
@@ -779,13 +924,15 @@ public sealed class UnifiedCombatService
                 session.ComboAnchors.Clear();
                 session.SkillLastUsedUtc.Clear();
                 session.SkillRetryAfterUtc.Clear();
+                session.SkillZeroEffectStreak.Clear();
+                session.SkillMaskedUntilUtc.Clear();
             }
             session.LastObservedOwnerCharacterId = minInfo.OwnerCharacterId;
         }
 
         // Settle closed-loop evidence for previously dispatched actions
         var intentSink = runtime as ISimActionIntentSink;
-        SettlePendingEvidence(snap, world, session, intentSink, vMs);
+        SettlePendingEvidence(snap, world, session, intentSink, vMs, now);
 
         session.TickSeq++;
 
@@ -846,10 +993,16 @@ public sealed class UnifiedCombatService
                     TargetId = pending.TargetId,
                     TargetHpBefore = pending.TargetHpBefore,
                     HazardId = pending.HazardId,
+                    Forecast = pending.Forecast,
+                    TriggerHazard = pending.TriggerHazard,
                     HazardCenter = pending.HazardCenter,
                     HazardRadius = pending.HazardRadius,
                     PlayerPosBefore = pending.PlayerPosBefore,
                     PlayerHpBefore = pending.PlayerHpBefore,
+                    SkillKey = pending.SkillKey,
+                    SkillRole = pending.SkillRole,
+                    PlayerManaBefore = pending.PlayerManaBefore,
+                    HadObservedSkillBar = pending.HadObservedSkillBar,
                     DispatchedAtMs = vMs,
                 });
             }
@@ -858,6 +1011,8 @@ public sealed class UnifiedCombatService
 
         if (!snap.InGame || snap.Vitals is { IsDead: true })
         {
+            if (snap.InGame && (spec.IsBossEncounter || HasBossInEntities(snap.Entities)))
+                ObserveBossHpDropUnknownVisuals(snap, session, now, vMs, snap.Vitals?.HpCur ?? 0, log);
             _hub.ClearTransientSafetyState();
             session.OnZoneChangedOrDeath(snap.AreaHash);
             return Finish(false, CombatDecisionKind.None, CombatEncounterOutcome.PlayerDied, "", "not_alive", "none", null, "", 0f, null, "none", 50);
@@ -866,6 +1021,63 @@ public sealed class UnifiedCombatService
         ObserveEntities(snap, vMs, session);
 
         var isTown = (snap.AreaCode ?? "").Contains("_town", StringComparison.OrdinalIgnoreCase);
+
+        // ── BUCKET 0: SUPERVISORY MODAL GUARD & ZERO-DISPLACEMENT WATCHDOG (ReactiveFallback priority 0) ──
+        // Never send blind Esc during normal combat: only fire Esc when a blocking non-combat modal is
+        // explicitly observed via UiRoot, or when the bounded zero-displacement watchdog fires near an interactable.
+        if (!isTown && ResolveActiveBlockingModal(snap, out var modalKind, out var modalName))
+        {
+            session.ConsecutiveZeroMoveNearInteractable = 0;
+            session.LastMoveCommandOriginGrid = null;
+            if (!dryRun && (now - session.LastModalDismissUtc).TotalMilliseconds >= 220)
+            {
+                var escActId = ++session.ActionSeq;
+                var escIntent = new StrictActionIntent(escActId, null, "modal_dismiss", null, "modal_dismiss", $"{modalKind}:{modalName}");
+                var dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, EscapeVk, 35, escIntent, intentSink, ensureFocused, dryRun, $"modal_dismiss:{modalKind}", ct, escActId);
+                candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "Esc", modalName, $"modal_dismiss:{modalKind}", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                if (dRes.Accepted)
+                {
+                    session.LastModalDismissUtc = now;
+                    session.ModalDismissCount++;
+                }
+                return Finish(dRes.Accepted, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "Esc",
+                    $"modal_dismiss:{modalKind}({modalName})", "modal_dismiss", null, modalName, 0f, dRes, "modal_open", sleepMs: 22);
+            }
+            candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "", modalName, $"modal_dismiss_wait:{modalKind}", true));
+            return Finish(true, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "",
+                $"modal_dismiss_wait:{modalKind}({modalName})", "modal_dismiss", null, modalName, 0f, null, "modal_open", sleepMs: 20);
+        }
+
+        if (session.LastMoveCommandOriginGrid is { } prevMoveOrigin)
+        {
+            if (NumVec2.Distance(snap.PlayerGrid, prevMoveOrigin) >= 0.6f)
+            {
+                session.ConsecutiveZeroMoveNearInteractable = 0;
+                session.LastMoveCommandOriginGrid = null;
+            }
+            else if (!isTown
+                && !dryRun
+                && snap.IsFocused
+                && session.ConsecutiveZeroMoveNearInteractable >= 2
+                && (now - session.ZeroMoveStreakStartUtc).TotalMilliseconds >= 280
+                && (now - session.LastWatchdogEscUtc).TotalMilliseconds >= 2500
+                && HasInteractableWithin(snap, 26f))
+            {
+                var wdActId = ++session.ActionSeq;
+                var wdIntent = new StrictActionIntent(wdActId, null, "modal_watchdog", null, "modal_watchdog", "zero_displacement_near_interactable");
+                var wdRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, EscapeVk, 35, wdIntent, intentSink, ensureFocused, dryRun, "modal_watchdog_esc", ct, wdActId);
+                candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "Esc", "Watchdog", "zero_displacement_near_interactable", wdRes.Accepted, wdRes.Accepted ? "" : wdRes.Reason));
+                session.ConsecutiveZeroMoveNearInteractable = 0;
+                session.LastMoveCommandOriginGrid = null;
+                if (wdRes.Accepted)
+                {
+                    session.LastWatchdogEscUtc = now;
+                    session.ModalWatchdogTriggers++;
+                }
+                return Finish(wdRes.Accepted, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "Esc",
+                    "modal_watchdog_dismiss:zero_displacement_near_interactable", "modal_watchdog", null, "", 0f, wdRes, "modal_watchdog", sleepMs: 25);
+            }
+        }
         var hpPct = snap.Vitals?.HpPct ?? 100f;
         var manaPct = snap.Vitals?.ManaPct ?? 100f;
         var esPct = snap.Vitals?.EsPct ?? 0f;
@@ -873,55 +1085,69 @@ public sealed class UnifiedCombatService
 
         var hostileMonsters = world.FindHostileMonsters(MathF.Max(spec.EngageRadius, 52f));
         var monsterCoords = hostileMonsters.Select(m => m.Grid).ToArray();
+        var keepoutPoints = ExtractKeepoutPoints(snap, 55f);
         var hasBossNearby = hostileMonsters.Any(m => m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique);
         var nearestMobDist = hostileMonsters.Count > 0 ? hostileMonsters.Min(m => (m.Grid - snap.PlayerGrid).Length()) : 999f;
 
+        if (hasBossNearby || spec.IsBossEncounter)
+            ObserveBossHpDropUnknownVisuals(snap, session, now, vMs, playerHpCur, log);
+        else
+            session.LastBossFightPlayerHp = -1;
+
         var effHazardMargin = spec.OverrideHazardMargin ?? profile.Evasion.BaseHazardMargin;
-        var hazards = world.FindGroundHazards(54f).ToList();
-        GroundHazard triggerHazard = default;
-        var inHazard = spec.DodgeHazards && world.IsStandingInHazard(effHazardMargin, out triggerHazard);
-
-        // Dynamic Boss Charge / Lunge Trajectory Detection:
-        // Detects fast bosses (e.g. Bloated Miller Charge, Geonor Pounce, Silverfist Roll) lunging
-        // directly at the player even when PoE2 does not spawn a separate static ground circle entity.
-        if (spec.DodgeHazards && !inHazard && hostileMonsters.Count > 0)
+        var baseHazards = world.FindGroundHazards(54f);
+        if (snap.ExternalHazards is { Count: > 0 } extHaz)
         {
-            for (int i = 0; i < hostileMonsters.Count; i++)
-            {
-                var b = hostileMonsters[i];
-                if (!b.IsBoss && b.Rarity != Poe2Live.Rarity.Unique) continue;
-                var toPlayer = snap.PlayerGrid - b.Grid;
-                var dist = toPlayer.Length();
-                if (dist < 5f || dist > 44f) continue;
+            var merged = new List<GroundHazard>(baseHazards.Count + extHaz.Count);
+            merged.AddRange(baseHazards);
+            merged.AddRange(extHaz);
+            baseHazards = merged;
+        }
+        var latencyBudgetMs = IsOfflineSimulator(runtime) ? 0f : 120f;
+        var synthesized = WorldModel.SynthesizeActionAndVelocityHazards(
+            baseHazards, snap.Entities, snap.PlayerGrid, session.Velocity, latencyBudgetMs);
+        var hazards = FilterCatalogOwnedSynthesizedHazards(synthesized, snap);
 
-                var bVel = session.Velocity.EstimateVelocity(b.Id, vMs);
-                var speed = bVel.Length();
-                if (speed < 20f) continue;
+        GroundHazard triggerHazard = default;
+        var inHazard = spec.DodgeHazards
+            && hazards.Count > 0
+            && TryPickMostUrgentHazard(hazards, snap.PlayerGrid, effHazardMargin, out triggerHazard);
 
-                var align = NumVec2.Dot(bVel / speed, toPlayer / dist);
-                if (align < 0.78f) continue;
-
-                var impactCenter = b.Grid + (bVel / speed) * MathF.Min(dist, 14f);
-                var chargeHazard = new GroundHazard(
-                    EntityId: b.Id,
-                    Grid: impactCenter,
-                    Radius: 11f,
-                    DistanceFromPlayer: (snap.PlayerGrid - impactCenter).Length(),
-                    ThreatWeight: 3.5f,
-                    Metadata: b.Metadata,
-                    ShortName: $"BossCharge:{ExtractShortName(b.Metadata)}");
-                hazards.Add(chargeHazard);
-                triggerHazard = chargeHazard;
-                inHazard = true;
-                break;
-            }
+        // Keep observed ground effects first. Forecasts share the normal planner, cooldown,
+        // focus gate and arbiter. Never dispatch input from the move database itself.
+        var prediction = session.BossMoves.Observe(snap, vMs, snapshotAgeMs,
+            spec.DodgeHazards && profile.Evasion.Enabled && !isTown, hazards);
+        bool checkForecastLanding = prediction != null;
+        if (inHazard) prediction = null;
+        if (prediction != null)
+        {
+            triggerHazard = prediction.Trigger;
+            inHazard = true;
         }
 
         var hazardState = inHazard ? $"in_hazard:{triggerHazard.ShortName}#{triggerHazard.EntityId}" : $"clear({hazards.Count})";
+        if (prediction != null) hazardState += $":eta={prediction.EtaMs}ms";
 
         // ── BUCKET 1: SURVIVAL / SMART FLASK ──
         if (!dryRun && !disableAutoFlask && !isTown)
         {
+            if (session.LastLifeFlaskCheckUtc != DateTime.MinValue)
+            {
+                if (playerHpCur > session.LastLifeFlaskHpBefore + 2)
+                {
+                    session.ConsecutiveEmptyLifeFlaskUses = 0;
+                    session.EmptyLifeFlaskUntilUtc = DateTime.MinValue;
+                    session.LastLifeFlaskCheckUtc = DateTime.MinValue;
+                }
+                else if ((now - session.LastLifeFlaskCheckUtc).TotalMilliseconds >= 650)
+                {
+                    session.ConsecutiveEmptyLifeFlaskUses++;
+                    if (session.ConsecutiveEmptyLifeFlaskUses >= 2)
+                        session.EmptyLifeFlaskUntilUtc = now.AddSeconds(6);
+                    session.LastLifeFlaskCheckUtc = DateTime.MinValue;
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(activePlugin))
             {
                 var flaskCtx = new { hpPct, manaPct, esPct, isTown, inHazard, monsterCount = hostileMonsters.Count, hasBoss = hasBossNearby, nearestMonsterDist = Math.Round(nearestMobDist, 1) };
@@ -944,18 +1170,52 @@ public sealed class UnifiedCombatService
                 NearbyEnemies: hostileMonsters.Count, BossNearby: hasBossNearby, InHazard: inHazard));
             if (flaskDec.ShouldUse && SendInputNative.TryParseKey(flaskDec.Key, out var fvk, out _))
             {
-                var dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, fvk, 35, null, intentSink, ensureFocused, dryRun, $"smart_flask:{flaskDec.Kind}({flaskDec.Key})", ct, ++session.ActionSeq);
-                candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", flaskDec.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
-                if (dRes.Accepted)
-                    return Finish(true, CombatDecisionKind.SmartFlask, CombatEncounterOutcome.InProgress, flaskDec.Key, $"smart_flask:{flaskDec.Kind}({flaskDec.Key})", "none", null, "", 0f, dRes, hazardState, 40);
+                var isLifeFlask = flaskDec.Kind.Contains("life", StringComparison.OrdinalIgnoreCase);
+                if (isLifeFlask && now < session.EmptyLifeFlaskUntilUtc)
+                {
+                    session.EmptyFlaskSuppressCount++;
+                    candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", "empty_flask_cooldown", false, "suppressed_empty_life_flask"));
+                }
+                else
+                {
+                    var dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, fvk, 35, null, intentSink, ensureFocused, dryRun, $"smart_flask:{flaskDec.Kind}({flaskDec.Key})", ct, ++session.ActionSeq);
+                    candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", flaskDec.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                    if (dRes.Accepted)
+                    {
+                        if (isLifeFlask)
+                        {
+                            session.LastLifeFlaskCheckUtc = now;
+                            session.LastLifeFlaskHpBefore = playerHpCur;
+                        }
+                        return Finish(true, CombatDecisionKind.SmartFlask, CombatEncounterOutcome.InProgress, flaskDec.Key, $"smart_flask:{flaskDec.Kind}({flaskDec.Key})", "none", null, "", 0f, dRes, hazardState, 40);
+                    }
+                }
             }
         }
 
-        // ── BUCKET 2: HAZARD EVASION (per-hazard dedup + closed-loop confirmation!) ──
+        // ── BUCKET 2: HAZARD EVASION (per-hazard dedup + roll-in-flight guard + closed-loop confirmation!) ──
         var canRoll = session.LastHazardDodgeUtc == DateTime.MinValue
             || (now - session.LastHazardDodgeUtc).TotalMilliseconds >= Math.Max(200, profile.Evasion.DodgeRollCooldownMs);
 
-        if (profile.Evasion.Enabled && inHazard)
+        var rollDispSinceOrigin = session.LastRollEscapeOriginGrid is { } rOrigin
+            ? NumVec2.Distance(snap.PlayerGrid, rOrigin)
+            : float.MaxValue;
+        var rollStillInFlight = rollDispSinceOrigin < 5.0f;
+        var suppressPostRollWalk = inHazard
+            && !canRoll
+            && rollStillInFlight
+            && triggerHazard.EntityId != 0
+            && triggerHazard.EntityId == session.LastRollEscapeHazardId
+            && (now - session.LastRollEscapeUtc).TotalMilliseconds < 280;
+
+        if (suppressPostRollWalk)
+        {
+            session.RollInFlightDedupSkips++;
+            candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, "", triggerHazard.ShortName, "roll_in_flight_dedup", false, "roll_already_in_flight"));
+            return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "",
+                "roll_in_flight_dedup_wait", "roll_in_flight_dedup", null, triggerHazard.ShortName, 0f, null, hazardState, sleepMs: 22);
+        }
+        else if (profile.Evasion.Enabled && inHazard)
         {
             session.HazardsDodgeRequested++;
             var evasionPolicy = new CombatEvasionPolicy
@@ -971,7 +1231,18 @@ public sealed class UnifiedCombatService
 
             var escape = TacticalPositioningEngine.PlanHazardEscape(
                 snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
-                profile.Range, evasionPolicy, canRoll);
+                profile.Range, evasionPolicy, canRoll, checkRollLanding: checkForecastLanding, keepoutPoints: keepoutPoints);
+
+            if (escape.Kind == PositioningMoveKind.NoSafeEscape
+                && snap.Terrain is not null
+                && TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _))
+            {
+                var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
+                    profile.Range, evasionPolicy, canRoll, keepoutPoints);
+                if (cornerEscape.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
+                    escape = cornerEscape;
+            }
 
             if (escape.Kind == PositioningMoveKind.NoSafeEscape)
             {
@@ -984,23 +1255,34 @@ public sealed class UnifiedCombatService
                 var moveInit = escape.Kind == PositioningMoveKind.RollEscape ? "hazard_roll" : "hazard_walk";
                 var intent = new StrictActionIntent(actionId, null, moveInit, null, moveInit, escape.Reason);
 
+                var preemptedMove = false;
                 ActionDispatchResult dRes = escape.Kind == PositioningMoveKind.RollEscape
                     ? DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, hx, hy, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, $"dodge_roll:{triggerHazard.ShortName}", ct, actionId)
-                    : DispatchClickAtomic(arbiter, InputPriority.HazardDodge, hx, hy, MouseButton.Left, 95, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId);
+                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, hx, hy, 135, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId,
+                        runtime, world, session, effHazardMargin, playerHpCur, triggerHazard.EntityId, out preemptedMove);
 
                 candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, escape.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB", triggerHazard.ShortName, escape.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
 
                 if (dRes.Accepted)
                 {
                     session.HazardsDodgeDispatched++;
+                    TrackMoveCommandForWatchdog(session, snap, now, escape.TargetGrid);
                     if (escape.Kind == PositioningMoveKind.RollEscape)
+                    {
                         session.LastHazardDodgeUtc = now;
-                    _hub.MarkCombatHazardHandled(snap.AreaHash, triggerHazard.EntityId, now);
+                        session.LastRollEscapeHazardId = triggerHazard.EntityId;
+                        session.LastRollEscapeUtc = now;
+                        session.LastRollEscapeOriginGrid = snap.PlayerGrid;
+                    }
+                    if (prediction != null) session.BossMoves.Dispatched(prediction, vMs);
+                    else _hub.MarkCombatHazardHandled(snap.AreaHash, triggerHazard.EntityId, now);
                     var pendingHaz = new PendingActionEvidence
                     {
                         DecisionActionId = actionId,
                         Kind = CombatDecisionKind.HazardEscape,
                         HazardId = triggerHazard.EntityId,
+                        Forecast = prediction,
+                        TriggerHazard = triggerHazard,
                         HazardCenter = triggerHazard.Grid,
                         HazardRadius = triggerHazard.Radius,
                         PlayerPosBefore = snap.PlayerGrid,
@@ -1009,10 +1291,10 @@ public sealed class UnifiedCombatService
                     return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress,
                         escape.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB",
                         escape.Reason, moveInit, null, triggerHazard.ShortName, 0f, dRes, hazardState,
-                        sleepMs: 55, moved: true, dodged: true, pending: pendingHaz);
+                        sleepMs: preemptedMove ? 16 : (IsOfflineSimulator(runtime) ? 55 : 30), moved: true, dodged: true, pending: pendingHaz);
                 }
                 return Finish(false, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "",
-                    $"hazard_dodge_rejected:{dRes.Reason}", "none", null, triggerHazard.ShortName, 0f, dRes, hazardState, sleepMs: 60);
+                    $"hazard_dodge_rejected:{dRes.Reason}", "none", null, triggerHazard.ShortName, 0f, dRes, hazardState, sleepMs: IsOfflineSimulator(runtime) ? 60 : 35);
             }
         }
 
@@ -1062,7 +1344,7 @@ public sealed class UnifiedCombatService
             if (bossStrat is { PrioritizeAdds: true })
             {
                 var closeAdd = hostileMonsters
-                    .Where(m => m.Id != be.Id && (m.Grid - snap.PlayerGrid).Length() <= 22f && m.IsTargetable)
+                    .Where(m => m.Id != be.Id && (m.Grid - snap.PlayerGrid).Length() <= 26f && m.IsTargetable)
                     .OrderBy(m => (m.Grid - snap.PlayerGrid).Length())
                     .FirstOrDefault();
                 if (closeAdd.Id != 0)
@@ -1089,16 +1371,26 @@ public sealed class UnifiedCombatService
 
         var isMinionSummoner = profile.Archetype == CombatArchetype.MinionSummoner;
         var isRangedArchetype = profile.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
+        var bossInRecovery = (bossEntity?.Action is { Phase: Poe2Live.ActorActionPhase.Recovery })
+            || (primary.Action is { Phase: Poe2Live.ActorActionPhase.Recovery });
         var primaryDist = (primary.Grid - snap.PlayerGrid).Length();
         var primaryName = ExtractShortName(primary.Metadata);
-        var effMinRange = spec.OverrideMinRange ?? MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
-        if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
-            effMinRange = MathF.Max(effMinRange, 26f);
         var maxUsableSkillRange = profile.Rotation
             .Where(r => r.Enabled && r.MaxRange > 0f && !r.Role.Equals("buff", StringComparison.OrdinalIgnoreCase))
             .Select(r => r.MaxRange)
             .DefaultIfEmpty(46f)
             .Max();
+        var effMinRange = spec.OverrideMinRange ?? MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
+        if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
+            effMinRange = MathF.Max(effMinRange, 26f);
+        if (isRangedArchetype
+            && (primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique)
+            && primary.Action is null
+            && !spec.OverrideMinRange.HasValue
+            && maxUsableSkillRange >= 34f)
+        {
+            effMinRange = MathF.Max(effMinRange, bossStrat is { PreferredMaxRange: <= 42f } ? bossStrat.PreferredMinRange : 26f);
+        }
         var profileMax = profile.Range.PreferredMaxRange > 0 ? profile.Range.PreferredMaxRange : 46f;
         var bossMax = bossStrat?.PreferredMaxRange ?? 48f;
         var effMaxRange = spec.OverrideMaxRange
@@ -1121,14 +1413,29 @@ public sealed class UnifiedCombatService
             MaxAcceptableLandingEnemies = isMinionSummoner ? 0 : profile.Range.MaxAcceptableLandingEnemies,
         };
 
+        // Minimum-Intervention Roll Budgeting: reserve Space roll for genuine close-range emergencies (< 15.5 cells)
+        // or a Boss actively sprinting into melee range (< 16.8 cells with closing speed >= 4 cells/s),
+        // never burn emergency_roll_kite when safely at mid/long range (e.g. dist = 25.7).
+        var bossVelForCloseIn = session.Velocity.GetVelocity(primary.Id);
+        var bossClosingSpeed = primaryDist > 0.5f
+            ? NumVec2.Dot(bossVelForCloseIn, (snap.PlayerGrid - primary.Grid) / primaryDist)
+            : 0f;
+        var bossCloseInRoll = isRangedArchetype
+            && (primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique)
+            && canRoll
+            && (primaryDist < 13.5f || (primaryDist < 16.8f && bossClosingSpeed >= 4.0f));
+        var emergencyKiteRollAllowed = (hpPct < effKiteHp && primaryDist < 15.5f) || bossCloseInRoll;
+
         var kitePlan = TacticalPositioningEngine.PlanRangedKite(
             snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
             effRangePolicy, profile.Evasion,
-            emergencyLowHp: hpPct < effKiteHp,
-            canDodgeRoll: canRoll);
+            emergencyLowHp: emergencyKiteRollAllowed,
+            canDodgeRoll: canRoll,
+            keepoutPoints: keepoutPoints,
+            kiteOrbitSign: session.OrbitSign);
 
         var isBossOrRare = primary.IsBoss || primary.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique;
-        var hasLos = snap.Terrain is null || AStarPathfinder.HasLineOfSight(
+        var hasLos = snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
             snap.Terrain.Walkable, snap.Terrain.Width, snap.Terrain.Height,
             (int)MathF.Round(snap.PlayerGrid.X), (int)MathF.Round(snap.PlayerGrid.Y),
             (int)MathF.Round(primary.Grid.X), (int)MathF.Round(primary.Grid.Y));
@@ -1229,7 +1536,7 @@ public sealed class UnifiedCombatService
             {
                 var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                    session.OrbitSign, effRangePolicy, profile.Evasion);
+                    session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
                 session.OrbitSign = -session.OrbitSign;
                 if (orb.Kind == PositioningMoveKind.OrbitStrafe)
                 {
@@ -1250,13 +1557,68 @@ public sealed class UnifiedCombatService
                 "target_untargetable_wait", "none", primary.Id, primaryName, primaryDist, null, hazardState, 80);
         }
 
-        // ── BUCKET 6: SPACING / KITING ──
+        // ── BUCKET 6: CORNER BREAKOUT & SPACING / KITING (Deadband + Hysteresis + Minimum Intervention) ──
+        // Never fire corner_breakout_roll when safely far from the Boss (e.g. dist >= 22); walk out at 15..22 and reserve Space roll for < 15.
+        if (snap.Terrain is not null
+            && !bossInRecovery
+            && TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)
+            && (nearestMobDist < 22f
+                || (kitePlan.Kind == PositioningMoveKind.NoSafeEscape && nearestMobDist < MathF.Max(effMinRange + 6f, 28f)))
+            && (now - session.LastKiteUtc).TotalMilliseconds >= 250)
+        {
+            var allowBreakoutRoll = canRoll && (nearestMobDist < 15f || hpPct < 35f || kitePlan.Kind == PositioningMoveKind.NoSafeEscape);
+            var breakout = TacticalPositioningEngine.PlanCornerBreakout(
+                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                effRangePolicy, profile.Evasion, allowBreakoutRoll, keepoutPoints);
+            if (breakout.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
+            {
+                var (bx, by) = NavigatorService.ComputeSafeScreenPoint(snap, breakout.TargetGrid.X, breakout.TargetGrid.Y);
+                var actId = ++session.ActionSeq;
+                var isRoll = breakout.Kind == PositioningMoveKind.RollEscape;
+                var initName = isRoll ? "corner_breakout_roll" : "corner_breakout_walk";
+                var intent = new StrictActionIntent(actId, primary.Id, initName, null, initName, breakout.Reason);
+                var preemptedBreakout = false;
+                ActionDispatchResult dRes = isRoll
+                    ? DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, bx, by, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, initName, ct, actId)
+                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, bx, by, 180, intent, intentSink, ensureFocused, dryRun, initName, ct, actId,
+                        runtime, world, session, effHazardMargin, playerHpCur, 0, out preemptedBreakout);
+
+                candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, isRoll ? "Space" : "LMB", primaryName, breakout.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                if (dRes.Accepted)
+                {
+                    session.LastKiteUtc = now;
+                    TrackMoveCommandForWatchdog(session, snap, now, breakout.TargetGrid);
+                    if (isRoll) session.LastHazardDodgeUtc = now;
+                    session.OrbitSign = -session.OrbitSign;
+                    return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
+                        isRoll ? "Space" : "LMB",
+                        breakout.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedBreakout ? 16 : 35, moved: true, dodged: isRoll);
+                }
+            }
+        }
+
         var criticallyCloseRanged = isRangedArchetype && spec.IsBossEncounter && primaryDist < effMinRange * 0.72f;
         var effKiteCooldownMs = criticallyCloseRanged
             ? Math.Min(380, Math.Max(260, effRangePolicy.KiteCooldownMs))
             : Math.Max(400, effRangePolicy.KiteCooldownMs);
         var kiteWalkHoldMs = criticallyCloseRanged ? 240 : (isMinionSummoner ? 185 : 130);
-        if ((primaryDist < effMinRange || hpPct < effKiteHp)
+        var suppressKiteForWhiffPunish = bossInRecovery
+            && hpPct >= effKiteHp
+            && primaryDist >= MathF.Min(effMinRange * 0.72f, 14f);
+        // Deadband + Hysteresis: enter kite when primaryDist < effMinRange (or low HP & close < effMinRange + 2),
+        // exit back to stable DPS Deadband once primaryDist >= effMinRange + 3.5 so the character holds ground and casts.
+        var kiteEnterDist = hpPct < effKiteHp ? MathF.Min(effMinRange + 2.5f, 24f) : effMinRange;
+        var kiteExitDist = effMinRange + 3.5f;
+        if (primaryDist < kiteEnterDist)
+            session.KiteHysteresisActive = true;
+        else if (primaryDist >= kiteExitDist)
+            session.KiteHysteresisActive = false;
+
+        var needsSpacingKite = session.KiteHysteresisActive
+            && (primaryDist < kiteExitDist);
+
+        if (!suppressKiteForWhiffPunish
+            && needsSpacingKite
             && kitePlan.Kind is PositioningMoveKind.WalkKite or PositioningMoveKind.RollEscape
             && (now - session.LastKiteUtc).TotalMilliseconds >= effKiteCooldownMs)
         {
@@ -1264,38 +1626,50 @@ public sealed class UnifiedCombatService
             var actId = ++session.ActionSeq;
             var initName = kitePlan.Kind == PositioningMoveKind.RollEscape ? "kite_roll" : "kite_walk";
             var intent = new StrictActionIntent(actId, primary.Id, initName, null, initName, kitePlan.Reason);
+            var preemptedKite = false;
             ActionDispatchResult dRes = kitePlan.Kind == PositioningMoveKind.RollEscape
                 ? DispatchAimAndTapAtomic(arbiter, InputPriority.Combat, kx, ky, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, "kite_roll", ct, actId)
-                : DispatchClickAtomic(arbiter, InputPriority.Combat, kx, ky, MouseButton.Left, kiteWalkHoldMs, intent, intentSink, ensureFocused, dryRun, "kite_walk", ct, actId);
+                : DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, kx, ky, kiteWalkHoldMs, intent, intentSink, ensureFocused, dryRun, "kite_walk", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out preemptedKite);
 
             candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, kitePlan.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB", primaryName, kitePlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
             if (dRes.Accepted)
             {
                 session.LastKiteUtc = now;
+                TrackMoveCommandForWatchdog(session, snap, now, kitePlan.TargetGrid);
                 if (kitePlan.Kind == PositioningMoveKind.RollEscape) session.LastHazardDodgeUtc = now;
+                if (session.TickSeq % 3 == 0 || IsNearTerrainWall(snap.Terrain, kitePlan.TargetGrid))
+                    session.OrbitSign = -session.OrbitSign;
                 return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
                     kitePlan.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB",
-                    kitePlan.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState, 75, moved: true);
+                    kitePlan.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedKite ? 16 : 45, moved: true);
             }
         }
 
         // ── BUCKET 7: LINE-OF-SIGHT UNBLOCK & RANGE APPROACH ──
-        if (!hasLos)
+        if (!hasLos && now >= session.LosRepositionCooldownUntilUtc)
         {
             var losPlan = TacticalPositioningEngine.PlanLosReposition(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                effRangePolicy, profile.Evasion, session.LosSideSign);
+                effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints);
             if (losPlan.Kind == PositioningMoveKind.WalkKite)
             {
                 var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, losPlan.TargetGrid.X, losPlan.TargetGrid.Y);
                 var actId = ++session.ActionSeq;
-                var dRes = DispatchClickAtomic(arbiter, InputPriority.Combat, lx, ly, MouseButton.Left, 190,
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, lx, ly, 175,
                     new StrictActionIntent(actId, primary.Id, "los_reposition", null, "los_reposition", losPlan.Reason),
-                    intentSink, ensureFocused, dryRun, "los_reposition", ct, actId);
+                    intentSink, ensureFocused, dryRun, "los_reposition", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedLos);
                 candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "LMB", primaryName, losPlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
+                {
+                    TrackMoveCommandForWatchdog(session, snap, now, losPlan.TargetGrid);
+                    session.ConsecutiveLosRepositions++;
+                    if (session.ConsecutiveLosRepositions >= 2)
+                        session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(2500);
                     return Finish(true, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "LMB",
-                        losPlan.Reason, "los_reposition", primary.Id, primaryName, primaryDist, dRes, hazardState, 75, moved: true);
+                        losPlan.Reason, "los_reposition", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedLos ? 16 : 45, moved: true);
+                }
             }
             else
             {
@@ -1334,13 +1708,17 @@ public sealed class UnifiedCombatService
                 {
                     var (ax, ay) = NavigatorService.ComputeSafeScreenPoint(snap, goal.X, goal.Y);
                     var actId = ++session.ActionSeq;
-                    var dRes = DispatchClickAtomic(arbiter, InputPriority.Combat, ax, ay, MouseButton.Left, 150,
+                    var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ax, ay, 140,
                         new StrictActionIntent(actId, primary.Id, "approach_to_range", null, "approach_to_range"),
-                        intentSink, ensureFocused, dryRun, "approach_to_range", ct, actId);
+                        intentSink, ensureFocused, dryRun, "approach_to_range", ct, actId,
+                        runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedApproach);
                     candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Approach, "LMB", primaryName, $"approach({primaryDist:F1}->{stopDist:F1})", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                     if (dRes.Accepted)
+                    {
+                        TrackMoveCommandForWatchdog(session, snap, now, goal);
                         return Finish(true, CombatDecisionKind.Approach, CombatEncounterOutcome.InProgress, "LMB",
-                            $"approach_to_range({primaryDist:F1})", "approach_to_range", primary.Id, primaryName, primaryDist, dRes, hazardState, 75, moved: true);
+                            $"approach_to_range({primaryDist:F1})", "approach_to_range", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedApproach ? 16 : 45, moved: true);
+                    }
                 }
             }
         }
@@ -1349,30 +1727,106 @@ public sealed class UnifiedCombatService
         var effOrbitIntervalMs = isRangedArchetype
             ? Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, 3200)
             : (bossStrat?.OrbitIntervalMs ?? 1800);
-        if (bossStrat is { OrbitStrafe: true }
+        if (bossInRecovery)
+        {
+            candidates.Add(new CombatCandidateRecord(
+                "Positioning",
+                CombatDecisionKind.OrbitStrafe,
+                "",
+                primaryName,
+                "whiff_punish_recovery_window",
+                false,
+                "suppressed_for_whiff_punish"));
+        }
+        else if (bossStrat is { OrbitStrafe: true }
             && session.TickSeq > 1
             && (!isRangedArchetype || primaryDist >= effMinRange + 2f)
+            && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= 1500
             && (now - session.LastOrbitUtc).TotalMilliseconds >= effOrbitIntervalMs)
         {
             var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                session.OrbitSign, effRangePolicy, profile.Evasion);
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
             session.OrbitSign = -session.OrbitSign;
             if (orb.Kind == PositioningMoveKind.OrbitStrafe)
             {
                 var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, orb.TargetGrid.X, orb.TargetGrid.Y);
                 var actId = ++session.ActionSeq;
-                var dRes = DispatchClickAtomic(arbiter, InputPriority.Combat, ox, oy, MouseButton.Left, 95,
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 95,
                     new StrictActionIntent(actId, primary.Id, "boss_orbit", null, "boss_orbit", orb.Reason),
-                    intentSink, ensureFocused, dryRun, "boss_orbit", ct, actId);
+                    intentSink, ensureFocused, dryRun, "boss_orbit", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedOrbit);
                 candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.OrbitStrafe, "LMB", primaryName, orb.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
                 {
+                    TrackMoveCommandForWatchdog(session, snap, now, orb.TargetGrid);
                     session.LastOrbitUtc = now;
                     return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
-                        orb.Reason, "boss_orbit", primary.Id, primaryName, primaryDist, dRes, hazardState, 50, moved: true);
+                        orb.Reason, "boss_orbit", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedOrbit ? 16 : 35, moved: true);
                 }
             }
+        }
+
+        // ── BUCKET 8.5: POMDP PERPENDICULAR STUTTER-STRAFE UNDER PARTIAL OBSERVABILITY ──
+        var liveMinimalWeave = SupportsLiveInteractiveHold(runtime, arbiter);
+        var bossSpeedNow = session.Velocity.GetVelocity(primary.Id).Length();
+        var effStutterCooldownMs = liveMinimalWeave
+            ? (bossSpeedNow < 8f ? 1400 : 1900)
+            : (bossSpeedNow < 8f ? 750 : 1300);
+        var minAttacksBeforeStrafe = liveMinimalWeave ? 4 : 2;
+        var continueStutterWeave = session.PendingStutterSubSteps > 0;
+        var startStutterWeave = !continueStutterWeave
+            && session.AttacksSinceLastStrafe >= minAttacksBeforeStrafe
+            && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= effStutterCooldownMs;
+        if (spec.IsBossEncounter
+            && isRangedArchetype
+            && (primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique)
+            && primary.Action is null
+            && !bossInRecovery
+            && hasLos
+            && primaryDist >= MathF.Max(18f, effMinRange - 2f)
+            && primaryDist <= effMaxRange - 3f
+            && (continueStutterWeave || startStutterWeave))
+        {
+            var stutter = TacticalPositioningEngine.PlanPerpendicularStutterStep(
+                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
+            if (stutter.Kind == PositioningMoveKind.OrbitStrafe)
+            {
+                var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, stutter.TargetGrid.X, stutter.TargetGrid.Y);
+                var actId = ++session.ActionSeq;
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, sx, sy, 125,
+                    new StrictActionIntent(actId, primary.Id, "stutter_strafe", null, "stutter_strafe", stutter.Reason),
+                    intentSink, ensureFocused, dryRun, "stutter_strafe", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedStutter);
+                candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.OrbitStrafe, "LMB", primaryName, stutter.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                if (dRes.Accepted)
+                {
+                    TrackMoveCommandForWatchdog(session, snap, now, stutter.TargetGrid);
+                    if (startStutterWeave)
+                    {
+                        session.AttacksSinceLastStrafe = 0;
+                        session.PendingStutterSubSteps = liveMinimalWeave ? 0 : 1;
+                    }
+                    else
+                    {
+                        session.PendingStutterSubSteps = Math.Max(0, session.PendingStutterSubSteps - 1);
+                    }
+                    session.LastStutterStrafeUtc = now;
+                    session.StutterStepsExecuted++;
+                    var expectedSignTag = $"sign={(session.OrbitSign >= 0 ? 1 : -1)}";
+                    if (session.PendingStutterSubSteps == 0
+                        && (session.StutterStepsExecuted % 4 == 0 || !stutter.Reason.Contains(expectedSignTag, StringComparison.Ordinal)))
+                        session.OrbitSign = -session.OrbitSign;
+                    return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                        stutter.Reason, "stutter_strafe", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedStutter ? 16 : 20, moved: true);
+                }
+            }
+            session.PendingStutterSubSteps = 0;
+        }
+        else if (session.PendingStutterSubSteps > 0)
+        {
+            session.PendingStutterSubSteps = 0;
         }
 
         // ── BUCKET 9: VERIFIED SKILL SELECTION (SYNERGY-AWARE) & ATOMIC LEAD-AIM CAST ──
@@ -1535,50 +1989,131 @@ public sealed class UnifiedCombatService
                 ? DispatchClickAtomic(arbiter, InputPriority.Combat, snap.WindowX + snap.WindowWidth / 2, snap.WindowY + snap.WindowHeight / 2, mb, holdMs, intent, intentSink, ensureFocused, dryRun, $"buff:{rule.Name}", ct, actId)
                 : DispatchKeyAtomic(arbiter, InputPriority.Combat, bvk, holdMs, intent, intentSink, ensureFocused, dryRun, $"buff:{rule.Name}", ct, actId);
 
+            PendingActionEvidence? pendingBuff = null;
             if (dRes.Accepted)
+            {
                 session.SkillLastUsedUtc[rule.Key] = now;
+                pendingBuff = new PendingActionEvidence
+                {
+                    DecisionActionId = actId,
+                    Kind = CombatDecisionKind.Buff,
+                    TargetId = primary.Id,
+                    TargetHpBefore = primary.HpCur,
+                    PlayerPosBefore = snap.PlayerGrid,
+                    PlayerHpBefore = playerHpCur,
+                    SkillKey = rule.Key,
+                    SkillRole = rule.Role,
+                    PlayerManaBefore = snap.Vitals?.ManaCur ?? 0,
+                    HadObservedSkillBar = observedBar is not null,
+                };
+            }
             else
+            {
                 session.SkillRetryAfterUtc[rule.Key] = now.AddMilliseconds(120);
+            }
 
             return Finish(dRes.Accepted, CombatDecisionKind.Buff, CombatEncounterOutcome.InProgress, rule.Key,
-                dRes.Accepted ? $"buff:{rule.Name}({rule.Key})" : $"buff_rejected:{dRes.Reason}", "none", primary.Id, primaryName, primaryDist, dRes, hazardState, 55, castAccepted: dRes.Accepted);
+                dRes.Accepted ? $"buff:{rule.Name}({rule.Key})" : $"buff_rejected:{dRes.Reason}", "none", primary.Id, primaryName, primaryDist, dRes, hazardState, 55, castAccepted: dRes.Accepted, pending: pendingBuff);
         }
 
-        // Only apply lead-aim when skill is explicitly known/confirmed to be a LinearProjectile with valid speed!
-        var baseAimGrid = chosenOverlapAnchor is not null ? chosenOverlapAnchor.WorldGrid : primary.Grid;
-        var (aimGrid, leadSec, estVel) = chosenSkill.IsProjectile && chosenOverlapAnchor is null
-            ? session.Velocity.ComputeLeadAimPoint(snap.PlayerGrid, primary.Id, primary.Grid, chosenSkill.ProjectileSpeed, vMs, snap.Terrain)
-            : (baseAimGrid, 0f, NumVec2.Zero);
+        // Mode-aware target acquisition + 3D torso centroid projection + closed-loop visual servoing
+        var aimMode = ResolveSkillAimMode(chosenSkill);
+        var isLiveRuntime = SupportsLiveInteractiveHold(runtime, arbiter);
 
-        var (aimSx, aimSy, onScreen) = ProjectGridToScreen(snap, aimGrid, primary.World.Z);
+        // Pre-cast Target Acquisition Gate: never LShift-whiff into pillars or out-of-range air
+        var ruleMaxRange = rule.MaxRange > 0f ? rule.MaxRange : effMaxRange;
+        if (primaryDist > ruleMaxRange + 1.5f)
+        {
+            var rangeRes = new ActionDispatchResult(false, ActionDispatchOutcome.RejectedOffScreen, "acquisition_out_of_range");
+            return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key,
+                $"acquisition_out_of_range({primaryDist:F1}>{ruleMaxRange:F1})", "none", primary.Id, primaryName, primaryDist, rangeRes, hazardState, 35);
+        }
+
+        // Hold LShift (Attack-In-Place) on live ranged casts so PoE2 never auto-walks ranged characters into melee range!
+        var holdShiftInPlace = isRangedArchetype && !dryRun
+            && (arbiter.Capabilities.OccupiesPhysicalMouse || arbiter.Capabilities.Mode == InputExecutionMode.RemoteWorker);
+
+        if (holdShiftInPlace && !hasLos && (aimMode == SkillAimMode.BallisticLead || chosenSkill.IsProjectile))
+        {
+            var losRes = new ActionDispatchResult(false, ActionDispatchOutcome.RejectedOffScreen, "acquisition_los_blocked");
+            return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key,
+                "acquisition_los_blocked", "none", primary.Id, primaryName, primaryDist, losRes, hazardState, 35);
+        }
+
+        var targetStationaryAction = primary.Action is
+            { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+        var baseAimGrid = chosenOverlapAnchor is not null ? chosenOverlapAnchor.WorldGrid : primary.Grid;
+        var liveSnapAgeSec = isLiveRuntime ? Math.Clamp(snapshotAgeMs / 1000f, 0f, 0.10f) : 0f;
+
+        NumVec2 aimGrid;
+        float leadSec;
+        NumVec2 estVel;
+        if (chosenOverlapAnchor is not null)
+        {
+            (aimGrid, leadSec, estVel) = (baseAimGrid, 0f, NumVec2.Zero);
+        }
+        else if (isLiveRuntime || aimMode == SkillAimMode.BallisticLead)
+        {
+            var projSpeed = chosenSkill.IsProjectile ? chosenSkill.ProjectileSpeed : 0f;
+            (aimGrid, leadSec, estVel) = session.Velocity.ComputeModeAwareAimPoint(
+                aimMode,
+                snap.PlayerGrid,
+                primary.Id,
+                primary.Grid,
+                projSpeed,
+                vMs,
+                snap.Terrain,
+                isTargetStationaryAction: targetStationaryAction,
+                snapshotAgeSec: liveSnapAgeSec);
+        }
+        else
+        {
+            (aimGrid, leadSec, estVel) = (baseAimGrid, 0f, NumVec2.Zero);
+        }
+
+        var aimWorldZ = isLiveRuntime
+            ? ComputeAimWorldZ(primary, aimMode, snap.PlayerWorld.Z)
+            : primary.World.Z;
+        var (aimSx, aimSy, onScreen) = ProjectGridToScreen(snap, aimGrid, aimWorldZ);
         if (!onScreen)
-            (aimSx, aimSy, onScreen) = ProjectGridToScreen(snap, primary.Grid, primary.World.Z);
+            (aimSx, aimSy, onScreen) = ProjectGridToScreen(snap, primary.Grid, aimWorldZ);
         if (!onScreen)
         {
             var offRes = new ActionDispatchResult(false, ActionDispatchOutcome.RejectedOffScreen, "target_off_screen");
-            return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key, "target_off_screen", "none", primary.Id, primaryName, primaryDist, offRes, hazardState, 55);
+            return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key, "target_off_screen", "none", primary.Id, primaryName, primaryDist, offRes, hazardState, 40);
         }
 
         if (!SendInputNative.TryParseKey(rule.Key, out var svk, out var smb))
             return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key, "invalid_skill_key", "none", primary.Id, primaryName, primaryDist,
-                new ActionDispatchResult(false, ActionDispatchOutcome.RejectedInvalidKey, "invalid_key"), hazardState, 50);
+                new ActionDispatchResult(false, ActionDispatchOutcome.RejectedInvalidKey, "invalid_key"), hazardState, 40);
 
         var castActionId = ++session.ActionSeq;
         var delivery = chosenSkill.IsProjectile ? SimSkillDelivery.LinearProjectile
             : chosenSkill.IsGroundAoE ? SimSkillDelivery.GroundAoE
             : SimSkillDelivery.InstantPoint;
         var castIntent = new StrictActionIntent(castActionId, primary.Id, rule.Name, delivery, spec.Caller,
-            leadSec > 0.01f ? $"lead={leadSec:F2}s,v=({estVel.X:F1},{estVel.Y:F1})" : "direct");
+            leadSec > 0.01f ? $"mode={aimMode},lead={leadSec:F2}s,v=({estVel.X:F1},{estVel.Y:F1})" : $"mode={aimMode},direct");
 
-        // Hold LShift (Attack-In-Place) on live ranged casts so PoE2 never auto-walks ranged characters into melee range!
-        var holdShiftInPlace = isRangedArchetype && !dryRun
-            && (arbiter.Capabilities.OccupiesPhysicalMouse || arbiter.Capabilities.Mode == InputExecutionMode.RemoteWorker);
-        ActionDispatchResult castDispatch = smb is { } mouseBtn
-            ? DispatchClickAtomic(arbiter, InputPriority.Combat, aimSx, aimSy, mouseBtn, holdMs, castIntent, intentSink, ensureFocused, dryRun, $"attack:{rule.Name}({rule.Key})", ct, castActionId, holdShiftInPlace: holdShiftInPlace)
-            : DispatchAimAndTapAtomic(arbiter, InputPriority.Combat, aimSx, aimSy, svk, holdMs, castIntent, intentSink, ensureFocused, dryRun, $"attack:{rule.Name}({rule.Key})", ct, castActionId, holdShiftInPlace: holdShiftInPlace);
+        var hoverTag = "";
+        if (snap.HoveredEntityAddress != 0 && aimMode == SkillAimMode.HoverEntityLock)
+            hoverTag = snap.HoveredEntityAddress == primary.Address ? " [hover=ok]" : " [hover=miss]";
+
+        var castPreempted = false;
+        ActionDispatchResult castDispatch = DispatchServoedCastAtomic(
+            arbiter, InputPriority.Combat, aimSx, aimSy, smb, svk, holdMs,
+            castIntent, intentSink, ensureFocused, dryRun, $"attack:{rule.Name}({rule.Key})",
+            ct, castActionId, holdShiftInPlace,
+            runtime, world, session, primary.Id, aimMode,
+            chosenSkill.IsProjectile ? chosenSkill.ProjectileSpeed : 0f,
+            chosenOverlapAnchor is not null, effHazardMargin, playerHpCur, sessionStartEpochMs,
+            out castPreempted);
 
         if (castDispatch.Accepted)
         {
+            if (bossInRecovery)
+                session.WhiffPunishAttacks++;
+            session.ConsecutiveLosRepositions = 0;
+            session.AttacksSinceLastStrafe++;
             session.SkillLastUsedUtc[rule.Key] = now;
             if (!string.IsNullOrWhiteSpace(chosenSynergy.Group))
             {
@@ -1604,13 +2139,18 @@ public sealed class UnifiedCombatService
                 TargetHpBefore = primary.HpCur,
                 PlayerPosBefore = snap.PlayerGrid,
                 PlayerHpBefore = playerHpCur,
+                SkillKey = rule.Key,
+                SkillRole = rule.Role,
+                PlayerManaBefore = snap.Vitals?.ManaCur ?? 0,
+                HadObservedSkillBar = observedBar is not null,
             };
-            var reasonStr = string.IsNullOrEmpty(synergyTag)
-                ? $"attack:{rule.Name}({rule.Key}) lead={leadSec:F2}s"
-                : $"attack:{rule.Name}({rule.Key}) {synergyTag} lead={leadSec:F2}s";
+            var baseReason = string.IsNullOrEmpty(synergyTag)
+                ? $"attack:{rule.Name}({rule.Key}) mode={aimMode} lead={leadSec:F2}s{hoverTag}"
+                : $"attack:{rule.Name}({rule.Key}) {synergyTag} mode={aimMode} lead={leadSec:F2}s{hoverTag}";
+            var reasonStr = bossInRecovery ? $"{baseReason} [whiff_punish]" : baseReason;
             return Finish(true, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key,
                 reasonStr, "none", primary.Id, primaryName, primaryDist, castDispatch, hazardState,
-                sleepMs: 55, castAccepted: true, usedBasic: isBasic, pending: pendingAtk);
+                sleepMs: castPreempted ? 16 : (isLiveRuntime ? 40 : 55), castAccepted: true, usedBasic: isBasic, pending: pendingAtk);
         }
 
         session.SkillRetryAfterUtc[rule.Key] = now.AddMilliseconds(120);
@@ -1699,6 +2239,14 @@ public sealed class UnifiedCombatService
 
             if (snap.Vitals is { IsDead: true } || snap.ResurrectDialog is { IsOpen: true })
             {
+                if (spec.IsBossEncounter || HasBossInEntities(snap.Entities))
+                {
+                    var deathNow = _clock.UtcNow;
+                    var deathVMs = runtime is StrictCombatSimulator scsDeath
+                        ? scsDeath.VirtualElapsedMs
+                        : (long)(deathNow - DateTime.UnixEpoch).TotalMilliseconds - startEpochMs;
+                    ObserveBossHpDropUnknownVisuals(snap, session, deathNow, deathVMs, snap.Vitals?.HpCur ?? 0, log);
+                }
                 _hub.ClearTransientSafetyState();
                 session.OnZoneChangedOrDeath(snap.AreaHash);
                 finalOutcome = CombatEncounterOutcome.PlayerDied;
@@ -1782,7 +2330,10 @@ public sealed class UnifiedCombatService
 
             var remMs = (int)(deadline - _clock.UtcNow).TotalMilliseconds;
             if (remMs <= 0) break;
-            var sleep = Math.Min(Math.Clamp(tick.SuggestedSleepMs, 25, 110), remMs);
+            var isSim = IsOfflineSimulator(runtime);
+            var minSleep = isSim ? 25 : 16;
+            var maxSleep = isSim ? 110 : (spec.IsBossEncounter ? 40 : 65);
+            var sleep = Math.Min(Math.Clamp(tick.SuggestedSleepMs, minSleep, maxSleep), remMs);
             _clock.Sleep(sleep, ct);
         }
 
@@ -1790,7 +2341,7 @@ public sealed class UnifiedCombatService
         var endSnap = runtime.GetSnapshot();
         var endVMs = runtime is StrictCombatSimulator s2 ? s2.VirtualElapsedMs : (long)(_clock.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - startEpochMs;
         UpdateWorld(world, endSnap);
-        SettlePendingEvidence(endSnap, world, session, runtime as ISimActionIntentSink, endVMs, finalPass: true);
+        SettlePendingEvidence(endSnap, world, session, runtime as ISimActionIntentSink, endVMs, _clock.UtcNow, finalPass: true);
 
         if (spec.IsBossEncounter && finalOutcome == CombatEncounterOutcome.Timeout && session.TrackedTargetId is { } tidFinal)
         {
@@ -1834,8 +2385,15 @@ public sealed class UnifiedCombatService
             HazardsDodgeDisplaced: session.HazardsDodgeDisplaced,
             HazardsDodgedConfirmed: session.HazardsDodgedConfirmed,
             HazardsDodgeFailedHit: session.HazardsDodgeFailedHit,
-            HazardsDodgeUnconfirmed: session.HazardsDodgeUnconfirmed);
+            HazardsDodgeUnconfirmed: session.HazardsDodgeUnconfirmed,
+            WhiffPunishAttacks: session.WhiffPunishAttacks,
+            StutterStepsExecuted: session.StutterStepsExecuted);
     }
+
+    private static bool IsUnmaskableBasicKey(string skillKey, string skillRole) =>
+        skillRole.Equals("basic", StringComparison.OrdinalIgnoreCase)
+        || skillKey.Equals("RMB", StringComparison.OrdinalIgnoreCase)
+        || skillKey.Equals("T", StringComparison.OrdinalIgnoreCase);
 
     private static void SettlePendingEvidence(
         ScriptGameSnapshot snap,
@@ -1843,6 +2401,7 @@ public sealed class UnifiedCombatService
         CombatSessionState session,
         ISimActionIntentSink? intentSink,
         long vMs,
+        DateTime nowUtc,
         bool finalPass = false)
     {
         var curHp = snap.Vitals?.HpCur ?? 0;
@@ -1871,6 +2430,21 @@ public sealed class UnifiedCombatService
                         continue;
                     }
                     p.Settled = true;
+                    if (!p.HadObservedSkillBar && !string.IsNullOrEmpty(p.SkillKey) && !IsUnmaskableBasicKey(p.SkillKey, p.SkillRole))
+                    {
+                        if (simTrace.DamageDealt > 0)
+                        {
+                            session.SkillZeroEffectStreak[p.SkillKey] = 0;
+                            session.SkillMaskedUntilUtc.Remove(p.SkillKey);
+                        }
+                        else if (simTrace.Outcome == StrictAttackOutcome.NotCast)
+                        {
+                            var streak = session.SkillZeroEffectStreak.GetValueOrDefault(p.SkillKey) + 1;
+                            session.SkillZeroEffectStreak[p.SkillKey] = streak;
+                            if (streak >= 2)
+                                session.SkillMaskedUntilUtc[p.SkillKey] = nowUtc.AddSeconds(30);
+                        }
+                    }
                     var ev = simTrace.Outcome switch
                     {
                         StrictAttackOutcome.HitDamaged => $"HitDamaged(-{simTrace.DamageDealt},target={simTrace.HitTargetId})",
@@ -1885,22 +2459,100 @@ public sealed class UnifiedCombatService
                     continue;
                 }
 
-                // Live/non-sim fallback: inspect observed HP delta on target entity
+                // Live/non-sim fallback: inspect observed HP & mana delta
+                var elapsedMs = vMs - p.DispatchedAtMs;
+                var curMana = snap.Vitals?.ManaCur ?? p.PlayerManaBefore;
+                var manaDrop = p.PlayerManaBefore - curMana;
+                var targetHpDrop = 0;
+                var curTargetHp = p.TargetHpBefore;
                 if (p.TargetId is { } tid)
                 {
                     var ent = snap.Entities.FirstOrDefault(e => e.Id == tid);
-                    if (ent.Id != 0 && ent.HpCur < p.TargetHpBefore)
+                    if (ent.Id != 0)
                     {
-                        p.Settled = true;
-                        session.UpdateTraceEvidence(p.TraceIndex, $"ObservedHpDrop({p.TargetHpBefore}->{ent.HpCur})");
-                        continue;
+                        curTargetHp = ent.HpCur;
+                        targetHpDrop = p.TargetHpBefore - ent.HpCur;
+                    }
+                    else if (session.ConfirmedDeadEnemyIds.Contains(tid) && p.TargetHpBefore > 0)
+                    {
+                        curTargetHp = 0;
+                        targetHpDrop = p.TargetHpBefore;
                     }
                 }
 
-                if (finalPass || (vMs - p.DispatchedAtMs) >= 450)
+                var trackMasking = !p.HadObservedSkillBar
+                    && !string.IsNullOrEmpty(p.SkillKey)
+                    && !IsUnmaskableBasicKey(p.SkillKey, p.SkillRole);
+
+                if (targetHpDrop > 0)
+                {
+                    if (trackMasking)
+                    {
+                        session.SkillZeroEffectStreak[p.SkillKey] = 0;
+                        session.SkillMaskedUntilUtc.Remove(p.SkillKey);
+                    }
+                    p.Settled = true;
+                    session.UpdateTraceEvidence(p.TraceIndex, $"ObservedHpDrop({p.TargetHpBefore}->{curTargetHp})");
+                    continue;
+                }
+
+                if (trackMasking)
+                {
+                    if (manaDrop > 0)
+                    {
+                        session.SkillZeroEffectStreak[p.SkillKey] = 0;
+                        session.SkillMaskedUntilUtc.Remove(p.SkillKey);
+                        p.ZeroEffectEvaluated = true;
+                    }
+                    else if (!p.ZeroEffectEvaluated && elapsedMs >= 300)
+                    {
+                        p.ZeroEffectEvaluated = true;
+                        var streak = session.SkillZeroEffectStreak.GetValueOrDefault(p.SkillKey) + 1;
+                        session.SkillZeroEffectStreak[p.SkillKey] = streak;
+                        if (streak >= 2)
+                            session.SkillMaskedUntilUtc[p.SkillKey] = nowUtc.AddSeconds(30);
+                    }
+                }
+
+                if (finalPass || elapsedMs >= 450)
                 {
                     p.Settled = true;
                     session.UpdateTraceEvidence(p.TraceIndex, "Unknown(no_impact_observation)");
+                }
+            }
+            else if (p.Kind == CombatDecisionKind.Buff)
+            {
+                var elapsedMs = vMs - p.DispatchedAtMs;
+                var curMana = snap.Vitals?.ManaCur ?? p.PlayerManaBefore;
+                var manaDrop = p.PlayerManaBefore - curMana;
+                var trackMasking = !p.HadObservedSkillBar
+                    && !string.IsNullOrEmpty(p.SkillKey)
+                    && !IsUnmaskableBasicKey(p.SkillKey, p.SkillRole);
+
+                if (trackMasking)
+                {
+                    if (manaDrop > 0)
+                    {
+                        session.SkillZeroEffectStreak[p.SkillKey] = 0;
+                        session.SkillMaskedUntilUtc.Remove(p.SkillKey);
+                        p.Settled = true;
+                        session.UpdateTraceEvidence(p.TraceIndex, $"ObservedManaDrop({p.PlayerManaBefore}->{curMana})");
+                        continue;
+                    }
+                    if (!p.ZeroEffectEvaluated && elapsedMs >= 300)
+                    {
+                        p.ZeroEffectEvaluated = true;
+                        var streak = session.SkillZeroEffectStreak.GetValueOrDefault(p.SkillKey) + 1;
+                        session.SkillZeroEffectStreak[p.SkillKey] = streak;
+                        if (streak >= 2)
+                            session.SkillMaskedUntilUtc[p.SkillKey] = nowUtc.AddSeconds(30);
+                    }
+                }
+
+                if (finalPass || elapsedMs >= 450)
+                {
+                    p.Settled = true;
+                    session.UpdateTraceEvidence(p.TraceIndex, p.ZeroEffectEvaluated ? "ZeroEffectBuff" : "SettledBuff");
                 }
             }
             else if (p.Kind == CombatDecisionKind.HazardEscape)
@@ -1913,8 +2565,62 @@ public sealed class UnifiedCombatService
                 }
 
                 var tookDamage = p.PlayerHpBefore > 0 && curHp < p.PlayerHpBefore;
+                if (p.Forecast is { } forecast)
+                {
+                    // A predicted lane never enters world.FindGroundHazards. Its absence is
+                    // not proof of a successful dodge, nor is every HP drop attributable to it.
+                    bool elapsed = vMs - p.DispatchedAtMs >= forecast.EtaMs + 150;
+                    if (!finalPass && !elapsed && !tookDamage) continue;
+                    p.Settled = true;
+                    session.HazardsDodgeUnconfirmed++;
+                    string outcome = tookDamage ? "hp_drop" :
+                        elapsed && p.DisplacedRecorded && !WorldModel.IsPointInsideHazard(snap.PlayerGrid, forecast.Trigger, 0.5f) ? "left_path" : "unknown";
+                    session.UpdateTraceEvidence(p.TraceIndex, $"ForecastUnconfirmed({outcome},moved={movedDist:F1})");
+                    continue;
+                }
                 var distFromHazard = (snap.PlayerGrid - p.HazardCenter).Length();
                 var hazardStillActive = activeHazards.Any(h => h.EntityId == p.HazardId);
+
+                if (p.TriggerHazard is { Shape: not HazardShapeKind.Circle } multiShape)
+                {
+                    var clearance = WorldModel.ComputeHazardClearance(snap.PlayerGrid, multiShape);
+                    var multiStillActive = multiShape.IsFromActorAction
+                        ? snap.Entities.Any(e => e.Id == p.HazardId && e.IsAlive
+                            && e.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active })
+                        : hazardStillActive;
+
+                    if (tookDamage && clearance <= 1.5f)
+                    {
+                        p.Settled = true;
+                        session.HazardsDodgeFailedHit++;
+                        session.UpdateTraceEvidence(p.TraceIndex, $"DodgeFailedStillHit(shape={multiShape.Shape},moved={movedDist:F1},clear={clearance:F1},hp={p.PlayerHpBefore}->{curHp})");
+                        continue;
+                    }
+
+                    if (!tookDamage && clearance > 1.0f && (!multiStillActive || movedDist >= 1.5f))
+                    {
+                        p.Settled = true;
+                        session.HazardsDodgedConfirmed++;
+                        session.UpdateTraceEvidence(p.TraceIndex, $"DodgeConfirmed(shape={multiShape.Shape},moved={movedDist:F1},clear={clearance:F1})");
+                        continue;
+                    }
+
+                    if (finalPass || (vMs - p.DispatchedAtMs) >= 1200)
+                    {
+                        p.Settled = true;
+                        if (tookDamage)
+                        {
+                            session.HazardsDodgeFailedHit++;
+                            session.UpdateTraceEvidence(p.TraceIndex, $"DodgeFailedHit(shape={multiShape.Shape},hp={p.PlayerHpBefore}->{curHp})");
+                        }
+                        else
+                        {
+                            session.HazardsDodgeUnconfirmed++;
+                            session.UpdateTraceEvidence(p.TraceIndex, $"DodgeUnconfirmed(shape={multiShape.Shape},moved={movedDist:F1},clear={clearance:F1})");
+                        }
+                    }
+                    continue;
+                }
 
                 if (tookDamage && distFromHazard <= p.HazardRadius + 1.5f)
                 {
@@ -2023,7 +2729,7 @@ public sealed class UnifiedCombatService
             }
 
             var targetDist = (target.Grid - snap.PlayerGrid).Length();
-            var targetHasLos = target.Id == primary.Id ? primaryHasLos : (snap.Terrain is null || AStarPathfinder.HasLineOfSight(
+            var targetHasLos = target.Id == primary.Id ? primaryHasLos : (snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
                 snap.Terrain.Walkable, snap.Terrain.Width, snap.Terrain.Height,
                 (int)MathF.Round(snap.PlayerGrid.X), (int)MathF.Round(snap.PlayerGrid.Y),
                 (int)MathF.Round(target.Grid.X), (int)MathF.Round(target.Grid.Y)));
@@ -2041,7 +2747,8 @@ public sealed class UnifiedCombatService
             {
                 // Re-check range & guards against plugin's chosen target (ignoring bossOrRare/minTargets since plugin intentionally chose it)
                 var rule = matchedSlot.Rule;
-                if (matchedSlot.State is SkillBindingState.Empty or SkillBindingState.MovementSkill)
+                if (matchedSlot.State is SkillBindingState.Empty or SkillBindingState.MovementSkill
+                    || string.Equals(matchedSlot.Reason, "masked_zero_effect_slot", StringComparison.Ordinal))
                 {
                     validated = matchedSlot;
                 }
@@ -2103,6 +2810,10 @@ public sealed class UnifiedCombatService
             candidates.Add(new CombatCandidateRecord("Plugin", CombatDecisionKind.Attack, pDec.Key, ExtractShortName(target.Metadata), $"plugin:{pluginName}:{pDec.Reason}", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
             if (dRes.Accepted)
             {
+                if (target.Action is { Phase: Poe2Live.ActorActionPhase.Recovery })
+                    session.WhiffPunishAttacks++;
+                session.ConsecutiveLosRepositions = 0;
+                session.AttacksSinceLastStrafe++;
                 session.SkillLastUsedUtc[pDec.Key] = now;
                 var pending = new PendingActionEvidence
                 {
@@ -2112,6 +2823,10 @@ public sealed class UnifiedCombatService
                     TargetHpBefore = target.HpCur,
                     PlayerPosBefore = snap.PlayerGrid,
                     PlayerHpBefore = snap.Vitals?.HpCur ?? 0,
+                    SkillKey = pDec.Key,
+                    SkillRole = validated.Rule.Role,
+                    PlayerManaBefore = snap.Vitals?.ManaCur ?? 0,
+                    HadObservedSkillBar = observedBar is not null,
                 };
                 return finish(true, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, pDec.Key,
                     $"plugin_attack:{pDec.Key}({pDec.Reason}) lead={leadSec:F2}s", "none", target.Id, ExtractShortName(target.Metadata),
@@ -2182,7 +2897,11 @@ public sealed class UnifiedCombatService
                 {
                     if (!e.IsAlive)
                     {
-                        session.ConfirmedDeadEnemyIds.Add(tid);
+                        if (session.ConfirmedDeadEnemyIds.Add(tid))
+                        {
+                            session.ConsecutiveEmptyLifeFlaskUses = 0;
+                            session.EmptyLifeFlaskUntilUtc = DateTime.MinValue;
+                        }
                         return (BossLookupState.ConfirmedDead, null);
                     }
                     return (BossLookupState.Alive, e);
@@ -2214,19 +2933,596 @@ public sealed class UnifiedCombatService
         for (int i = 0; i < snap.Entities.Count; i++)
         {
             var e = snap.Entities[i];
-            if (e.Category != Poe2Live.EntityCategory.Monster || e.IsFriendly) continue;
-            if (e.IsAlive)
+            if (e.IsFriendly) continue;
+            if (e.Category == Poe2Live.EntityCategory.Monster)
             {
-                session.SeenAliveEnemyIds.Add(e.Id);
-                session.LastSeenEnemyHp[e.Id] = e.HpCur;
+                if (e.IsAlive)
+                {
+                    session.SeenAliveEnemyIds.Add(e.Id);
+                    session.LastSeenEnemyHp[e.Id] = e.HpCur;
+                    session.Velocity.ObserveOne(vMs, e.Id, e.Grid);
+                }
+                else if (session.SeenAliveEnemyIds.Contains(e.Id) || (e.HpMax > 0 && e.HpCur == 0))
+                {
+                    if (session.ConfirmedDeadEnemyIds.Add(e.Id))
+                    {
+                        session.ConsecutiveEmptyLifeFlaskUses = 0;
+                        session.EmptyLifeFlaskUntilUtc = DateTime.MinValue;
+                    }
+                    session.LastSeenEnemyHp[e.Id] = 0;
+                }
+            }
+            else if (e.Id != 0 && WorldModel.TryClassifyGroundHazard(e, out _, out _))
+            {
                 session.Velocity.ObserveOne(vMs, e.Id, e.Grid);
             }
-            else if (session.SeenAliveEnemyIds.Contains(e.Id) || (e.HpMax > 0 && e.HpCur == 0))
+        }
+    }
+
+    private static bool TryPickMostUrgentHazard(
+        IReadOnlyList<GroundHazard> hazards,
+        NumVec2 playerGrid,
+        float margin,
+        out GroundHazard best)
+    {
+        best = default;
+        var found = false;
+        var bestTtc = float.PositiveInfinity;
+        var bestClearance = float.PositiveInfinity;
+        var bestWeight = float.NegativeInfinity;
+
+        for (int i = 0; i < hazards.Count; i++)
+        {
+            var h = hazards[i];
+            var clearance = WorldModel.ComputeHazardClearance(playerGrid, h);
+            if (clearance > margin)
+                continue;
+
+            var ttc = h.TimeToImpactMs > 0f ? h.TimeToImpactMs : (h.IsFromActorAction ? 0f : 180f);
+            if (!found
+                || ttc < bestTtc - 0.5f
+                || (MathF.Abs(ttc - bestTtc) <= 0.5f
+                    && (clearance < bestClearance - 0.05f
+                        || (MathF.Abs(clearance - bestClearance) <= 0.05f && h.ThreatWeight > bestWeight))))
             {
-                session.ConfirmedDeadEnemyIds.Add(e.Id);
-                session.LastSeenEnemyHp[e.Id] = 0;
+                best = h;
+                bestTtc = ttc;
+                bestClearance = clearance;
+                bestWeight = h.ThreatWeight;
+                found = true;
             }
         }
+
+        return found;
+    }
+
+    private static List<GroundHazard> FilterCatalogOwnedSynthesizedHazards(
+        IReadOnlyList<GroundHazard> synthesized,
+        ScriptGameSnapshot snap)
+    {
+        var result = new List<GroundHazard>(synthesized.Count);
+        for (int i = 0; i < synthesized.Count; i++)
+        {
+            var h = synthesized[i];
+            if (!h.IsFromActorAction)
+            {
+                result.Add(h);
+                continue;
+            }
+
+            var isVelocityCharge = h.ShortName.StartsWith("BossCharge:", StringComparison.Ordinal);
+            if (isVelocityCharge && !snap.IsFocused)
+                continue;
+
+            var ownedByCatalog = false;
+            var known = BossMoveCatalog.Find(snap.AreaCode, h.Metadata);
+            if (known is not null)
+            {
+                if (isVelocityCharge)
+                {
+                    if (known.Motion != null)
+                    {
+                        ownedByCatalog = true;
+                    }
+                    else
+                    {
+                        for (int j = 0; j < snap.Entities.Count; j++)
+                        {
+                            if (snap.Entities[j].Id == h.EntityId && snap.Entities[j].Action != null)
+                            {
+                                ownedByCatalog = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < snap.Entities.Count; j++)
+                    {
+                        var e = snap.Entities[j];
+                        if (e.Id == h.EntityId && e.Action is { } act && known.FindSkill(act.SkillName) != null)
+                        {
+                            ownedByCatalog = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!ownedByCatalog)
+                result.Add(h);
+        }
+
+        return result;
+    }
+
+    private static List<NumVec2> ExtractKeepoutPoints(ScriptGameSnapshot snap, float maxDist = 55f)
+    {
+        var points = new List<NumVec2>();
+        if (snap.Entities is not { Count: > 0 } entities)
+            return points;
+
+        var maxDistSq = maxDist * maxDist;
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            var isKeepout = e.Category == Poe2Live.EntityCategory.Transition
+                || (!string.IsNullOrEmpty(e.Metadata)
+                    && (e.Metadata.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                        || e.Metadata.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+                        || e.Metadata.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)));
+            if (!isKeepout)
+                continue;
+
+            if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) <= maxDistSq)
+                points.Add(e.Grid);
+        }
+
+        return points;
+    }
+
+    private static bool HasBossInEntities(IReadOnlyList<Poe2Live.EntityDot>? entities)
+    {
+        if (entities is not { Count: > 0 })
+            return false;
+
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (e.Category == Poe2Live.EntityCategory.Monster
+                && !e.IsFriendly
+                && (e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void ObserveBossHpDropUnknownVisuals(
+        ScriptGameSnapshot snap,
+        CombatSessionState session,
+        DateTime now,
+        long vMs,
+        int playerHpCur,
+        Action<string>? log)
+    {
+        if (session.LastBossFightPlayerHp > 0
+            && playerHpCur < session.LastBossFightPlayerHp
+            && snap.RecentUnknownVisuals is { Count: > 0 } visuals)
+        {
+            var hpDrop = session.LastBossFightPlayerHp - playerHpCur;
+            for (int i = 0; i < visuals.Count; i++)
+            {
+                var s = visuals[i];
+                var ageMs = (now - s.ObservedAtUtc).TotalMilliseconds;
+                if (Math.Abs(ageMs) > 60_000)
+                    ageMs = (DateTime.UtcNow - s.ObservedAtUtc).TotalMilliseconds;
+                if (ageMs < -100 || ageMs > 550)
+                    continue;
+
+                var dist = (s.Grid - snap.PlayerGrid).Length();
+                if (dist > 45f)
+                    continue;
+
+                if (!session.ShouldLogUnknownVisualTelemetry(s.EntityId, vMs))
+                    continue;
+
+                var entry = $"[BOSS-HAZARD-TELEMETRY] hpDrop={hpDrop} area={snap.AreaCode} id={s.EntityId} meta={s.Metadata} scale={s.Scale:F2} grid=({s.Grid.X:F1},{s.Grid.Y:F1}) dist={dist:F1} ageMs={Math.Max(0, ageMs):F0}";
+                session.RecordUnknownVisualTelemetry(s.EntityId, vMs, entry);
+                log?.Invoke(entry);
+            }
+        }
+
+        session.LastBossFightPlayerHp = playerHpCur;
+    }
+
+    /// <summary>
+    /// Classifies a skill slot's aiming strategy into HoverEntityLock (entity soft-lock on 3D torso centroid,
+    /// zero ballistic lead), BallisticLead (deflection intercept for projectiles), or GroundAoE.
+    /// </summary>
+    public static SkillAimMode ResolveSkillAimMode(VerifiedSkillSlot slot)
+    {
+        if (slot.Rule.AimMode != SkillAimMode.Auto)
+            return slot.Rule.AimMode;
+
+        var cat = slot.Rule.SkillCategory ?? "";
+        var role = slot.Rule.Role ?? "";
+        var name = slot.Rule.Name ?? "";
+
+        if (cat.Equals("Curse", StringComparison.OrdinalIgnoreCase)
+            || cat.Equals("MinionCommand", StringComparison.OrdinalIgnoreCase)
+            || cat.Equals("Offering", StringComparison.OrdinalIgnoreCase)
+            || role.Equals("buff", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Minion Command", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Curse", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Hex", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Mark", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Contagion", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Detonate", StringComparison.OrdinalIgnoreCase))
+        {
+            return SkillAimMode.HoverEntityLock;
+        }
+
+        if (slot.IsGroundAoE)
+            return SkillAimMode.GroundAoE;
+
+        if (slot.IsProjectile)
+            return SkillAimMode.BallisticLead;
+
+        return SkillAimMode.HoverEntityLock;
+    }
+
+    /// <summary>
+    /// Computes the 3D world Z projection height for <paramref name="aimMode"/>:
+    /// HoverEntityLock aims at 3D torso centroid to hit PoE2's picking box; BallisticLead aims at
+    /// mid-low projectile flight height; GroundAoE projects onto the ground plane.
+    /// </summary>
+    public static float ComputeAimWorldZ(Poe2Live.EntityDot target, SkillAimMode aimMode, float fallbackPlayerWorldZ)
+    {
+        var baseZ = target.World.Z != 0f ? target.World.Z : fallbackPlayerWorldZ;
+        return aimMode switch
+        {
+            SkillAimMode.HoverEntityLock => baseZ + target.TorsoZOffsetWorld,
+            SkillAimMode.BallisticLead => baseZ + MathF.Min(target.TorsoZOffsetWorld * 0.50f, 30f),
+            _ => baseZ,
+        };
+    }
+
+    internal static bool ResolveActiveBlockingModal(ScriptGameSnapshot snap, out string kind, out string name)
+    {
+        if (snap.ModalOverlay is { IsOpen: true } m)
+        {
+            kind = string.IsNullOrEmpty(m.Kind) ? "Modal" : m.Kind;
+            name = string.IsNullOrEmpty(m.PanelName) ? kind : m.PanelName;
+            return true;
+        }
+        if (snap.ProgressionUi is { IsPassiveTreeOpen: true })
+        {
+            kind = "Progression";
+            name = "PassiveTree";
+            return true;
+        }
+        if (snap.ProgressionUi is { IsSkillsPanelOpen: true })
+        {
+            kind = "Progression";
+            name = "SkillsPanel";
+            return true;
+        }
+        if (snap.ProgressionUi is { IsGemCutPanelOpen: true })
+        {
+            kind = "Progression";
+            name = "GemCutPanel";
+            return true;
+        }
+        kind = "";
+        name = "";
+        return false;
+    }
+
+    private static bool HasInteractableWithin(ScriptGameSnapshot snap, float maxDist)
+    {
+        if (snap.Entities is not { Count: > 0 } entities)
+            return false;
+        var maxSq = maxDist * maxDist;
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (!NavigatorService.IsAccidentalInteractRisk(e))
+                continue;
+            if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) <= maxSq)
+                return true;
+        }
+        return false;
+    }
+
+    private static void TrackMoveCommandForWatchdog(
+        CombatSessionState session,
+        ScriptGameSnapshot snap,
+        DateTime now,
+        NumVec2 targetGrid)
+    {
+        if (snap.Terrain is not null && !snap.Terrain.IsWalkable((int)MathF.Round(targetGrid.X), (int)MathF.Round(targetGrid.Y)))
+            return;
+        if (!HasInteractableWithin(snap, 26f))
+        {
+            session.ConsecutiveZeroMoveNearInteractable = 0;
+            session.LastMoveCommandOriginGrid = null;
+            return;
+        }
+
+        if (session.LastMoveCommandOriginGrid is { } prev && NumVec2.Distance(snap.PlayerGrid, prev) < 0.6f)
+        {
+            session.ConsecutiveZeroMoveNearInteractable++;
+        }
+        else
+        {
+            session.LastMoveCommandOriginGrid = snap.PlayerGrid;
+            session.ZeroMoveStreakStartUtc = now;
+            session.ConsecutiveZeroMoveNearInteractable = 1;
+        }
+    }
+
+    private static bool ShouldPreemptForUrgentThreat(
+        ScriptGameSnapshot fresh,
+        WorldModel world,
+        CombatSessionState session,
+        float hazardMargin,
+        int prevHpCur,
+        uint ignoreHazardId)
+    {
+        if (!fresh.InGame || fresh.Vitals is { IsDead: true })
+            return true;
+        if (ResolveActiveBlockingModal(fresh, out _, out _))
+            return true;
+        if (prevHpCur > 0 && fresh.Vitals is { } fv && fv.HpCur < prevHpCur - 2)
+            return true;
+
+        var baseHaz = world.FindGroundHazards(48f);
+        var synth = WorldModel.SynthesizeActionAndVelocityHazards(
+            baseHaz, fresh.Entities, fresh.PlayerGrid, session.Velocity, latencyBudgetMs: 120f);
+        if (synth.Count == 0)
+            return false;
+
+        for (var i = 0; i < synth.Count; i++)
+        {
+            var h = synth[i];
+            if (ignoreHazardId != 0 && h.EntityId == ignoreHazardId)
+                continue;
+            if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= hazardMargin)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsOfflineSimulator(IScriptRuntime runtime)
+        => runtime is StrictCombatSimulator
+            or MultiZoneStrictSimulator
+            or OfflineSimulatorRuntime
+            or SessionReplayRuntime;
+
+    private static bool SupportsLiveInteractiveHold(IScriptRuntime runtime, InputArbiter arbiter)
+        => !IsOfflineSimulator(runtime)
+            && (arbiter.Capabilities.OccupiesPhysicalMouse
+                || arbiter.Capabilities.Mode == InputExecutionMode.RemoteWorker);
+
+    private static ActionDispatchResult DispatchPreemptibleMoveClick(
+        InputArbiter arbiter, InputPriority priority, int sx, int sy, int holdMs,
+        StrictActionIntent? intent, ISimActionIntentSink? intentSink,
+        Func<string, bool>? ensureFocused, bool dryRun, string desc, CancellationToken ct, int actionId,
+        IScriptRuntime runtime, WorldModel world, CombatSessionState session,
+        float hazardMargin, int prevHpCur, uint ignoreHazardId, out bool preempted)
+    {
+        preempted = false;
+        if (!SupportsLiveInteractiveHold(runtime, arbiter))
+        {
+            return DispatchClickAtomic(arbiter, priority, sx, sy, MouseButton.Left, holdMs,
+                intent, intentSink, ensureFocused, dryRun, desc, ct, actionId);
+        }
+
+        if (!dryRun && ensureFocused is not null && !ensureFocused(desc))
+            return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedNotFocused, "not_focused", actionId);
+
+        var localPreempted = false;
+        var res = arbiter.ExecuteDetailed(priority, inp =>
+        {
+            if (intent is not null) intentSink?.SetPendingIntent(intent);
+            var down = false;
+            try
+            {
+                inp.MouseMove(sx, sy);
+                if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(10);
+                else Thread.Sleep(10);
+                ct.ThrowIfCancellationRequested();
+
+                inp.MouseDown(MouseButton.Left);
+                down = true;
+
+                var remaining = Math.Max(20, holdMs);
+                while (remaining > 0)
+                {
+                    var slice = Math.Min(20, remaining);
+                    if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(slice);
+                    else Thread.Sleep(slice);
+                    ct.ThrowIfCancellationRequested();
+                    remaining -= slice;
+
+                    if (remaining > 0)
+                    {
+                        var fresh = runtime.GetSnapshot();
+                        if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, ignoreHazardId))
+                        {
+                            localPreempted = true;
+                            session.PreemptedMovesCount++;
+                            break;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (down) inp.MouseUp(MouseButton.Left);
+                intentSink?.ClearPendingIntent();
+            }
+        }, ct, actionId);
+
+        preempted = localPreempted;
+        return res;
+    }
+
+    private static ActionDispatchResult DispatchServoedCastAtomic(
+        InputArbiter arbiter, InputPriority priority, int initSx, int initSy,
+        MouseButton? mouseBtn, ushort keyVk, int holdMs,
+        StrictActionIntent? intent, ISimActionIntentSink? intentSink,
+        Func<string, bool>? ensureFocused, bool dryRun, string desc, CancellationToken ct, int actionId,
+        bool holdShiftInPlace,
+        IScriptRuntime runtime, WorldModel world, CombatSessionState session,
+        uint targetEntityId, SkillAimMode aimMode, float projectileSpeed,
+        bool lockedToComboAnchor, float hazardMargin, int prevHpCur, long startEpochMs,
+        out bool preempted)
+    {
+        preempted = false;
+        if (!SupportsLiveInteractiveHold(runtime, arbiter))
+        {
+            return mouseBtn is { } mb
+                ? DispatchClickAtomic(arbiter, priority, initSx, initSy, mb, holdMs, intent, intentSink, ensureFocused, dryRun, desc, ct, actionId, holdShiftInPlace)
+                : DispatchAimAndTapAtomic(arbiter, priority, initSx, initSy, keyVk, holdMs, intent, intentSink, ensureFocused, dryRun, desc, ct, actionId, holdShiftInPlace);
+        }
+
+        if (!dryRun && ensureFocused is not null && !ensureFocused(desc))
+            return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedNotFocused, "not_focused", actionId);
+
+        var useNativeShift = arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
+        var localPreempted = false;
+        var res = arbiter.ExecuteDetailed(priority, inp =>
+        {
+            if (intent is not null) intentSink?.SetPendingIntent(intent);
+            var shiftHeld = false;
+            var btnDown = false;
+            var keyDown = false;
+            var curSx = initSx;
+            var curSy = initSy;
+            try
+            {
+                inp.MouseMove(curSx, curSy);
+                // Live 60Hz frame settle (~22ms): PoE2 processes cursor position + native 3D hover soft-lock
+                // on frame ticks; waiting >1 frame before KeyDown prevents casting toward the prior dodge cursor.
+                var settleMs = IsOfflineSimulator(runtime) ? 10 : 22;
+                if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(settleMs);
+                else Thread.Sleep(settleMs);
+                ct.ThrowIfCancellationRequested();
+
+                // Re-project latest Boss/target 3D torso centroid right before skill press so moving targets stay locked
+                if (!IsOfflineSimulator(runtime) && !lockedToComboAnchor)
+                {
+                    var preSnap = runtime.GetSnapshot();
+                    if (preSnap.InGame && preSnap.Entities is { Count: > 0 } preEnts)
+                    {
+                        for (var i = 0; i < preEnts.Count; i++)
+                        {
+                            var preTarget = preEnts[i];
+                            if (preTarget.Id != targetEntityId || !preTarget.IsAlive) continue;
+                            var preAgeSec = preSnap.CapturedAtUtc is { } cap
+                                ? Math.Clamp((float)(DateTime.UtcNow - cap).TotalSeconds, 0f, 0.10f)
+                                : 0f;
+                            var preVMs = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - startEpochMs;
+                            var preStationary = preTarget.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+                            var (preAimGrid, _, _) = session.Velocity.ComputeModeAwareAimPoint(
+                                aimMode, preSnap.PlayerGrid, preTarget.Id, preTarget.Grid, projectileSpeed, preVMs,
+                                preSnap.Terrain, isTargetStationaryAction: preStationary, snapshotAgeSec: preAgeSec);
+                            var preAimZ = ComputeAimWorldZ(preTarget, aimMode, preSnap.PlayerWorld.Z);
+                            var (nsx, nsy, nOn) = ProjectGridToScreen(preSnap, preAimGrid, preAimZ);
+                            if (nOn && (Math.Abs(nsx - curSx) >= 2 || Math.Abs(nsy - curSy) >= 2))
+                            {
+                                curSx = nsx;
+                                curSy = nsy;
+                                inp.MouseMove(curSx, curSy);
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                if (holdShiftInPlace)
+                {
+                    if (useNativeShift) SendInputNative.KeyDown(ShiftAttackInPlaceVk);
+                    else inp.KeyDown(ShiftAttackInPlaceVk);
+                    shiftHeld = true;
+                }
+
+                if (mouseBtn is { } mb)
+                {
+                    inp.MouseDown(mb);
+                    btnDown = true;
+                }
+                else
+                {
+                    inp.KeyDown(keyVk);
+                    keyDown = true;
+                }
+
+                // Closed-loop visual servoing (~83Hz, 12ms slices): continuously track target 3D centroid / intercept
+                // while skill button/key is held, and preempt early if an urgent hazard/modal appears.
+                var remaining = Math.Max(16, holdMs);
+                while (remaining > 0)
+                {
+                    var slice = Math.Min(12, remaining);
+                    if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(slice);
+                    else Thread.Sleep(slice);
+                    ct.ThrowIfCancellationRequested();
+                    remaining -= slice;
+
+                    var fresh = runtime.GetSnapshot();
+                    if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, 0))
+                    {
+                        localPreempted = true;
+                        break;
+                    }
+
+                    if (!lockedToComboAnchor && fresh.InGame && fresh.Entities is { Count: > 0 } ents)
+                    {
+                        for (var i = 0; i < ents.Count; i++)
+                        {
+                            var te = ents[i];
+                            if (te.Id != targetEntityId || !te.IsAlive) continue;
+                            var nowMs = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - startEpochMs;
+                            var ageSec = fresh.CapturedAtUtc is { } cap
+                                ? Math.Clamp((float)(DateTime.UtcNow - cap).TotalSeconds, 0f, 0.10f)
+                                : 0f;
+                            var isStatAct = te.Action is
+                                { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+                            var (nextGrid, _, _) = session.Velocity.ComputeModeAwareAimPoint(
+                                aimMode, fresh.PlayerGrid, te.Id, te.Grid, projectileSpeed, nowMs,
+                                fresh.Terrain, isTargetStationaryAction: isStatAct, snapshotAgeSec: ageSec);
+                            var nextZ = ComputeAimWorldZ(te, aimMode, fresh.PlayerWorld.Z);
+                            var (nsx, nsy, ok) = ProjectGridToScreen(fresh, nextGrid, nextZ);
+                            if (ok && (Math.Abs(nsx - curSx) + Math.Abs(nsy - curSy) >= 4))
+                            {
+                                inp.MouseMove(nsx, nsy);
+                                curSx = nsx;
+                                curSy = nsy;
+                                session.ServoAimAdjustments++;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (btnDown && mouseBtn is { } mbRel) inp.MouseUp(mbRel);
+                if (keyDown) inp.KeyUp(keyVk);
+                if (shiftHeld)
+                {
+                    if (useNativeShift) SendInputNative.KeyUp(ShiftAttackInPlaceVk);
+                    else inp.KeyUp(ShiftAttackInPlaceVk);
+                }
+                intentSink?.ClearPendingIntent();
+            }
+        }, ct, actionId);
+
+        preempted = localPreempted;
+        return res;
     }
 
     private static ActionDispatchResult DispatchKeyAtomic(
@@ -2364,6 +3660,13 @@ public sealed class UnifiedCombatService
             if (score > bestScore) { bestScore = score; best = m; }
         }
         return best;
+    }
+
+    private static bool IsNearTerrainWall(Poe2Live.TerrainData? terrain, NumVec2 point)
+    {
+        if (terrain is null)
+            return false;
+        return TacticalPositioningEngine.ComputeOpenSpaceScore(terrain, point) < 0.65f;
     }
 
     private static string ExtractShortName(string meta)

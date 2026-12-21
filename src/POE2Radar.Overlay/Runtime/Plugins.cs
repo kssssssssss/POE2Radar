@@ -341,14 +341,16 @@ public sealed class DeathRecoveryPlugin : IPlugin
 }
 
 /// <summary>
-/// Band 2 (HazardDodge) plugin that monitors ground AoE skills, boss telegraphs, daemons,
-/// and enemy projectiles via <see cref="WorldModel.ComputeSafeDodgeTarget"/> and executes
-/// a walkable dodge-roll (Space) or quick step out of the danger zone before Combat runs.
+/// Band 2 (HazardDodge) high-frequency Collision Monitor plugin that synthesizes multi-shape
+/// Actor Action windups (Circle/Cone/Line), Velocity Obstacles, Boss charges, and ground AoE hazards,
+/// plans TTC-tiered escapes via <see cref="TacticalPositioningEngine.PlanHazardEscape"/> with
+/// interactable keepout awareness, and preempts Combat via <see cref="InputPriority.HazardDodge"/>.
 /// </summary>
 public sealed class HazardDodgePlugin : IPlugin
 {
     private const ushort DodgeRollVk = 0x20;
     private readonly IClock _clock;
+    private readonly TargetVelocityTracker _velocity = new();
     private DateTime _lastDodgeUtc = DateTime.MinValue;
 
     public string Name => "HazardDodge";
@@ -367,6 +369,7 @@ public sealed class HazardDodgePlugin : IPlugin
     public void OnZoneChanged(AreaIdentity newArea)
     {
         _lastDodgeUtc = DateTime.MinValue;
+        _velocity.Clear();
     }
 
     public PluginTickResult OnTick(
@@ -380,19 +383,89 @@ public sealed class HazardDodgePlugin : IPlugin
         ArgumentNullException.ThrowIfNull(arbiter);
         ct.ThrowIfCancellationRequested();
 
-        if (!Enabled || !snap.InGame || snap.Vitals is { IsDead: true })
+        if (!Enabled || !snap.InGame || snap.Vitals is { IsDead: true } || snap.ModalOverlay is { IsOpen: true })
             return new PluginTickResult(false, Band, "skip");
 
-        var dodge = world.ComputeSafeDodgeTarget(DodgeDistance, SafetyMargin);
-        if (dodge is not { } plan)
+        var now = _clock.UtcNow;
+        var nowMs = (long)(now - DateTime.UnixEpoch).TotalMilliseconds;
+        if (snap.Entities is { Count: > 0 } entities)
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (e.Id == 0 || e.IsFriendly) continue;
+                if ((e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive)
+                    || WorldModel.TryClassifyGroundHazard(e, out _, out _)
+                    || WorldModel.IsDynamicGenericEffect(e))
+                {
+                    _velocity.ObserveOne(nowMs, e.Id, e.Grid);
+                }
+            }
+        }
+
+        var hazards = WorldModel.SynthesizeActionAndVelocityHazards(
+            world.FindGroundHazards(54f), snap.Entities, snap.PlayerGrid, _velocity, latencyBudgetMs: 120f);
+        if (hazards.Count == 0 || !TryPickMostUrgentHazard(hazards, snap.PlayerGrid, SafetyMargin, out var triggerHazard))
             return new PluginTickResult(false, Band, "safe");
 
-        var now = _clock.UtcNow;
-        var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, plan.TargetGrid.X, plan.TargetGrid.Y);
+        var hostileMonsters = world.FindHostileMonsters(55f);
+        var monsterCoords = new NumVec2[hostileMonsters.Count];
+        for (var i = 0; i < hostileMonsters.Count; i++)
+            monsterCoords[i] = hostileMonsters[i].Grid;
+
+        var keepoutPoints = ExtractKeepoutPoints(snap, 55f);
         var canRoll = _lastDodgeUtc == DateTime.MinValue
             || (now - _lastDodgeUtc).TotalMilliseconds >= Math.Max(150, DodgeCooldownMs);
 
-        if (canRoll)
+        var evasionPolicy = new CombatEvasionPolicy
+        {
+            Enabled = true,
+            BaseHazardMargin = SafetyMargin,
+            MaxHazardMargin = MathF.Max(SafetyMargin, 5.2f),
+            DodgeRollDistance = MathF.Min(DodgeDistance, 14f),
+            DodgeRollCooldownMs = DodgeCooldownMs,
+            PreferWalkOutWhenSafe = true,
+        };
+        var rangePolicy = new CombatRangePolicy
+        {
+            ForbidRollIntoMonsters = true,
+        };
+
+        var plan = TacticalPositioningEngine.PlanHazardEscape(
+            snap.PlayerGrid,
+            snap.Terrain,
+            hazards,
+            triggerHazard,
+            monsterCoords,
+            rangePolicy,
+            evasionPolicy,
+            canRoll,
+            checkRollLanding: false,
+            keepoutPoints: keepoutPoints);
+
+        NumVec2 targetGrid;
+        GroundHazard effectiveTrigger;
+        bool useRoll;
+
+        if (plan.Kind == PositioningMoveKind.NoSafeEscape)
+        {
+            var fallback = world.ComputeSafeDodgeTarget(DodgeDistance, SafetyMargin);
+            if (fallback is not { } fb)
+                return new PluginTickResult(false, Band, "safe");
+            targetGrid = fb.TargetGrid;
+            effectiveTrigger = fb.TriggerHazard;
+            useRoll = canRoll;
+        }
+        else
+        {
+            targetGrid = plan.TargetGrid;
+            effectiveTrigger = triggerHazard;
+            useRoll = plan.Kind == PositioningMoveKind.RollEscape && canRoll;
+        }
+
+        var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, targetGrid.X, targetGrid.Y);
+
+        if (useRoll)
         {
             arbiter.Execute(InputPriority.HazardDodge, inp =>
             {
@@ -404,14 +477,76 @@ public sealed class HazardDodgePlugin : IPlugin
             return new PluginTickResult(
                 true,
                 Band,
-                $"dodge_roll:{plan.TriggerHazard.ShortName} d={plan.TriggerHazard.DistanceFromPlayer:F1} -> ({plan.TargetGrid.X:F0},{plan.TargetGrid.Y:F0})");
+                $"dodge_roll:{effectiveTrigger.ShortName} d={effectiveTrigger.DistanceFromPlayer:F1} -> ({targetGrid.X:F0},{targetGrid.Y:F0})");
         }
 
-        arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 90, InputPriority.HazardDodge, ct);
+        arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 110, InputPriority.HazardDodge, ct);
         return new PluginTickResult(
             true,
             Band,
-            $"dodge_step:{plan.TriggerHazard.ShortName} d={plan.TriggerHazard.DistanceFromPlayer:F1} -> ({plan.TargetGrid.X:F0},{plan.TargetGrid.Y:F0})");
+            $"dodge_step:{effectiveTrigger.ShortName} d={effectiveTrigger.DistanceFromPlayer:F1} -> ({targetGrid.X:F0},{targetGrid.Y:F0})");
+    }
+
+    private static bool TryPickMostUrgentHazard(
+        IReadOnlyList<GroundHazard> hazards,
+        NumVec2 playerGrid,
+        float margin,
+        out GroundHazard best)
+    {
+        best = default;
+        var found = false;
+        var bestTtc = float.PositiveInfinity;
+        var bestClearance = float.PositiveInfinity;
+        var bestWeight = float.NegativeInfinity;
+
+        for (var i = 0; i < hazards.Count; i++)
+        {
+            var h = hazards[i];
+            var clearance = WorldModel.ComputeHazardClearance(playerGrid, h);
+            if (clearance > margin)
+                continue;
+
+            var ttc = h.TimeToImpactMs > 0f ? h.TimeToImpactMs : (h.IsFromActorAction ? 0f : 180f);
+            if (!found
+                || ttc < bestTtc - 0.5f
+                || (MathF.Abs(ttc - bestTtc) <= 0.5f
+                    && (clearance < bestClearance - 0.05f
+                        || (MathF.Abs(clearance - bestClearance) <= 0.05f && h.ThreatWeight > bestWeight))))
+            {
+                best = h;
+                bestTtc = ttc;
+                bestClearance = clearance;
+                bestWeight = h.ThreatWeight;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private static List<NumVec2> ExtractKeepoutPoints(ScriptGameSnapshot snap, float maxDist)
+    {
+        var points = new List<NumVec2>();
+        if (snap.Entities is not { Count: > 0 } entities)
+            return points;
+
+        var maxDistSq = maxDist * maxDist;
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            var isKeepout = e.Category == Poe2Live.EntityCategory.Transition
+                || (!string.IsNullOrEmpty(e.Metadata)
+                    && (e.Metadata.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                        || e.Metadata.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+                        || e.Metadata.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)));
+            if (!isKeepout)
+                continue;
+
+            if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) <= maxDistSq)
+                points.Add(e.Grid);
+        }
+
+        return points;
     }
 }
 

@@ -41,6 +41,7 @@ public static class Poe2
         public const int Camera           = 0x328; // ✓ → Camera object (was 0x368; W2S @ +0x190, Zoom @ +0x518 confirmed)
         public const int WorldData        = 0x310; // (GH2-drift) → WorldData (area name + camera) — TBD
         public const int UiRootStructPtr  = 0x340; // (GH2-drift) reads 0 here — TBD
+        public const int HoveredEntity    = 0;     // (probe-gated) IntPtr → hovered Entity; calibrate via Research --probe-hover
     }
 
     public static class UiRootStruct
@@ -73,6 +74,8 @@ public static class Poe2
         public const int StdMapSize = 0x10; // each StdMap is {Head ptr, int Size, pad} = 16 bytes
         /// <summary>Entity ids below this are real entities; above are visuals/decorations (GH2 filter). ✓ confirmed live.</summary>
         public const uint VisualIdThreshold = 0x40000000;
+        /// <summary>Dynamic generic Metadata/Effects/Effect instances carry id &gt;= 0xC0000000 (react == 0). ✓ confirmed live 2026-12-20.</summary>
+        public const uint DynamicEffectIdThreshold = 0xC0000000;
     }
 
     /// <summary>std::map node: Left/Parent/Right ptrs, Color, IsNil byte, then Data{Key,Value} @ +0x20.</summary>
@@ -201,8 +204,43 @@ public static class Poe2
         public const int IgnoreBeingPushed     = 0x22; // (IDA) byte
         public const int PhaseThrough          = 0x1E; // (IDA) byte — phase_through_small_gaps_of_blocking_terrain
         public const int Scale       = 0x74;  // (IDA) float — visual scale (value/100 from .ot)
+        // (GH2-probe) float radians facing angle; verify live via `POE2Radar.Research --probe-actor`
+        public const int Rotation    = 0x1E8;
         // ✓ validated live: player (friendly) = 0x01, hostile MastodonBoss = 0x00.
         public const int Reaction    = 0x1E0;
+    }
+
+    /// <summary>
+    /// Actor component (current skill cast / action state machine).
+    /// ✓ Live-validated 2026-12-20 via 20Hz SwollenMillerBoss byte diff
+    /// (<c>boss_probe_20261220_165355_SwollenMillerBoss.json</c>):
+    /// ActionFlags=+0x2B0 (0x0080 casting bit; idle/move 0x00400002/0x00401002, cast 0x00401080),
+    /// ActionSeq=+0x2CC (uint32 sequence counter), ElapsedSec=+0x2D0 (30Hz float stopwatch),
+    /// SkillId=+0x2D4 (ushort/int active skill id).
+    /// </summary>
+    public static class ActorComponent
+    {
+        public const int ActionFlags          = 0x2B0; // ✓ uint32 bitflags (idle/move 0x00400002/0x00401002, cast 0x00401080)
+        public const uint ActionFlagCastingBit = 0x0080u; // ✓ bit 7 set while entity is actively casting / attacking
+        public const int ActionSeq            = 0x2CC; // ✓ uint32 action sequence counter (e.g. 0x40000001..0x40000007)
+        public const int ElapsedSec           = 0x2D0; // ✓ float32 30Hz action stopwatch in seconds (0.033s steps)
+        public const int SkillId              = 0x2D4; // ✓ uint16/int32 active skill id (e.g. 32825, 116, 32965)
+        public const int StateReadStart       = ActionFlags; // 0x2B0
+        public const int StateReadLength      = (SkillId + 4) - ActionFlags; // 0x28 contiguous bytes
+
+        // Legacy GH2-era offsets retained for diagnostic probing only (drifted in live PoE2 1.0.0c).
+        public const int AnimationId          = SkillId;
+        public const int CurrentActionPtr     = 0x0E0; // (legacy GH2-probe) IntPtr → ActionWrapper
+    }
+
+    /// <summary>Actor.CurrentAction target struct (ActionWrapper).</summary>
+    public static class ActionWrapper
+    {
+        public const int SkillPtr          = 0x08;  // (GH2-probe) IntPtr → ActorSkill / GrantedEffectsPerLevel
+        public const int TargetEntityPtr   = 0x10;  // (GH2-probe) IntPtr → target Entity (optional)
+        public const int DestinationGrid   = 0x18;  // (GH2-probe) Vector2i / Vector2f target grid coordinates
+        public const int ElapsedSec        = 0x24;  // (GH2-probe) float elapsed cast/attack time
+        public const int TotalDurationSec  = 0x28;  // (GH2-probe) float total action duration
     }
 
     /// <summary>Monster component. Byte setter: sub_141CBA7F0 (IDA).</summary>

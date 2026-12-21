@@ -75,9 +75,9 @@ public static class BossStrategyRegistry
         // ── Act 1 ──
         new("a1_miller", "The Bloated Miller", "浮肿米勒", 1,
             ["Miller", "BloatedMiller", "SwollenMiller", "米勒", "磨坊主"],
-            PreferredMinRange: 28f, PreferredMaxRange: 54f, KiteHpPct: 52f, HazardMarginBonus: 5.0f,
-            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 3400, PrimaryElement: "Physical",
-            TacticalNoteZh: "远程保持 28-54 格满射程风筝，米勒冲锋与重锤预警立即侧向翻滚避开，绝不近身站桩。",
+            PreferredMinRange: 22f, PreferredMaxRange: 40f, KiteHpPct: 52f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 3400, PrimaryElement: "Physical",
+            TacticalNoteZh: "优先清理附近小怪（避免 5 只 LumberingDrownedMiller 杂兵围攻消耗药剂），远程保持 22-40 格高角速度紧凑环绕风筝，米勒冲锋与重锤预警立即垂直翻滚避开，绝不近身站桩。",
             GearTipZh: "确保装备了开局主武器和生命药剂，优先提升移速方便拉扯。"),
 
         new("a1_beira", "Beira of the Rotten Pack", "腐烂贝伊拉", 1,

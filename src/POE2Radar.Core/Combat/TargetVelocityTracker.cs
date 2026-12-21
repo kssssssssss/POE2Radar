@@ -14,6 +14,8 @@ public sealed class TargetVelocityTracker
     private readonly Dictionary<uint, Queue<(long TimeMs, NumVec2 Pos)>> _history = new();
     private readonly Dictionary<uint, long> _lastReversalMs = new();
     private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
+    private long _latestObservedMs;
+    private bool _hasObserved;
 
     public void Observe(long nowMs, IEnumerable<(uint Id, NumVec2 Pos)> entities)
     {
@@ -23,6 +25,12 @@ public sealed class TargetVelocityTracker
 
     public void ObserveOne(long nowMs, uint id, NumVec2 pos)
     {
+        if (!_hasObserved || nowMs > _latestObservedMs)
+        {
+            _latestObservedMs = nowMs;
+            _hasObserved = true;
+        }
+
         if (!_history.TryGetValue(id, out var q))
         {
             q = new Queue<(long, NumVec2)>(MaxSamplesPerEntity + 1);
@@ -52,6 +60,46 @@ public sealed class TargetVelocityTracker
         _history.Clear();
         _lastReversalMs.Clear();
         _oscBounds.Clear();
+        _latestObservedMs = 0;
+        _hasObserved = false;
+    }
+
+    /// <summary>
+    /// Returns the tracked causal velocity (cells/sec) for <paramref name="entityId"/> at the latest observed timestamp,
+    /// or <see cref="NumVec2.Zero"/> if untracked, stopped, or stale.
+    /// </summary>
+    public NumVec2 GetVelocity(uint entityId)
+    {
+        if (!_hasObserved)
+            return NumVec2.Zero;
+        return EstimateVelocity(entityId, _latestObservedMs);
+    }
+
+    /// <summary>
+    /// Dead Reckoning with Latency Budget: extrapolates an entity's grid position forward
+    /// by <paramref name="latencyBudgetMs"/> using its tracked velocity, clamping displacement
+    /// magnitude to <paramref name="maxExtrapolationCells"/>.
+    /// </summary>
+    public NumVec2 EstimatePositionWithLatency(
+        uint entityId,
+        NumVec2 currentGrid,
+        float latencyBudgetMs,
+        float maxExtrapolationCells = 28f)
+    {
+        if (!float.IsFinite(latencyBudgetMs) || latencyBudgetMs <= 0f
+            || !float.IsFinite(maxExtrapolationCells) || maxExtrapolationCells <= 0f)
+            return currentGrid;
+
+        var vel = GetVelocity(entityId);
+        if (vel.LengthSquared() < 1e-6f)
+            return currentGrid;
+
+        var disp = vel * (latencyBudgetMs / 1000f);
+        var dispLen = disp.Length();
+        if (dispLen > maxExtrapolationCells)
+            disp *= maxExtrapolationCells / dispLen;
+
+        return currentGrid + disp;
     }
 
     /// <summary>
@@ -113,6 +161,70 @@ public sealed class TargetVelocityTracker
             return NumVec2.Zero;
 
         return ClampSpeed(vel, 35f);
+    }
+
+    /// <summary>
+    /// Mode-aware aim point computation supporting HoverEntityLock (entity soft-lock with zero ballistic lead),
+    /// BallisticLead (deflection intercept with stationary-action zero-lead attenuation), and GroundAoE.
+    /// </summary>
+    public (NumVec2 AimGrid, float LeadTimeSec, NumVec2 EstimatedVelocity) ComputeModeAwareAimPoint(
+        SkillAimMode aimMode,
+        NumVec2 shooterPos,
+        uint targetId,
+        NumVec2 currentTargetPos,
+        float projectileSpeed,
+        long nowMs,
+        Poe2Live.TerrainData? terrain,
+        bool isTargetStationaryAction = false,
+        float snapshotAgeSec = 0f,
+        float maxLeadSec = 0.65f)
+    {
+        var effAgeSec = float.IsFinite(snapshotAgeSec) && snapshotAgeSec > 0f
+            ? Math.Clamp(snapshotAgeSec, 0f, 0.12f)
+            : 0f;
+
+        // When Boss is animation-locked in Startup/Active swing, attenuate lead velocity to zero so we never overshoot a stationary caster.
+        if (isTargetStationaryAction)
+            return (currentTargetPos, 0f, NumVec2.Zero);
+
+        switch (aimMode)
+        {
+            case SkillAimMode.HoverEntityLock:
+            {
+                // Keep cursor glued inside the target's 3D picking box: zero ballistic lead,
+                // only micro dead-reckoning for snapshot age (capped at 1.25 cells).
+                var vel = EstimateVelocity(targetId, nowMs);
+                if (effAgeSec <= 0.005f || vel.LengthSquared() < 1.5f)
+                    return (currentTargetPos, 0f, vel);
+                var shift = vel * effAgeSec;
+                var len = shift.Length();
+                if (len > 1.25f) shift *= 1.25f / len;
+                var aim = currentTargetPos + shift;
+                if (terrain is not null && !IsWalkable(terrain, aim.X, aim.Y))
+                    aim = currentTargetPos;
+                return (aim, effAgeSec, vel);
+            }
+
+            case SkillAimMode.GroundAoE:
+            {
+                var vel = EstimateVelocity(targetId, nowMs);
+                if (vel.LengthSquared() < 1.0f)
+                    return (currentTargetPos, 0f, vel);
+                var leadSec = Math.Clamp(effAgeSec + 0.14f, 0f, 0.32f);
+                var shift = vel * leadSec;
+                var len = shift.Length();
+                if (len > 6.0f) shift *= 6.0f / len;
+                var aim = currentTargetPos + shift;
+                if (terrain is not null && !IsWalkable(terrain, aim.X, aim.Y))
+                    aim = currentTargetPos;
+                return (aim, leadSec, vel);
+            }
+
+            default:
+                return ComputeLeadAimPoint(
+                    shooterPos, targetId, currentTargetPos, projectileSpeed, nowMs, terrain,
+                    extraLatencySec: effAgeSec, maxLeadSec: maxLeadSec);
+        }
     }
 
     /// <summary>

@@ -390,6 +390,79 @@ public static class AStarPathfinder
     }
 
     /// <summary>
+    /// Projectile line-of-sight check that permits endpoints on non-walkable cells (e.g. bosses or
+    /// monsters standing on river/prop/cliff edges) and thin props/fences up to
+    /// <paramref name="maxThinObstacleCells"/> consecutive blocked interior cells, while rejecting solid walls.
+    /// </summary>
+    public static bool HasProjectileLineOfSight(
+        byte[] walkable,
+        int width,
+        int height,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        int maxThinObstacleCells = 2,
+        int endpointGraceCells = 2)
+    {
+        if (walkable is null || width <= 0 || height <= 0 || (long)width * height > walkable.Length)
+            return false;
+        if ((uint)x0 >= (uint)width || (uint)y0 >= (uint)height ||
+            (uint)x1 >= (uint)width || (uint)y1 >= (uint)height)
+            return false;
+
+        var maxThin = Math.Max(0, maxThinObstacleCells);
+        var grace = Math.Max(0, endpointGraceCells);
+
+        var dx = Math.Abs(x1 - x0);
+        var dy = Math.Abs(y1 - y0);
+        var totalSteps = Math.Max(dx, dy);
+        if (totalSteps <= grace * 2)
+            return true;
+
+        var sx = x0 < x1 ? 1 : -1;
+        var sy = y0 < y1 ? 1 : -1;
+        var err = dx - dy;
+
+        var x = x0;
+        var y = y0;
+        var step = 0;
+        var blockedRun = 0;
+
+        while (x != x1 || y != y1)
+        {
+            var e2 = err * 2;
+            if (e2 > -dy)
+            {
+                err -= dy;
+                x += sx;
+            }
+            if (e2 < dx)
+            {
+                err += dx;
+                y += sy;
+            }
+
+            step++;
+            if (step > grace && step < totalSteps - grace)
+            {
+                if (walkable[y * width + x] == 0)
+                {
+                    blockedRun++;
+                    if (blockedRun > maxThin)
+                        return false;
+                }
+                else
+                {
+                    blockedRun = 0;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Computes a soft per-cell wall-proximity penalty (ring 1 = 10, ring 2 = 4, ring 3 = 1, else 0).
     /// Passing this into <see cref="FindPath(byte[], int, int, int, int, int, int, byte[]?, float, int)"/>
     /// keeps paths centered away from wall corners and pillars without ever blocking narrow doorways.

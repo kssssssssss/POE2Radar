@@ -1,13 +1,30 @@
 using System.Buffers;
+using System.Numerics;
 
 namespace POE2Radar.Core.Pathfinding;
 
 public readonly record struct FrontierTarget(int X, int Y, float Distance, int ClusterSize);
 
+/// <summary>
+/// Stateful guidance context for <see cref="FrontierExplorer.FindBestFrontier"/>:
+/// heading continuity, spawn anti-backtracking bias, target commitment hysteresis,
+/// visit-recency tabu penalties, and frontier neighborhood blacklisting.
+/// </summary>
+public readonly record struct FrontierSearchContext(
+    float HeadingX = 0f,
+    float HeadingY = 0f,
+    float SpawnX = float.NaN,
+    float SpawnY = float.NaN,
+    int CommittedX = int.MinValue,
+    int CommittedY = int.MinValue,
+    float HysteresisBonus = 1.35f,
+    int MinClusterCells = 6,
+    Func<int, int, int>? GetVisitCount = null,
+    Func<int, int, bool>? IsBlacklisted = null);
+
 public static class FrontierExplorer
 {
     private const int Stride = 2;
-    private const int ClusterRadiusCoarse = 4;
 
     public static FrontierTarget? FindBestFrontier(
         byte[] walkable,
@@ -19,7 +36,8 @@ public static class FrontierExplorer
         int minDist = 18,
         int maxDist = 260,
         int maxVisited = 60_000,
-        Func<int, int, bool>? isBlocked = null)
+        Func<int, int, bool>? isBlocked = null,
+        FrontierSearchContext? context = null)
     {
         if (walkable is null || isExplored is null || width <= 0 || height <= 0 || maxVisited <= 0)
             return null;
@@ -48,6 +66,7 @@ public static class FrontierExplorer
 
         var visited = ArrayPool<byte>.Shared.Rent(cTotal);
         var unexploredMask = ArrayPool<byte>.Shared.Rent(cTotal);
+        var distMap = ArrayPool<int>.Shared.Rent(cTotal);
         var queueCell = ArrayPool<int>.Shared.Rent(Math.Min(cTotal, maxVisited));
         var queueDist = ArrayPool<int>.Shared.Rent(Math.Min(cTotal, maxVisited));
 
@@ -65,17 +84,14 @@ public static class FrontierExplorer
             var qTail = 0;
 
             visited[startCi] = 1;
+            distMap[startCi] = 0;
             queueCell[qTail] = startCi;
             queueDist[qTail] = 0;
             qTail++;
 
-            var minCx = startCx;
-            var maxCx = startCx;
-            var minCy = startCy;
-            var maxCy = startCy;
-
-            var candidates = new List<(int Cx, int Cy, int X, int Y, int Dist)>();
-            ReadOnlySpan<(int dcx, int dcy)> dirs = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+            var frontierSeeds = new List<int>(256);
+            var blacklistCheck = context?.IsBlacklisted;
+            ReadOnlySpan<(int dcx, int dcy)> dirs4 = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
             while (qHead < qTail)
             {
@@ -88,19 +104,15 @@ public static class FrontierExplorer
                 var gx = originX + (cx << 1);
                 var gy = originY + (cy << 1);
 
-                if (cx < minCx) minCx = cx;
-                if (cx > maxCx) maxCx = cx;
-                if (cy < minCy) minCy = cy;
-                if (cy > maxCy) maxCy = cy;
-
                 if (!isExplored(gx, gy))
                 {
-                    var blocked = isBlocked is not null && isBlocked(gx, gy);
+                    var blocked = (isBlocked is not null && isBlocked(gx, gy))
+                        || (blacklistCheck is not null && blacklistCheck(gx, gy));
                     if (!blocked)
                     {
                         unexploredMask[ci] = 1;
                         if (dist >= minDist && dist <= maxDist)
-                            candidates.Add((cx, cy, gx, gy, dist));
+                            frontierSeeds.Add(ci);
                     }
                 }
 
@@ -108,9 +120,9 @@ public static class FrontierExplorer
                 if (nextDist > maxDist || qTail >= qCap)
                     continue;
 
-                for (var i = 0; i < dirs.Length; i++)
+                for (var i = 0; i < dirs4.Length; i++)
                 {
-                    var (dcx, dcy) = dirs[i];
+                    var (dcx, dcy) = dirs4[i];
                     var ncx = cx + dcx;
                     var ncy = cy + dcy;
                     if ((uint)ncx >= (uint)cw || (uint)ncy >= (uint)ch)
@@ -128,6 +140,7 @@ public static class FrontierExplorer
                         continue;
 
                     visited[nci] = 1;
+                    distMap[nci] = nextDist;
                     queueCell[qTail] = nci;
                     queueDist[qTail] = nextDist;
                     qTail++;
@@ -136,58 +149,183 @@ public static class FrontierExplorer
                 }
             }
 
-            if (candidates.Count == 0)
+            if (frontierSeeds.Count == 0)
                 return null;
 
-            var boxW = maxCx - minCx + 1;
-            var boxH = maxCy - minCy + 1;
-            var pStride = boxW + 1;
-            var prefixLen = pStride * (boxH + 1);
-            var prefix = ArrayPool<int>.Shared.Rent(prefixLen);
-
+            // Connected Frontier Clustering (8-connected flood-fill over unexploredMask):
+            // Groups contiguous unexplored cells into macro clusters so tiny wall-edge slivers
+            // are cleanly distinguished from real unexplored corridors and open wings.
+            var clusterVisited = ArrayPool<byte>.Shared.Rent(cTotal);
+            var floodQueue = ArrayPool<int>.Shared.Rent(Math.Max(64, frontierSeeds.Count * 2));
             try
             {
-                Array.Clear(prefix, 0, pStride);
-                for (var by = 0; by < boxH; by++)
+                Array.Clear(clusterVisited, 0, cTotal);
+                var clusters = new List<(int EntryX, int EntryY, int EntryDist, float CentroidX, float CentroidY, int Size)>(32);
+                ReadOnlySpan<(int dcx, int dcy)> dirs8 =
+                [
+                    (-1, 0), (1, 0), (0, -1), (0, 1),
+                    (-1, -1), (1, -1), (-1, 1), (1, 1),
+                ];
+
+                for (var sIdx = 0; sIdx < frontierSeeds.Count; sIdx++)
                 {
-                    var rowSum = 0;
-                    var srcRow = (minCy + by) * cw + minCx;
-                    var dstRow = (by + 1) * pStride;
-                    var prevRow = by * pStride;
-                    prefix[dstRow] = 0;
-                    for (var bx = 0; bx < boxW; bx++)
+                    var seedCi = frontierSeeds[sIdx];
+                    if (clusterVisited[seedCi] != 0 || unexploredMask[seedCi] == 0)
+                        continue;
+
+                    var fHead = 0;
+                    var fTail = 0;
+                    clusterVisited[seedCi] = 1;
+                    floodQueue[fTail++] = seedCi;
+
+                    var size = 0;
+                    var sumX = 0L;
+                    var sumY = 0L;
+                    var bestEntryDist = int.MaxValue;
+                    var entryX = originX + ((seedCi % cw) << 1);
+                    var entryY = originY + ((seedCi / cw) << 1);
+
+                    while (fHead < fTail)
                     {
-                        rowSum += unexploredMask[srcRow + bx];
-                        prefix[dstRow + bx + 1] = prefix[prevRow + bx + 1] + rowSum;
+                        var cur = floodQueue[fHead++];
+                        var cx = cur % cw;
+                        var cy = cur / cw;
+                        var gx = originX + (cx << 1);
+                        var gy = originY + (cy << 1);
+                        var d = distMap[cur];
+
+                        size++;
+                        sumX += gx;
+                        sumY += gy;
+
+                        if (d >= minDist && d < bestEntryDist)
+                        {
+                            bestEntryDist = d;
+                            entryX = gx;
+                            entryY = gy;
+                        }
+
+                        for (var i = 0; i < dirs8.Length; i++)
+                        {
+                            var ncx = cx + dirs8[i].dcx;
+                            var ncy = cy + dirs8[i].dcy;
+                            if ((uint)ncx >= (uint)cw || (uint)ncy >= (uint)ch)
+                                continue;
+                            var nci = ncy * cw + ncx;
+                            if (clusterVisited[nci] != 0 || unexploredMask[nci] == 0)
+                                continue;
+
+                            clusterVisited[nci] = 1;
+                            if (fTail < floodQueue.Length)
+                                floodQueue[fTail++] = nci;
+                        }
+                    }
+
+                    if (bestEntryDist < int.MaxValue && size > 0)
+                    {
+                        clusters.Add((entryX, entryY, bestEntryDist, (float)sumX / size, (float)sumY / size, size));
                     }
                 }
+
+                if (clusters.Count == 0)
+                    return null;
+
+                var ctx = context ?? default;
+                var minClusterCells = ctx.MinClusterCells > 0 ? ctx.MinClusterCells : 6;
+                var hasMacroCluster = false;
+                for (var i = 0; i < clusters.Count; i++)
+                {
+                    if (clusters[i].Size >= minClusterCells)
+                    {
+                        hasMacroCluster = true;
+                        break;
+                    }
+                }
+
+                var playerPos = new Vector2(startX, startY);
+                var heading = new Vector2(ctx.HeadingX, ctx.HeadingY);
+                var hasHeading = heading.LengthSquared() > 0.25f;
+                if (hasHeading)
+                    heading = Vector2.Normalize(heading);
+
+                var hasSpawn = float.IsFinite(ctx.SpawnX) && float.IsFinite(ctx.SpawnY);
+                var spawnPos = hasSpawn ? new Vector2(ctx.SpawnX, ctx.SpawnY) : Vector2.Zero;
+                var playerDistFromSpawn = hasSpawn ? Vector2.Distance(playerPos, spawnPos) : 0f;
+
+                var hasCommitted = ctx.CommittedX != int.MinValue && ctx.CommittedY != int.MinValue;
+                var committedPos = hasCommitted ? new Vector2(ctx.CommittedX, ctx.CommittedY) : Vector2.Zero;
+                var hysteresisBonus = ctx.HysteresisBonus > 1.0f ? ctx.HysteresisBonus : 1.35f;
 
                 var bestScore = float.NegativeInfinity;
                 var bestDist = int.MaxValue;
                 FrontierTarget? best = null;
 
-                for (var i = 0; i < candidates.Count; i++)
+                for (var i = 0; i < clusters.Count; i++)
                 {
-                    var (cx, cy, gx, gy, dist) = candidates[i];
-                    var lx = cx - minCx;
-                    var ly = cy - minCy;
+                    var c = clusters[i];
+                    if (hasMacroCluster && c.Size < minClusterCells)
+                        continue;
 
-                    var x0 = Math.Max(0, lx - ClusterRadiusCoarse);
-                    var y0 = Math.Max(0, ly - ClusterRadiusCoarse);
-                    var x1 = Math.Min(boxW - 1, lx + ClusterRadiusCoarse);
-                    var y1 = Math.Min(boxH - 1, ly + ClusterRadiusCoarse);
+                    // Sublinear information-gain vs travel-cost (eliminates the old +4 tiny-sliver bias)
+                    var score = MathF.Sqrt(c.Size) / (c.EntryDist + 18f);
 
-                    var cluster = prefix[(y1 + 1) * pStride + (x1 + 1)]
-                                - prefix[y0 * pStride + (x1 + 1)]
-                                - prefix[(y1 + 1) * pStride + x0]
-                                + prefix[y0 * pStride + x0];
+                    var centroidPos = new Vector2(c.CentroidX, c.CentroidY);
+                    var entryPos = new Vector2(c.EntryX, c.EntryY);
+                    var toCluster = centroidPos - playerPos;
+                    var toLen = toCluster.Length();
+                    if (toLen < 1f)
+                    {
+                        toCluster = entryPos - playerPos;
+                        toLen = toCluster.Length();
+                    }
 
-                    var score = (cluster + 4f) / (dist + 12f);
-                    if (score > bestScore + 1e-4f || (MathF.Abs(score - bestScore) <= 1e-4f && dist < bestDist))
+                    // 1) Heading Continuity: reward forward exploration along current travel direction, penalize 180-deg flip-flops
+                    if (hasHeading && toLen > 1f)
+                    {
+                        var dot = Vector2.Dot(toCluster / toLen, heading);
+                        if (dot >= 0f)
+                            score *= 1.0f + 0.55f * dot;
+                        else if (dot < -0.25f)
+                            score *= 0.42f;
+                        else
+                            score *= 0.85f;
+                    }
+
+                    // 2) Macro Anti-Backtracking Bias relative to zone SpawnOrigin
+                    if (hasSpawn && playerDistFromSpawn >= 25f)
+                    {
+                        var clusterDistFromSpawn = Vector2.Distance(centroidPos, spawnPos);
+                        if (clusterDistFromSpawn > playerDistFromSpawn + 10f)
+                            score *= 1.18f;
+                        else if (clusterDistFromSpawn < playerDistFromSpawn - 12f)
+                            score *= 0.68f;
+                    }
+
+                    // 3) Visit-Recency Tabu Penalty (discourage re-entering heavily traversed sectors)
+                    if (ctx.GetVisitCount is not null)
+                    {
+                        var visits = Math.Max(
+                            ctx.GetVisitCount(c.EntryX, c.EntryY),
+                            ctx.GetVisitCount((int)MathF.Round(c.CentroidX), (int)MathF.Round(c.CentroidY)));
+                        if (visits > 0)
+                            score /= 1.0f + 0.35f * MathF.Min(visits, 8);
+                    }
+
+                    // 4) Target Commitment Hysteresis: retain committed frontier unless a rival beats it cleanly
+                    if (hasCommitted)
+                    {
+                        var distToCommitted = MathF.Min(
+                            Vector2.Distance(entryPos, committedPos),
+                            Vector2.Distance(centroidPos, committedPos));
+                        if (distToCommitted <= 24f)
+                            score *= hysteresisBonus;
+                    }
+
+                    if (score > bestScore + 1e-5f || (MathF.Abs(score - bestScore) <= 1e-5f && c.EntryDist < bestDist))
                     {
                         bestScore = score;
-                        bestDist = dist;
-                        best = new FrontierTarget(gx, gy, dist, cluster);
+                        bestDist = c.EntryDist;
+                        best = new FrontierTarget(c.EntryX, c.EntryY, c.EntryDist, c.Size);
                     }
                 }
 
@@ -195,13 +333,15 @@ public static class FrontierExplorer
             }
             finally
             {
-                ArrayPool<int>.Shared.Return(prefix);
+                ArrayPool<byte>.Shared.Return(clusterVisited);
+                ArrayPool<int>.Shared.Return(floodQueue);
             }
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(visited);
             ArrayPool<byte>.Shared.Return(unexploredMask);
+            ArrayPool<int>.Shared.Return(distMap);
             ArrayPool<int>.Shared.Return(queueCell);
             ArrayPool<int>.Shared.Return(queueDist);
         }

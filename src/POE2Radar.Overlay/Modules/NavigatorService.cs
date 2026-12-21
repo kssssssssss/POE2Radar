@@ -44,6 +44,8 @@ public sealed class NavigatorService
     private readonly Action<List<(int X, int Y)>?, string?>? _setPathHighlight;
     private readonly double _stuckThresholdMs;
     private readonly HashSet<(int X, int Y)> _blockedCells = new();
+    private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
+    private readonly FrontierCommitmentController _frontier = new();
 
     private uint _areaHash;
     private byte[]? _wallClearanceCost;
@@ -52,6 +54,7 @@ public sealed class NavigatorService
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPath;
+    private int _cachedPathIdx;
 
     private bool _hasProgressSample;
     private NumVec2 _lastProgressPos;
@@ -121,14 +124,56 @@ public sealed class NavigatorService
             blockedSnapshot = _blockedCells.Count > 0 ? new HashSet<(int X, int Y)>(_blockedCells) : null;
         }
 
-        var frontier = FrontierExplorer.FindBestFrontier(
+        var now = _clock.UtcNow;
+        Func<int, int, bool>? blockedFn = blockedSnapshot is not null ? (x, y) => blockedSnapshot.Contains((x, y)) : null;
+
+        // Primary: Known-Map Global Coverage (AOI Watchman Route + Rare .tdt Semantic Prior) directly on memory TerrainData
+        var coverageWp = _knownMapPlanner.SelectNextWaypoint(
+            snap.AreaHash,
+            terrain,
+            snap.PlayerGrid.X,
+            snap.PlayerGrid.Y,
+            now,
+            tilePaths: snap.TilePaths,
+            landmarks: snap.Landmarks,
+            isBlocked: blockedFn,
+            arriveDist: 16f);
+
+        if (coverageWp is { } wp)
+        {
+            var covRes = StepTowardCore(
+                snap,
+                world,
+                arbiter,
+                wp.X,
+                wp.Y,
+                arriveDist: 14f,
+                moveKey: moveKey,
+                targetEntityId: 0,
+                label: $"Coverage:{wp.Label} ({wp.X},{wp.Y})",
+                priority: InputPriority.Explore,
+                ct: ct);
+
+            if (covRes.Status == NavStepStatus.Unreachable)
+                _knownMapPlanner.MarkBlockedNear(wp.X, wp.Y, _clock.UtcNow);
+
+            return covRes;
+        }
+
+        // Secondary fallback: fine-grained committed frontier sweep if known-map AOI tour completed
+        var frontier = _frontier.SelectOrMaintainTarget(
+            snap.AreaHash,
             terrain.Walkable,
             terrain.Width,
             terrain.Height,
-            (int)MathF.Round(snap.PlayerGrid.X),
-            (int)MathF.Round(snap.PlayerGrid.Y),
+            snap.PlayerGrid.X,
+            snap.PlayerGrid.Y,
             snap.IsCellExplored,
-            isBlocked: blockedSnapshot is not null ? (x, y) => blockedSnapshot.Contains((x, y)) : null);
+            now,
+            minDist: 18,
+            maxDist: 260,
+            isBlocked: blockedFn,
+            arriveDist: 14f);
 
         if (frontier is not { } target)
         {
@@ -143,7 +188,7 @@ public sealed class NavigatorService
                 "fully_explored");
         }
 
-        return StepTowardCore(
+        var res = StepTowardCore(
             snap,
             world,
             arbiter,
@@ -155,6 +200,11 @@ public sealed class NavigatorService
             label: $"Explore ({target.X},{target.Y})",
             priority: InputPriority.Explore,
             ct: ct);
+
+        if (res.Status == NavStepStatus.Unreachable)
+            _frontier.BlacklistNear(target.X, target.Y, _clock.UtcNow);
+
+        return res;
     }
 
     public void ClearCache()
@@ -162,12 +212,16 @@ public sealed class NavigatorService
         lock (_lock)
         {
             _cachedPath = null;
+            _cachedPathIdx = 0;
             _cachedAtUtc = DateTime.MinValue;
             _blockedCells.Clear();
+            _knownMapPlanner.Reset();
+            _frontier.Reset();
             _hasProgressSample = false;
             _stuckTier = 0;
             _lastTargetEntityId = 0;
         }
+        _frontier.Reset();
 
         _setPathHighlight?.Invoke(null, null);
     }
@@ -417,9 +471,13 @@ public sealed class NavigatorService
                 && (destVec - _cachedDest).Length() <= CacheDestTolerance
                 && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs)
             {
-                var nearestIdx = 0;
+                // Monotonic Pure Pursuit progress search: scan forward from _cachedPathIdx so minor detours
+                // never snap tracking backward onto earlier waypoints.
+                var searchStart = Math.Clamp(_cachedPathIdx, 0, cached.Count - 1);
+                var searchEnd = Math.Min(cached.Count - 1, searchStart + 40);
+                var nearestIdx = searchStart;
                 var nearestDist = float.MaxValue;
-                for (var i = 0; i < cached.Count; i++)
+                for (var i = searchStart; i <= searchEnd; i++)
                 {
                     var pt = cached[i];
                     var d = (new NumVec2(pt.X, pt.Y) - snap.PlayerGrid).Length();
@@ -432,7 +490,8 @@ public sealed class NavigatorService
 
                 if (nearestDist <= CachePlayerDeviationTolerance)
                 {
-                    startIdx = nearestIdx;
+                    _cachedPathIdx = Math.Max(_cachedPathIdx, nearestIdx);
+                    startIdx = _cachedPathIdx;
                     return cached;
                 }
             }
@@ -474,6 +533,7 @@ public sealed class NavigatorService
         lock (_lock)
         {
             _cachedPath = simplified;
+            _cachedPathIdx = 0;
             _cachedDest = destVec;
             _cachedAtUtc = now;
         }
@@ -619,12 +679,14 @@ public sealed class NavigatorService
 
         _areaHash = areaHash;
         _cachedPath = null;
+        _cachedPathIdx = 0;
         _wallClearanceCost = null;
         _cachedAtUtc = DateTime.MinValue;
         _blockedCells.Clear();
         _hasProgressSample = false;
         _stuckTier = 0;
         _lastTargetEntityId = 0;
+        _frontier.Reset();
     }
 
     private static bool HasValidTerrain(Poe2Live.TerrainData? terrain)
@@ -783,6 +845,9 @@ public sealed class NavigatorService
             var halfW = (int)MathF.Round(54f * hScale);
             var topPad = (int)MathF.Round(96f * hScale);
             var botPad = (int)MathF.Round(34f * hScale);
+            var modalHalfW = (int)MathF.Round(84f * hScale);
+            var modalTopPad = (int)MathF.Round(132f * hScale);
+            var modalBotPad = (int)MathF.Round(54f * hScale);
 
             for (int i = 0; i < entities.Count; i++)
             {
@@ -801,18 +866,35 @@ public sealed class NavigatorService
                     snap.WindowHeight);
                 if (!ep.OnScreen) continue;
 
+                var isHighRiskModal = IsModalTriggerInteractable(e);
+                var rw = isHighRiskModal ? modalHalfW : halfW;
+                var rt = isHighRiskModal ? modalTopPad : topPad;
+                var rb = isHighRiskModal ? modalBotPad : botPad;
+
                 rects.Add(new ScreenRect(
-                    ep.ClientX - halfW,
-                    ep.ClientY - topPad,
-                    ep.ClientX + halfW,
-                    ep.ClientY + botPad));
+                    ep.ClientX - rw,
+                    ep.ClientY - rt,
+                    ep.ClientX + rw,
+                    ep.ClientY + rb));
             }
         }
 
         return rects;
     }
 
-    private static bool IsAccidentalInteractRisk(Poe2Live.EntityDot e)
+    private static bool IsModalTriggerInteractable(Poe2Live.EntityDot e)
+    {
+        if (e.Category == Poe2Live.EntityCategory.Transition)
+            return true;
+        var m = e.Metadata;
+        if (string.IsNullOrEmpty(m)) return false;
+        return m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Transition", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsAccidentalInteractRisk(Poe2Live.EntityDot e)
     {
         if (e.Category is Poe2Live.EntityCategory.Transition
             or Poe2Live.EntityCategory.Npc
@@ -820,15 +902,24 @@ public sealed class NavigatorService
             or Poe2Live.EntityCategory.Loot)
             return e.IsTargetable && !e.Opened;
 
-        if (e.Category != Poe2Live.EntityCategory.Object || !e.IsTargetable)
+        // Live PoE2 categorizes Metadata/MiscellaneousObjects/Checkpoint (and Waypoint/Portal props)
+        // under EntityCategory.Other because their path does not contain "/Terrain/".
+        // Guard BOTH Object and Other categories against accidental LMB interact triggers.
+        if (e.Category is not (Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other))
             return false;
 
         var m = e.Metadata;
         if (string.IsNullOrEmpty(m)) return false;
-        return m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+
+        if (m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Portal", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Portal", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!e.IsTargetable)
+            return false;
+
+        return m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
             || m.Contains("HealingWell", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Altar", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Shrine", StringComparison.OrdinalIgnoreCase)

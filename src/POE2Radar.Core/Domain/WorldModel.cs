@@ -1,4 +1,5 @@
 using System.Numerics;
+using POE2Radar.Core.Combat;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
 using Vector2 = System.Numerics.Vector2;
@@ -43,6 +44,13 @@ public sealed record EntityTrack(
 
 public sealed record BlacklistEntry(uint EntityId, DateTime ExpiresAtUtc, string Reason);
 
+public enum HazardShapeKind
+{
+    Circle = 0,
+    Cone = 1,
+    Line = 2,
+}
+
 public readonly record struct GroundHazard(
     uint EntityId,
     string Metadata,
@@ -50,7 +58,14 @@ public readonly record struct GroundHazard(
     Vector2 Grid,
     float Radius,
     float ThreatWeight,
-    float DistanceFromPlayer);
+    float DistanceFromPlayer,
+    HazardShapeKind Shape = HazardShapeKind.Circle,
+    Vector2 Direction = default,
+    float Length = 0f,
+    float HalfAngleRad = 0f,
+    float TimeToImpactMs = 0f,
+    Vector2 Velocity = default,
+    bool IsFromActorAction = false);
 
 public sealed record WorldFrameInput(
     bool InGame,
@@ -576,7 +591,7 @@ public sealed class WorldModel
         "Bench", "Stash", "Waypoint", "Portal", "Hairstyle", "Hairtsyle",
         "Outfit", "Audio", "Camera", "DrawCircle", "Landmark",
         "ReviveIcon", "AreaTransition", "Footprint", "Ambient", "Grass",
-        "Tree", "Rain", "Fog", "Cloud", "Dust", "Portrait"
+        "Tree", "Rain", "Fog", "Cloud", "Dust", "Portrait", "PermanentEffect"
     ];
 
     private static readonly string[] HighThreatHazardKeywords =
@@ -607,6 +622,510 @@ public sealed class WorldModel
         "BallLightning", "MagmaOrb", "Mortar", "Spit", "Volley", "Barrage"
     ];
 
+    private static readonly string[] ActionConeKeywords =
+    [
+        "cleave", "cone", "sweep", "breath", "arc", "slash"
+    ];
+
+    private static readonly string[] ActionLineKeywords =
+    [
+        "charge", "dash", "beam", "laser", "lunge", "rush", "pierce"
+    ];
+
+    /// <summary>
+    /// Exact signed distance in grid cells from <paramref name="point"/> to <paramref name="hazard"/>:
+    /// negative inside the hitbox, zero on the boundary, positive outside.
+    /// Supports Circle, Cone (circular sector), and Line (capsule corridor) shapes.
+    /// </summary>
+    public static float ComputeHazardClearance(Vector2 point, GroundHazard hazard)
+    {
+        switch (hazard.Shape)
+        {
+            case HazardShapeKind.Cone:
+            {
+                if (hazard.Direction.LengthSquared() < 1e-4f)
+                    return Vector2.Distance(point, hazard.Grid) - hazard.Radius;
+
+                var dir = Vector2.Normalize(hazard.Direction);
+                var len = hazard.Length > 0.5f ? hazard.Length : MathF.Max(hazard.Radius, 12f);
+                var halfAngle = hazard.HalfAngleRad > 0.02f ? hazard.HalfAngleRad : 0.65f;
+                var rel = point - hazard.Grid;
+                var d = rel.Length();
+                if (d < 1e-4f)
+                    return -MathF.Min(len, 2.5f);
+                if (halfAngle >= MathF.PI - 1e-3f)
+                    return d - len;
+
+                var ang = MathF.Acos(Math.Clamp(Vector2.Dot(rel / d, dir), -1f, 1f));
+                var cosH = MathF.Cos(halfAngle);
+                var sinH = MathF.Sin(halfAngle);
+                var rayLeft = new Vector2(dir.X * cosH - dir.Y * sinH, dir.X * sinH + dir.Y * cosH);
+                var rayRight = new Vector2(dir.X * cosH + dir.Y * sinH, -dir.X * sinH + dir.Y * cosH);
+                var distToRayLeft = DistanceToRaySegment(rel, rayLeft, len);
+                var distToRayRight = DistanceToRaySegment(rel, rayRight, len);
+                var minRayDist = MathF.Min(distToRayLeft, distToRayRight);
+
+                if (d <= len && ang <= halfAngle)
+                    return -MathF.Min(len - d, minRayDist);
+                if (ang <= halfAngle)
+                    return d - len;
+                return minRayDist;
+            }
+
+            case HazardShapeKind.Line:
+            {
+                if (hazard.Direction.LengthSquared() < 1e-4f)
+                    return Vector2.Distance(point, hazard.Grid) - hazard.Radius;
+
+                var dir = Vector2.Normalize(hazard.Direction);
+                var len = hazard.Length > 0.5f ? hazard.Length : MathF.Max(hazard.Radius * 2f, 16f);
+                var halfWidth = MathF.Max(1.5f, hazard.Radius);
+                var t = Math.Clamp(Vector2.Dot(point - hazard.Grid, dir), 0f, len);
+                var closest = hazard.Grid + dir * t;
+                return Vector2.Distance(point, closest) - halfWidth;
+            }
+
+            default:
+                return Vector2.Distance(point, hazard.Grid) - hazard.Radius;
+        }
+    }
+
+    public static bool IsPointInsideHazard(Vector2 point, GroundHazard hazard, float extraMargin = 0f)
+        => ComputeHazardClearance(point, hazard) <= extraMargin;
+
+    public static float ComputeHazardExitTimeMs(
+        Vector2 point,
+        GroundHazard hazard,
+        float moveSpeedCellsPerSec = 26f,
+        float safetyMarginCells = 2.5f)
+    {
+        var clearance = ComputeHazardClearance(point, hazard);
+        if (clearance >= safetyMarginCells)
+            return 0f;
+        return ((safetyMarginCells - clearance) / MathF.Max(1f, moveSpeedCellsPerSec)) * 1000f;
+    }
+
+    /// <summary>
+    /// Enriches existing ground hazards with causal velocity / Dead Reckoning / TTC / Line-VO upgrades,
+    /// synthesizes multi-shape hazards from hostile monster &amp; boss Actor Action windups (Startup/Active),
+    /// and detects un-telegraphed high-speed Boss charges via causal velocity tracking.
+    /// </summary>
+    public static IReadOnlyList<GroundHazard> SynthesizeActionAndVelocityHazards(
+        IReadOnlyList<GroundHazard> existingHazards,
+        IReadOnlyList<Poe2Live.EntityDot> entities,
+        Vector2 playerGrid,
+        TargetVelocityTracker? velocityTracker,
+        float latencyBudgetMs = 120f)
+    {
+        var effLatencyMs = float.IsFinite(latencyBudgetMs) && latencyBudgetMs > 0f ? latencyBudgetMs : 0f;
+        var result = new List<GroundHazard>((existingHazards?.Count ?? 0) + 8);
+
+        if (existingHazards is { Count: > 0 })
+        {
+            for (var i = 0; i < existingHazards.Count; i++)
+            {
+                var hazard = existingHazards[i];
+                if (velocityTracker is not null && hazard.EntityId != 0)
+                {
+                    var vel = velocityTracker.GetVelocity(hazard.EntityId);
+                    var speed = vel.Length();
+                    if (speed >= 6f)
+                    {
+                        var velDir = vel / speed;
+                        var shift = vel * (effLatencyMs / 1000f);
+                        var shiftLen = shift.Length();
+                        if (shiftLen > 12f)
+                            shift *= 12f / shiftLen;
+                        var shiftedGrid = hazard.Grid + shift;
+
+                        var toPlayer = playerGrid - hazard.Grid;
+                        var projAlong = Vector2.Dot(velDir, toPlayer);
+                        var ttcMs = hazard.TimeToImpactMs;
+                        if (projAlong > 0f)
+                        {
+                            var computedTtc = MathF.Max(0f, ((projAlong - hazard.Radius) / speed) * 1000f - effLatencyMs);
+                            ttcMs = ttcMs > 0f ? MathF.Min(ttcMs, computedTtc) : computedTtc;
+                        }
+
+                        var shape = hazard.Shape;
+                        var length = hazard.Length;
+                        var radius = hazard.Radius;
+                        var looksLikeProjectile = !string.IsNullOrEmpty(hazard.Metadata)
+                            && ContainsAnyIgnoreCase(hazard.Metadata, ProjectileHazardKeywords);
+                        if (speed >= 18f)
+                        {
+                            if (shape == HazardShapeKind.Circle && (looksLikeProjectile || speed >= 22f))
+                            {
+                                shape = HazardShapeKind.Line;
+                                length = Math.Clamp(speed * 0.65f, 14f, 36f);
+                                radius = MathF.Max(hazard.Radius, 4.5f);
+                            }
+                            else if (shape == HazardShapeKind.Line)
+                            {
+                                length = length > 0.5f ? length : Math.Clamp(speed * 0.65f, 14f, 36f);
+                                radius = MathF.Max(hazard.Radius, 4.5f);
+                            }
+                        }
+
+                        var direction = shape == HazardShapeKind.Cone && hazard.Direction.LengthSquared() > 1e-4f
+                            ? hazard.Direction
+                            : velDir;
+
+                        result.Add(hazard with
+                        {
+                            Grid = shiftedGrid,
+                            Radius = radius,
+                            DistanceFromPlayer = Vector2.Distance(playerGrid, shiftedGrid),
+                            Shape = shape,
+                            Direction = direction,
+                            Length = length,
+                            TimeToImpactMs = ttcMs,
+                            Velocity = vel,
+                        });
+                        continue;
+                    }
+                }
+
+                result.Add(hazard);
+            }
+        }
+
+        if (entities is not { Count: > 0 })
+            return result;
+
+        HashSet<uint>? bossLineActionIds = null;
+        HashSet<uint>? existingHazardIds = null;
+        if (result.Count > 0)
+        {
+            existingHazardIds = new HashSet<uint>(result.Count);
+            for (var i = 0; i < result.Count; i++)
+            {
+                if (result[i].EntityId != 0)
+                    existingHazardIds.Add(result[i].EntityId);
+            }
+        }
+
+        List<Poe2Live.EntityDot>? activeBosses = null;
+        var anyBossCasting = false;
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Monster || !e.IsAlive || e.IsFriendly)
+                continue;
+
+            if (IsBossLike(e) && Vector2.DistanceSquared(e.Grid, playerGrid) <= 100f * 100f)
+            {
+                (activeBosses ??= new List<Poe2Live.EntityDot>(2)).Add(e);
+                if (e.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active })
+                    anyBossCasting = true;
+            }
+
+            if (e.Action is { } act
+                && (act.Phase == Poe2Live.ActorActionPhase.Startup || act.Phase == Poe2Live.ActorActionPhase.Active))
+            {
+                Vector2 dir;
+                if (act.DestinationGrid is { } dst && Vector2.DistanceSquared(dst, e.Grid) > 1f)
+                    dir = Vector2.Normalize(dst - e.Grid);
+                else if (e.HasRotation)
+                    dir = new Vector2(MathF.Cos(e.Rotation), MathF.Sin(e.Rotation));
+                else if (Vector2.DistanceSquared(playerGrid, e.Grid) > 1f)
+                    dir = Vector2.Normalize(playerGrid - e.Grid);
+                else
+                    dir = new Vector2(1f, 0f);
+
+                var ttcMs = act.Phase == Poe2Live.ActorActionPhase.Active
+                    ? 0f
+                    : MathF.Max(0f, act.RemainingStartupMs - effLatencyMs);
+
+                var shape = ResolveActionShape(act.ShapeHint, act.SkillName);
+                Vector2 hazardGrid;
+                float radius;
+                float length = 0f;
+                float halfAngleRad = 0f;
+                Vector2 velocity = default;
+
+                if (shape == HazardShapeKind.Cone)
+                {
+                    hazardGrid = e.Grid;
+                    length = act.Range > 1f ? act.Range : 22f;
+                    halfAngleRad = (act.HalfAngleDeg > 1f ? act.HalfAngleDeg : 42f) * MathF.PI / 180f;
+                    radius = length;
+                }
+                else if (shape == HazardShapeKind.Line)
+                {
+                    hazardGrid = e.Grid;
+                    length = act.Range > 1f ? act.Range : 34f;
+                    radius = act.WidthOrRadius > 1f ? act.WidthOrRadius : 5.5f;
+                    velocity = dir * (length / MathF.Max(0.18f, act.ActiveMs / 1000f));
+                    if (IsBossLike(e))
+                        (bossLineActionIds ??= new HashSet<uint>()).Add(e.Id);
+                }
+                else
+                {
+                    hazardGrid = act.DestinationGrid ?? e.Grid;
+                    radius = act.WidthOrRadius > 1f
+                        ? act.WidthOrRadius
+                        : (act.Range > 1f ? MathF.Min(act.Range, 18f) : 14f);
+                }
+
+                var shortName = !string.IsNullOrWhiteSpace(act.SkillName)
+                    ? act.SkillName
+                    : ExtractShortName(e.Metadata);
+
+                result.Add(new GroundHazard(
+                    EntityId: e.Id,
+                    Metadata: e.Metadata ?? "",
+                    ShortName: shortName,
+                    Grid: hazardGrid,
+                    Radius: radius,
+                    ThreatWeight: IsBossLike(e) ? 4.2f : 2.6f,
+                    DistanceFromPlayer: Vector2.Distance(playerGrid, hazardGrid),
+                    Shape: shape,
+                    Direction: dir,
+                    Length: length,
+                    HalfAngleRad: halfAngleRad,
+                    TimeToImpactMs: ttcMs,
+                    Velocity: velocity,
+                    IsFromActorAction: true));
+            }
+        }
+
+        if (velocityTracker is not null)
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (!IsBossLike(e) || !e.IsAlive || e.IsFriendly)
+                    continue;
+                if (bossLineActionIds is not null && bossLineActionIds.Contains(e.Id))
+                    continue;
+
+                var vel = velocityTracker.GetVelocity(e.Id);
+                var speed = vel.Length();
+                if (speed < 20f)
+                    continue;
+
+                var toPlayer = playerGrid - e.Grid;
+                var dist = toPlayer.Length();
+                if (dist < 4f || dist > 44f)
+                    continue;
+
+                var velDir = vel / speed;
+                var align = Vector2.Dot(velDir, toPlayer / dist);
+                if (align < 0.78f)
+                    continue;
+
+                var start = velocityTracker.EstimatePositionWithLatency(e.Id, e.Grid, effLatencyMs, 14f);
+                var length = Math.Clamp(speed * 0.9f, 18f, 38f);
+                var ttcMs = MathF.Max(0f, ((dist - 6.5f) / speed) * 1000f - effLatencyMs);
+
+                result.Add(new GroundHazard(
+                    EntityId: e.Id,
+                    Metadata: e.Metadata ?? "",
+                    ShortName: $"BossCharge:{ExtractShortName(e.Metadata)}",
+                    Grid: start,
+                    Radius: 6.5f,
+                    ThreatWeight: 4.0f,
+                    DistanceFromPlayer: Vector2.Distance(playerGrid, start),
+                    Shape: HazardShapeKind.Line,
+                    Direction: velDir,
+                    Length: length,
+                    HalfAngleRad: 0f,
+                    TimeToImpactMs: ttcMs,
+                    Velocity: vel,
+                    IsFromActorAction: true));
+            }
+        }
+
+        // Generic Effect Instancing (Metadata/Effects/Effect, id >= 0xC0000000, reaction == 0, excluding PermanentEffect):
+        // During active Boss fights, promote dynamic generic effects spawned in the close-range danger zone
+        // or concurrent with a Boss cast into multi-shape (Line / Cone / Circle) evasion hazards.
+        if (activeBosses is { Count: > 0 })
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (!IsDynamicGenericEffect(e))
+                    continue;
+                if (e.Grid.LengthSquared() < 1f)
+                    continue;
+                if (existingHazardIds is not null && existingHazardIds.Contains(e.Id))
+                    continue;
+
+                var distToPlayer = Vector2.Distance(e.Grid, playerGrid);
+                var nearestBoss = activeBosses[0];
+                var minBossDist = Vector2.Distance(e.Grid, nearestBoss.Grid);
+                for (var bIdx = 1; bIdx < activeBosses.Count; bIdx++)
+                {
+                    var b = activeBosses[bIdx];
+                    var bd = Vector2.Distance(e.Grid, b.Grid);
+                    if (bd < minBossDist)
+                    {
+                        minBossDist = bd;
+                        nearestBoss = b;
+                    }
+                }
+
+                var nearestBossCasting = nearestBoss.Action is
+                    { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+                var effectVel = velocityTracker is not null ? velocityTracker.GetVelocity(e.Id) : Vector2.Zero;
+                var effectSpeed = effectVel.Length();
+                var toPlayerFromEff = playerGrid - e.Grid;
+                var incomingFastProjectile = effectSpeed >= 16f
+                    && distToPlayer <= 28f
+                    && toPlayerFromEff.LengthSquared() > 1f
+                    && Vector2.Dot(effectVel / effectSpeed, Vector2.Normalize(toPlayerFromEff)) >= 0.45f;
+
+                // IFF threat attribution gate (reduces FAR on friendly/minion/ambient Metadata/Effects/Effect):
+                // Do not promote static effects spawning far from an idle Boss (e.g. dp=10, db=38) into lethal hazards.
+                var directImpactZone = distToPlayer <= 6.5f;
+                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
+                var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
+                    && (minBossDist <= 28f || distToPlayer <= 24f);
+                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
+                    continue;
+
+                var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
+
+                float defaultTtcMs = 160f;
+                if (nearestBoss.Action is { } bossAct)
+                {
+                    defaultTtcMs = bossAct.Phase == Poe2Live.ActorActionPhase.Active
+                        ? 0f
+                        : MathF.Max(0f, MathF.Min(bossAct.RemainingStartupMs, 360f) - effLatencyMs);
+                }
+
+                if (effectSpeed >= 16f)
+                {
+                    var velDir = effectVel / effectSpeed;
+                    var shift = effectVel * (effLatencyMs / 1000f);
+                    var shiftLen = shift.Length();
+                    if (shiftLen > 12f)
+                        shift *= 12f / shiftLen;
+                    var origin = e.Grid + shift;
+                    var radius = MathF.Max(5.5f, 5.5f * scale);
+                    var length = Math.Clamp(effectSpeed * 0.65f, 14f, 34f);
+                    var along = Vector2.Dot(velDir, playerGrid - e.Grid);
+                    var lineTtc = along > 0f
+                        ? MathF.Max(0f, ((along - radius) / effectSpeed) * 1000f - effLatencyMs)
+                        : defaultTtcMs;
+
+                    result.Add(new GroundHazard(
+                        EntityId: e.Id,
+                        Metadata: e.Metadata ?? "",
+                        ShortName: "BossEffectLine",
+                        Grid: origin,
+                        Radius: radius,
+                        ThreatWeight: 3.6f,
+                        DistanceFromPlayer: Vector2.Distance(playerGrid, origin),
+                        Shape: HazardShapeKind.Line,
+                        Direction: velDir,
+                        Length: length,
+                        HalfAngleRad: 0f,
+                        TimeToImpactMs: lineTtc,
+                        Velocity: effectVel,
+                        IsFromActorAction: false));
+                    continue;
+                }
+
+                var circleRadius = Math.Clamp(9.5f * scale, 8.5f, 16f);
+                var threatWeight = (anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f;
+
+                // If spawned along the vector between a casting Boss and the player beyond direct impact radius,
+                // project a forward Cone sweep from the Boss through the effect; otherwise treat as an impact Circle.
+                if ((anyBossCasting || nearestBossCasting)
+                    && minBossDist >= 3.5f
+                    && minBossDist <= 22f
+                    && distToPlayer > circleRadius
+                    && distToPlayer <= 24f)
+                {
+                    var bossToEffect = e.Grid - nearestBoss.Grid;
+                    var bossToPlayer = playerGrid - nearestBoss.Grid;
+                    var bteLen = bossToEffect.Length();
+                    var btpLen = bossToPlayer.Length();
+                    if (bteLen > 1f && btpLen > 1f)
+                    {
+                        var coneDir = bossToEffect / bteLen;
+                        if (Vector2.Dot(coneDir, bossToPlayer / btpLen) >= 0.65f)
+                        {
+                            var coneLen = MathF.Max(22f, btpLen + 4f);
+                            result.Add(new GroundHazard(
+                                EntityId: e.Id,
+                                Metadata: e.Metadata ?? "",
+                                ShortName: "BossEffectCone",
+                                Grid: nearestBoss.Grid,
+                                Radius: coneLen,
+                                ThreatWeight: threatWeight,
+                                DistanceFromPlayer: Vector2.Distance(playerGrid, nearestBoss.Grid),
+                                Shape: HazardShapeKind.Cone,
+                                Direction: coneDir,
+                                Length: coneLen,
+                                HalfAngleRad: 36f * MathF.PI / 180f,
+                                TimeToImpactMs: defaultTtcMs,
+                                Velocity: default,
+                                IsFromActorAction: false));
+                            continue;
+                        }
+                    }
+                }
+
+                result.Add(new GroundHazard(
+                    EntityId: e.Id,
+                    Metadata: e.Metadata ?? "",
+                    ShortName: "BossEffect",
+                    Grid: e.Grid,
+                    Radius: circleRadius,
+                    ThreatWeight: threatWeight,
+                    DistanceFromPlayer: distToPlayer,
+                    Shape: HazardShapeKind.Circle,
+                    Direction: default,
+                    Length: 0f,
+                    HalfAngleRad: 0f,
+                    TimeToImpactMs: defaultTtcMs,
+                    Velocity: default,
+                    IsFromActorAction: false));
+            }
+        }
+
+        return result;
+    }
+
+    public static bool IsDynamicGenericEffect(Poe2Live.EntityDot e)
+        => e.Id >= Poe2.EntityList.DynamicEffectIdThreshold
+        && e.Reaction == 0
+        && e.Category == Poe2Live.EntityCategory.Other
+        && Poe2Live.IsDynamicGenericEffectMetadata(e.Metadata);
+
+    private static float DistanceToRaySegment(Vector2 rel, Vector2 unitRayDir, float segLen)
+    {
+        var proj = Math.Clamp(Vector2.Dot(rel, unitRayDir), 0f, segLen);
+        return Vector2.Distance(rel, unitRayDir * proj);
+    }
+
+    private static HazardShapeKind ResolveActionShape(string? shapeHint, string? skillName)
+    {
+        if (!string.IsNullOrWhiteSpace(shapeHint))
+        {
+            if (shapeHint.Equals("Cone", StringComparison.OrdinalIgnoreCase))
+                return HazardShapeKind.Cone;
+            if (shapeHint.Equals("Line", StringComparison.OrdinalIgnoreCase))
+                return HazardShapeKind.Line;
+            if (shapeHint.Equals("Circle", StringComparison.OrdinalIgnoreCase))
+                return HazardShapeKind.Circle;
+        }
+
+        if (!string.IsNullOrEmpty(skillName))
+        {
+            if (ContainsAnyIgnoreCase(skillName, ActionConeKeywords))
+                return HazardShapeKind.Cone;
+            if (ContainsAnyIgnoreCase(skillName, ActionLineKeywords))
+                return HazardShapeKind.Line;
+        }
+
+        return HazardShapeKind.Circle;
+    }
+
     public static bool TryClassifyGroundHazard(Poe2Live.EntityDot e, out float radius, out float threatWeight)
     {
         radius = 0f;
@@ -626,6 +1145,12 @@ public sealed class WorldModel
             return false;
 
         if (ContainsAnyIgnoreCase(meta, BenignHazardExclusions) || ContainsBenignLight(meta))
+            return false;
+
+        // Generic dynamic Metadata/Effects/Effect entities are evaluated with Boss-fight context
+        // (close-range danger zone or concurrent Boss cast) inside SynthesizeActionAndVelocityHazards
+        // so non-boss ambient hit sparks never cause false-positive evasion.
+        if (Poe2Live.IsDynamicGenericEffectMetadata(meta))
             return false;
 
         var isOther = e.Category == Poe2Live.EntityCategory.Other;
@@ -756,7 +1281,7 @@ public sealed class WorldModel
                             {
                                 var h = hazards[hIdx];
                                 if (h.EntityId == trigger.EntityId) continue; // exiting trigger hazard itself is expected
-                                if (Vector2.Distance(pt, h.Grid) <= h.Radius + 1.0f)
+                                if (ComputeHazardClearance(pt, h) <= 1.0f)
                                     pathHazardPenalty += 120f * h.ThreatWeight;
                             }
                         }
@@ -770,7 +1295,7 @@ public sealed class WorldModel
                     for (var hIdx = 0; hIdx < hazards.Count; hIdx++)
                     {
                         var h = hazards[hIdx];
-                        var rawClearance = Vector2.Distance(cand, h.Grid) - h.Radius;
+                        var rawClearance = ComputeHazardClearance(cand, h);
                         var marginClearance = rawClearance - safetyMargin;
                         if (rawClearance < minRawClearance) minRawClearance = rawClearance;
                         if (marginClearance < minMarginClearance) minMarginClearance = marginClearance;

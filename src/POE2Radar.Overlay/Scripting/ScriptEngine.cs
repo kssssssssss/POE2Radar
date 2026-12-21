@@ -65,10 +65,12 @@ public sealed class ScriptEngine : IDisposable
     private readonly object _lifecycleLock = new();
     private readonly Queue<ScriptLogEntry> _logs = new();
     private readonly HashSet<int> _breakpoints = new();
+    private readonly Dictionary<int, string> _conditionalBreakpoints = new();
     private readonly Queue<ScriptSessionSummary> _recentSessions = new();
 
     private long _nextSessionId;
     private ScriptSession? _activeSession;
+    private CombatSessionState? _activeCombatSession;
     private ScriptSessionSummary? _lastSummary;
     private string? _lastPreStartError;
     private string _lastScriptSha256 = "";
@@ -76,6 +78,7 @@ public sealed class ScriptEngine : IDisposable
     private IReadOnlyList<SideEffectInterception> _lastBlockedSideEffects = Array.Empty<SideEffectInterception>();
     private IReadOnlyList<DryRunAction> _lastDryRunActions = Array.Empty<DryRunAction>();
     private IReadOnlyList<CombatDecisionTrace> _lastCombatTraces = Array.Empty<CombatDecisionTrace>();
+    private IReadOnlyList<string> _lastUnknownVisualTelemetry = Array.Empty<string>();
     private readonly QaHostOptions? _qaOptions;
     private readonly CombatConfigHub _combatHub;
     private readonly InputArbiter? _sharedArbiter;
@@ -131,7 +134,78 @@ public sealed class ScriptEngine : IDisposable
             _breakpoints.Clear();
             foreach (var l in lines)
                 if (l > 0) _breakpoints.Add(l);
+            if (_conditionalBreakpoints.Count > 0)
+            {
+                var stale = _conditionalBreakpoints.Keys.Where(k => !_breakpoints.Contains(k)).ToArray();
+                foreach (var k in stale)
+                    _conditionalBreakpoints.Remove(k);
+            }
         }
+    }
+
+    public void SetConditionalBreakpoint(int line, string? condition = null)
+    {
+        if (line <= 0) return;
+        lock (_lock)
+        {
+            _breakpoints.Add(line);
+            if (!string.IsNullOrWhiteSpace(condition))
+                _conditionalBreakpoints[line] = condition.Trim();
+            else
+                _conditionalBreakpoints.Remove(line);
+        }
+    }
+
+    public bool RemoveConditionalBreakpoint(int line)
+    {
+        lock (_lock)
+        {
+            var removed = _breakpoints.Remove(line);
+            removed |= _conditionalBreakpoints.Remove(line);
+            return removed;
+        }
+    }
+
+    public IReadOnlyDictionary<int, string> GetConditionalBreakpoints()
+    {
+        lock (_lock)
+            return new Dictionary<int, string>(_conditionalBreakpoints);
+    }
+
+    public IReadOnlyList<CombatDecisionTrace> GetCurrentOrLastCombatTraces()
+    {
+        CombatSessionState? active;
+        IReadOnlyList<CombatDecisionTrace> fallback;
+        lock (_lock)
+        {
+            active = _activeCombatSession;
+            fallback = _lastCombatTraces;
+        }
+        if (active is null) return fallback;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try { return active.SnapshotTraces(); }
+            catch { }
+        }
+        return fallback;
+    }
+
+    public IReadOnlyList<string> GetCurrentOrLastUnknownVisualTelemetry()
+    {
+        CombatSessionState? active;
+        IReadOnlyList<string> fallback;
+        lock (_lock)
+        {
+            active = _activeCombatSession;
+            fallback = _lastUnknownVisualTelemetry;
+        }
+        if (active is null) return fallback;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try { return active.UnknownVisualTelemetryEvents.ToArray(); }
+            catch { }
+        }
+        return fallback;
     }
 
     public bool RunFile(string name, bool dryRun = false, bool debugMode = false, IEnumerable<int>? breakpoints = null, bool pauseOnEntry = false)
@@ -565,6 +639,12 @@ public sealed class ScriptEngine : IDisposable
                 _sharedArbiter,
                 session.SessionId);
 
+            lock (_lock)
+            {
+                if (ReferenceEquals(_activeSession, session))
+                    _activeCombatSession = api.CombatSession;
+            }
+
             var engine = new Engine(opts =>
             {
                 opts.CancellationToken(ct);
@@ -662,7 +742,12 @@ public sealed class ScriptEngine : IDisposable
                 session.StopConfirmed = true;
                 _lastStopConfirmed = true;
                 if (api is not null)
+                {
                     _lastCombatTraces = api.CombatSession.SnapshotTraces();
+                    _lastUnknownVisualTelemetry = api.CombatSession.UnknownVisualTelemetryEvents.ToArray();
+                    if (ReferenceEquals(_activeCombatSession, api.CombatSession))
+                        _activeCombatSession = null;
+                }
                 if (isCurrent)
                 {
                     RecordFinishedSessionLocked(session);
@@ -692,21 +777,39 @@ public sealed class ScriptEngine : IDisposable
         var depth = info.CallStack.Count;
         session.CurrentLine = line;
 
-        bool shouldPause;
+        bool hitBp;
+        bool nonBpPause;
+        string? bpCondition;
         lock (_lock)
         {
             var samePoint = line == session.LastPausedLine && col == session.LastPausedColumn;
-            var hitBp = _breakpoints.Contains(line) && !samePoint;
-            shouldPause = isExplicitBreak
-                || session.PauseRequested
-                || hitBp
-                || (session.NextCommand == ScriptDebugCommand.StepInto && line != session.LastPausedLine)
+            hitBp = _breakpoints.Contains(line) && !samePoint;
+            bpCondition = hitBp && _conditionalBreakpoints.TryGetValue(line, out var c) ? c : null;
+            var stepMatched = (session.NextCommand == ScriptDebugCommand.StepInto && line != session.LastPausedLine)
                 || (session.NextCommand == ScriptDebugCommand.StepOver && depth <= session.StepTargetDepth && line != session.LastPausedLine)
                 || (session.NextCommand == ScriptDebugCommand.StepOut && depth < session.StepTargetDepth);
+            nonBpPause = isExplicitBreak || session.PauseRequested || stepMatched;
         }
 
-        if (!shouldPause)
+        if (!nonBpPause && !hitBp)
             return StepMode.Into;
+
+        if (!nonBpPause && hitBp && !string.IsNullOrWhiteSpace(bpCondition))
+        {
+            bool condMatched;
+            try
+            {
+                var condVal = engine.Debugger.Evaluate(bpCondition);
+                condMatched = TypeConverter.ToBoolean(condVal);
+            }
+            catch
+            {
+                condMatched = false;
+            }
+
+            if (!condMatched)
+                return StepMode.Into;
+        }
 
         if (!session.DryRun) _runtime.Input.ReleaseAll();
 
@@ -780,7 +883,8 @@ public sealed class ScriptEngine : IDisposable
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var skipHosts = new HashSet<string>(StringComparer.Ordinal)
         {
-            "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "script",
+            "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "build", "loot", "mission", "script",
+            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "AllocatePassives", "RunMission",
         };
 
         foreach (var scope in info.CurrentScopeChain)
@@ -845,7 +949,18 @@ public sealed class ScriptEngine : IDisposable
         engine.SetValue("quest", api.Quest);
         engine.SetValue("build", api.Build);
         engine.SetValue("loot", api.Loot);
+        engine.SetValue("mission", api.Mission);
         engine.SetValue("script", api.Script);
+
+        // Honorbuddy-style declarative top-level verbs
+        engine.SetValue("KillBoss", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.killBoss(p, o)));
+        engine.SetValue("NavTo", new Func<object, IDictionary<string, object?>?, object>((t, o) => api.Mission.navTo(t, o)));
+        engine.SetValue("TalkTo", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.talkTo(p, o)));
+        engine.SetValue("Interact", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.interact(p, o)));
+        engine.SetValue("EnterZone", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.enterZone(p, o)));
+        engine.SetValue("LootNearby", new Func<IDictionary<string, object?>?, object>(o => api.Mission.lootNearby(o)));
+        engine.SetValue("AllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.allocatePassives(o)));
+        engine.SetValue("RunMission", new Func<object, IDictionary<string, object?>?, object>((s, o) => api.Mission.run(s, o)));
     }
 
     private void AppendLog(string message)

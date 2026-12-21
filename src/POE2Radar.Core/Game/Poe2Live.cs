@@ -25,6 +25,9 @@ public sealed class Poe2Live
     private readonly Dictionary<nint, nint> _targetableAddr = new(); // entity → Targetable component (0 = none)
     private readonly Dictionary<nint, nint> _pathfindingAddr = new(); // entity → Pathfinding component (0 = none)
     private readonly Dictionary<nint, nint> _npcAddr = new();         // entity → NPC component (0 = none)
+    private readonly Dictionary<nint, nint> _actorAddr = new();       // entity → Actor component (0 = none)
+    private readonly Dictionary<nint, ActorActionTrack> _actorActionTrack = new(); // actor addr → live state machine tracker
+    private readonly Dictionary<int, float> _learnedSkillDurationMs = new();       // skillId → online EMA observed total cast duration
     private readonly Dictionary<nint, EntityCategory> _category = new();
     private readonly Dictionary<nint, string> _meta = new();
     private readonly Dictionary<nint, nint> _iconAddr = new();     // entity → MinimapIcon component (0 = none); game POI
@@ -46,6 +49,14 @@ public sealed class Poe2Live
     private nint _persistentCacheKey;  // AreaInstance the cache was built for
     public bool PersistEntities { get; set; } = true;
 
+    // Unknown visual entity telemetry ring buffer (unclassified visuals / effects for Boss-hit diagnostics).
+    private const int MaxUnknownVisualSamples = 128;
+    private const double UnknownVisualDedupMs = 1500.0;
+    private readonly object _unknownVisualLock = new();
+    private readonly Queue<UnknownVisualSample> _unknownVisuals = new(MaxUnknownVisualSamples);
+    private readonly Dictionary<uint, DateTime> _unknownVisualSeenAt = new();
+    private DateTime _unknownVisualLastPruneUtc = DateTime.MinValue;
+
     public Poe2Live(MemoryReader reader, nint gameStateSlot)
     {
         _reader = reader;
@@ -59,12 +70,78 @@ public sealed class Poe2Live
 
     public enum LeagueMechanic { None, Expedition, Breach, Ritual, Delirium, Abyss, Incursion, Legion, Betrayal, Ultimatum, Sanctum, Delve, Heist, Blight, Hellscape }
 
+    public enum ActorActionPhase { Idle = 0, Startup = 1, Active = 2, Recovery = 3 }
+
+    /// <summary>
+    /// Per-actor live state-machine tracker for real-device ActorComponent (+0x2B0..+0x2D4) decoding.
+    /// Tracks cast edges, ActionSeq resets, 30Hz stopwatch baselines, and post-cast Recovery grace windows.
+    /// </summary>
+    /// <summary>
+    /// Calibrated frame-data timing splits (Startup windup, Active hitbox, Recovery window) for a skill id.
+    /// </summary>
+    public readonly record struct SkillFrameProfile(
+        float StartupMs,
+        float ActiveMs,
+        float RecoveryMs,
+        string ShapeHint = "Cone",
+        float Range = 34f,
+        float WidthOrRadius = 15f,
+        float HalfAngleDeg = 46f);
+
+    public struct ActorActionTrack
+    {
+        public bool WasCasting;
+        public uint LastActionSeq;
+        public int LastSkillId;
+        public float BaseElapsedSec;
+        public float LastElapsedSec;
+        public float PeakElapsedMs;
+        public DateTime CastEndedUtc;
+        public float RecoveryWindowMs;
+    }
+
+    /// <summary>
+    /// Structured snapshot of an entity's active skill cast or combat animation
+    /// (Startup windup -> Active hitbox -> Recovery punish window).
+    /// </summary>
+    public sealed record EntityActionState(
+        string SkillName,
+        int SkillId,
+        ActorActionPhase Phase,
+        float ElapsedMs,
+        float StartupMs,
+        float ActiveMs,
+        float RecoveryMs,
+        System.Numerics.Vector2? DestinationGrid = null,
+        string ShapeHint = "", // Circle | Cone | Line | ""
+        float Range = 0f,
+        float WidthOrRadius = 0f,
+        float HalfAngleDeg = 0f)
+    {
+        public float TotalDurationMs => MathF.Max(1f, StartupMs + ActiveMs + RecoveryMs);
+        public float RemainingStartupMs => Phase == ActorActionPhase.Startup ? MathF.Max(0f, StartupMs - ElapsedMs) : 0f;
+        public float RemainingRecoveryMs => Phase == ActorActionPhase.Recovery ? MathF.Max(0f, TotalDurationMs - ElapsedMs) : 0f;
+        public float Progress01 => Math.Clamp(ElapsedMs / TotalDurationMs, 0f, 1f);
+    }
+
+    /// <summary>
+    /// Recent unclassified visual entity captured for Boss-hit telemetry (diagnosing missing hazard keywords).
+    /// </summary>
+    public readonly record struct UnknownVisualSample(
+        uint EntityId,
+        string Metadata,
+        System.Numerics.Vector2 Grid,
+        float Scale,
+        DateTime ObservedAtUtc);
+
     public readonly record struct EntityDot(
         uint Id, nint Address, System.Numerics.Vector2 Grid, Vector3 World, EntityCategory Category, string Metadata,
         int HpCur, int HpMax, bool Poi, byte Reaction, Rarity Rarity, bool Opened,
         bool IsBoss = false, bool IsTargetable = true, bool IsLocked = false, bool IsLarge = false,
         float Scale = 1f, int BaseSpeed = -1, LeagueMechanic League = LeagueMechanic.None,
-        bool IconComplete = false, bool HasQuestMarker = false)
+        bool IconComplete = false, bool HasQuestMarker = false,
+        float Rotation = float.NaN, EntityActionState? Action = null,
+        float ModelHeightWorld = 0f)
     {
         public bool IsAlive => HpMax <= 0 || HpCur > 0;
         public bool HasLife => HpMax > 0;
@@ -72,6 +149,23 @@ public sealed class Poe2Live
         public float HpFraction => HpMax > 0 ? Math.Clamp((float)HpCur / HpMax, 0f, 1f) : 1f;
         public bool IsImmobile => BaseSpeed == 0;
         public bool IsLeagueMechanic => League != LeagueMechanic.None;
+        public bool HasRotation => float.IsFinite(Rotation);
+
+        /// <summary>
+        /// 3D torso centroid Z-offset in world units above ground plane (Render.ModelBounds.Z * 0.52 when valid,
+        /// otherwise scale-calibrated humanoid/Boss torso height so oblique W2S hits PoE2's 3D picking box).
+        /// </summary>
+        public float TorsoZOffsetWorld
+        {
+            get
+            {
+                if (float.IsFinite(ModelHeightWorld) && ModelHeightWorld is >= 14f and <= 340f)
+                    return Math.Clamp(ModelHeightWorld * 0.52f, 16f, 130f);
+                var effScale = Math.Clamp(Scale > 0.01f ? Scale : 1f, 0.7f, 2.5f);
+                var baseTorso = (IsBoss || Rarity == Rarity.Unique) ? 62f : 44f;
+                return Math.Clamp(baseTorso * effScale, 28f, 125f);
+            }
+        }
     }
 
     public readonly record struct MapUi(bool IsVisible, float ShiftX, float ShiftY, float Zoom);
@@ -96,6 +190,19 @@ public sealed class Poe2Live
         float CanvasHeight = 1600f)
     {
         public static readonly ResurrectDialogInfo Closed = new(false, Array.Empty<UiNode>());
+    }
+
+    /// <summary>
+    /// Snapshot of a blocking non-combat modal UI panel (Checkpoint travel, Waypoint, World Map, Pause menu)
+    /// that captures LMB/Space inputs and must be dismissed via Esc before combat resumes.
+    /// </summary>
+    public sealed record ModalOverlayInfo(
+        bool IsOpen,
+        string PanelName,
+        string Kind,
+        int RootChildIndex = -1)
+    {
+        public static readonly ModalOverlayInfo Closed = new(false, "", "");
     }
 
     public sealed record GroundLabelInfo(
@@ -334,8 +441,13 @@ public sealed class Poe2Live
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
             _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
-            _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _idAt.Clear();
+            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
+            lock (_unknownVisualLock)
+            {
+                _unknownVisuals.Clear();
+                _unknownVisualSeenAt.Clear();
+            }
         }
         if (!PersistEntities)
             _persistentCache.Clear();
@@ -345,6 +457,7 @@ public sealed class Poe2Live
             _persistentCacheKey = areaInstance;
         }
 
+        var scanNowUtc = DateTime.UtcNow;
         var dots = new List<EntityDot>(256);
         var liveIds = new HashSet<uint>();
         var head = Ptr(areaInstance + Poe2.AreaInstance.AwakeEntities);
@@ -383,16 +496,41 @@ public sealed class Poe2Live
                     vMeta = ReadMetadata(entity);
                     _meta[entity] = vMeta;
                 }
-                if (!IsVisualHazardMetadata(vMeta)) continue;
+                var isDynamicGenericEffect = id >= Poe2.EntityList.DynamicEffectIdThreshold
+                    && IsDynamicGenericEffectMetadata(vMeta);
+                if (!IsVisualHazardMetadata(vMeta) && !isDynamicGenericEffect)
+                {
+                    if (!IsBenignVisualMetadata(vMeta) && !IsUnknownVisualSuppressed(id, scanNowUtc))
+                    {
+                        var uvWorld = EntityWorld(entity);
+                        var uvw = uvWorld ?? default;
+                        var uvg = uvWorld is { } w
+                            ? new System.Numerics.Vector2(w.X / Poe2.WorldToGridRatio, w.Y / Poe2.WorldToGridRatio)
+                            : System.Numerics.Vector2.Zero;
+                        var uvScale = ReadScale(entity);
+                        var uvReaction = ReadReaction(entity);
+                        var uvDot = new EntityDot(id, entity, uvg, uvw, EntityCategory.Other, vMeta, 0, 0,
+                            false, uvReaction, Rarity.NonMonster, false, false, false, false, false,
+                            uvScale, -1, LeagueMechanic.None, false, false);
+                        RecordUnknownVisualIfUnclassified(in uvDot, scanNowUtc);
+                    }
+                    continue;
+                }
+
+                var vReaction = ReadReaction(entity);
+                if (isDynamicGenericEffect && vReaction != 0)
+                    continue;
 
                 var vWorld = EntityWorld(entity);
                 if (vWorld is not { } vwv) continue;
                 var vg = new System.Numerics.Vector2(vwv.X / Poe2.WorldToGridRatio, vwv.Y / Poe2.WorldToGridRatio);
                 var vScale = ReadScale(entity);
-                var vReaction = ReadReaction(entity);
-                dots.Add(new EntityDot(id, entity, vg, vwv, EntityCategory.Other, vMeta, 0, 0,
+                var vDot = new EntityDot(id, entity, vg, vwv, EntityCategory.Other, vMeta, 0, 0,
                     false, vReaction, Rarity.NonMonster, false, false, false, false, false,
-                    vScale, -1, LeagueMechanic.None, false, false));
+                    vScale, -1, LeagueMechanic.None, false, false);
+                dots.Add(vDot);
+                if (!isDynamicGenericEffect)
+                    RecordUnknownVisualIfUnclassified(in vDot, scanNowUtc);
                 continue;
             }
 
@@ -425,14 +563,42 @@ public sealed class Poe2Live
             scale = ReadScale(entity);
             baseSpeed = ReadBaseSpeed(entity);
 
-            var league = DetectLeague(_meta.GetValueOrDefault(entity, ""));
+            var meta = _meta.GetValueOrDefault(entity, "");
+            var league = DetectLeague(meta);
             var (poi, iconComplete) = ReadIcon(entity);
             var hasQuestMarker = cat == EntityCategory.Npc && ReadNpcMarker(entity);
-            var dot = new EntityDot(id, entity, g, wv, cat, _meta.GetValueOrDefault(entity, ""), hpCur, hpMax,
-                poi, ReadReaction(entity), rarity, opened,
-                isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker);
+            var reaction = ReadReaction(entity);
+
+            var rotation = float.NaN;
+            EntityActionState? action = null;
+            var modelHeightWorld = 0f;
+            if (cat is EntityCategory.Player or EntityCategory.Monster)
+            {
+                modelHeightWorld = ReadModelHeightWorld(entity);
+                var posAddr = GetPositionedAddr(entity);
+                if (posAddr != 0)
+                    rotation = ReadRotation(posAddr);
+
+                if ((hpMax <= 0 || hpCur > 0)
+                    && (cat == EntityCategory.Player
+                        || isBoss
+                        || rarity is Rarity.Rare or Rarity.Unique))
+                {
+                    var actorAddr = GetActorAddr(entity);
+                    if (actorAddr != 0)
+                        action = ReadActorAction(actorAddr, g, isBoss || rarity == Rarity.Unique, scanNowUtc);
+                }
+            }
+
+            var dot = new EntityDot(id, entity, g, wv, cat, meta, hpCur, hpMax,
+                poi, reaction, rarity, opened,
+                isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker,
+                rotation, action, modelHeightWorld);
             dots.Add(dot);
             liveIds.Add(id);
+
+            if (cat == EntityCategory.Other && !string.IsNullOrEmpty(meta))
+                RecordUnknownVisualIfUnclassified(in dot, scanNowUtc);
 
             if (ShouldPersist(cat))
                 _persistentCache[id] = dot;
@@ -461,10 +627,92 @@ public sealed class Poe2Live
 
     private void EvictEntity(nint entity)
     {
+        if (_actorAddr.TryGetValue(entity, out var oldActor) && oldActor != 0)
+            _actorActionTrack.Remove(oldActor);
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
         _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
-        _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity);
+        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity);
+    }
+
+    public IReadOnlyList<UnknownVisualSample> GetRecentUnknownVisuals(int maxAgeMs = 600)
+    {
+        if (maxAgeMs <= 0) return Array.Empty<UnknownVisualSample>();
+        var cutoff = DateTime.UtcNow.AddMilliseconds(-maxAgeMs);
+        lock (_unknownVisualLock)
+        {
+            if (_unknownVisuals.Count == 0) return Array.Empty<UnknownVisualSample>();
+            List<UnknownVisualSample>? recent = null;
+            foreach (var sample in _unknownVisuals)
+            {
+                if (sample.ObservedAtUtc >= cutoff)
+                    (recent ??= new List<UnknownVisualSample>()).Add(sample);
+            }
+            return recent is null ? Array.Empty<UnknownVisualSample>() : recent;
+        }
+    }
+
+    private bool IsUnknownVisualSuppressed(uint entityId, DateTime nowUtc)
+    {
+        lock (_unknownVisualLock)
+        {
+            return _unknownVisualSeenAt.TryGetValue(entityId, out var prev)
+                && (nowUtc - prev).TotalMilliseconds < UnknownVisualDedupMs;
+        }
+    }
+
+    private static readonly string[] PlayerOwnedVisualKeywords =
+    [
+        "PlayerSummoned", "WandProjectile", "PlayerArrow", "PlayerBolt", "PlayerMinion", "PlayerSkill"
+    ];
+
+    private static bool IsPlayerOwnedVisualMetadata(string meta)
+        => !string.IsNullOrEmpty(meta) && ContainsAnyKeyword(meta, PlayerOwnedVisualKeywords);
+
+    private void RecordUnknownVisualIfUnclassified(in EntityDot dot, DateTime nowUtc)
+    {
+        if (string.IsNullOrEmpty(dot.Metadata)) return;
+        if (IsPlayerOwnedVisualMetadata(dot.Metadata)) return;
+        if (dot.IsFriendly && dot.Id < Poe2.EntityList.VisualIdThreshold) return;
+        if (IsBenignVisualMetadata(dot.Metadata)) return;
+        if (POE2Radar.Core.Domain.WorldModel.TryClassifyGroundHazard(dot, out _, out _)) return;
+
+        lock (_unknownVisualLock)
+        {
+            if (_unknownVisualSeenAt.TryGetValue(dot.Id, out var prev)
+                && (nowUtc - prev).TotalMilliseconds < UnknownVisualDedupMs)
+                return;
+
+            _unknownVisualSeenAt[dot.Id] = nowUtc;
+            if (_unknownVisuals.Count >= MaxUnknownVisualSamples)
+                _unknownVisuals.Dequeue();
+            _unknownVisuals.Enqueue(new UnknownVisualSample(
+                dot.Id,
+                dot.Metadata,
+                dot.Grid,
+                dot.Scale,
+                nowUtc));
+
+            if (_unknownVisualSeenAt.Count > MaxUnknownVisualSamples * 2
+                && (nowUtc - _unknownVisualLastPruneUtc).TotalSeconds >= 5.0)
+            {
+                PruneUnknownVisualDedupLocked(nowUtc);
+            }
+        }
+    }
+
+    private void PruneUnknownVisualDedupLocked(DateTime nowUtc)
+    {
+        _unknownVisualLastPruneUtc = nowUtc;
+        List<uint>? stale = null;
+        foreach (var kv in _unknownVisualSeenAt)
+        {
+            if ((nowUtc - kv.Value).TotalMilliseconds >= UnknownVisualDedupMs * 4.0)
+                (stale ??= new List<uint>()).Add(kv.Key);
+        }
+        if (stale is null) return;
+        for (var i = 0; i < stale.Count; i++)
+            _unknownVisualSeenAt.Remove(stale[i]);
     }
 
     public bool ReadNpcMarker(nint entity)
@@ -507,15 +755,285 @@ public sealed class Poe2Live
         return (Rarity)r;
     }
 
-    private byte ReadReaction(nint entity)
+    private nint GetPositionedAddr(nint entity)
     {
         if (!_posAddr.TryGetValue(entity, out var pos))
         {
             pos = ResolveComponent(entity, "Positioned");
             _posAddr[entity] = pos;
         }
+        return pos;
+    }
+
+    private nint GetActorAddr(nint entity)
+    {
+        if (!_actorAddr.TryGetValue(entity, out var actor))
+        {
+            actor = ResolveComponent(entity, "Actor");
+            _actorAddr[entity] = actor;
+        }
+        return actor;
+    }
+
+    private byte ReadReaction(nint entity)
+    {
+        var pos = GetPositionedAddr(entity);
         if (pos == 0) return 0;
         return _reader.TryReadStruct<byte>(pos + Poe2.Positioned.Reaction, out var b) ? b : (byte)0;
+    }
+
+    private float ReadRotation(nint posAddr)
+    {
+        if (posAddr == 0) return float.NaN;
+        if (!_reader.TryReadStruct<float>(posAddr + Poe2.Positioned.Rotation, out var r)) return float.NaN;
+        // Live PoE2 Positioned.Rotation frequently reads 0f or denormal/sub-milliradian garbage (e.g. 0.00144, 1e-23);
+        // treat near-zero values as unpopulated so WorldModel aims Boss Cone hazards toward the player instead of due East.
+        return float.IsFinite(r) && MathF.Abs(r) >= 0.01f && MathF.Abs(r) <= MathF.Tau + 0.25f ? r : float.NaN;
+    }
+
+    // Live-measured frame-data & 2D Sector SDF geometry profiles seeded from boss_probe,
+    // inc_20261220_172253_327_playerdeath.json, and inc_20261221_001351_460_playerdeath.json:
+    // skill_4415 & skill_5095 (~1090ms fast swings), skill_35554/36057/3559/36603 (long-range fan shockwaves),
+    // and skill_37510 (~2112ms heavy slam/rush).
+    private static readonly Dictionary<int, SkillFrameProfile> KnownSkillFrameProfiles = new()
+    {
+        [4415]  = new SkillFrameProfile(StartupMs: 320f, ActiveMs: 260f, RecoveryMs: 510f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
+        [5095]  = new SkillFrameProfile(StartupMs: 320f, ActiveMs: 260f, RecoveryMs: 510f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
+        [3559]  = new SkillFrameProfile(StartupMs: 340f, ActiveMs: 280f, RecoveryMs: 480f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
+        [35554] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
+        [36057] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
+        [36603] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 40f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
+        [37510] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 460f, RecoveryMs: 1200f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 16f, HalfAngleDeg: 48f),
+    };
+
+    /// <summary>
+    /// Resolves calibrated Startup/Active/Recovery frame data for a live SkillId, falling back
+    /// from known live-measured profiles to online EMA duration calibration, then conservative defaults.
+    /// </summary>
+    public static SkillFrameProfile ResolveSkillFrameProfile(int skillId, float learnedTotalMs = 0f)
+    {
+        if (skillId > 0 && KnownSkillFrameProfiles.TryGetValue(skillId, out var known))
+            return known;
+
+        if (learnedTotalMs >= 600f && learnedTotalMs <= 3200f)
+        {
+            var startup = Math.Clamp(learnedTotalMs * 0.30f, 260f, 480f);
+            var active = Math.Clamp(learnedTotalMs * 0.24f, 220f, 520f);
+            var recovery = MathF.Max(320f, learnedTotalMs - startup - active);
+            return new SkillFrameProfile(startup, active, recovery);
+        }
+
+        // Conservative default tightened from 450/300/450 -> 350/280/470 so fast ~1.1s Boss swings trigger early RollEscape.
+        return new SkillFrameProfile(StartupMs: 350f, ActiveMs: 280f, RecoveryMs: 470f);
+    }
+
+    private EntityActionState? ReadActorAction(
+        nint actorAddr,
+        System.Numerics.Vector2 entityGrid,
+        bool isBossOrUnique,
+        DateTime nowUtc)
+    {
+        if (actorAddr == 0) return null;
+
+        Span<byte> stateBuf = stackalloc byte[Poe2.ActorComponent.StateReadLength];
+        if (_reader.TryReadBytes(actorAddr + Poe2.ActorComponent.StateReadStart, stateBuf) < stateBuf.Length)
+            return null;
+
+        _actorActionTrack.TryGetValue(actorAddr, out var track);
+        var wasCastingBefore = track.WasCasting;
+        var prevSkillId = track.LastSkillId;
+        var prevPeakMs = track.PeakElapsedMs;
+
+        var rawSkillId = (int)BitConverter.ToUInt16(
+            stateBuf.Slice(Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart, 2));
+        var lookupSkillId = rawSkillId > 0 ? rawSkillId : prevSkillId;
+        var learnedTotal = lookupSkillId > 0 && _learnedSkillDurationMs.TryGetValue(lookupSkillId, out var lt) ? lt : 0f;
+        var frameProfile = ResolveSkillFrameProfile(lookupSkillId, learnedTotal);
+
+        var state = DecodeActorActionState(stateBuf, ref track, nowUtc, isBossOrUnique, frameProfile);
+
+        // Online EMA calibration when a genuine cast finishes (1 -> 0 falling edge on ActionFlagCastingBit)
+        if (wasCastingBefore && !track.WasCasting && prevSkillId > 0 && prevPeakMs is >= 600f and <= 3200f)
+        {
+            _learnedSkillDurationMs[prevSkillId] = _learnedSkillDurationMs.TryGetValue(prevSkillId, out var existing)
+                ? existing * 0.65f + prevPeakMs * 0.35f
+                : prevPeakMs;
+        }
+
+        _actorActionTrack[actorAddr] = track;
+        return state;
+    }
+
+    /// <summary>
+    /// Pure, deterministic decoder for the live-verified PoE2 ActorComponent action state machine
+    /// (<c>+0x2B0 ActionFlags</c> with <c>0x0080</c> casting bit, <c>+0x2CC ActionSeq</c>,
+    /// <c>+0x2D0 ElapsedSec</c> 30Hz float stopwatch, <c>+0x2D4 SkillId</c>).
+    /// Outputs exact <c>ElapsedMs</c> across <c>Startup -&gt; Active -&gt; Recovery</c>, with a brief
+    /// post-cast Recovery grace window on the casting-bit falling edge so Whiff Punish fires reliably.
+    /// </summary>
+    public static EntityActionState? DecodeActorActionState(
+        ReadOnlySpan<byte> stateBuf,
+        ref ActorActionTrack track,
+        DateTime nowUtc,
+        bool isBossOrUnique = true,
+        SkillFrameProfile? frameOverride = null)
+    {
+        if (stateBuf.Length < Poe2.ActorComponent.StateReadLength)
+            return null;
+
+        const int seqRel = Poe2.ActorComponent.ActionSeq - Poe2.ActorComponent.StateReadStart;
+        const int elapsedRel = Poe2.ActorComponent.ElapsedSec - Poe2.ActorComponent.StateReadStart;
+        const int skillRel = Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart;
+
+        var actionFlags = BitConverter.ToUInt32(stateBuf.Slice(0, 4));
+        var actionSeq = BitConverter.ToUInt32(stateBuf.Slice(seqRel, 4));
+        var rawElapsedSec = BitConverter.ToSingle(stateBuf.Slice(elapsedRel, 4));
+        var skillId = (int)BitConverter.ToUInt16(stateBuf.Slice(skillRel, 2));
+
+        var elapsedValid = float.IsFinite(rawElapsedSec) && rawElapsedSec >= 0f && rawElapsedSec <= 15.0f;
+        var isCasting = (actionFlags & Poe2.ActorComponent.ActionFlagCastingBit) != 0;
+
+        const float PostCastRecoveryGraceMs = 350f;
+        var profile = frameOverride ?? ResolveSkillFrameProfile(skillId > 0 ? skillId : track.LastSkillId);
+        var startupMs = profile.StartupMs;
+        var activeMs = profile.ActiveMs;
+        var recoveryMs = profile.RecoveryMs;
+
+        if (isCasting)
+        {
+            var curSec = elapsedValid ? rawElapsedSec : 0f;
+            var isNewCast = !track.WasCasting
+                || (actionSeq != 0 && track.LastActionSeq != 0 && actionSeq != track.LastActionSeq)
+                || (skillId != 0 && track.LastSkillId != 0 && skillId != track.LastSkillId)
+                || curSec < track.LastElapsedSec - 0.04f;
+
+            if (isNewCast)
+            {
+                // If the engine reset the 30Hz stopwatch on cast start (typical: 0.000..0.250s),
+                // keep BaseElapsedSec = 0 so ElapsedMs is the exact hardware stopwatch reading.
+                // Only rebase if a continuous non-cast movement timer bled across the 0->1 cast edge.
+                var continuousFromIdleTimer = !track.WasCasting
+                    && curSec > 0.25f
+                    && track.LastElapsedSec > 0.01f
+                    && curSec >= track.LastElapsedSec - 0.01f
+                    && (curSec - track.LastElapsedSec) <= 0.22f;
+
+                track.BaseElapsedSec = continuousFromIdleTimer ? curSec : 0f;
+                track.PeakElapsedMs = 0f;
+                track.CastEndedUtc = DateTime.MinValue;
+            }
+
+            var elapsedSec = MathF.Max(0f, curSec - track.BaseElapsedSec);
+            var elapsedMs = elapsedSec * 1000f;
+
+            track.WasCasting = true;
+            track.LastActionSeq = actionSeq;
+            track.LastSkillId = skillId;
+            track.LastElapsedSec = curSec;
+            if (elapsedMs > track.PeakElapsedMs)
+                track.PeakElapsedMs = elapsedMs;
+
+            var phase = elapsedMs < startupMs
+                ? ActorActionPhase.Startup
+                : elapsedMs < startupMs + activeMs
+                    ? ActorActionPhase.Active
+                    : ActorActionPhase.Recovery;
+
+            var skillName = skillId > 0
+                ? $"skill_{skillId}"
+                : (actionSeq != 0 ? $"action_{actionSeq & 0xFFFFu}" : "boss_action");
+
+            return new EntityActionState(
+                SkillName: skillName,
+                SkillId: skillId,
+                Phase: phase,
+                ElapsedMs: elapsedMs,
+                StartupMs: startupMs,
+                ActiveMs: activeMs,
+                RecoveryMs: recoveryMs,
+                DestinationGrid: null,
+                ShapeHint: isBossOrUnique ? profile.ShapeHint : "",
+                Range: isBossOrUnique ? profile.Range : 14f,
+                WidthOrRadius: isBossOrUnique ? profile.WidthOrRadius : 12f,
+                HalfAngleDeg: isBossOrUnique ? profile.HalfAngleDeg : 0f);
+        }
+
+        // Casting flag (0x0080) is clear: transition into brief post-cast Recovery grace for Whiff Punish
+        if (track.WasCasting)
+        {
+            track.WasCasting = false;
+            if (track.PeakElapsedMs >= 120f)
+            {
+                track.CastEndedUtc = nowUtc;
+                track.RecoveryWindowMs = PostCastRecoveryGraceMs;
+            }
+            else
+            {
+                track.CastEndedUtc = DateTime.MinValue;
+            }
+        }
+
+        track.LastElapsedSec = elapsedValid ? rawElapsedSec : 0f;
+
+        if (track.CastEndedUtc != DateTime.MinValue)
+        {
+            var sinceEndMs = (float)(nowUtc - track.CastEndedUtc).TotalMilliseconds;
+            if (sinceEndMs >= 0f && sinceEndMs <= track.RecoveryWindowMs)
+            {
+                var recSkillId = track.LastSkillId;
+                var recName = recSkillId > 0
+                    ? $"skill_{recSkillId}"
+                    : (track.LastActionSeq != 0 ? $"action_{track.LastActionSeq & 0xFFFFu}" : "boss_action");
+                return new EntityActionState(
+                    SkillName: recName,
+                    SkillId: recSkillId,
+                    Phase: ActorActionPhase.Recovery,
+                    ElapsedMs: startupMs + activeMs + sinceEndMs,
+                    StartupMs: startupMs,
+                    ActiveMs: activeMs,
+                    RecoveryMs: MathF.Max(recoveryMs, track.RecoveryWindowMs),
+                    DestinationGrid: null,
+                    ShapeHint: isBossOrUnique ? "Cone" : "",
+                    Range: isBossOrUnique ? 22f : 14f,
+                    WidthOrRadius: isBossOrUnique ? 14f : 12f,
+                    HalfAngleDeg: isBossOrUnique ? 45f : 0f);
+            }
+
+            track.CastEndedUtc = DateTime.MinValue;
+        }
+
+        return null;
+    }
+
+    private string? TryReadSkillName(nint skillPtr)
+    {
+        var u = (ulong)skillPtr;
+        if (u <= 0x10000UL || u >= 0x7FFFFFFFFFFFUL) return null;
+
+        // Safely probe a direct UTF-16 identifier pointer at common ActiveSkill/GrantedEffect offsets.
+        ReadOnlySpan<int> offsets = [0x00, 0x08, 0x10, 0x18];
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            var strPtr = Ptr(skillPtr + offsets[i]);
+            if (strPtr == 0 || ((ulong)strPtr & 1UL) != 0) continue;
+            var candidate = _reader.ReadStringUtf16(strPtr, 64);
+            if (IsPlausibleSkillIdentifier(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
+    private static bool IsPlausibleSkillIdentifier(string value)
+    {
+        if (value.Length is < 3 or > 64) return false;
+        if (!char.IsAsciiLetter(value[0])) return false;
+        for (var i = 1; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '/' or ' '))
+                return false;
+        }
+        return true;
     }
 
     private (int cur, int max) ReadHp(nint entity)
@@ -637,6 +1155,8 @@ public sealed class Poe2Live
         "LightController", "EnableRendering", "DisableRendering",
         "ManorFill", "_divider",
     ];
+
+    public static bool IsBoringTilePath(string p) => IsBoringTile(p);
 
     private static bool IsBoringTile(string p)
     {
@@ -1013,6 +1533,144 @@ public sealed class Poe2Live
 
         buttons = nonBanner;
         return true;
+    }
+
+    private static readonly string[] ModalSkipElementNames =
+    [
+        "hud", "quest", "chat", "ground_label", "item_label", "death_screen",
+        "overlay", "minimap", "buff", "flask", "life", "mana", "skill_bar",
+        "tooltip", "cursor", "health", "boss_bar", "monster_bar"
+    ];
+
+    private static readonly string[] ModalDeathExclusions =
+    [
+        "death_screen", "You have died", "Resurrect", "Respawn",
+        "復活", "复活", "重生", "你已死亡", "已死亡"
+    ];
+
+    private static readonly string[] ModalCheckpointKeywords =
+    [
+        "checkpoint", "记忆点", "記憶點", "記錄點", "记录点", "檢查點", "检查点"
+    ];
+
+    private static readonly string[] ModalWaypointKeywords =
+    [
+        "waypoint", "world_map", "teleport", "travel_to", "atlas",
+        "傳送點", "传送点", "傳送到", "传送到", "選擇目的地", "选择目的地",
+        "世界地圖", "世界地图"
+    ];
+
+    private static readonly string[] ModalPauseMenuKeywords =
+    [
+        "escape_menu", "pause_menu", "options_panel", "settings_window",
+        "繼續遊戲", "继续游戏", "返回角色選擇", "返回角色选择", "Exit to Character Selection", "Resume Game"
+    ];
+
+    /// <summary>
+    /// Pure classifier for top-level UiRoot modal panel candidates (Checkpoint travel, Waypoint/WorldMap,
+    /// Pause/Escape menu). Checks death-screen exclusions BEFORE checkpoint keywords because PoE2's
+    /// death-screen resurrect button also mentions "Checkpoint" / "記錄點".
+    /// </summary>
+    public static ModalOverlayInfo ClassifyModalOverlayCandidate(
+        string elementName,
+        IReadOnlyList<string> visibleTexts,
+        int rootChildIndex = -1)
+    {
+        var name = elementName ?? "";
+        if (ContainsAnyKeyword(name, ModalDeathExclusions))
+            return ModalOverlayInfo.Closed;
+
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalDeathExclusions))
+                return ModalOverlayInfo.Closed;
+        }
+
+        if (ContainsAnyKeyword(name, ModalSkipElementNames))
+            return ModalOverlayInfo.Closed;
+
+        var labelName = name.Length > 0 ? name : (visibleTexts.Count > 0 ? visibleTexts[0] : $"ui_{rootChildIndex}");
+
+        if (ContainsAnyKeyword(name, ModalPauseMenuKeywords))
+            return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalPauseMenuKeywords))
+                return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
+        }
+
+        if (ContainsAnyKeyword(name, ModalCheckpointKeywords))
+            return new ModalOverlayInfo(true, labelName, "Checkpoint", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalCheckpointKeywords))
+                return new ModalOverlayInfo(true, labelName, "Checkpoint", rootChildIndex);
+        }
+
+        if (ContainsAnyKeyword(name, ModalWaypointKeywords))
+            return new ModalOverlayInfo(true, labelName, "Waypoint", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalWaypointKeywords))
+                return new ModalOverlayInfo(true, labelName, "Waypoint", rootChildIndex);
+        }
+
+        return ModalOverlayInfo.Closed;
+    }
+
+    /// <summary>
+    /// Scans visible top-level UiRoot children for blocking non-combat modal overlays (Checkpoint travel,
+    /// Waypoint/WorldMap, Pause/Escape menu) so combat can dismiss them via closed-loop Esc instead of
+    /// clicking blindly into modal-captured UI.
+    /// </summary>
+    public ModalOverlayInfo ReadModalOverlay(nint inGameState)
+    {
+        if (inGameState == 0 || Poe2.UiElementTextAndRect.TextStdWString <= 0)
+            return ModalOverlayInfo.Closed;
+
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return ModalOverlayInfo.Closed;
+
+        var first = Ptr(uiRoot + Poe2.UiElement.Children);
+        if (first == 0 || !_reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last))
+            return ModalOverlayInfo.Closed;
+
+        var count = ((long)last - (long)first) / 8;
+        if (count <= 0 || count > 8192)
+            return ModalOverlayInfo.Closed;
+
+        var limit = (int)Math.Min(count, 128);
+        var npcIdx = Poe2.UiElementTextAndRect.NpcDialogPanelIndex;
+        var questIdx = Poe2.UiElementTextAndRect.QuestTrackerPanelIndex;
+        var resIdx = Poe2.UiElementTextAndRect.ResurrectPanelIndex;
+
+        for (var i = 0; i < limit; i++)
+        {
+            // Skip known non-modal HUD/ground-label/quest/NPC/death indices (UiRoot[8]=ground labels, [103]=HUD)
+            if (i == 8 || i == 103 || i == npcIdx || i == questIdx || i == resIdx)
+                continue;
+
+            var child = Ptr(first + (nint)(i * 8));
+            if (child == 0 || !IsVisible(child)) continue;
+
+            var elName = ReadUiStdWString(child + Poe2.UiElement.ElementName);
+            if (ContainsAnyKeyword(elName, ModalSkipElementNames))
+                continue;
+
+            var nodes = CollectVisibleUiTextNodes(child, maxNodes: 48, maxDepth: 5);
+            if (nodes.Count == 0 && elName.Length == 0)
+                continue;
+
+            var texts = new string[nodes.Count];
+            for (var n = 0; n < nodes.Count; n++)
+                texts[n] = nodes[n].Text;
+
+            var classified = ClassifyModalOverlayCandidate(elName, texts, i);
+            if (classified.IsOpen)
+                return classified;
+        }
+
+        return ModalOverlayInfo.Closed;
     }
 
     /// <summary>
@@ -1683,6 +2341,28 @@ public sealed class Poe2Live
         return w;
     }
 
+    private float ReadModelHeightWorld(nint entity)
+    {
+        if (!_renderAddr.TryGetValue(entity, out var render) || render == 0)
+            return 0f;
+        if (!_reader.TryReadStruct<Vector3>(render + Poe2.Render.ModelBounds, out var bounds))
+            return 0f;
+        return float.IsFinite(bounds.Z) && bounds.Z is >= 14f and <= 340f ? bounds.Z : 0f;
+    }
+
+    /// <summary>
+    /// Read-only hovered entity pointer from InGameState when calibrated via <c>POE2Radar.Research --probe-hover</c>.
+    /// Returns 0 when uncalibrated or when no valid entity is hovered.
+    /// </summary>
+    public nint ReadHoveredEntity(nint inGameState)
+    {
+        var off = Poe2.InGameState.HoveredEntity;
+        if (off <= 0 || inGameState == 0) return 0;
+        var ent = Ptr(inGameState + off);
+        if (ent == 0) return 0;
+        return ReadMetadata(ent).StartsWith("Metadata/", StringComparison.Ordinal) ? ent : 0;
+    }
+
     private System.Numerics.Vector2? EntityGrid(nint entity)
         => EntityWorld(entity) is { } w ? new System.Numerics.Vector2(w.X / Poe2.WorldToGridRatio, w.Y / Poe2.WorldToGridRatio) : null;
 
@@ -1724,7 +2404,7 @@ public sealed class Poe2Live
 
     private float ReadScale(nint entity)
     {
-        if (!_posAddr.TryGetValue(entity, out var pos)) { pos = ResolveComponent(entity, "Positioned"); _posAddr[entity] = pos; }
+        var pos = GetPositionedAddr(entity);
         if (pos == 0) return 1f;
         return _reader.TryReadStruct<float>(pos + Poe2.Positioned.Scale, out var s) && s > 0.01f ? s : 1f;
     }
@@ -1819,7 +2499,11 @@ public sealed class Poe2Live
         "Decoration", "Environment", "Audio", "Camera", "Cosmetic", "Microtransaction",
         "Torch", "Campfire", "Attachment", "MinimapIcon", "WorldItem", "ReviveIcon",
         "AreaTransition", "Footprint", "Ambient", "Grass", "Tree", "Rain", "Fog",
-        "Cloud", "Dust", "Portrait", "HealingWell", "Waypoint", "Portal", "Stash", "Bench"
+        "Cloud", "Dust", "Portrait", "HealingWell", "Waypoint", "Portal", "Stash", "Bench",
+        "MiscellaneousObjects/Doodad", "/Doodad",
+        "MiscellaneousObjects/Checkpoint", "/Checkpoint",
+        "MiscellaneousObjects/Waypoint", "/Waypoint",
+        "/Chests/", "/Barrels/", "PermanentEffect"
     ];
 
     private static readonly string[] VisualHazardIndicators =
@@ -1837,13 +2521,31 @@ public sealed class Poe2Live
         "Indicator", "Danger", "Swollen", "Miller", "Bloat", "Putrid", "Rune", "Sigil"
     ];
 
-    private static bool IsVisualHazardMetadata(string meta)
+    private static bool IsBenignVisualMetadata(string meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return true;
+        if (ContainsAnyKeyword(meta, VisualHazardBenignExclusions)) return true;
+        if (meta.Contains("UI", StringComparison.Ordinal) || meta.Contains("/UI/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return ContainsBenignLight(meta);
+    }
+
+    /// <summary>
+    /// True for PoE2's dynamic generic effect instancing path (<c>Metadata/Effects/Effect</c>),
+    /// explicitly excluding permanent player/world attachments (<c>PermanentEffect</c>).
+    /// </summary>
+    public static bool IsDynamicGenericEffectMetadata(string? meta)
     {
         if (string.IsNullOrEmpty(meta)) return false;
-        if (ContainsAnyKeyword(meta, VisualHazardBenignExclusions)) return false;
-        if (meta.Contains("UI", StringComparison.Ordinal) || meta.Contains("/UI/", StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (ContainsBenignLight(meta)) return false;
+        if (meta.Contains("PermanentEffect", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!meta.StartsWith("Metadata/Effects/Effect", StringComparison.OrdinalIgnoreCase)) return false;
+        return meta.Length == "Metadata/Effects/Effect".Length
+            || meta["Metadata/Effects/Effect".Length] is '@' or '/';
+    }
+
+    private static bool IsVisualHazardMetadata(string meta)
+    {
+        if (IsBenignVisualMetadata(meta)) return false;
         return ContainsAnyKeyword(meta, VisualHazardIndicators);
     }
 

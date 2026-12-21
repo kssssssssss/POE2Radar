@@ -10,7 +10,7 @@ const CONFIG = {
   healTownHpPct: 95,
   healTownManaPct: 95,
   navTimeoutMs: 25000,
-  bossCombatTimeoutMs: 18000,
+  bossCombatTimeoutMs: 45000,
   interactTimeoutMs: 12000,
   tickSleepMs: 180,
   dryRunMaxTicks: 3,

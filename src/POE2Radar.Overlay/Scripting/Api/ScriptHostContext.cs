@@ -51,7 +51,10 @@ internal sealed class ScriptHostContext
         || InputArbiter.FindBackend<ForegroundNativeInput>(Runtime.Input) is not null
         || InputArbiter.FindBackend<NativeScriptInput>(Runtime.Input) is not null;
     public DateTime LastPauseEndedUtc { get; private set; } = DateTime.MinValue;
-    private bool _autoFocusAttempted;
+    public int GlobalModalDismissCount { get; private set; }
+    private DateTime _lastRefocusAttemptUtc = DateTime.MinValue;
+    private DateTime _lastModalEscUtc = DateTime.MinValue;
+    private const ushort EscapeVk = 0x1B;
 
     public ScriptHostContext(
         IScriptRuntime runtime,
@@ -128,7 +131,7 @@ internal sealed class ScriptHostContext
         return false;
     }
 
-    public bool EnsureInputReady(string actionDesc, bool needsMouse = true)
+    public bool EnsureInputReady(string actionDesc, bool needsMouse = true, bool allowModalOverlay = false)
     {
         CancellationToken.ThrowIfCancellationRequested();
         if (DryRun)
@@ -138,27 +141,37 @@ internal sealed class ScriptHostContext
         var requiresFocus = caps.RequiresFocusFor(needsMouse)
             || ReferenceEquals(caps, InputCapabilities.Virtual);
         if (!requiresFocus)
+        {
+            if (!allowModalOverlay)
+                DismissBlockingModalIfOpen(actionDesc);
             return true;
+        }
 
         var s = Snap();
         if (!s.IsFocused)
         {
-            // Only auto-focus PoE2 once at script start when explicitly opted in via AutoFocusOnStart.
-            // Never steal focus back if the user deliberately switched to another window.
-            if (!_autoFocusAttempted && IsLiveNativeInput && IsAutoFocusOnStartEnabled())
+            var now = Clock.UtcNow;
+            var canAutoRefocus = IsLiveNativeInput
+                && IsAutoRefocusEnabled()
+                && !SendInputNative.IsUserMouseYielding(now)
+                && (now - _lastRefocusAttemptUtc).TotalMilliseconds >= 2000.0;
+
+            if (canAutoRefocus)
             {
-                _autoFocusAttempted = true;
-                if (TryFocusGameWindow())
+                _lastRefocusAttemptUtc = now;
+                if (TryFocusGameWindow(skipIfMinimized: true))
                 {
-                    Log("[FOCUS] 启动时自动切换焦点至游戏窗口");
-                    Sleep(80);
+                    Log($"[FOCUS] 检测到窗口失焦，已自动恢复焦点至游戏窗口 ({actionDesc})");
+                    Sleep(85);
                     s = Snap();
+                    if (s.IsFocused)
+                        LastPauseEndedUtc = Clock.UtcNow;
                 }
             }
 
             if (!s.IsFocused)
             {
-                // Never send foreground OS input to non-game windows; pause briefly until user refocuses PoE2.
+                // Never send foreground OS input to non-game windows; pause briefly until game regains focus.
                 Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
                 var waitUntil = Clock.UtcNow.AddSeconds(3);
                 while (Clock.UtcNow < waitUntil)
@@ -189,17 +202,60 @@ internal sealed class ScriptHostContext
             if (!Snap().IsFocused) return false;
         }
 
+        // Global Supervisory Modal Guard: dismiss accidental non-combat blocking panels
+        // (Checkpoint travel, Waypoint, WorldMap, PauseMenu) before dispatching navigation/loot/combat input.
+        if (!allowModalOverlay)
+            DismissBlockingModalIfOpen(actionDesc);
+
         return true;
     }
 
-    private bool IsAutoFocusOnStartEnabled()
+    /// <summary>
+    /// Global Supervisory Modal Guard: closes unexpected non-combat blocking modal panels
+    /// (Checkpoint travel, Waypoint, World Map, Pause Menu) with a verified single Esc tap.
+    /// Never blind-presses Esc when no modal panel is detected open.
+    /// </summary>
+    public bool DismissBlockingModalIfOpen(string caller)
+    {
+        if (DryRun) return false;
+        var s = Snap();
+        if (!s.InGame || (s.Vitals?.IsDead ?? false)) return false;
+        if (s.ModalOverlay is not { IsOpen: true } modal) return false;
+
+        var now = Clock.UtcNow;
+        if ((now - _lastModalEscUtc).TotalMilliseconds < 450.0)
+            return false;
+
+        _lastModalEscUtc = now;
+        var dRes = Arbiter.ExecuteDetailed(
+            InputPriority.Survival,
+            inp => inp.Tap(EscapeVk, 35, CancellationToken),
+            CancellationToken,
+            requiresMouse: false);
+        if (!dRes.Accepted)
+            return false;
+
+        GlobalModalDismissCount++;
+        Sleep(130);
+        var after = Snap();
+        var closed = after.ModalOverlay is not { IsOpen: true };
+        Log($"[MODAL-GUARD] 自动关闭阻塞弹窗 {modal.Kind} ({modal.PanelName}) [caller={caller}] -> closed={closed}");
+        return true;
+    }
+
+    private bool IsAutoRefocusEnabled()
     {
         var swappable = InputArbiter.FindBackend<SwappableScriptInput>(EffectiveInput)
             ?? InputArbiter.FindBackend<SwappableScriptInput>(Arbiter);
-        return swappable?.AutoFocusOnStart ?? false;
+        if (swappable is null)
+            return true;
+        return swappable.AutoFocusOnStart || swappable.AutoRefocusOnLoss;
     }
 
-    private static bool TryFocusGameWindow()
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hWnd);
+
+    private static bool TryFocusGameWindow(bool skipIfMinimized = false)
     {
         foreach (var name in Poe2ProcessNames)
         {
@@ -215,7 +271,9 @@ internal sealed class ScriptHostContext
                     {
                         var hwnd = p.MainWindowHandle;
                         if (hwnd == 0) hwnd = OverlayNative.FindWindowForProcess(p.Id);
-                        if (hwnd != 0 && SendInputNative.FocusWindow(hwnd))
+                        if (hwnd == 0) continue;
+                        if (skipIfMinimized && IsIconic(hwnd)) continue;
+                        if (SendInputNative.FocusWindow(hwnd))
                             return true;
                     }
                     catch

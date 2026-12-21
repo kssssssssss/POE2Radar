@@ -12,6 +12,7 @@ using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Native;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Combat;
+using POE2Radar.Overlay.Postmortem;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Web;
@@ -23,7 +24,7 @@ namespace POE2Radar.Overlay;
 public sealed class RadarApp : IDisposable
 {
     private const int TargetHz = 144;
-    private const int WorldHz = 30;
+    private const int WorldHz = 50;
 
     private readonly ProcessHandle _process;
     private readonly MemoryReader _reader;
@@ -43,6 +44,10 @@ public sealed class RadarApp : IDisposable
     private readonly DeathRecoveryPlugin _deathRecovery;
     private readonly HazardDodgePlugin _hazardDodge;
     private readonly AutoProgressionPlugin _autoProgression;
+    private readonly FlightRecorderService _flightRecorder;
+    private readonly FlightRecorderPlugin _flightRecorderPlugin;
+    private readonly LiveBossSystemIdProbe _bossSysIdProbe;
+    private readonly AgentDebugRepairService _postmortemRepair;
     private readonly WorldModel _safetyWorld = new();
     private DateTime _safetyTickAt = DateTime.MinValue;
     private readonly StrategyRunner _strategy;
@@ -64,9 +69,12 @@ public sealed class RadarApp : IDisposable
     private DateTime _worldAt = DateTime.MinValue;
     private List<Poe2Live.EntityDot> _entities = new();
     private IReadOnlyList<Poe2Live.Landmark> _landmarks = Array.Empty<Poe2Live.Landmark>();
+    private IReadOnlyList<Poe2Live.TilePathEntry> _tilePaths = Array.Empty<Poe2Live.TilePathEntry>();
     private Poe2Live.TerrainData? _terrain;
     private Poe2Live.NpcDialogInfo _npcDialog = Poe2Live.NpcDialogInfo.Closed;
     private Poe2Live.ResurrectDialogInfo _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
+    private Poe2Live.ModalOverlayInfo _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
+    private nint _hoveredEntityAddress;
     private Poe2Live.ProgressionUiInfo _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
     private IReadOnlyList<Poe2Live.GroundLabelInfo> _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
@@ -227,15 +235,26 @@ public sealed class RadarApp : IDisposable
         _deathRecovery = new DeathRecoveryPlugin();
         _hazardDodge = new HazardDodgePlugin();
         _autoProgression = new AutoProgressionPlugin(_combatHub, log: msg => Console.WriteLine(msg));
+        var incidentsDir = Path.Combine(configDir, "incidents");
+        _flightRecorder = new FlightRecorderService(
+            incidentsDir,
+            getScriptStatus: () => _scripts.GetStatus(),
+            getCombatTraces: () => _scripts.GetCurrentOrLastCombatTraces(),
+            getDecisionTraces: () => _strategy?.Traces.GetRecent(120) ?? Array.Empty<DecisionTrace>(),
+            getUnknownVisualTelemetry: () => _scripts.GetCurrentOrLastUnknownVisualTelemetry(),
+            log: msg => Console.WriteLine(msg));
+        _flightRecorderPlugin = new FlightRecorderPlugin(_flightRecorder);
+        _bossSysIdProbe = new LiveBossSystemIdProbe(_reader, incidentsDir, log: msg => Console.WriteLine(msg));
         SyncSafetySettings();
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
             new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
             new ModularCombatRoutine(_combatHub, scriptRuntime),
-            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, _autoProgression, new SessionRecorderPlugin() },
+            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, _autoProgression, new SessionRecorderPlugin(), _flightRecorderPlugin },
             _inputArbiter,
             combatHub: _combatHub);
+        _postmortemRepair = new AgentDebugRepairService(_flightRecorder, _scripts, _combatHub, incidentsDir);
         if (sharedAutoLogin is not null)
         {
             _autoLogin = sharedAutoLogin;
@@ -273,7 +292,9 @@ public sealed class RadarApp : IDisposable
             getInputStatus: GetInputExecutionStatus,
             updateInputOptions: UpdateInputExecutionOptions,
             getProgressionPluginStatus: GetAutoProgressionPluginStatus,
-            setProgressionPluginEnabled: SetAutoProgressionPluginEnabled);
+            setProgressionPluginEnabled: SetAutoProgressionPluginEnabled,
+            postmortemRepair: _postmortemRepair,
+            flightRecorder: _flightRecorder);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
 
@@ -352,11 +373,12 @@ public sealed class RadarApp : IDisposable
 
             player = _live.PlayerGrid(localPlayer) ?? NumVec2.Zero;
             _lastPlayerWorld = _live.PlayerWorld(localPlayer) ?? default;
-            _exploration.Update(player.X, player.Y, new AreaIdentity(_areaCode, _areaHash));
+            _exploration.Update(player.X, player.Y, new AreaIdentity(_areaCode, _areaHash), _terrain);
             map = _live.ReadMap(inGameState, areaInstance);
             _charName = _live.PlayerName(localPlayer);
             _charLevel = _live.PlayerLevel(localPlayer);
             _cameraMatrix = _live.CameraMatrix(inGameState);
+            _hoveredEntityAddress = _live.ReadHoveredEntity(inGameState);
 
             var now = DateTime.UtcNow;
             if ((now - _moveSampleAt).TotalMilliseconds >= 150)
@@ -372,8 +394,10 @@ public sealed class RadarApp : IDisposable
                 _terrain ??= _live.Terrain(areaInstance);
                 _entities = _live.Entities(areaInstance);
                 _landmarks = _live.Landmarks(areaInstance);
+                _tilePaths = _live.TilePaths(areaInstance);
                 _npcDialog = _live.ReadNpcDialog(inGameState);
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
+                _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState);
                 _progressionUi = _live.ReadProgressionUi(inGameState);
                 _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
@@ -386,6 +410,8 @@ public sealed class RadarApp : IDisposable
         {
             _npcDialog = Poe2Live.NpcDialogInfo.Closed;
             _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
+            _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
+            _hoveredEntityAddress = 0;
             _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
@@ -421,7 +447,29 @@ public sealed class RadarApp : IDisposable
             ResurrectDialog: _resurrectDialog,
             ProgressionUi: _progressionUi,
             GroundLabels: _groundLabels,
-            CapturedAtUtc: DateTime.UtcNow);
+            CapturedAtUtc: DateTime.UtcNow,
+            RecentUnknownVisuals: inGame ? _live.GetRecentUnknownVisuals(600) : Array.Empty<Poe2Live.UnknownVisualSample>(),
+            ModalOverlay: _modalOverlay,
+            HoveredEntityAddress: _hoveredEntityAddress,
+            TilePaths: _tilePaths);
+
+        if (!_strategy.IsRunning)
+        {
+            try { _flightRecorder.ObserveTick(_scriptSnapshot); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[FLIGHT-RECORDER] Tick error: {ex.Message}");
+            }
+        }
+
+        if (inGame && _lastAreaInstance != 0)
+        {
+            try { _bossSysIdProbe.MaybeStartForActiveBoss(_lastAreaInstance, _scriptSnapshot); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[BOSS-SYSID] Trigger error: {ex.Message}");
+            }
+        }
 
         TickCombatSafety(inGame, isFocused);
 
@@ -649,6 +697,7 @@ public sealed class RadarApp : IDisposable
             {
                 _deathRecovery.OnZoneChanged(area);
                 _hazardDodge.OnZoneChanged(area);
+                _flightRecorder.OnZoneChanged(area);
                 _combatHub.ClearTransientSafetyState();
                 break;
             }
@@ -938,6 +987,7 @@ public sealed class RadarApp : IDisposable
 
     public void Dispose()
     {
+        _bossSysIdProbe.Dispose();
         _api.Dispose();
         if (_ownsAutoLogin) _autoLogin.Dispose();
         _strategy.Dispose();

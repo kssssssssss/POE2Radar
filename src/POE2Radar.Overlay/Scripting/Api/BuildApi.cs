@@ -633,7 +633,7 @@ public sealed class BuildApi
         if (!openTreeAndSearch)
             return new { ok = true, reason = "plan_logged", nextNodes = nextDtos };
 
-        if (!_ctx.EnsureInputReady("assistPassiveAllocation", needsMouse: false))
+        if (!_ctx.EnsureInputReady("assistPassiveAllocation", needsMouse: false, allowModalOverlay: true))
             return new { ok = false, reason = "not_focused", nextNodes = nextDtos };
 
         // Close any open NPC dialog first so 'P' reliably opens Passive Tree
@@ -669,7 +669,7 @@ public sealed class BuildApi
         // If user/prior step already queued unconfirmed allocations, click Apply/Confirm cleanly
         if (clickApplyIfUnconfirmed && ui.UnconfirmedPassiveChanges > 0 && ui.PassiveApplyButton is { } applyBtn)
         {
-            if (!_ctx.EnsureInputReady("assistPassiveAllocation:apply", needsMouse: true))
+            if (!_ctx.EnsureInputReady("assistPassiveAllocation:apply", needsMouse: true, allowModalOverlay: true))
                 return new { ok = false, reason = "not_focused", nextNodes = nextDtos };
             var scale = s.WindowHeight / Math.Max(1.0, ui.CanvasHeight > 0 ? ui.CanvasHeight : 1600.0);
             var ax = s.WindowX + (int)Math.Round((applyBtn.X + applyBtn.Width * 0.5) * scale);
@@ -704,6 +704,30 @@ public sealed class BuildApi
             _ctx.Log($"[BUILD-PASSIVE] 已在天赋树搜索并高亮节点: {searchTerm} (剩余天赋点: {ui.UnspentPassivePoints})");
         }
 
+        var autoCloseAfterHighlight = ScriptHostContext.OptBool(opts, "autoCloseAfterHighlight", false);
+        if (autoCloseAfterHighlight)
+        {
+            var waitMs = ScriptHostContext.OptInt(opts, "highlightWaitMs", 0);
+            if (waitMs > 0) _ctx.Sleep(waitMs);
+            var afterUi = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            if (clickApplyIfUnconfirmed && afterUi.UnconfirmedPassiveChanges > 0 && afterUi.PassiveApplyButton is { } applyAfter)
+            {
+                var scale2 = s.WindowHeight / Math.Max(1.0, afterUi.CanvasHeight > 0 ? afterUi.CanvasHeight : 1600.0);
+                var ax2 = s.WindowX + (int)Math.Round((applyAfter.X + applyAfter.Width * 0.5) * scale2);
+                var ay2 = s.WindowY + (int)Math.Round((applyAfter.Y + applyAfter.Height * 0.5) * scale2);
+                if (_ctx.EnsureInputReady("assistPassiveAllocation:applyAfter", needsMouse: true, allowModalOverlay: true))
+                {
+                    _input.click(ax2, ay2, "LMB", 60);
+                    _ctx.Sleep(220);
+                }
+            }
+            if ((_ctx.Snap().ProgressionUi?.IsPassiveTreeOpen ?? false))
+            {
+                _input.tap("Escape", 40);
+                _ctx.Sleep(200);
+            }
+        }
+
         return new
         {
             ok = true,
@@ -712,6 +736,25 @@ public sealed class BuildApi
             searchTerm,
             nextNodes = nextDtos,
         };
+    }
+
+    /// <summary>
+    /// Safe one-call passive-point helper: when unspent passive points exist and no enemies/hazards
+    /// are nearby, applies unconfirmed allocations (or offline simulated points), or opens the tree,
+    /// highlights the next planned build node via Ctrl+F, and cleanly closes the tree so scripts never stall.
+    /// </summary>
+    public object autoAllocatePassives(IDictionary<string, object?>? opts = null)
+    {
+        if (IsOfflineSimulationRuntime())
+            return applySimulatedProgression(opts);
+
+        var merged = opts is not null
+            ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (!merged.ContainsKey("openTreeAndSearch")) merged["openTreeAndSearch"] = true;
+        if (!merged.ContainsKey("clickApplyIfUnconfirmed")) merged["clickApplyIfUnconfirmed"] = true;
+        if (!merged.ContainsKey("autoCloseAfterHighlight")) merged["autoCloseAfterHighlight"] = true;
+        return assistPassiveAllocation(merged);
     }
 
     /// <summary>

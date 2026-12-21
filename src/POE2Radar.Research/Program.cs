@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using POE2Radar.Core;
 using POE2Radar.Core.Game;
 
@@ -78,6 +81,20 @@ if (HasFlag(args, "--probe-quests"))
 if (HasFlag(args, "--probe-terrain"))
     return RunProbeTerrain(process, reader);
 
+if (HasFlag(args, "--probe-actor"))
+    return RunProbeActor(process, reader);
+
+if (HasFlag(args, "--probe-hover"))
+    return RunProbeHover(process, reader);
+
+if (HasFlag(args, "--probe-boss-diff"))
+{
+    var duration = TryGetOptionInt(args, "--duration") ?? 10;
+    var hz = TryGetOptionInt(args, "--hz") ?? 20;
+    var outPath = TryGetOptionString(args, "--out") ?? "docs/qa_reports/live_boss_diff_probe.json";
+    return RunProbeBossDiff(process, reader, duration, hz, outPath);
+}
+
 if (TryGetHexArg(args, "--find") is { } needle)
     return RunFindPointer(reader, needle, TryGetHexArg(args, "--near"), TryGetIntArg(args, "--window") ?? 0x2000);
 
@@ -104,6 +121,10 @@ static void PrintUsage()
     Console.WriteLine("  --probe-ui [--text <substr>] [--all]");
     Console.WriteLine("                                  walk UiRoot, scan StdWString/rect/parent offsets (default visible only)");
     Console.WriteLine("  --probe-quests                  scan ServerData [0x0..0x3000) for QuestStates StdMap / StdVector candidates");
+    Console.WriteLine("  --probe-actor                   probe Positioned.Rotation (0x1C0..0x220) and Actor/ActionWrapper offsets (read-only)");
+    Console.WriteLine("  --probe-hover                   probe InGameState.HoveredEntity and Render.ModelBounds (+0x144) (read-only)");
+    Console.WriteLine("  --probe-boss-diff [--duration=<sec>] [--hz=<rate>] [--out=<path>]");
+    Console.WriteLine("                                  20Hz zero-filter entity diff + HP-drop correlation + Actor/Positioned diff probe (read-only)");
     Console.WriteLine("  --find-entities [--window <N>]  scan AreaInstance for entity std::maps");
     Console.WriteLine("  --find-terrain [--window <N>]   scan AreaInstance for terrain StdVectors");
     Console.WriteLine("  --find-map                      locate LargeMap/MiniMap UI elements");
@@ -1626,6 +1647,929 @@ static int RunProbeTerrain(ProcessHandle process, MemoryReader reader)
     return 0;
 }
 
+// ── Probe Actor: read-only validation of Positioned.Rotation (+0x1E8) and Actor / ActionWrapper offsets ──
+static int RunProbeActor(ProcessHandle process, MemoryReader reader)
+{
+    nint slot = 0;
+    foreach (var pat in AobPatterns.GameStateRefs)
+    {
+        foreach (var s in AobScanner.ScanForResolvedAddresses(process, reader, pat).Distinct())
+        {
+            if (new Poe2Live(reader, s).TryResolve(out _, out _, out _)) { slot = s; break; }
+        }
+        if (slot != 0) break;
+    }
+    if (slot == 0)
+    {
+        Console.Error.WriteLine("Could not resolve GameState slot / in-game chain (are you in game?).");
+        return 1;
+    }
+
+    var live = new Poe2Live(reader, slot);
+    if (!live.TryResolve(out var igs, out var ai, out var lp))
+    {
+        Console.Error.WriteLine("Not in game (TryResolve returned false).");
+        return 1;
+    }
+
+    var playerGrid = live.PlayerGrid(lp) ?? default;
+    var allEntities = live.Entities(ai);
+    Console.WriteLine($"InGameState 0x{igs:X16}  AreaInstance 0x{ai:X16}  LocalPlayer 0x{lp:X16}");
+    Console.WriteLine($"Area='{live.AreaCode(ai)}'  Player='{live.PlayerName(lp)}'  Grid=({playerGrid.X:F1}, {playerGrid.Y:F1})  TotalEntities={allEntities.Count}");
+
+    var playerDot = allEntities.FirstOrDefault(e => e.Address == lp);
+    var targets = new List<(string Role, uint Id, nint Address, System.Numerics.Vector2 Grid, string Metadata, Poe2Live.Rarity Rarity, bool IsBoss, float LiveRot, Poe2Live.EntityActionState? LiveAction)>
+    {
+        (
+            "LOCAL_PLAYER",
+            playerDot.Address == lp ? playerDot.Id : 0u,
+            lp,
+            playerGrid,
+            playerDot.Address == lp ? playerDot.Metadata : ReadEntityMetadata(reader, lp),
+            Poe2Live.Rarity.NonMonster,
+            false,
+            playerDot.Address == lp ? playerDot.Rotation : float.NaN,
+            playerDot.Address == lp ? playerDot.Action : null
+        )
+    };
+
+    var eliteMonsters = allEntities
+        .Where(e => e.Category == Poe2Live.EntityCategory.Monster
+            && e.IsAlive
+            && e.Address != lp
+            && (e.IsBoss || e.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique))
+        .OrderBy(e => System.Numerics.Vector2.DistanceSquared(e.Grid, playerGrid))
+        .Take(8)
+        .ToList();
+
+    var usedFallback = false;
+    var monsterPool = eliteMonsters;
+    if (monsterPool.Count == 0)
+    {
+        usedFallback = true;
+        monsterPool = allEntities
+            .Where(e => e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && e.Address != lp)
+            .OrderBy(e => System.Numerics.Vector2.DistanceSquared(e.Grid, playerGrid))
+            .Take(8)
+            .ToList();
+    }
+
+    for (var i = 0; i < monsterPool.Count; i++)
+    {
+        var m = monsterPool[i];
+        targets.Add(($"MONSTER[{i}]", m.Id, m.Address, m.Grid, m.Metadata, m.Rarity, m.IsBoss, m.Rotation, m.Action));
+    }
+
+    Console.WriteLine($"Probing {targets.Count} target(s): 1 local player + {monsterPool.Count} monster(s){(usedFallback ? " (fallback: nearest alive)" : " (Boss/Rare/Unique)")}.");
+    Console.WriteLine("Sampling Positioned [0x1C0..0x220] and Actor [0x080..0x300] twice (300ms apart)...");
+
+    const int posStart = 0x1C0;
+    const int posLen = 0x64; // covers 0x1C0..0x220 inclusive (4-byte float at 0x220)
+    const int actorStart = 0x080;
+    const int actorLen = 0x288; // covers 0x080..0x300 inclusive (covers live ActionFlags +0x2B0 .. SkillId +0x2D4)
+
+    var posAddrs = new nint[targets.Count];
+    var actorAddrs = new nint[targets.Count];
+    var posSample1 = new byte[targets.Count][];
+    var posSample2 = new byte[targets.Count][];
+    var posOk1 = new bool[targets.Count];
+    var posOk2 = new bool[targets.Count];
+    var actorSample1 = new byte[targets.Count][];
+    var actorSample2 = new byte[targets.Count][];
+    var actorOk1 = new bool[targets.Count];
+    var actorOk2 = new bool[targets.Count];
+
+    for (var i = 0; i < targets.Count; i++)
+    {
+        posAddrs[i] = ResolveComponentAddr(reader, targets[i].Address, "Positioned");
+        actorAddrs[i] = ResolveComponentAddr(reader, targets[i].Address, "Actor");
+        posSample1[i] = new byte[posLen];
+        posSample2[i] = new byte[posLen];
+        actorSample1[i] = new byte[actorLen];
+        actorSample2[i] = new byte[actorLen];
+
+        if (posAddrs[i] != 0)
+            posOk1[i] = reader.TryReadBytes(posAddrs[i] + posStart, posSample1[i]) == posLen;
+        if (actorAddrs[i] != 0)
+            actorOk1[i] = reader.TryReadBytes(actorAddrs[i] + actorStart, actorSample1[i]) == actorLen;
+    }
+
+    Thread.Sleep(300);
+
+    for (var i = 0; i < targets.Count; i++)
+    {
+        if (posAddrs[i] != 0)
+            posOk2[i] = reader.TryReadBytes(posAddrs[i] + posStart, posSample2[i]) == posLen;
+        if (actorAddrs[i] != 0)
+            actorOk2[i] = reader.TryReadBytes(actorAddrs[i] + actorStart, actorSample2[i]) == actorLen;
+    }
+
+    int rotPass = 0, rotDeltaCount = 0, rotChecked = 0;
+    int actorChecked = 0, actionPtrValid = 0, actionPtrNull = 0, actionPtrDrift = 0;
+    int wrapperDurationPass = 0, wrapperDestMatch = 0, wrapperSkillPtrValid = 0, wrapperTargetValid = 0;
+    var actionBuf = new byte[0x40];
+
+    static bool IsValidRotation(float v) => float.IsFinite(v) && MathF.Abs(v) <= MathF.Tau + 0.25f;
+
+    for (var i = 0; i < targets.Count; i++)
+    {
+        var t = targets[i];
+        var dist = System.Numerics.Vector2.Distance(t.Grid, playerGrid);
+        Console.WriteLine();
+        Console.WriteLine($"=== {t.Role} id={t.Id} addr=0x{t.Address:X16} dist={dist:F1} grid=({t.Grid.X:F1},{t.Grid.Y:F1}) rarity={t.Rarity} boss={t.IsBoss} ===");
+        Console.WriteLine($"  Metadata : {t.Metadata}");
+        Console.WriteLine($"  LiveRead : rot={(float.IsFinite(t.LiveRot) ? $"{t.LiveRot:F3} rad" : "<NaN>")}  action={(t.LiveAction is { } la ? $"{la.SkillName} ({la.Phase} {la.ElapsedMs:F0}/{la.TotalDurationMs:F0}ms dest={la.DestinationGrid})" : "<null>")}");
+
+        // Part A: Positioned.Rotation [0x1C0..0x220]
+        if (posAddrs[i] == 0)
+        {
+            Console.WriteLine("  [Positioned] <not present>");
+        }
+        else if (!posOk1[i] || !posOk2[i])
+        {
+            Console.WriteLine($"  [Positioned @ 0x{posAddrs[i]:X16}] read failed (ok1={posOk1[i]}, ok2={posOk2[i]})");
+        }
+        else
+        {
+            rotChecked++;
+            var rotIdx = Poe2.Positioned.Rotation - posStart;
+            var r1 = BitConverter.ToSingle(posSample1[i], rotIdx);
+            var r2 = BitConverter.ToSingle(posSample2[i], rotIdx);
+            var dr = r2 - r1;
+            var ok = IsValidRotation(r1) && IsValidRotation(r2);
+            if (ok) rotPass++;
+            if (ok && MathF.Abs(dr) > 1e-4f) rotDeltaCount++;
+
+            Console.WriteLine($"  [Positioned @ 0x{posAddrs[i]:X16}] Rotation(+0x{Poe2.Positioned.Rotation:X3}): t0={r1:F4}  t1={r2:F4}  delta={dr:+0.0000;-0.0000;0.0000}  [{(ok ? "PASS" : "DRIFT/INVALID")}]");
+
+            var candidates = new List<string>();
+            for (var rel = 0; rel + 4 <= posLen; rel += 4)
+            {
+                var off = posStart + rel;
+                var v1 = BitConverter.ToSingle(posSample1[i], rel);
+                var v2 = BitConverter.ToSingle(posSample2[i], rel);
+                if (!float.IsFinite(v1) || !float.IsFinite(v2)) continue;
+                if (MathF.Abs(v1) > MathF.Tau || MathF.Abs(v2) > MathF.Tau) continue;
+                var changed = MathF.Abs(v2 - v1) > 1e-4f;
+                if (!changed && off != Poe2.Positioned.Rotation && MathF.Abs(v1) < 1e-6f) continue;
+                var tag = off == Poe2.Positioned.Rotation ? "*" : "";
+                var deltaTag = changed ? $" (d={v2 - v1:+0.000;-0.000})" : "";
+                candidates.Add($"+0x{off:X3}{tag}={v1:F3}->{v2:F3}{deltaTag}");
+            }
+            Console.WriteLine($"    [-2pi..2pi] candidates: {(candidates.Count == 0 ? "<none>" : string.Join(", ", candidates))}");
+        }
+
+        // Part B: Actor [0x080..0x180] and ActionWrapper
+        if (actorAddrs[i] == 0)
+        {
+            Console.WriteLine("  [Actor] <not present>");
+            continue;
+        }
+        if (!actorOk1[i] || !actorOk2[i])
+        {
+            Console.WriteLine($"  [Actor @ 0x{actorAddrs[i]:X16}] read failed (ok1={actorOk1[i]}, ok2={actorOk2[i]})");
+            continue;
+        }
+
+        actorChecked++;
+        var flagsIdx = Poe2.ActorComponent.ActionFlags - actorStart;
+        var seqIdx = Poe2.ActorComponent.ActionSeq - actorStart;
+        var elapsedIdx = Poe2.ActorComponent.ElapsedSec - actorStart;
+        var skillIdx = Poe2.ActorComponent.SkillId - actorStart;
+        var actIdx = Poe2.ActorComponent.CurrentActionPtr - actorStart;
+
+        var flags1 = BitConverter.ToUInt32(actorSample1[i], flagsIdx);
+        var flags2 = BitConverter.ToUInt32(actorSample2[i], flagsIdx);
+        var seq1 = BitConverter.ToUInt32(actorSample1[i], seqIdx);
+        var seq2 = BitConverter.ToUInt32(actorSample2[i], seqIdx);
+        var elapsed1 = BitConverter.ToSingle(actorSample1[i], elapsedIdx);
+        var elapsed2 = BitConverter.ToSingle(actorSample2[i], elapsedIdx);
+        var skill1 = BitConverter.ToUInt16(actorSample1[i], skillIdx);
+        var skill2 = BitConverter.ToUInt16(actorSample2[i], skillIdx);
+        var actPtr1 = (nint)BitConverter.ToInt64(actorSample1[i], actIdx);
+        var actPtr2 = (nint)BitConverter.ToInt64(actorSample2[i], actIdx);
+        var actPtr = IsUserPtr(actPtr2) ? actPtr2 : actPtr1;
+
+        string actPtrStatus;
+        if (IsUserPtr(actPtr))
+        {
+            actionPtrValid++;
+            actPtrStatus = "VALID_PTR";
+        }
+        else if (actPtr1 == 0 && actPtr2 == 0)
+        {
+            actionPtrNull++;
+            actPtrStatus = "NULL/IDLE";
+        }
+        else
+        {
+            actionPtrDrift++;
+            actPtrStatus = "DRIFT/NON_PTR";
+        }
+
+        Console.WriteLine($"  [Actor @ 0x{actorAddrs[i]:X16}] ActionFlags(+0x{Poe2.ActorComponent.ActionFlags:X3})=0x{flags1:X8}->0x{flags2:X8} (cast={(flags2 & Poe2.ActorComponent.ActionFlagCastingBit) != 0})  ActionSeq(+0x{Poe2.ActorComponent.ActionSeq:X3})=0x{seq1:X8}->0x{seq2:X8}  Elapsed(+0x{Poe2.ActorComponent.ElapsedSec:X3})={elapsed1:F3}s->{elapsed2:F3}s  SkillId(+0x{Poe2.ActorComponent.SkillId:X3})={skill1}->{skill2}  LegacyPtr(+0x{Poe2.ActorComponent.CurrentActionPtr:X3})=0x{actPtr1:X16}->0x{actPtr2:X16} [{actPtrStatus}]");
+
+        var ptrOffsets = new List<(int Off, nint Ptr)>();
+        for (var rel = 0; rel + 8 <= actorLen; rel += 8)
+        {
+            var p2 = (nint)BitConverter.ToInt64(actorSample2[i], rel);
+            var p1 = (nint)BitConverter.ToInt64(actorSample1[i], rel);
+            var p = IsUserPtr(p2) ? p2 : p1;
+            if (!IsUserPtr(p) || ((ulong)p & 7UL) != 0) continue;
+            ptrOffsets.Add((actorStart + rel, p));
+        }
+
+        var ptrSummary = ptrOffsets.Count == 0
+            ? "<none>"
+            : string.Join(", ", ptrOffsets.Take(12).Select(x => $"+0x{x.Off:X3}{(x.Off == Poe2.ActorComponent.CurrentActionPtr ? "*" : "")}=0x{x.Ptr:X}"));
+        Console.WriteLine($"    heap ptrs in [0x080..0x180] ({ptrOffsets.Count}): {ptrSummary}");
+
+        // Prioritize configured CurrentActionPtr (+0x0E0), then probe up to 5 nearby heap pointers.
+        var toProbe = new List<(int Off, nint Ptr)>();
+        if (IsUserPtr(actPtr))
+            toProbe.Add((Poe2.ActorComponent.CurrentActionPtr, actPtr));
+        foreach (var cand in ptrOffsets
+            .Where(x => x.Off != Poe2.ActorComponent.CurrentActionPtr)
+            .OrderBy(x => Math.Abs(x.Off - Poe2.ActorComponent.CurrentActionPtr))
+            .Take(5))
+        {
+            toProbe.Add(cand);
+        }
+
+        foreach (var (off, ptr) in toProbe)
+        {
+            if (reader.TryReadBytes(ptr, actionBuf) < actionBuf.Length) continue;
+            var isPrimary = off == Poe2.ActorComponent.CurrentActionPtr;
+
+            var skillPtr = (nint)BitConverter.ToInt64(actionBuf, Poe2.ActionWrapper.SkillPtr);
+            var targetPtr = (nint)BitConverter.ToInt64(actionBuf, Poe2.ActionWrapper.TargetEntityPtr);
+            var destIx = BitConverter.ToInt32(actionBuf, Poe2.ActionWrapper.DestinationGrid);
+            var destIy = BitConverter.ToInt32(actionBuf, Poe2.ActionWrapper.DestinationGrid + 4);
+            var destFx = BitConverter.ToSingle(actionBuf, Poe2.ActionWrapper.DestinationGrid);
+            var destFy = BitConverter.ToSingle(actionBuf, Poe2.ActionWrapper.DestinationGrid + 4);
+            var elapsed = BitConverter.ToSingle(actionBuf, Poe2.ActionWrapper.ElapsedSec);
+            var total = BitConverter.ToSingle(actionBuf, Poe2.ActionWrapper.TotalDurationSec);
+
+            var skillOk = IsUserPtr(skillPtr);
+            var targetMeta = IsUserPtr(targetPtr) ? ReadEntityMetadata(reader, targetPtr) : "";
+            var targetOk = targetMeta.StartsWith("Metadata/", StringComparison.Ordinal);
+
+            var intDestOk = (destIx != 0 || destIy != 0)
+                && destIx is > -100000 and < 100000 && destIy is > -100000 and < 100000
+                && System.Numerics.Vector2.Distance(new System.Numerics.Vector2(destIx, destIy), t.Grid) <= 250f;
+            var fltDestOk = (destFx != 0f || destFy != 0f)
+                && float.IsFinite(destFx) && float.IsFinite(destFy)
+                && System.Numerics.Vector2.Distance(new System.Numerics.Vector2(destFx, destFy), t.Grid) <= 250f;
+            var durOk = float.IsFinite(total) && total > 0f && total <= 15f
+                && float.IsFinite(elapsed) && elapsed >= 0f && elapsed <= 15f;
+
+            // Scan wrapper [0x00..0x3C] for any plausible duration floats in (0, 15] or nearby grid pairs.
+            var floatHits = new List<string>();
+            var gridHits = new List<string>();
+            for (var wo = 0; wo + 4 <= actionBuf.Length; wo += 4)
+            {
+                var fv = BitConverter.ToSingle(actionBuf, wo);
+                if (float.IsFinite(fv) && fv > 0.01f && fv <= 15f)
+                    floatHits.Add($"+0x{wo:X2}={fv:F3}");
+
+                if (wo + 8 <= actionBuf.Length)
+                {
+                    var gx = BitConverter.ToInt32(actionBuf, wo);
+                    var gy = BitConverter.ToInt32(actionBuf, wo + 4);
+                    if ((gx != 0 || gy != 0) && gx is > -100000 and < 100000 && gy is > -100000 and < 100000)
+                    {
+                        var gd = System.Numerics.Vector2.Distance(new System.Numerics.Vector2(gx, gy), t.Grid);
+                        if (gd <= 250f)
+                            gridHits.Add($"+0x{wo:X2}:i({gx},{gy})[d={gd:F1}]");
+                    }
+                    var fx = BitConverter.ToSingle(actionBuf, wo);
+                    var fy = BitConverter.ToSingle(actionBuf, wo + 4);
+                    if ((fx != 0f || fy != 0f) && float.IsFinite(fx) && float.IsFinite(fy))
+                    {
+                        var gd = System.Numerics.Vector2.Distance(new System.Numerics.Vector2(fx, fy), t.Grid);
+                        if (gd <= 250f)
+                            gridHits.Add($"+0x{wo:X2}:f({fx:F1},{fy:F1})[d={gd:F1}]");
+                    }
+                }
+            }
+
+            // Always print primary (+0x0E0); for nearby candidates, print only if they show ActionWrapper signals.
+            if (!isPrimary && !durOk && !intDestOk && !fltDestOk && !targetOk && floatHits.Count == 0 && gridHits.Count == 0)
+                continue;
+
+            if (isPrimary)
+            {
+                if (durOk) wrapperDurationPass++;
+                if (intDestOk || fltDestOk) wrapperDestMatch++;
+                if (skillOk) wrapperSkillPtrValid++;
+                if (targetOk) wrapperTargetValid++;
+            }
+
+            var skillHint = "";
+            if (skillOk)
+            {
+                var skBuf = new byte[0x20];
+                if (reader.TryReadBytes(skillPtr, skBuf) == skBuf.Length)
+                    skillHint = FindStringHint(reader, skBuf);
+            }
+
+            Console.WriteLine($"    ActionWrapper cand [Actor+0x{off:X3}{(isPrimary ? " PRIMARY" : "")}] -> 0x{ptr:X16}:");
+            Console.WriteLine($"      SkillPtr(+0x{Poe2.ActionWrapper.SkillPtr:X2})=0x{skillPtr:X16} [{(skillOk ? "PTR" : "NULL/BAD")}]{(skillHint.Length > 0 ? $" hint=\"{skillHint}\"" : "")}");
+            Console.WriteLine($"      TargetPtr(+0x{Poe2.ActionWrapper.TargetEntityPtr:X2})=0x{targetPtr:X16} [{(targetOk ? $"ENT {targetMeta}" : (targetPtr == 0 ? "NULL" : "NON_ENT"))}]");
+            Console.WriteLine($"      DestGrid(+0x{Poe2.ActionWrapper.DestinationGrid:X2}): int32=({destIx},{destIy})[{(intDestOk ? "MATCH" : "no")}]  f32=({destFx:F1},{destFy:F1})[{(fltDestOk ? "MATCH" : "no")}]");
+            Console.WriteLine($"      Duration(+0x{Poe2.ActionWrapper.ElapsedSec:X2}/+0x{Poe2.ActionWrapper.TotalDurationSec:X2}): elapsed={elapsed:F3}s  total={total:F3}s  [{(durOk ? "PASS" : "DRIFT/IDLE")}]");
+            if (floatHits.Count > 0)
+                Console.WriteLine($"      floats(0,15] : {string.Join(", ", floatHits.Take(10))}");
+            if (gridHits.Count > 0)
+                Console.WriteLine($"      grid<=250    : {string.Join(", ", gridHits.Take(8))}");
+        }
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("--- Diagnostic Summary (--probe-actor, read-only) ---");
+    Console.WriteLine($"  Positioned.Rotation (+0x{Poe2.Positioned.Rotation:X3})      : {rotPass}/{rotChecked} PASS (live deltas={rotDeltaCount}) -> {(rotChecked == 0 ? "NO_DATA" : rotPass == rotChecked ? "PASS" : rotPass > 0 ? "PARTIAL" : "DRIFT")}");
+    Console.WriteLine($"  Actor.CurrentActionPtr (+0x{Poe2.ActorComponent.CurrentActionPtr:X3})   : valid={actionPtrValid} idle/null={actionPtrNull} drift={actionPtrDrift} (of {actorChecked}) -> {(actionPtrDrift > 0 ? "DRIFT" : actionPtrValid > 0 ? "PASS" : "IDLE_OR_UNVERIFIED")}");
+    Console.WriteLine($"  ActionWrapper.Duration (+0x{Poe2.ActionWrapper.ElapsedSec:X2}/+0x{Poe2.ActionWrapper.TotalDurationSec:X2}): {wrapperDurationPass}/{actionPtrValid} PASS");
+    Console.WriteLine($"  ActionWrapper.DestGrid (+0x{Poe2.ActionWrapper.DestinationGrid:X2})    : {wrapperDestMatch}/{actionPtrValid} MATCH (<=250 grid)");
+    Console.WriteLine($"  ActionWrapper.SkillPtr (+0x{Poe2.ActionWrapper.SkillPtr:X2})    : {wrapperSkillPtrValid}/{actionPtrValid} PTR   TargetEntityPtr(+0x{Poe2.ActionWrapper.TargetEntityPtr:X2}): {wrapperTargetValid}/{actionPtrValid} ENT");
+    return 0;
+}
+
+// ── Probe Boss Diff: 20Hz zero-filter entity diff + HP-drop correlation + Actor/Positioned diff (read-only) ──
+static int RunProbeBossDiff(ProcessHandle process, MemoryReader reader, int durationSec, int hz, string outPath)
+{
+    durationSec = Math.Clamp(durationSec, 1, 120);
+    hz = Math.Clamp(hz, 1, 50);
+    var intervalMs = Math.Clamp(1000 / hz, 20, 200);
+
+    nint slot = 0;
+    foreach (var pat in AobPatterns.GameStateRefs)
+    {
+        foreach (var s in AobScanner.ScanForResolvedAddresses(process, reader, pat).Distinct())
+        {
+            if (new Poe2Live(reader, s).TryResolve(out _, out _, out _)) { slot = s; break; }
+        }
+        if (slot != 0) break;
+    }
+    if (slot == 0)
+    {
+        Console.Error.WriteLine("Could not resolve GameState slot / in-game chain (are you in game?).");
+        return 1;
+    }
+
+    var live = new Poe2Live(reader, slot);
+    if (!live.TryResolve(out var igs, out var ai, out var lp))
+    {
+        Console.Error.WriteLine("Not in game (TryResolve returned false).");
+        return 1;
+    }
+
+    var areaCode = live.AreaCode(ai);
+    var playerName = live.PlayerName(lp);
+    var playerLevel = live.PlayerLevel(lp);
+    var initialPlayerGrid = live.PlayerGrid(lp);
+    var lastKnownPlayerGrid = initialPlayerGrid;
+
+    Console.WriteLine($"InGameState 0x{igs:X16}  AreaInstance 0x{ai:X16}  LocalPlayer 0x{lp:X16}");
+    Console.WriteLine($"Area='{areaCode}'  Player='{playerName}' (Lv{playerLevel})  Duration={durationSec}s  TargetHz={hz} (interval={intervalMs}ms)");
+    Console.WriteLine($"Output='{outPath}' (read-only capture starting...)");
+
+    const int maxNodesPerTick = 8192;
+    const int actorBufLen = 0x300; // 768 bytes [0x000..0x300)
+    const int posBufLen = 0x2C0;   // 704 bytes [0x000..0x2C0)
+
+    var entCache = new Dictionary<nint, BossDiffEntityCache>(1024);
+    var lifecycles = new Dictionary<uint, BossDiffLifecycle>(2048);
+    var hpDrops = new List<BossDiffHpDropRaw>(32);
+
+    var nodeQueue = new Queue<nint>(512);
+    var nodeVisited = new HashSet<nint>(1024);
+    var nodeBuf = new byte[0x30];
+    var actorReadBuf = new byte[actorBufLen];
+    var posReadBuf = new byte[posBufLen];
+    var derefReadBuf = new byte[0x60];
+
+    var lpComps = ResolveBossDiffComponents(reader, lp);
+    var lpMeta = ReadEntityMetadata(reader, lp);
+    var lpDiff = new BossDiffMemoryTarget(
+        role: "LocalPlayer",
+        id: 0u,
+        entityAddr: lp,
+        metadata: lpMeta,
+        actorAddr: lpComps.Actor,
+        positionedAddr: lpComps.Positioned,
+        actorBytes: actorBufLen,
+        positionedBytes: posBufLen);
+
+    BossDiffMemoryTarget? bossDiff = null;
+    void TryAcquirePrimaryBoss(nint curAi, nint curLp, System.Numerics.Vector2 curPlayerGrid)
+    {
+        var ents = live.Entities(curAi);
+        var aliveMonsters = ents
+            .Where(e => e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && e.Address != curLp)
+            .ToList();
+        if (aliveMonsters.Count == 0) return;
+
+        var preferred = aliveMonsters
+            .Where(e => e.IsBoss
+                || e.Rarity == Poe2Live.Rarity.Unique
+                || e.Metadata.Contains("Boss", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => System.Numerics.Vector2.DistanceSquared(e.Grid, curPlayerGrid))
+            .FirstOrDefault();
+
+        var chosen = preferred.Address != 0
+            ? preferred
+            : aliveMonsters
+                .OrderBy(e => System.Numerics.Vector2.DistanceSquared(e.Grid, curPlayerGrid))
+                .First();
+
+        var comps = ResolveBossDiffComponents(reader, chosen.Address);
+        bossDiff = new BossDiffMemoryTarget(
+            role: "PrimaryBoss",
+            id: chosen.Id,
+            entityAddr: chosen.Address,
+            metadata: chosen.Metadata,
+            actorAddr: comps.Actor,
+            positionedAddr: comps.Positioned,
+            actorBytes: actorBufLen,
+            positionedBytes: posBufLen);
+        bossDiff.LastGrid = chosen.Grid;
+        Console.WriteLine($"PrimaryBoss locked: id={chosen.Id} addr=0x{chosen.Address:X16} rarity={chosen.Rarity} isBoss={chosen.IsBoss} meta='{chosen.Metadata}' Actor=0x{comps.Actor:X} Pos=0x{comps.Positioned:X}");
+    }
+
+    TryAcquirePrimaryBoss(ai, lp, lastKnownPlayerGrid ?? default);
+
+    BossDiffDerefSample? DereferenceHeapPtr(long ptrVal, System.Numerics.Vector2? refGrid)
+    {
+        var ptr = (nint)ptrVal;
+        if (!IsUserPtr(ptr)) return null;
+        if (reader.TryReadBytes(ptr, derefReadBuf) < derefReadBuf.Length) return null;
+
+        var floats = new List<BossDiffDerefFloat>();
+        var intCoords = new List<BossDiffDerefIntCoord>();
+        var fltCoords = new List<BossDiffDerefFloatCoord>();
+
+        for (var off = 0; off + 4 <= derefReadBuf.Length; off += 4)
+        {
+            var fv = BitConverter.ToSingle(derefReadBuf, off);
+            if (float.IsFinite(fv) && fv > 0f && fv <= 30f)
+                floats.Add(new BossDiffDerefFloat($"+0x{off:X2}", MathF.Round(fv, 4)));
+
+            if (refGrid is { } g && off + 8 <= derefReadBuf.Length)
+            {
+                var ix = BitConverter.ToInt32(derefReadBuf, off);
+                var iy = BitConverter.ToInt32(derefReadBuf, off + 4);
+                if ((ix != 0 || iy != 0) && ix is > -100000 and < 100000 && iy is > -100000 and < 100000)
+                {
+                    var d = System.Numerics.Vector2.Distance(new System.Numerics.Vector2(ix, iy), g);
+                    if (float.IsFinite(d) && d <= 250f)
+                        intCoords.Add(new BossDiffDerefIntCoord($"+0x{off:X2}", ix, iy, MathF.Round(d, 2)));
+                }
+
+                var fx = BitConverter.ToSingle(derefReadBuf, off);
+                var fy = BitConverter.ToSingle(derefReadBuf, off + 4);
+                if ((fx != 0f || fy != 0f) && float.IsFinite(fx) && float.IsFinite(fy))
+                {
+                    var d = System.Numerics.Vector2.Distance(new System.Numerics.Vector2(fx, fy), g);
+                    if (float.IsFinite(d) && d <= 250f)
+                        fltCoords.Add(new BossDiffDerefFloatCoord($"+0x{off:X2}", MathF.Round(fx, 2), MathF.Round(fy, 2), MathF.Round(d, 2)));
+                }
+            }
+        }
+
+        var hint = FindStringHint(reader, derefReadBuf);
+        return new BossDiffDerefSample(
+            $"0x{ptrVal:X16}",
+            floats,
+            intCoords,
+            fltCoords,
+            hint);
+    }
+
+    int? prevHpCur = null;
+    var curAiKey = ai;
+    var totalTicks = 0;
+    var durationMs = (long)durationSec * 1000L;
+    var sw = Stopwatch.StartNew();
+
+    while (true)
+    {
+        var tMs = sw.ElapsedMilliseconds;
+        if (totalTicks > 0 && tMs >= durationMs)
+            break;
+
+        var tickIdx = totalTicks;
+        if (live.TryResolve(out igs, out ai, out lp))
+        {
+            if (ai != curAiKey)
+            {
+                curAiKey = ai;
+                entCache.Clear();
+            }
+
+            // Read local player vitals & grid
+            var pGrid = live.PlayerGrid(lp);
+            if (pGrid.HasValue)
+                lastKnownPlayerGrid = pGrid.Value;
+
+            if (lpDiff.EntityAddr == lp)
+                lpDiff.LastGrid = lastKnownPlayerGrid;
+
+            var vitals = live.PlayerVitals(lp);
+            if (vitals is { } v)
+            {
+                if (prevHpCur.HasValue && v.HpCur < prevHpCur.Value)
+                {
+                    hpDrops.Add(new BossDiffHpDropRaw(
+                        tMs,
+                        prevHpCur.Value,
+                        v.HpCur,
+                        prevHpCur.Value - v.HpCur,
+                        lastKnownPlayerGrid));
+                }
+                prevHpCur = v.HpCur;
+            }
+
+            if (bossDiff is null && tickIdx > 0 && tickIdx % 10 == 0)
+                TryAcquirePrimaryBoss(ai, lp, lastKnownPlayerGrid ?? default);
+
+            // (a) Zero-Filter Entity Diff walk over AreaInstance.AwakeEntities (capped at 8192 nodes)
+            var head = SafePtr(reader, ai + Poe2.AreaInstance.AwakeEntities);
+            reader.TryReadStruct<int>(ai + Poe2.AreaInstance.AwakeEntities + 8, out var mapSize);
+            if (head != 0 && mapSize > 0 && mapSize <= 200000)
+            {
+                var root = SafePtr(reader, head + Poe2.StdMapNode.Parent);
+                nodeQueue.Clear();
+                nodeVisited.Clear();
+                if (root != 0)
+                    nodeQueue.Enqueue(root);
+
+                while (nodeQueue.Count > 0 && nodeVisited.Count < maxNodesPerTick)
+                {
+                    var node = nodeQueue.Dequeue();
+                    if (node == 0 || node == head || !nodeVisited.Add(node)) continue;
+                    if (reader.TryReadBytes(node, nodeBuf) < nodeBuf.Length) continue;
+                    if (nodeBuf[Poe2.StdMapNode.IsNil] != 0) continue;
+
+                    var id = BitConverter.ToUInt32(nodeBuf, Poe2.StdMapNode.KeyId);
+                    var entAddr = (nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.ValueEntityPtr);
+                    nodeQueue.Enqueue((nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.Left));
+                    nodeQueue.Enqueue((nint)BitConverter.ToInt64(nodeBuf, Poe2.StdMapNode.Right));
+
+                    if (entAddr == 0) continue;
+
+                    if (!entCache.TryGetValue(entAddr, out var cached) || cached.Id != id)
+                    {
+                        var meta = ReadEntityMetadata(reader, entAddr);
+                        var comps = ResolveBossDiffComponents(reader, entAddr);
+                        cached = new BossDiffEntityCache(id, meta, comps.Render, comps.Positioned, comps.Actor);
+                        entCache[entAddr] = cached;
+                    }
+
+                    byte reaction = 0;
+                    if (cached.Positioned != 0 && reader.TryReadStruct<byte>(cached.Positioned + Poe2.Positioned.Reaction, out var rVal))
+                        reaction = rVal;
+
+                    Vector3? worldPos = null;
+                    System.Numerics.Vector2? gridPos = null;
+                    float distToPlayer = -1f;
+                    if (cached.Render != 0
+                        && reader.TryReadStruct<Vector3>(cached.Render + Poe2.Render.CurrentWorldPosition, out var wp)
+                        && float.IsFinite(wp.X) && float.IsFinite(wp.Y) && float.IsFinite(wp.Z))
+                    {
+                        worldPos = wp;
+                        var gp = new System.Numerics.Vector2(wp.X / Poe2.WorldToGridRatio, wp.Y / Poe2.WorldToGridRatio);
+                        gridPos = gp;
+                        if (lastKnownPlayerGrid is { } pg)
+                        {
+                            var d = System.Numerics.Vector2.Distance(gp, pg);
+                            if (float.IsFinite(d))
+                                distToPlayer = d;
+                        }
+                    }
+
+                    if (entAddr == lp && lpDiff.Id == 0u)
+                        lpDiff.Id = id;
+                    if (bossDiff is not null && entAddr == bossDiff.EntityAddr && gridPos.HasValue)
+                        bossDiff.LastGrid = gridPos.Value;
+
+                    if (!lifecycles.TryGetValue(id, out var lc))
+                    {
+                        lc = new BossDiffLifecycle(
+                            id,
+                            entAddr,
+                            cached.Metadata,
+                            cached.Render != 0,
+                            cached.Positioned != 0,
+                            cached.Actor != 0,
+                            reaction,
+                            tMs,
+                            tickIdx,
+                            spawnedAfterStart: tickIdx > 0);
+                        lifecycles[id] = lc;
+                    }
+
+                    lc.RecordObservation(entAddr, reaction, worldPos, gridPos, distToPlayer, tMs, tickIdx);
+                }
+            }
+
+            // (c) Differential Memory Dissection (Actor [0x000..0x300) & Positioned [0x000..0x2C0))
+            SampleMemoryDiffTarget(reader, lpDiff, actorReadBuf, posReadBuf, DereferenceHeapPtr);
+            if (bossDiff is not null)
+                SampleMemoryDiffTarget(reader, bossDiff, actorReadBuf, posReadBuf, DereferenceHeapPtr);
+        }
+
+        totalTicks++;
+
+        var nextTargetMs = (long)totalTicks * intervalMs;
+        if (nextTargetMs >= durationMs)
+            break;
+
+        var sleepMs = (int)(nextTargetMs - sw.ElapsedMilliseconds);
+        if (sleepMs > 0)
+            Thread.Sleep(sleepMs);
+    }
+
+    sw.Stop();
+    var elapsedMs = sw.ElapsedMilliseconds;
+    var actualHz = elapsedMs > 0 ? totalTicks * 1000.0 / elapsedMs : 0.0;
+
+    foreach (var lc in lifecycles.Values)
+        lc.DespawnedBeforeEnd = totalTicks > 0 && lc.LastSeenTick < totalTicks - 1;
+
+    static float SortDistKey(float d) => d >= 0f ? d : float.MaxValue;
+
+    static object SerializeLifecycle(BossDiffLifecycle lc, bool? spawnedInWindow = null) => new
+    {
+        id = lc.Id,
+        idHex = $"0x{lc.Id:X8}",
+        isVisualId = lc.Id >= Poe2.EntityList.VisualIdThreshold,
+        lastAddrHex = $"0x{lc.LastAddr:X16}",
+        metadata = lc.Metadata,
+        hasRender = lc.HasRender,
+        hasPositioned = lc.HasPositioned,
+        hasActor = lc.HasActor,
+        reaction = lc.Reaction,
+        firstSeenMs = lc.FirstSeenMs,
+        lastSeenMs = lc.LastSeenMs,
+        seenCount = lc.SeenCount,
+        spawnedAfterStart = lc.SpawnedAfterStart,
+        despawnedBeforeEnd = lc.DespawnedBeforeEnd,
+        spawnedInWindow,
+        minDistToPlayer = lc.MinDistToPlayer >= 0f ? MathF.Round(lc.MinDistToPlayer, 2) : -1f,
+        lastPos = lc.LastGrid is { } g ? new[] { MathF.Round(g.X, 2), MathF.Round(g.Y, 2) } : null,
+        lastWorldPos = lc.LastWorld is { } w ? new[] { MathF.Round(w.X, 1), MathF.Round(w.Y, 1), MathF.Round(w.Z, 1) } : null,
+        movedCells = MathF.Round(lc.MovedCells, 2)
+    };
+
+    var hpDropReports = new List<object>(hpDrops.Count);
+    foreach (var drop in hpDrops)
+    {
+        var windowStart = drop.TMs - 1200L;
+        var windowEnd = drop.TMs + 200L;
+        var inWindow = lifecycles.Values
+            .Where(e => e.FirstSeenMs <= windowEnd && e.LastSeenMs >= windowStart)
+            .OrderBy(e => SortDistKey(e.MinDistToPlayer))
+            .ThenByDescending(e => e.SpawnedAfterStart)
+            .ThenBy(e => e.FirstSeenMs)
+            .ToList();
+
+        var spawnedInWin = inWindow
+            .Where(e => e.SpawnedAfterStart && e.FirstSeenMs >= windowStart && e.FirstSeenMs <= windowEnd)
+            .ToList();
+
+        var selectedIds = new HashSet<uint>();
+        var mergedNearby = new List<BossDiffLifecycle>();
+        foreach (var e in spawnedInWin)
+        {
+            if (selectedIds.Add(e.Id))
+                mergedNearby.Add(e);
+        }
+        foreach (var e in inWindow.Take(60))
+        {
+            if (selectedIds.Add(e.Id))
+                mergedNearby.Add(e);
+        }
+        mergedNearby.Sort((a, b) =>
+        {
+            var cmp = SortDistKey(a.MinDistToPlayer).CompareTo(SortDistKey(b.MinDistToPlayer));
+            if (cmp != 0) return cmp;
+            return a.FirstSeenMs.CompareTo(b.FirstSeenMs);
+        });
+
+        hpDropReports.Add(new
+        {
+            tMs = drop.TMs,
+            prevHp = drop.PrevHp,
+            hpCur = drop.HpCur,
+            drop = drop.Drop,
+            playerGrid = drop.PlayerGrid is { } pg ? new[] { MathF.Round(pg.X, 2), MathF.Round(pg.Y, 2) } : null,
+            spawnedInWindowCount = spawnedInWin.Count,
+            activeInWindowCount = inWindow.Count,
+            nearbyEntities = mergedNearby.Select(e =>
+                SerializeLifecycle(e, spawnedInWindow: e.SpawnedAfterStart && e.FirstSeenMs >= windowStart && e.FirstSeenMs <= windowEnd)).ToList()
+        });
+    }
+
+    var dynamicEntities = lifecycles.Values
+        .Where(e => e.SpawnedAfterStart || e.DespawnedBeforeEnd)
+        .OrderBy(e => SortDistKey(e.MinDistToPlayer))
+        .ThenBy(e => e.FirstSeenMs)
+        .ToList();
+
+    var allEntitiesOrdered = lifecycles.Values
+        .OrderByDescending(e => e.SpawnedAfterStart || e.DespawnedBeforeEnd)
+        .ThenBy(e => SortDistKey(e.MinDistToPlayer))
+        .ThenBy(e => e.Id)
+        .ToList();
+
+    var bossSummary = bossDiff is null ? null : bossDiff.BuildReport();
+    var lpSummary = lpDiff.BuildReport();
+
+    var report = new
+    {
+        capturedAtUtc = DateTime.UtcNow.ToString("O"),
+        summary = new
+        {
+            areaCode,
+            playerName,
+            playerLevel,
+            durationSecRequested = durationSec,
+            elapsedMs,
+            targetHz = hz,
+            intervalMs,
+            totalTicks,
+            actualHz = Math.Round(actualHz, 2),
+            totalEntitiesSeen = lifecycles.Count,
+            spawnedAfterStartCount = lifecycles.Values.Count(e => e.SpawnedAfterStart),
+            despawnedBeforeEndCount = lifecycles.Values.Count(e => e.DespawnedBeforeEnd),
+            visualIdEntitiesCount = lifecycles.Values.Count(e => e.Id >= Poe2.EntityList.VisualIdThreshold),
+            noRenderEntitiesCount = lifecycles.Values.Count(e => !e.HasRender),
+            hpDropCount = hpDrops.Count,
+            primaryBossFound = bossDiff is not null,
+            primaryBossMetadata = bossDiff?.Metadata ?? ""
+        },
+        hpDrops = hpDropReports,
+        spawnedOrDespawnedEntities = dynamicEntities.Select(e => SerializeLifecycle(e)).ToList(),
+        memoryDiff = new
+        {
+            primaryBoss = bossSummary,
+            localPlayer = lpSummary
+        },
+        allEntities = allEntitiesOrdered.Select(e => SerializeLifecycle(e)).ToList()
+    };
+
+    var fullOutPath = Path.GetFullPath(outPath);
+    var outDir = Path.GetDirectoryName(fullOutPath);
+    if (!string.IsNullOrEmpty(outDir))
+        Directory.CreateDirectory(outDir);
+
+    var jsonOptions = new JsonSerializerOptions
+    {
+        WriteIndented = true,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
+    };
+    File.WriteAllText(fullOutPath, JsonSerializer.Serialize(report, jsonOptions));
+
+    // Concise stdout summary
+    Console.WriteLine();
+    Console.WriteLine("=== Boss Diff Probe Summary (read-only) ===");
+    Console.WriteLine($"  Ticks           : {totalTicks} in {elapsedMs}ms ({actualHz:F1} Hz)");
+    Console.WriteLine($"  Entities seen   : {lifecycles.Count} total | spawned={lifecycles.Values.Count(e => e.SpawnedAfterStart)} | despawned={lifecycles.Values.Count(e => e.DespawnedBeforeEnd)} | visualId={lifecycles.Values.Count(e => e.Id >= Poe2.EntityList.VisualIdThreshold)} | noRender={lifecycles.Values.Count(e => !e.HasRender)}");
+
+    if (dynamicEntities.Count > 0)
+    {
+        Console.WriteLine($"  Top spawned/despawned entities (nearest first, showing up to 15 of {dynamicEntities.Count}):");
+        foreach (var e in dynamicEntities.Take(15))
+        {
+            var flags = $"{(e.SpawnedAfterStart ? "SPAWN" : "INIT")}/{(e.DespawnedBeforeEnd ? "DESPAWN" : "ALIVE")}";
+            var distStr = e.MinDistToPlayer >= 0f ? $"{e.MinDistToPlayer:F1}" : "noRender";
+            Console.WriteLine($"    id=0x{e.Id:X8} [{flags}] dist={distStr} moved={e.MovedCells:F1} react={e.Reaction} R={(e.HasRender ? 1 : 0)} P={(e.HasPositioned ? 1 : 0)} A={(e.HasActor ? 1 : 0)} t=[{e.FirstSeenMs}..{e.LastSeenMs}]ms  {e.Metadata}");
+        }
+    }
+
+    Console.WriteLine($"  Player HP drops : {hpDrops.Count}");
+    foreach (var drop in hpDrops.Take(8))
+    {
+        var winStart = drop.TMs - 1200L;
+        var winEnd = drop.TMs + 200L;
+        var spawnedNear = lifecycles.Values
+            .Where(e => e.SpawnedAfterStart && e.FirstSeenMs >= winStart && e.FirstSeenMs <= winEnd)
+            .OrderBy(e => SortDistKey(e.MinDistToPlayer))
+            .Take(5)
+            .ToList();
+        Console.WriteLine($"    t={drop.TMs}ms HP {drop.PrevHp}->{drop.HpCur} (-{drop.Drop}) spawnedInWin={spawnedNear.Count}");
+        foreach (var se in spawnedNear)
+        {
+            var ds = se.MinDistToPlayer >= 0f ? $"{se.MinDistToPlayer:F1}" : "noRender";
+            Console.WriteLine($"      + id=0x{se.Id:X8} dist={ds} t0={se.FirstSeenMs}ms react={se.Reaction} {se.Metadata}");
+        }
+    }
+
+    PrintMemoryDiffSummary(bossDiff);
+    PrintMemoryDiffSummary(lpDiff);
+
+    Console.WriteLine($"  JSON report     : {fullOutPath}");
+    return 0;
+}
+
+static (nint Render, nint Positioned, nint Actor) ResolveBossDiffComponents(MemoryReader reader, nint entity)
+{
+    nint render = 0, positioned = 0, actor = 0;
+    var details = SafePtr(reader, entity + Poe2.Entity.EntityDetailsPtr);
+    if (details == 0) return (0, 0, 0);
+    var lookup = SafePtr(reader, details + Poe2.EntityDetails.ComponentLookUpPtr);
+    if (lookup == 0) return (0, 0, 0);
+    if (!reader.TryReadStruct<StdVector>(entity + Poe2.Entity.ComponentList, out var cl)) return (0, 0, 0);
+    var compCount = ((long)cl.Last - (long)cl.First) / 8;
+    if (compCount is <= 0 or > 256) return (0, 0, 0);
+    var bFirst = SafePtr(reader, lookup + Poe2.ComponentLookUp.NameAndIndexBucket);
+    if (!reader.TryReadStruct<nint>(lookup + Poe2.ComponentLookUp.NameAndIndexBucket + 8, out var bLast)) return (0, 0, 0);
+    var entries = ((long)bLast - (long)bFirst) / Poe2.ComponentLookUp.EntryStride;
+    if (bFirst == 0 || entries is <= 0 or > 256) return (0, 0, 0);
+
+    for (long i = 0; i < entries; i++)
+    {
+        var e = bFirst + (nint)(i * Poe2.ComponentLookUp.EntryStride);
+        if (!reader.TryReadStruct<int>(e + 8, out var index) || index < 0 || index >= compCount) continue;
+        var name = reader.ReadStringUtf8(SafePtr(reader, e), 32);
+        if (name == "Render")
+            render = SafePtr(reader, cl.First + (nint)(index * 8));
+        else if (name == "Positioned")
+            positioned = SafePtr(reader, cl.First + (nint)(index * 8));
+        else if (name == "Actor")
+            actor = SafePtr(reader, cl.First + (nint)(index * 8));
+
+        if (render != 0 && positioned != 0 && actor != 0)
+            break;
+    }
+    return (render, positioned, actor);
+}
+
+static void SampleMemoryDiffTarget(
+    MemoryReader reader,
+    BossDiffMemoryTarget target,
+    byte[] actorBuf,
+    byte[] posBuf,
+    Func<long, System.Numerics.Vector2?, BossDiffDerefSample?> derefFn)
+{
+    if (target.PositionedAddr != 0 && reader.TryReadBytes(target.PositionedAddr, posBuf) == posBuf.Length)
+        target.PositionedDiff.RecordTick(posBuf, target.LastGrid, capturePtrDerefs: false, derefFn: null);
+
+    if (target.ActorAddr != 0 && reader.TryReadBytes(target.ActorAddr, actorBuf) == actorBuf.Length)
+        target.ActorDiff.RecordTick(actorBuf, target.LastGrid, capturePtrDerefs: true, derefFn: derefFn);
+}
+
+static void PrintMemoryDiffSummary(BossDiffMemoryTarget? target)
+{
+    if (target is null)
+    {
+        Console.WriteLine("  [PrimaryBoss Diff] <no monster locked>");
+        return;
+    }
+
+    var rotCands = target.PositionedDiff.GetRotationCandidates();
+    var intCands = target.ActorDiff.GetActorIntCandidates();
+    var ptrCands = target.ActorDiff.GetActorPtrCandidates();
+
+    Console.WriteLine($"  [{target.Role} Diff] id={target.Id} meta='{target.Metadata}' (ActorSamples={target.ActorDiff.SampleCount}, PosSamples={target.PositionedDiff.SampleCount})");
+    Console.WriteLine($"    Positioned float rotation candidates ({rotCands.Count}): " +
+        (rotCands.Count == 0
+            ? "<none>"
+            : string.Join(", ", rotCands.Take(8).Select(c => $"{c.OffsetHex}(chg={c.ChangeCount}, [{string.Join(",", c.Samples.Take(4).Select(v => v.ToString("F3")))}])"))));
+    Console.WriteLine($"    Actor int/short candidates ({intCands.Count}): " +
+        (intCands.Count == 0
+            ? "<none>"
+            : string.Join(", ", intCands.Take(8).Select(c => $"{c.OffsetHex}(chg={c.ChangeCount}, [{string.Join(",", c.Samples.Take(4))}])"))));
+    Console.WriteLine($"    Actor 8B heap ptr candidates ({ptrCands.Count}): " +
+        (ptrCands.Count == 0
+            ? "<none>"
+            : string.Join(", ", ptrCands.Take(8).Select(c =>
+            {
+                var derefTag = c.Derefs.Count > 0
+                    ? $" derefs={c.Derefs.Count}(f={c.Derefs.Sum(d => d.FloatsIn0To30.Count)},ic={c.Derefs.Sum(d => d.NearbyIntCoords.Count)},fc={c.Derefs.Sum(d => d.NearbyFloatCoords.Count)})"
+                    : "";
+                return $"{c.OffsetHex}(chg={c.ChangeCount}{derefTag})";
+            }))));
+}
+
+static string? TryGetOptionString(string[] args, string flag)
+{
+    var prefix = flag + "=";
+    foreach (var a in args)
+    {
+        if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return a[prefix.Length..];
+    }
+    return TryGetStringArg(args, flag);
+}
+
+static int? TryGetOptionInt(string[] args, string flag)
+{
+    var s = TryGetOptionString(args, flag);
+    return s is not null && int.TryParse(s, out var v) ? v : null;
+}
+
 static bool HasFlag(string[] args, string flag) => Array.IndexOf(args, flag) >= 0;
 
 static string? TryGetStringArg(string[] args, string flag)
@@ -1650,6 +2594,78 @@ static nint? TryGetHexArg(string[] args, string flag)
     return long.TryParse(s, System.Globalization.NumberStyles.HexNumber, null, out var v) ? (nint)v : null;
 }
 
+static int RunProbeHover(ProcessHandle process, MemoryReader reader)
+{
+    Console.WriteLine("--- Probe Hover & ModelBounds (read-only) ---");
+    var (slot, igs, ai, lp) = ResolveChain(process, reader);
+    if (slot == 0 || ai == 0)
+    {
+        Console.WriteLine("Not in-game (ResolveChain failed).");
+        return 1;
+    }
+
+    var live = new Poe2Live(reader, slot);
+
+    var entities = live.Entities(ai);
+    var entityAddrs = new Dictionary<nint, Poe2Live.EntityDot>();
+    foreach (var e in entities)
+        entityAddrs[e.Address] = e;
+
+    Console.WriteLine($"InGameState=0x{igs:X16} AreaInstance=0x{ai:X16} Entities={entities.Count}");
+    Console.WriteLine("Nearby monsters Render.ModelBounds (+0x144):");
+    var playerGrid = live.PlayerGrid(lp) ?? System.Numerics.Vector2.Zero;
+    foreach (var m in entities
+        .Where(e => e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive)
+        .OrderBy(e => System.Numerics.Vector2.Distance(e.Grid, playerGrid))
+        .Take(10))
+    {
+        Console.WriteLine($"  id={m.Id} boss={m.IsBoss} rarity={m.Rarity} scale={m.Scale:F2} modelH={m.ModelHeightWorld:F1} torsoZ={m.TorsoZOffsetWorld:F1} {m.Metadata}");
+    }
+
+    static Dictionary<int, nint> ScanEntityPtrs(MemoryReader r, nint baseAddr, int size, Dictionary<nint, Poe2Live.EntityDot> known)
+    {
+        var hits = new Dictionary<int, nint>();
+        var buf = new byte[size];
+        if (r.TryReadBytes(baseAddr, buf) < size) return hits;
+        for (var off = 0; off + 8 <= size; off += 8)
+        {
+            var ptr = (nint)BitConverter.ToInt64(buf, off);
+            if (ptr != 0 && known.ContainsKey(ptr))
+                hits[off] = ptr;
+        }
+        return hits;
+    }
+
+    var igs1 = ScanEntityPtrs(reader, igs, 0x800, entityAddrs);
+    var ai1 = ScanEntityPtrs(reader, ai, 0xA00, entityAddrs);
+    Console.WriteLine("Move mouse onto/off a target within 2s to diff HoveredEntity pointer...");
+    Thread.Sleep(2000);
+    var igs2 = ScanEntityPtrs(reader, igs, 0x800, entityAddrs);
+    var ai2 = ScanEntityPtrs(reader, ai, 0xA00, entityAddrs);
+
+    static void PrintDiff(string label, Dictionary<int, nint> a, Dictionary<int, nint> b, Dictionary<nint, Poe2Live.EntityDot> known)
+    {
+        var keys = a.Keys.Union(b.Keys).OrderBy(k => k).ToList();
+        var printed = 0;
+        foreach (var off in keys)
+        {
+            a.TryGetValue(off, out var p1);
+            b.TryGetValue(off, out var p2);
+            if (p1 == p2) continue;
+            var m1 = p1 != 0 && known.TryGetValue(p1, out var e1) ? e1.Metadata : "<null>";
+            var m2 = p2 != 0 && known.TryGetValue(p2, out var e2) ? e2.Metadata : "<null>";
+            Console.WriteLine($"  [DIFF] {label}+0x{off:X3}: 0x{p1:X} ({m1}) -> 0x{p2:X} ({m2})");
+            printed++;
+        }
+        if (printed == 0)
+            Console.WriteLine($"  [DIFF] {label}: no changing entity pointers detected.");
+    }
+
+    PrintDiff("InGameState", igs1, igs2, entityAddrs);
+    PrintDiff("AreaInstance", ai1, ai2, entityAddrs);
+    return 0;
+}
+
 static class Win
 {
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -1660,4 +2676,408 @@ static class Win
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern bool GetClientRect(nint h, out RECT r);
+}
+
+sealed record BossDiffEntityCache(uint Id, string Metadata, nint Render, nint Positioned, nint Actor);
+
+sealed record BossDiffHpDropRaw(long TMs, int PrevHp, int HpCur, int Drop, System.Numerics.Vector2? PlayerGrid);
+
+sealed record BossDiffDerefFloat(string OffsetHex, float Value);
+sealed record BossDiffDerefIntCoord(string OffsetHex, int X, int Y, float Dist);
+sealed record BossDiffDerefFloatCoord(string OffsetHex, float X, float Y, float Dist);
+sealed record BossDiffDerefSample(
+    string PtrHex,
+    List<BossDiffDerefFloat> FloatsIn0To30,
+    List<BossDiffDerefIntCoord> NearbyIntCoords,
+    List<BossDiffDerefFloatCoord> NearbyFloatCoords,
+    string StringHint);
+
+sealed record BossDiffRotationCandidate(string OffsetHex, int Offset, int ChangeCount, float MinVal, float MaxVal, float MaxStepDelta, List<float> Samples);
+sealed record BossDiffIntCandidate(string OffsetHex, int Offset, int ChangeCount, bool AllSmall, bool FlipsZeroNonZero, List<int> Samples, List<string> LowHighU16Samples);
+sealed record BossDiffPtrCandidate(string OffsetHex, int Offset, int ChangeCount, bool SawZero, int DistinctValidPtrCount, List<string> SamplesHex, List<BossDiffDerefSample> Derefs);
+
+sealed class BossDiffLifecycle
+{
+    public uint Id { get; }
+    public nint LastAddr { get; private set; }
+    public string Metadata { get; }
+    public bool HasRender { get; }
+    public bool HasPositioned { get; }
+    public bool HasActor { get; }
+    public byte Reaction { get; private set; }
+    public long FirstSeenMs { get; }
+    public long LastSeenMs { get; private set; }
+    public int LastSeenTick { get; private set; }
+    public int SeenCount { get; private set; }
+    public bool SpawnedAfterStart { get; }
+    public bool DespawnedBeforeEnd { get; set; }
+    public float MinDistToPlayer { get; private set; } = -1f;
+    public System.Numerics.Vector2? LastGrid { get; private set; }
+    public Vector3? LastWorld { get; private set; }
+    public float MovedCells { get; private set; }
+
+    public BossDiffLifecycle(
+        uint id,
+        nint addr,
+        string metadata,
+        bool hasRender,
+        bool hasPositioned,
+        bool hasActor,
+        byte reaction,
+        long firstSeenMs,
+        int firstTick,
+        bool spawnedAfterStart)
+    {
+        Id = id;
+        LastAddr = addr;
+        Metadata = metadata;
+        HasRender = hasRender;
+        HasPositioned = hasPositioned;
+        HasActor = hasActor;
+        Reaction = reaction;
+        FirstSeenMs = firstSeenMs;
+        LastSeenMs = firstSeenMs;
+        LastSeenTick = firstTick;
+        SpawnedAfterStart = spawnedAfterStart;
+    }
+
+    public void RecordObservation(
+        nint addr,
+        byte reaction,
+        Vector3? worldPos,
+        System.Numerics.Vector2? gridPos,
+        float distToPlayer,
+        long tMs,
+        int tickIdx)
+    {
+        LastAddr = addr;
+        Reaction = reaction;
+        LastSeenMs = tMs;
+        LastSeenTick = tickIdx;
+        SeenCount++;
+
+        if (distToPlayer >= 0f && (MinDistToPlayer < 0f || distToPlayer < MinDistToPlayer))
+            MinDistToPlayer = distToPlayer;
+
+        if (worldPos.HasValue)
+            LastWorld = worldPos;
+
+        if (gridPos is { } gp)
+        {
+            if (LastGrid is { } prev)
+            {
+                var step = System.Numerics.Vector2.Distance(prev, gp);
+                if (float.IsFinite(step))
+                    MovedCells += step;
+            }
+            LastGrid = gp;
+        }
+    }
+}
+
+sealed class BossDiffSlot4
+{
+    public int Offset { get; }
+    public int ChangeCount { get; set; }
+    public bool AllFinite { get; set; } = true;
+    public bool AllInTauRange { get; set; } = true;
+    public float MinF32 { get; set; }
+    public float MaxF32 { get; set; }
+    public float MaxStepDeltaF32 { get; set; }
+    public bool AllSmallInt { get; set; } = true;
+    public bool SawZero { get; set; }
+    public bool SawNonZero { get; set; }
+    public List<int> DistinctI32 { get; } = new(6);
+    public List<float> DistinctF32 { get; } = new(6);
+
+    public BossDiffSlot4(int offset) => Offset = offset;
+}
+
+sealed class BossDiffSlot8
+{
+    public int Offset { get; }
+    public int ChangeCount { get; set; }
+    public bool SawZero { get; set; }
+    public bool SawValidPtr { get; set; }
+    public List<long> DistinctI64 { get; } = new(6);
+    public HashSet<long> DistinctValidPtrs { get; } = new();
+    public HashSet<long> DerefedPtrs { get; } = new();
+    public List<BossDiffDerefSample> Derefs { get; } = new(4);
+
+    public BossDiffSlot8(int offset) => Offset = offset;
+}
+
+sealed class BossDiffComponentTracker
+{
+    private readonly byte[] _prevBuf;
+    private readonly BossDiffSlot4[] _slots4;
+    private readonly BossDiffSlot8[] _slots8;
+
+    public int SampleCount { get; private set; }
+
+    public BossDiffComponentTracker(int byteLen)
+    {
+        _prevBuf = new byte[byteLen];
+        _slots4 = new BossDiffSlot4[byteLen / 4];
+        for (var i = 0; i < _slots4.Length; i++)
+            _slots4[i] = new BossDiffSlot4(i * 4);
+        _slots8 = new BossDiffSlot8[byteLen / 8];
+        for (var i = 0; i < _slots8.Length; i++)
+            _slots8[i] = new BossDiffSlot8(i * 8);
+    }
+
+    private static bool IsHeapPtr(long v) => v > 0x10000L && v < 0x7FFFFFFFFFFFL;
+
+    public void RecordTick(
+        byte[] curBuf,
+        System.Numerics.Vector2? refGrid,
+        bool capturePtrDerefs,
+        Func<long, System.Numerics.Vector2?, BossDiffDerefSample?>? derefFn)
+    {
+        if (SampleCount == 0)
+        {
+            for (var i = 0; i < _slots4.Length; i++)
+            {
+                var off = i * 4;
+                var s = _slots4[i];
+                var i32 = BitConverter.ToInt32(curBuf, off);
+                var f32 = BitConverter.ToSingle(curBuf, off);
+
+                s.DistinctI32.Add(i32);
+                s.AllSmallInt = i32 is >= 0 and <= 100_000;
+                s.SawZero = i32 == 0;
+                s.SawNonZero = i32 != 0;
+
+                if (float.IsFinite(f32))
+                {
+                    s.AllFinite = true;
+                    s.AllInTauRange = MathF.Abs(f32) <= MathF.Tau + 0.1f;
+                    s.MinF32 = f32;
+                    s.MaxF32 = f32;
+                    s.DistinctF32.Add(MathF.Round(f32, 4));
+                }
+                else
+                {
+                    s.AllFinite = false;
+                    s.AllInTauRange = false;
+                }
+            }
+
+            for (var j = 0; j < _slots8.Length; j++)
+            {
+                var off = j * 8;
+                var s = _slots8[j];
+                var i64 = BitConverter.ToInt64(curBuf, off);
+                s.DistinctI64.Add(i64);
+                if (i64 == 0) s.SawZero = true;
+                if (IsHeapPtr(i64))
+                {
+                    s.SawValidPtr = true;
+                    s.DistinctValidPtrs.Add(i64);
+                }
+            }
+
+            Buffer.BlockCopy(curBuf, 0, _prevBuf, 0, _prevBuf.Length);
+            SampleCount = 1;
+            return;
+        }
+
+        for (var i = 0; i < _slots4.Length; i++)
+        {
+            var off = i * 4;
+            var s = _slots4[i];
+            var curU32 = BitConverter.ToUInt32(curBuf, off);
+            var prevU32 = BitConverter.ToUInt32(_prevBuf, off);
+            var curI32 = unchecked((int)curU32);
+            var curF32 = BitConverter.ToSingle(curBuf, off);
+            var prevF32 = BitConverter.ToSingle(_prevBuf, off);
+
+            if (curI32 is < 0 or > 100_000) s.AllSmallInt = false;
+            if (curI32 == 0) s.SawZero = true; else s.SawNonZero = true;
+
+            if (!float.IsFinite(curF32))
+            {
+                s.AllFinite = false;
+                s.AllInTauRange = false;
+            }
+            else
+            {
+                if (MathF.Abs(curF32) > MathF.Tau + 0.1f)
+                    s.AllInTauRange = false;
+                if (curF32 < s.MinF32) s.MinF32 = curF32;
+                if (curF32 > s.MaxF32) s.MaxF32 = curF32;
+            }
+
+            if (curU32 != prevU32)
+            {
+                s.ChangeCount++;
+                if (s.DistinctI32.Count < 6 && !s.DistinctI32.Contains(curI32))
+                    s.DistinctI32.Add(curI32);
+
+                if (float.IsFinite(curF32))
+                {
+                    var rounded = MathF.Round(curF32, 4);
+                    if (s.DistinctF32.Count < 6 && !s.DistinctF32.Any(v => MathF.Abs(v - rounded) < 1e-4f))
+                        s.DistinctF32.Add(rounded);
+                    if (float.IsFinite(prevF32))
+                    {
+                        var delta = MathF.Abs(curF32 - prevF32);
+                        if (delta > s.MaxStepDeltaF32)
+                            s.MaxStepDeltaF32 = delta;
+                    }
+                }
+            }
+        }
+
+        for (var j = 0; j < _slots8.Length; j++)
+        {
+            var off = j * 8;
+            var s = _slots8[j];
+            var curI64 = BitConverter.ToInt64(curBuf, off);
+            var prevI64 = BitConverter.ToInt64(_prevBuf, off);
+
+            if (curI64 == 0) s.SawZero = true;
+            if (IsHeapPtr(curI64))
+            {
+                s.SawValidPtr = true;
+                if (s.DistinctValidPtrs.Count < 16)
+                    s.DistinctValidPtrs.Add(curI64);
+            }
+
+            if (curI64 != prevI64)
+            {
+                s.ChangeCount++;
+                if (s.DistinctI64.Count < 6 && !s.DistinctI64.Contains(curI64))
+                    s.DistinctI64.Add(curI64);
+
+                if (capturePtrDerefs && derefFn is not null && s.Derefs.Count < 4)
+                {
+                    if (IsHeapPtr(curI64) && s.DerefedPtrs.Add(curI64))
+                    {
+                        var sample = derefFn(curI64, refGrid);
+                        if (sample is not null)
+                            s.Derefs.Add(sample);
+                    }
+                    if (s.Derefs.Count < 4 && IsHeapPtr(prevI64) && s.DerefedPtrs.Add(prevI64))
+                    {
+                        var sample = derefFn(prevI64, refGrid);
+                        if (sample is not null)
+                            s.Derefs.Add(sample);
+                    }
+                }
+            }
+        }
+
+        Buffer.BlockCopy(curBuf, 0, _prevBuf, 0, _prevBuf.Length);
+        SampleCount++;
+    }
+
+    public List<BossDiffRotationCandidate> GetRotationCandidates()
+    {
+        var list = new List<BossDiffRotationCandidate>();
+        foreach (var s in _slots4)
+        {
+            if (!s.AllFinite || !s.AllInTauRange || s.ChangeCount < 2) continue;
+            var span = s.MaxF32 - s.MinF32;
+            if (s.MaxStepDeltaF32 <= 0.01f && span <= 0.01f) continue;
+            list.Add(new BossDiffRotationCandidate(
+                $"+0x{s.Offset:X3}",
+                s.Offset,
+                s.ChangeCount,
+                MathF.Round(s.MinF32, 4),
+                MathF.Round(s.MaxF32, 4),
+                MathF.Round(s.MaxStepDeltaF32, 4),
+                s.DistinctF32));
+        }
+        return list.OrderByDescending(c => c.ChangeCount).ThenBy(c => c.Offset).ToList();
+    }
+
+    public List<BossDiffIntCandidate> GetActorIntCandidates()
+    {
+        var list = new List<BossDiffIntCandidate>();
+        foreach (var s in _slots4)
+        {
+            var flipsZero = s.SawZero && s.SawNonZero;
+            if (s.ChangeCount < 2 || (!s.AllSmallInt && !flipsZero)) continue;
+            var u16s = s.DistinctI32
+                .Select(v => $"({(ushort)(v & 0xFFFF)},{(ushort)((uint)v >> 16)})")
+                .ToList();
+            list.Add(new BossDiffIntCandidate(
+                $"+0x{s.Offset:X3}",
+                s.Offset,
+                s.ChangeCount,
+                s.AllSmallInt,
+                flipsZero,
+                s.DistinctI32,
+                u16s));
+        }
+        return list.OrderByDescending(c => c.ChangeCount).ThenBy(c => c.Offset).ToList();
+    }
+
+    public List<BossDiffPtrCandidate> GetActorPtrCandidates()
+    {
+        var list = new List<BossDiffPtrCandidate>();
+        foreach (var s in _slots8)
+        {
+            if (s.ChangeCount < 1 || !s.SawValidPtr) continue;
+            if (!s.SawZero && s.DistinctValidPtrs.Count < 2) continue;
+            list.Add(new BossDiffPtrCandidate(
+                $"+0x{s.Offset:X3}",
+                s.Offset,
+                s.ChangeCount,
+                s.SawZero,
+                s.DistinctValidPtrs.Count,
+                s.DistinctI64.Select(v => $"0x{v:X16}").ToList(),
+                s.Derefs));
+        }
+        return list.OrderByDescending(c => c.ChangeCount).ThenBy(c => c.Offset).ToList();
+    }
+}
+
+sealed class BossDiffMemoryTarget
+{
+    public string Role { get; }
+    public uint Id { get; set; }
+    public nint EntityAddr { get; }
+    public string Metadata { get; }
+    public nint ActorAddr { get; }
+    public nint PositionedAddr { get; }
+    public System.Numerics.Vector2? LastGrid { get; set; }
+    public BossDiffComponentTracker ActorDiff { get; }
+    public BossDiffComponentTracker PositionedDiff { get; }
+
+    public BossDiffMemoryTarget(
+        string role,
+        uint id,
+        nint entityAddr,
+        string metadata,
+        nint actorAddr,
+        nint positionedAddr,
+        int actorBytes,
+        int positionedBytes)
+    {
+        Role = role;
+        Id = id;
+        EntityAddr = entityAddr;
+        Metadata = metadata;
+        ActorAddr = actorAddr;
+        PositionedAddr = positionedAddr;
+        ActorDiff = new BossDiffComponentTracker(actorBytes);
+        PositionedDiff = new BossDiffComponentTracker(positionedBytes);
+    }
+
+    public object BuildReport() => new
+    {
+        role = Role,
+        id = Id,
+        entityAddrHex = $"0x{EntityAddr:X16}",
+        metadata = Metadata,
+        actorAddrHex = $"0x{ActorAddr:X16}",
+        positionedAddrHex = $"0x{PositionedAddr:X16}",
+        actorSamples = ActorDiff.SampleCount,
+        positionedSamples = PositionedDiff.SampleCount,
+        positionedRotationCandidates = PositionedDiff.GetRotationCandidates(),
+        actorIntCandidates = ActorDiff.GetActorIntCandidates(),
+        actorPtrCandidates = ActorDiff.GetActorPtrCandidates()
+    };
 }

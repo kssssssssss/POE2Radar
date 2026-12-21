@@ -28,10 +28,13 @@ public sealed class NavApi
     private int _wallClearanceW;
     private int _wallClearanceH;
     private readonly Dictionary<int, DateTime> _dynamicBlocked = new();
+    private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
+    private readonly FrontierCommitmentController _frontier = new();
     private NumVec2 _lastStepTarget;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPoints;
+    private int _cachedPathIdx;
 
     internal NavApi(
         ScriptHostContext ctx,
@@ -392,17 +395,86 @@ public sealed class NavApi
         return new { result = res, landmark = lm };
     }
 
+    public object[] getCoveragePlan()
+    {
+        var s = _ctx.Snap();
+        if (s.Terrain is not { } t)
+            return Array.Empty<object>();
+        _knownMapPlanner.SelectNextWaypoint(
+            s.AreaHash, t, s.PlayerGrid.X, s.PlayerGrid.Y, _ctx.Clock.UtcNow,
+            tilePaths: s.TilePaths, landmarks: s.Landmarks);
+        return _knownMapPlanner.SnapshotRemainingWaypoints(s.PlayerGrid.X, s.PlayerGrid.Y)
+            .Select(wp => (object)new
+            {
+                x = wp.X,
+                y = wp.Y,
+                dist = Math.Round(wp.Distance, 1),
+                kind = wp.Kind.ToString(),
+                label = wp.Label,
+                coveredCells = wp.CoveredCells,
+            })
+            .ToArray();
+    }
+
+    public object[] findRareTilePois(int maxTileCount = 4)
+    {
+        var s = _ctx.Snap();
+        var pois = KnownMapCoveragePlanner.ExtractRareTilePois(s.TilePaths, maxTileCount);
+        return pois.Select(p => (object)new
+        {
+            name = p.Label,
+            path = p.Path,
+            x = Math.Round(p.Center.X, 1),
+            y = Math.Round(p.Center.Y, 1),
+            tileCount = p.TileCount,
+            dist = Math.Round((p.Center - s.PlayerGrid).Length(), 1),
+        }).ToArray();
+    }
+
     public ScriptGridPoint? findUnexploredPoint(double minDist = 25, double maxDist = 280)
     {
         var s = _ctx.Snap();
         if (s.Terrain is not { } t) return null;
 
-        var frontier = FrontierExplorer.FindBestFrontier(
+        var now = _ctx.Clock.UtcNow;
+        Func<int, int, bool>? blockedFn = null;
+        if (_dynamicBlocked.Count > 0)
+        {
+            var tw = t.Width;
+            var th = t.Height;
+            blockedFn = (gx, gy) =>
+                (uint)gx < (uint)tw && (uint)gy < (uint)th
+                && _dynamicBlocked.TryGetValue(gy * tw + gx, out var exp)
+                && exp > now;
+        }
+
+        // Primary: Known-Map Global Coverage (AOI Watchman Route + Rare .tdt Semantic Tile Prior)
+        // Directly uses full memory-read TerrainData with ~88-cell AOI radius + 2-opt TSP ordering
+        // so navigation never zigzags or backtracks to spawn.
+        var covWp = _knownMapPlanner.SelectNextWaypoint(
+            s.AreaHash,
+            t,
+            s.PlayerGrid.X,
+            s.PlayerGrid.Y,
+            now,
+            tilePaths: s.TilePaths,
+            landmarks: s.Landmarks,
+            isBlocked: blockedFn,
+            arriveDist: 16f);
+        if (covWp is { } wp)
+            return new ScriptGridPoint(wp.X, wp.Y, Math.Round(wp.Distance, 1));
+
+        // Fallback: committed frontier sweep if AOI Watchman Route has already covered the zone
+        var frontier = _frontier.SelectOrMaintainTarget(
+            s.AreaHash,
             t.Walkable, t.Width, t.Height,
-            (int)s.PlayerGrid.X, (int)s.PlayerGrid.Y,
+            s.PlayerGrid.X, s.PlayerGrid.Y,
             s.IsCellExplored,
+            now,
             minDist: (int)Math.Round(minDist),
-            maxDist: (int)Math.Round(maxDist));
+            maxDist: (int)Math.Round(maxDist),
+            isBlocked: blockedFn,
+            arriveDist: 14f);
         if (frontier is { } ft)
             return new ScriptGridPoint(ft.X, ft.Y, Math.Round(ft.Distance, 1));
 
@@ -416,6 +488,7 @@ public sealed class NavApi
             {
                 if (t.Walkable[y * t.Width + x] == 0) continue;
                 if (s.IsCellExplored(x, y)) continue;
+                if (blockedFn is not null && blockedFn(x, y)) continue;
                 var d = (new NumVec2(x, y) - s.PlayerGrid).Length();
                 if (d < minDist || d > maxDist) continue;
                 if (d < bestDist) { bestDist = d; bestX = x; bestY = y; }
@@ -435,6 +508,19 @@ public sealed class NavApi
             return new { moved = false, arrived = false, reason = "fully_explored", target = (object?)null };
 
         var res = stepToward(target.x, target.y, opts);
+        if (res is not null && res.GetType().GetProperty("unreachable")?.GetValue(res) is true)
+        {
+            var now = _ctx.Clock.UtcNow;
+            _knownMapPlanner.MarkBlockedNear(target.x, target.y, now);
+            _frontier.BlacklistNear(target.x, target.y, now);
+            var retryTarget = findUnexploredPoint(minDist, maxDist);
+            if (retryTarget != null)
+            {
+                var retryRes = stepToward(retryTarget.x, retryTarget.y, opts);
+                return new { moved = true, target = retryTarget, step = retryRes, reason = "exploring_rerouted" };
+            }
+            return new { moved = false, arrived = false, reason = "unreachable", target };
+        }
         return new { moved = true, target, step = res, reason = "exploring" };
     }
 
@@ -721,9 +807,12 @@ public sealed class NavApi
 
         if (cacheValid && _cachedPoints != null)
         {
-            var nearestIdx = 0;
+            // Monotonic Pure Pursuit progress tracking: advance index monotonically along the cached path
+            var searchStart = Math.Clamp(_cachedPathIdx, 0, _cachedPoints.Count - 1);
+            var searchEnd = Math.Min(_cachedPoints.Count - 1, searchStart + 40);
+            var nearestIdx = searchStart;
             var nearestDist = float.MaxValue;
-            for (int i = 0; i < _cachedPoints.Count; i++)
+            for (int i = searchStart; i <= searchEnd; i++)
             {
                 var pt = _cachedPoints[i];
                 var d = (new NumVec2(pt.X, pt.Y) - s.PlayerGrid).Length();
@@ -736,7 +825,8 @@ public sealed class NavApi
 
             if (nearestDist <= CachePlayerDeviationTolerance)
             {
-                startIdx = nearestIdx;
+                _cachedPathIdx = Math.Max(_cachedPathIdx, nearestIdx);
+                startIdx = _cachedPathIdx;
                 return _cachedPoints;
             }
         }
@@ -752,6 +842,7 @@ public sealed class NavApi
         if (partial is { Path.Points.Count: > 1 } pr)
         {
             _cachedPoints = pr.Path.Points;
+            _cachedPathIdx = 0;
             _cachedAreaHash = s.AreaHash;
             _cachedDest = destVec;
             _cachedAtUtc = now;
@@ -990,6 +1081,7 @@ public sealed class NavApi
     private void InvalidateCache()
     {
         _cachedPoints = null;
+        _cachedPathIdx = 0;
         _cachedAtUtc = DateTime.MinValue;
     }
 

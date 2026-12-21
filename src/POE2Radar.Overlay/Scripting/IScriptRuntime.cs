@@ -51,7 +51,12 @@ public sealed record ScriptGameSnapshot(
     Poe2Live.ProgressionUiInfo? ProgressionUi = null,
     IReadOnlyList<Poe2Live.GroundLabelInfo>? GroundLabels = null,
     DateTime? CapturedAtUtc = null,
-    MinionSnapshotInfo? Minions = null);
+    MinionSnapshotInfo? Minions = null,
+    IReadOnlyList<Poe2Live.UnknownVisualSample>? RecentUnknownVisuals = null,
+    IReadOnlyList<POE2Radar.Core.Domain.GroundHazard>? ExternalHazards = null,
+    Poe2Live.ModalOverlayInfo? ModalOverlay = null,
+    nint HoveredEntityAddress = 0,
+    IReadOnlyList<Poe2Live.TilePathEntry>? TilePaths = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production

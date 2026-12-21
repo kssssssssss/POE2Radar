@@ -24,6 +24,7 @@ public sealed class CombatApi
     private readonly WorldApi _world;
     private readonly InputApi _input;
     private readonly UiApi _ui;
+    private Func<IDictionary<string, object?>?, object>? _pickupNearby;
     private CombatEncounterReport? _lastReport;
 
     internal CombatApi(ScriptHostContext ctx, PlayerApi player, WorldApi world, InputApi input, UiApi ui)
@@ -36,6 +37,9 @@ public sealed class CombatApi
     }
 
     internal void BindStepToward(Func<double, double, IDictionary<string, object?>?, object> _) { }
+
+    internal void BindLoot(Func<IDictionary<string, object?>?, object> pickupNearby)
+        => _pickupNearby = pickupNearby;
 
     internal CombatEncounterReport? LastReport => _lastReport;
 
@@ -340,6 +344,19 @@ public sealed class CombatApi
                 bossOrRareOnly = s.BossOrRareOnly,
             }).ToArray(),
         };
+    }
+
+    // Exact metadata + area. Always return copies: scripts must not mutate the shared catalog.
+    public object[] getBossMoves(string metadata, string? areaCode = null)
+    {
+        var form = BossMoveCatalog.Find(areaCode ?? _ctx.Snap().AreaCode, metadata);
+        if (form == null) return [];
+        return form.Skills.Select(s => new
+        {
+            id = s.Id, kind = s.Kind, estimatedShape = s.EstimatedShape,
+            types = s.Types.ToArray(), flags = s.Flags?.ToArray() ?? [],
+            attackMs = s.AttackMs, castMs = s.CastMs, cooldownMs = s.CooldownMs, attackDamagePct = s.AttackDamagePct,
+        }).ToArray();
     }
 
     public object[] getLastTraces(int maxCount = 30)
@@ -651,6 +668,43 @@ public sealed class CombatApi
 
         var cfg = _ctx.CombatService.ResolveEffectiveProfile(_ctx.CombatSession, out var cfgVer, out _, out var plug);
 
+        // Post-Boss auto-loot sweep: wait briefly on live PoE2 for Boss loot fountain to finish dropping,
+        // aborting immediately if a hazard/monster appears, then sweep ground labels & WorldItems.
+        object? postKillLoot = null;
+        var autoLootAfterKill = ScriptHostContext.OptBool(opts, "autoLootAfterKill", true);
+        if (res.ConfirmedKilled && autoLootAfterKill && !_ctx.DryRun && _pickupNearby is not null)
+        {
+            if (_ctx.IsLiveNativeInput)
+            {
+                var settleDeadline = _ctx.Clock.UtcNow.AddMilliseconds(1250);
+                while (_ctx.Clock.UtcNow < settleDeadline)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var cur = _ctx.Snap();
+                    if (!cur.InGame || cur.AreaHash != s0.AreaHash || _player.isDead() || _world.inHazard())
+                        break;
+                    if (cur.GroundLabels is { Count: > 0 })
+                    {
+                        // Give remaining fountain drops 320ms to finish landing after first label appears
+                        _ctx.Sleep(320);
+                        break;
+                    }
+                    _ctx.Sleep(160);
+                }
+            }
+
+            if (!_player.isDead() && !_world.inHazard() && _ctx.Snap().AreaHash == s0.AreaHash)
+            {
+                postKillLoot = _pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["maxDist"] = 65.0,
+                    ["maxItems"] = 12,
+                    ["dangerRadius"] = 22.0,
+                    ["timeoutMs"] = 9000,
+                });
+            }
+        }
+
         return new
         {
             defeated = res.ConfirmedKilled,
@@ -670,6 +724,7 @@ public sealed class CombatApi
             pluginName = plug,
             strategy = FormatBossProfile(res.BossProfile),
             report = FormatEncounterReport(report),
+            loot = postKillLoot,
         };
     }
 

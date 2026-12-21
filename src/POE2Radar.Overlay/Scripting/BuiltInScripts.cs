@@ -7,11 +7,43 @@ internal static class BuiltInScripts
 {
     public static readonly (string Name, string Code)[] All =
     [
+        ("00_act1_mission.js", Act1DeclarativeMissionScript),
         ("01_campaign_auto.js", CampaignAutoScript),
         ("02_combat_farm.js", CombatFarmScript),
         ("03_self_test.js", SelfTestScript),
         ("04_verify_underlying_apis.js", VerifyUnderlyingApisScript),
     ];
+
+    private const string Act1DeclarativeMissionScript = """
+// 第一章声明式极简任务脚本（魔兽兄弟风格）：只需写明目标，导航/已知内存地图/战斗/拾取/天赋/防卡弹窗全部交由底层引擎执行
+// 支持顶层直呼：KillBoss("...") / NavTo("...") / TalkTo("...") / Interact("...") / EnterZone("...") / LootNearby() / AllocatePassives()
+
+const ACT1_MISSION = [
+  // ── 河岸 (G1_1)：击杀浮肿米勒 -> 自动拾取 -> 进营地 ──
+  { zone: "G1_1", action: "KillBoss",  target: "Miller|BloatedMiller|浮肿米勒|浮腫米勒", landmark: "Miller|Boss|Arena", milestone: "a1_miller" },
+  { zone: "G1_1", action: "EnterZone", target: "Clearfell|Encampment|Town|G1_town|皆伐营地|皆伐營地" },
+
+  // ── 皆伐营地 (G1_town)：自动检查天赋点 -> 对话交付 -> 出城 ──
+  { zone: "G1_town", action: "Passives" },
+  { zone: "G1_town", action: "TalkTo",    target: "Una|乌娜|烏娜", milestone: "a1_talk_una" },
+  { zone: "G1_town", action: "TalkTo",    target: "Renly|伦利|倫利", milestone: "a1_talk_renly" },
+  { zone: "G1_town", action: "EnterZone", target: "Clearfell|G1_2|皆伐荒野|皆伐" },
+
+  // ── 皆伐荒野 (G1_2)：击杀腐烂贝伊拉 (+10%冰抗) -> 前往葛瑞尔林 ──
+  { zone: "G1_2", action: "KillBoss",  target: "Beira|UrchinHag|贝伊拉|貝伊拉|腐烂贝拉", landmark: "Beira|HagWitch|Cold Res", milestone: "a1_beira" },
+  { zone: "G1_2", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
+
+  // ── 葛瑞尔林 (G1_4)：交互尸树 -> 进入赤谷或缠绕幽暗 ──
+  { zone: "G1_4", action: "Interact",  target: "CorpseTree|Corpse Tree|尸树|屍樹", milestone: "a1_corpse_tree" },
+  { zone: "G1_4", action: "EnterZone", target: "RedVale|Red Vale|G1_5|赤谷" },
+
+  // ── 赤谷 (G1_5)：击杀锈蚀之王 -> 返回葛瑞尔林 ──
+  { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust", milestone: "a1_rust_king" },
+  { zone: "G1_5", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
+];
+
+RunMission(ACT1_MISSION, { autoPassivesInTown: true });
+""";
 
     private const string CampaignAutoScript = """
 // 自动过剧情主流程模板：按当前区域表推进任务目标、清理路径怪物并交互传送门/NPC

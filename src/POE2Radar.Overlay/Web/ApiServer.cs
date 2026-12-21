@@ -18,6 +18,7 @@ using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
+using POE2Radar.Overlay.Postmortem;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Scripting;
 using POE2Radar.Overlay.Simulation;
@@ -49,6 +50,8 @@ public sealed class ApiServer : IDisposable
     private readonly Func<InputExecutionOptions, object>? _updateInputOptions;
     private readonly Func<object>? _getProgressionPluginStatus;
     private readonly Func<bool, object>? _setProgressionPluginEnabled;
+    private readonly AgentDebugRepairService? _postmortemRepair;
+    private readonly FlightRecorderService? _flightRecorder;
     private readonly int _port;
     private readonly ConcurrentDictionary<string, CachedCompressedPayload> _treeDataCache = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _running;
@@ -65,6 +68,14 @@ public sealed class ApiServer : IDisposable
         PropertyNameCaseInsensitive = true,
         WriteIndented = false,
         Converters = { new JsonStringEnumConverter(), new NullableStringTupleConverter() }
+    };
+    private static readonly JsonSerializerOptions PostmortemJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        Converters = { new JsonStringEnumConverter() }
     };
 
     public WatchedEntities Watched => _watched;
@@ -89,7 +100,9 @@ public sealed class ApiServer : IDisposable
         Func<object>? getInputStatus = null,
         Func<InputExecutionOptions, object>? updateInputOptions = null,
         Func<object>? getProgressionPluginStatus = null,
-        Func<bool, object>? setProgressionPluginEnabled = null)
+        Func<bool, object>? setProgressionPluginEnabled = null,
+        AgentDebugRepairService? postmortemRepair = null,
+        FlightRecorderService? flightRecorder = null)
     {
         _state = state;
         _watched = watched;
@@ -103,6 +116,13 @@ public sealed class ApiServer : IDisposable
         _updateInputOptions = updateInputOptions;
         _getProgressionPluginStatus = getProgressionPluginStatus;
         _setProgressionPluginEnabled = setProgressionPluginEnabled;
+        _postmortemRepair = postmortemRepair;
+        _flightRecorder = flightRecorder
+            ?? (postmortemRepair is not null
+                ? typeof(AgentDebugRepairService)
+                    .GetField("_flightRecorder", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?.GetValue(postmortemRepair) as FlightRecorderService
+                : null);
         _port = port;
         _buildRegistry = buildRegistry ?? combatHub?.Builds ?? new BuildProfileRegistry(Path.Combine(AppContext.BaseDirectory, "config", "builds"));
         _treeRepo = treeRepository ?? new PassiveTreeRepository(Path.Combine(AppContext.BaseDirectory, "config", "passive-tree"));
@@ -264,6 +284,13 @@ public sealed class ApiServer : IDisposable
         if ((path.StartsWith("/api/input/", StringComparison.Ordinal)
              || path.StartsWith("/api/plugins/progression/", StringComparison.Ordinal))
             && TryHandleInputAndPluginEndpoint(ctx, path, method))
+        {
+            return;
+        }
+
+        if ((path.StartsWith("/api/postmortem/", StringComparison.Ordinal)
+             || path.StartsWith("/api/aci/debug/", StringComparison.Ordinal))
+            && TryHandlePostmortemAndAciDebugEndpoint(ctx, path, method, q))
         {
             return;
         }
@@ -2806,6 +2833,9 @@ public sealed class ApiServer : IDisposable
     private static void WriteBuildJson(HttpListenerContext ctx, object data, int status = 200)
         => TryWrite(ctx, status, "application/json", JsonSerializer.Serialize(data, BuildJson));
 
+    private static void WritePostmortemJson(HttpListenerContext ctx, object data, int status = 200)
+        => TryWrite(ctx, status, "application/json", JsonSerializer.Serialize(data, PostmortemJson));
+
     private static void WriteHtml(HttpListenerContext ctx, string html)
         => TryWrite(ctx, 200, "text/html; charset=utf-8", html);
 
@@ -3864,6 +3894,629 @@ public sealed class ApiServer : IDisposable
         if (string.IsNullOrWhiteSpace(body)) return null;
         try { return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body); }
         catch { return null; }
+    }
+
+    private sealed class PostmortemDumpRequest
+    {
+        public string? Reason { get; set; }
+        public string? Kind { get; set; }
+    }
+
+    private sealed class PostmortemWindowRequest
+    {
+        public string? Id { get; set; }
+        public long? MaxWindowMs { get; set; }
+    }
+
+    private sealed class PostmortemCounterfactualRequest
+    {
+        public string? Id { get; set; }
+        public string? BaselineProfileId { get; set; }
+        public string? CandidateProfileId { get; set; }
+        public CombatStrategyProfile? CandidateProfile { get; set; }
+        public long? MaxWindowMs { get; set; }
+    }
+
+    private sealed class PostmortemRegressionRunRequest
+    {
+        public string? ProfileId { get; set; }
+    }
+
+    private sealed class PostmortemPatchProposeRequest
+    {
+        public string? IncidentId { get; set; }
+        public string? TargetKind { get; set; }
+        public string? TargetName { get; set; }
+        public JsonElement? PatchedContent { get; set; }
+        public string? Description { get; set; }
+        public string? DescriptionZh { get; set; }
+        public string? BaselineProfileId { get; set; }
+    }
+
+    private sealed class PostmortemPatchActionRequest
+    {
+        public string? PatchId { get; set; }
+        public string? Id { get; set; }
+    }
+
+    private sealed class AciBreakpointRequest
+    {
+        public int Line { get; set; }
+        public string? Condition { get; set; }
+        public bool Remove { get; set; }
+    }
+
+    private sealed class AciEvalRequest
+    {
+        public string? Expression { get; set; }
+        public int? TimeoutMs { get; set; }
+    }
+
+    private static bool TryReadPostmortemBody<T>(HttpListenerContext ctx, out T? payload)
+    {
+        payload = default;
+        var body = ReadBody(ctx);
+        if (string.IsNullOrWhiteSpace(body))
+            return true;
+        try
+        {
+            payload = JsonSerializer.Deserialize<T>(body, PostmortemJson);
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            WritePostmortemJson(ctx, new { ok = false, error = $"Invalid JSON: {ex.Message}" }, 400);
+            return false;
+        }
+    }
+
+    private bool TryHandlePostmortemAndAciDebugEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        if (_postmortemRepair is null)
+        {
+            WritePostmortemJson(ctx, new { error = "postmortem service unavailable" }, 503);
+            return true;
+        }
+
+        switch (path)
+        {
+            case "/api/postmortem/status":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                if (_flightRecorder is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "postmortem service unavailable" }, 503);
+                    return true;
+                }
+                WritePostmortemJson(ctx, _flightRecorder.GetStatusSnapshot());
+                return true;
+            }
+
+            case "/api/postmortem/incidents":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                if (_flightRecorder is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "postmortem service unavailable" }, 503);
+                    return true;
+                }
+                var limit = int.TryParse(q["limit"], out var parsedLimit) ? Math.Clamp(parsedLimit, 1, 500) : 50;
+                WritePostmortemJson(ctx, _flightRecorder.Store.List(limit));
+                return true;
+            }
+
+            case "/api/postmortem/dump":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (_flightRecorder is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "postmortem service unavailable" }, 503);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemDumpRequest>(ctx, out var req))
+                    return true;
+
+                var kind = IncidentTriggerKind.ManualDump;
+                if (!string.IsNullOrWhiteSpace(req?.Kind)
+                    && !Enum.TryParse<IncidentTriggerKind>(req.Kind.Trim(), ignoreCase: true, out kind))
+                {
+                    WritePostmortemJson(ctx, new { error = $"invalid kind: {req.Kind}" }, 400);
+                    return true;
+                }
+                var reason = string.IsNullOrWhiteSpace(req?.Reason) ? "manual dump" : req.Reason.Trim();
+                var bundle = _flightRecorder.DumpNow(kind, reason);
+                WritePostmortemJson(ctx, bundle);
+                return true;
+            }
+
+            case "/api/postmortem/inspect":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                var id = q["id"]?.Trim();
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing id" }, 400);
+                    return true;
+                }
+                var lookbackMs = long.TryParse(q["lookbackMs"], out var lb) ? Math.Clamp(lb, 250, 60_000) : 5000L;
+                var result = _postmortemRepair.InspectIncident(id, lookbackMs);
+                if (result is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "incident not found", id }, 404);
+                    return true;
+                }
+                WritePostmortemJson(ctx, result);
+                return true;
+            }
+
+            case "/api/postmortem/timetravel":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                var id = q["id"]?.Trim();
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing id" }, 400);
+                    return true;
+                }
+                var lookbackMs = long.TryParse(q["lookbackMs"], out var lb) ? Math.Clamp(lb, 250, 60_000) : 5000L;
+                var channel = q["channel"];
+                var events = _postmortemRepair.QueryTimeTravel(id, lookbackMs, channel);
+                if (events is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "incident not found", id }, 404);
+                    return true;
+                }
+                WritePostmortemJson(ctx, events);
+                return true;
+            }
+
+            case "/api/postmortem/minimize":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemWindowRequest>(ctx, out var req))
+                    return true;
+                var id = FirstNonEmptyOrDefault("", req?.Id, q["id"]);
+                if (string.IsNullOrEmpty(id))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing id" }, 400);
+                    return true;
+                }
+                var maxWindowMs = req?.MaxWindowMs is > 0 ? Math.Clamp(req.MaxWindowMs.Value, 250, 60_000) : 5000L;
+                var fixture = _postmortemRepair.MinimizeIncident(id, maxWindowMs);
+                if (fixture is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "incident not found", id }, 404);
+                    return true;
+                }
+                WritePostmortemJson(ctx, fixture);
+                return true;
+            }
+
+            case "/api/postmortem/counterfactual":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemCounterfactualRequest>(ctx, out var req))
+                    return true;
+                var id = FirstNonEmptyOrDefault("", req?.Id, q["id"]);
+                if (string.IsNullOrEmpty(id))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing id" }, 400);
+                    return true;
+                }
+
+                CombatStrategyProfile? baselineProfile;
+                if (!string.IsNullOrWhiteSpace(req?.BaselineProfileId))
+                {
+                    baselineProfile = _combatHub.Profiles.Get(req.BaselineProfileId.Trim());
+                    if (baselineProfile is null)
+                    {
+                        WritePostmortemJson(ctx, new { error = $"baseline profile not found: {req.BaselineProfileId}" }, 404);
+                        return true;
+                    }
+                }
+                else
+                {
+                    baselineProfile = _combatHub.ResolveActiveProfile(out _, out _);
+                }
+
+                CombatStrategyProfile? candidateProfile = req?.CandidateProfile;
+                if (candidateProfile is null)
+                {
+                    if (string.IsNullOrWhiteSpace(req?.CandidateProfileId))
+                    {
+                        WritePostmortemJson(ctx, new { error = "missing candidateProfileId" }, 400);
+                        return true;
+                    }
+                    candidateProfile = _combatHub.Profiles.Get(req.CandidateProfileId.Trim());
+                    if (candidateProfile is null)
+                    {
+                        WritePostmortemJson(ctx, new { error = $"candidate profile not found: {req.CandidateProfileId}" }, 404);
+                        return true;
+                    }
+                }
+
+                var maxWindowMs = req?.MaxWindowMs is > 0 ? Math.Clamp(req.MaxWindowMs.Value, 250, 60_000) : 5000L;
+                var result = _postmortemRepair.RunCounterfactual(id, baselineProfile, candidateProfile, maxWindowMs);
+                if (result is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "incident not found", id }, 404);
+                    return true;
+                }
+                WritePostmortemJson(ctx, result);
+                return true;
+            }
+
+            case "/api/postmortem/promote":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemWindowRequest>(ctx, out var req))
+                    return true;
+                var id = FirstNonEmptyOrDefault("", req?.Id, q["id"]);
+                if (string.IsNullOrEmpty(id))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing id" }, 400);
+                    return true;
+                }
+                var maxWindowMs = req?.MaxWindowMs is > 0 ? Math.Clamp(req.MaxWindowMs.Value, 250, 60_000) : 5000L;
+                var fixture = _postmortemRepair.PromoteIncidentToRegression(id, maxWindowMs);
+                if (fixture is null)
+                {
+                    WritePostmortemJson(ctx, new { error = "incident not found", id }, 404);
+                    return true;
+                }
+                WritePostmortemJson(ctx, fixture);
+                return true;
+            }
+
+            case "/api/postmortem/regressions":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                WritePostmortemJson(ctx, _postmortemRepair.Regressions.List());
+                return true;
+            }
+
+            case "/api/postmortem/regressions/run":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemRegressionRunRequest>(ctx, out var req))
+                    return true;
+
+                CombatStrategyProfile activeProfile;
+                if (!string.IsNullOrWhiteSpace(req?.ProfileId))
+                {
+                    var found = _combatHub.Profiles.Get(req.ProfileId.Trim());
+                    if (found is null)
+                    {
+                        WritePostmortemJson(ctx, new { error = $"profile not found: {req.ProfileId}" }, 404);
+                        return true;
+                    }
+                    activeProfile = found;
+                }
+                else
+                {
+                    activeProfile = _combatHub.ResolveActiveProfile(out _, out _);
+                }
+
+                WritePostmortemJson(ctx, _postmortemRepair.Regressions.RunAll(activeProfile));
+                return true;
+            }
+
+            case "/api/postmortem/patches":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                WritePostmortemJson(ctx, _postmortemRepair.ListPatches());
+                return true;
+            }
+
+            case "/api/postmortem/patches/propose":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemPatchProposeRequest>(ctx, out var req))
+                    return true;
+                if (req is null || string.IsNullOrWhiteSpace(req.TargetKind))
+                {
+                    WritePostmortemJson(ctx, new { error = "missing targetKind" }, 400);
+                    return true;
+                }
+
+                var targetKind = req.TargetKind.Trim();
+                var incidentId = req.IncidentId?.Trim() ?? "";
+                var desc = req.Description ?? "";
+                var descZh = req.DescriptionZh ?? "";
+
+                if (string.Equals(targetKind, "script", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(req.TargetName))
+                    {
+                        WritePostmortemJson(ctx, new { error = "missing targetName" }, 400);
+                        return true;
+                    }
+                    var patchedCode = req.PatchedContent is { ValueKind: JsonValueKind.String } codeEl
+                        ? codeEl.GetString() ?? ""
+                        : "";
+                    var proposal = _postmortemRepair.ProposeAndVerifyScriptPatch(
+                        incidentId,
+                        req.TargetName.Trim(),
+                        patchedCode,
+                        desc,
+                        descZh);
+                    WritePostmortemJson(ctx, proposal);
+                    return true;
+                }
+
+                if (string.Equals(targetKind, "combat_profile", StringComparison.OrdinalIgnoreCase))
+                {
+                    CombatStrategyProfile? baselineProfile;
+                    if (!string.IsNullOrWhiteSpace(req.BaselineProfileId))
+                    {
+                        baselineProfile = _combatHub.Profiles.Get(req.BaselineProfileId.Trim());
+                        if (baselineProfile is null)
+                        {
+                            WritePostmortemJson(ctx, new { error = $"baseline profile not found: {req.BaselineProfileId}" }, 404);
+                            return true;
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(req.TargetName))
+                    {
+                        baselineProfile = _combatHub.Profiles.Get(req.TargetName.Trim())
+                            ?? _combatHub.ResolveActiveProfile(out _, out _);
+                    }
+                    else
+                    {
+                        baselineProfile = _combatHub.ResolveActiveProfile(out _, out _);
+                    }
+
+                    string? candidateJson = req.PatchedContent switch
+                    {
+                        { ValueKind: JsonValueKind.String } strEl => strEl.GetString(),
+                        { ValueKind: JsonValueKind.Object } objEl => objEl.GetRawText(),
+                        _ => null,
+                    };
+                    if (string.IsNullOrWhiteSpace(candidateJson))
+                    {
+                        WritePostmortemJson(ctx, new { error = "missing patchedContent for combat_profile" }, 400);
+                        return true;
+                    }
+
+                    CombatStrategyProfile? candidateProfile;
+                    try
+                    {
+                        candidateProfile = JsonSerializer.Deserialize<CombatStrategyProfile>(candidateJson, PostmortemJson);
+                    }
+                    catch (JsonException ex)
+                    {
+                        WritePostmortemJson(ctx, new { error = $"invalid candidate combat_profile JSON: {ex.Message}" }, 400);
+                        return true;
+                    }
+
+                    if (candidateProfile is null)
+                    {
+                        WritePostmortemJson(ctx, new { error = "candidate combat_profile deserialized to null" }, 400);
+                        return true;
+                    }
+
+                    var proposal = _postmortemRepair.ProposeAndVerifyCombatProfilePatch(
+                        incidentId,
+                        baselineProfile,
+                        candidateProfile,
+                        desc,
+                        descZh);
+                    WritePostmortemJson(ctx, proposal);
+                    return true;
+                }
+
+                WritePostmortemJson(ctx, new { error = $"unsupported targetKind: {targetKind}" }, 400);
+                return true;
+            }
+
+            case "/api/postmortem/patches/apply":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemPatchActionRequest>(ctx, out var req))
+                    return true;
+                var patchId = FirstNonEmptyOrDefault("", req?.PatchId, req?.Id);
+                if (string.IsNullOrEmpty(patchId))
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = "missing patchId" }, 400);
+                    return true;
+                }
+                var (ok, message, patch) = _postmortemRepair.ApproveAndApplyPatch(patchId);
+                var status = ok ? 200 : (string.Equals(message, "patch_not_found", StringComparison.Ordinal) ? 404 : 400);
+                WritePostmortemJson(ctx, new { ok, message, patch }, status);
+                return true;
+            }
+
+            case "/api/postmortem/patches/reject":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<PostmortemPatchActionRequest>(ctx, out var req))
+                    return true;
+                var patchId = FirstNonEmptyOrDefault("", req?.PatchId, req?.Id);
+                if (string.IsNullOrEmpty(patchId))
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = "missing patchId" }, 400);
+                    return true;
+                }
+                var (ok, message, patch) = _postmortemRepair.RejectPatch(patchId);
+                var status = ok ? 200 : (string.Equals(message, "patch_not_found", StringComparison.Ordinal) ? 404 : 400);
+                WritePostmortemJson(ctx, new { ok, message, patch }, status);
+                return true;
+            }
+
+            case "/api/aci/debug/state":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                WritePostmortemJson(ctx, _postmortemRepair.CaptureAciDebugState());
+                return true;
+            }
+
+            case "/api/aci/debug/breakpoint":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<AciBreakpointRequest>(ctx, out var req))
+                    return true;
+                if (req is null || req.Line <= 0)
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = "line must be > 0" }, 400);
+                    return true;
+                }
+                if (req.Remove)
+                {
+                    var removed = _postmortemRepair.RemoveBreakpoint(req.Line);
+                    WritePostmortemJson(ctx, new { ok = true, removed, state = _postmortemRepair.CaptureAciDebugState() });
+                }
+                else
+                {
+                    _postmortemRepair.SetBreakpoint(req.Line, req.Condition);
+                    WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                }
+                return true;
+            }
+
+            case "/api/aci/debug/pause":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                _postmortemRepair.Pause();
+                WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                return true;
+            }
+
+            case "/api/aci/debug/continue":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                _postmortemRepair.Continue();
+                WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                return true;
+            }
+
+            case "/api/aci/debug/step-over":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                _postmortemRepair.StepOver();
+                WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                return true;
+            }
+
+            case "/api/aci/debug/step-into":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                _postmortemRepair.StepInto();
+                WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                return true;
+            }
+
+            case "/api/aci/debug/step-out":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                _postmortemRepair.StepOut();
+                WritePostmortemJson(ctx, new { ok = true, state = _postmortemRepair.CaptureAciDebugState() });
+                return true;
+            }
+
+            case "/api/aci/debug/eval":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<AciEvalRequest>(ctx, out var req))
+                    return true;
+                var expr = req?.Expression ?? "";
+                var result = req?.TimeoutMs is { } timeoutMs
+                    ? _postmortemRepair.Eval(expr, timeoutMs)
+                    : _postmortemRepair.Eval(expr);
+                WritePostmortemJson(ctx, result);
+                return true;
+            }
+
+            default:
+                return false;
+        }
     }
 
     public void Dispose()

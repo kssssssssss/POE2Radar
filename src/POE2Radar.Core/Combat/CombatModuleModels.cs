@@ -13,6 +13,15 @@ public enum CombatArchetype
     Custom,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SkillAimMode
+{
+    Auto = 0,
+    HoverEntityLock = 1,
+    BallisticLead = 2,
+    GroundAoE = 3,
+}
+
 public sealed class CombatSkillRule
 {
     public string Name { get; set; } = "";
@@ -28,6 +37,7 @@ public sealed class CombatSkillRule
     public bool CastWhileMoving { get; set; }
     public bool Enabled { get; set; } = true;
     public SkillDeliveryKind DeliveryKind { get; set; } = SkillDeliveryKind.Unknown;
+    public SkillAimMode AimMode { get; set; } = SkillAimMode.Auto;
     public float ProjectileSpeed { get; set; }
     public string SynergyGroup { get; set; } = "";
     public string SynergyRole { get; set; } = "None"; // None | Setup | Trigger | Payoff | Consume | Maintain

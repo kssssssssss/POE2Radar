@@ -26,12 +26,95 @@ public sealed record TacticalMovePlan(
     string Reason);
 
 /// <summary>
-/// Monster-pack-aware and hazard-aware tactical movement planner.
+/// Context-steering, multi-shape hazard, Velocity Obstacle, and monster-pack-aware tactical movement planner.
 /// Guarantees ranged archetypes never dodge-roll blindly into enemy clusters or walls,
-/// and prefers smooth walk-kiting along open corridors while preserving dodge roll for urgent hazards.
+/// chooses TTC-tiered walk-out vs i-frame roll escapes, and avoids clicking onto interactable keepout zones.
 /// </summary>
 public static class TacticalPositioningEngine
 {
+    private const int ContextSlotCount = 24;
+    private const float ContextAngleStep = 2f * MathF.PI / ContextSlotCount;
+    private const float KeepoutRadiusCells = 8.5f;
+    private const float KeepoutPenaltyWeight = 145f;
+
+    public static bool IsInsideAnyHazard(Vector2 point, IReadOnlyList<GroundHazard> hazards, float margin = 0f)
+    {
+        for (int i = 0; i < hazards.Count; i++)
+        {
+            if (WorldModel.IsPointInsideHazard(point, hazards[i], margin))
+                return true;
+        }
+        return false;
+    }
+
+    public static float ComputeSafetyScore(
+        Vector2 point,
+        Poe2Live.TerrainData? terrain,
+        IReadOnlyList<GroundHazard> hazards,
+        IReadOnlyList<Vector2> monsterPositions,
+        CombatRangePolicy rangePolicy,
+        CombatEvasionPolicy evasionPolicy,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
+    {
+        if (terrain is not null && !terrain.IsWalkable((int)MathF.Round(point.X), (int)MathF.Round(point.Y)))
+            return -10000f;
+
+        var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
+        var minClearance = MathF.Max(4f, rangePolicy.MinLandingMonsterClearance);
+        var score = 0f;
+        var minMarginClear = float.PositiveInfinity;
+
+        for (int i = 0; i < hazards.Count; i++)
+        {
+            var h = hazards[i];
+            var raw = WorldModel.ComputeHazardClearance(point, h);
+            var marg = raw - safetyMargin;
+            if (marg < minMarginClear) minMarginClear = marg;
+            if (raw <= 0f)
+                score -= 4000f * h.ThreatWeight;
+            else if (marg <= 0f)
+                score -= 300f * h.ThreatWeight;
+        }
+
+        if (float.IsFinite(minMarginClear))
+            score += MathF.Min(minMarginClear, 22f) * 3.5f;
+
+        var minMobDist = MinMonsterDist(point, monsterPositions);
+        var nearbyCount = CountMonstersWithin(point, monsterPositions, minClearance);
+        if (minMobDist < minClearance)
+            score -= (minClearance - minMobDist) * (rangePolicy.ForbidRollIntoMonsters ? evasionPolicy.MonsterDensityPenaltyWeight : 25f);
+        else
+            score += MathF.Min(minMobDist - minClearance, 20f) * 6f;
+
+        if (rangePolicy.ForbidRollIntoMonsters && minMobDist < 8f)
+            score -= (8f - minMobDist) * 260f;
+
+        if (nearbyCount > rangePolicy.MaxAcceptableLandingEnemies)
+            score -= (nearbyCount - rangePolicy.MaxAcceptableLandingEnemies) * (rangePolicy.ForbidRollIntoMonsters ? 1200f : 90f);
+
+        if (keepoutPoints is { Count: > 0 })
+        {
+            for (int k = 0; k < keepoutPoints.Count; k++)
+            {
+                var kpDist = Vector2.Distance(point, keepoutPoints[k]);
+                if (kpDist < KeepoutRadiusCells)
+                    score -= (KeepoutRadiusCells - kpDist) * KeepoutPenaltyWeight;
+            }
+        }
+
+        if (terrain is not null)
+        {
+            var openness = ComputeOpenSpaceScore(terrain, point);
+            score += openness * (evasionPolicy.WallClearanceWeight * 16f);
+            if (openness < 0.65f)
+                score -= (0.65f - openness) * 420f;
+            if (openness < 0.42f)
+                score -= (0.42f - openness) * 950f;
+        }
+
+        return score;
+    }
+
     public static TacticalMovePlan PlanHazardEscape(
         Vector2 playerGrid,
         Poe2Live.TerrainData? terrain,
@@ -40,38 +123,124 @@ public static class TacticalPositioningEngine
         IReadOnlyList<Vector2> monsterPositions,
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
-        bool canDodgeRoll)
+        bool canDodgeRoll,
+        bool checkRollLanding = false,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
     {
         var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
         var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 5f, 12f);
-        ReadOnlySpan<float> stepDistances = [rollDist, 12f, 16f];
+        var currentMinMob = MinMonsterDist(playerGrid, monsterPositions);
+        ReadOnlySpan<float> stepDistances = [rollDist, 12f, 16f, 22f];
 
-        var awayFromTrigger = playerGrid - triggerHazard.Grid;
-        var awayDir = awayFromTrigger.LengthSquared() > 1e-4f
-            ? Vector2.Normalize(awayFromTrigger)
-            : ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
+        var awayDir = ComputePreferredEscapeDir(playerGrid, triggerHazard, monsterPositions);
 
-        var best = EvaluateCandidates(
+        // A roll has fixed travel. A safe walking target 16 cells away can still leave
+        // an 8-cell roll inside an incoming attack. Test the actual landing first when requested.
+        var best = EvaluateContextSteering(
             playerGrid,
             terrain,
             hazards,
             triggerHazard.EntityId,
             monsterPositions,
             awayDir,
-            stepDistances,
+            checkRollLanding && canDodgeRoll ? stepDistances[..1] : stepDistances,
             safetyMargin,
             rangePolicy,
             evasionPolicy,
-            requireExitHazards: true);
+            requireExitHazards: true,
+            currentMinMonsterDist: currentMinMob,
+            keepoutPoints: keepoutPoints,
+            preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f);
+
+        if (checkRollLanding && canDodgeRoll && (best == null || !best.Value.IsMonsterSafe))
+        {
+            canDodgeRoll = false;
+            best = EvaluateContextSteering(
+                playerGrid,
+                terrain,
+                hazards,
+                triggerHazard.EntityId,
+                monsterPositions,
+                awayDir,
+                stepDistances,
+                safetyMargin,
+                rangePolicy,
+                evasionPolicy,
+                requireExitHazards: true,
+                currentMinMonsterDist: currentMinMob,
+                keepoutPoints: keepoutPoints,
+                preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f);
+        }
 
         if (best is null)
             return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, MinMonsterDist(playerGrid, monsterPositions), CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance), 0f, "no_safe_hazard_exit");
 
-        // Decide Roll vs Walk:
-        // If landing is monster-safe AND roll is ready, roll out unless PreferWalkOutWhenSafe and a short step already clears cleanly.
-        var useRoll = canDodgeRoll
-            && (!rangePolicy.ForbidRollIntoMonsters || best.Value.IsMonsterSafe)
-            && (best.Value.StepDist <= rollDist + 1.5f || !evasionPolicy.PreferWalkOutWhenSafe || triggerHazard.DistanceFromPlayer <= triggerHazard.Radius * 0.75f);
+        // TTC-tiered decision:
+        // Compute tightest Time-To-Impact and worst walk-exit time across all threatening hazards.
+        var minTtcMs = float.PositiveInfinity;
+        var maxWalkExitMs = 0f;
+        var anyThreat = false;
+        var hasFastLineChargeThreat = false;
+
+        for (int i = 0; i < hazards.Count; i++)
+        {
+            var h = hazards[i];
+            if (WorldModel.ComputeHazardClearance(playerGrid, h) > safetyMargin)
+                continue;
+            anyThreat = true;
+            var ttc = ResolveEffectiveTtcMs(h);
+            var exitMs = WorldModel.ComputeHazardExitTimeMs(playerGrid, h, moveSpeedCellsPerSec: 26f, safetyMarginCells: 2.5f);
+            if (ttc < minTtcMs) minTtcMs = ttc;
+            if (exitMs > maxWalkExitMs) maxWalkExitMs = exitMs;
+            if ((h.Shape == HazardShapeKind.Line || h.Velocity.LengthSquared() >= 300f) && ttc <= 1050f)
+                hasFastLineChargeThreat = true;
+        }
+
+        if (!anyThreat)
+        {
+            minTtcMs = ResolveEffectiveTtcMs(triggerHazard);
+            maxWalkExitMs = WorldModel.ComputeHazardExitTimeMs(playerGrid, triggerHazard, moveSpeedCellsPerSec: 26f, safetyMarginCells: 2.5f);
+        }
+
+        var isFastLineCharge = hasFastLineChargeThreat
+            || ((triggerHazard.Shape == HazardShapeKind.Line || triggerHazard.Velocity.LengthSquared() >= 300f)
+                && ResolveEffectiveTtcMs(triggerHazard) <= 1050f);
+
+        var walkOutAmple = minTtcMs > maxWalkExitMs + 140f && minTtcMs > 430f;
+        // Control Effort Cost: never burn a 600ms-cooldown Dodge Roll on a tiny edge graze (exitMs <= 80ms)
+        // that a single micro-step clears comfortably before impact.
+        if (!isFastLineCharge && maxWalkExitMs <= 80f && minTtcMs > maxWalkExitMs + 45f)
+            walkOutAmple = true;
+        var ttcUrgent = minTtcMs <= 430f || maxWalkExitMs + 130f >= minTtcMs;
+        if (isFastLineCharge && minTtcMs <= 1050f)
+        {
+            walkOutAmple = false;
+            ttcUrgent = true;
+        }
+
+        // Swept-Segment CCD + Multi-Monster Pack Density Hard Mask on the actual fixed-distance roll path
+        // so rolling toward a far safe point never plunges underneath the Boss or into a denser monster pack.
+        var rollPathClear = true;
+        if (rangePolicy.ForbidRollIntoMonsters && monsterPositions.Count > 0)
+        {
+            var moveVec = best.Value.Point - playerGrid;
+            var moveLen = moveVec.Length();
+            if (moveLen > 0.5f)
+            {
+                var rollEnd = playerGrid + (moveVec / moveLen) * MathF.Min(rollDist, moveLen);
+                var sweptMinMob = ComputeSweptMinMonsterDist(playerGrid, rollEnd, monsterPositions);
+                var rollMinFloor = MathF.Min(7.5f, MathF.Max(4.5f, currentMinMob - 0.5f));
+                var curPackCount = CountMonstersWithin(playerGrid, monsterPositions, 10f);
+                var rollEndPackCount = CountMonstersWithin(rollEnd, monsterPositions, 10f);
+                if (sweptMinMob < rollMinFloor || (rollEndPackCount >= 2 && rollEndPackCount > curPackCount))
+                    rollPathClear = false;
+            }
+        }
+
+        var rollMonsterAllowed = !rangePolicy.ForbidRollIntoMonsters
+            || (best.Value.IsMonsterSafe && best.Value.MinMonsterDist >= 8f && rollPathClear);
+
+        var useRoll = canDodgeRoll && rollMonsterAllowed && !walkOutAmple && ttcUrgent;
 
         return new TacticalMovePlan(
             Kind: useRoll ? PositioningMoveKind.RollEscape : PositioningMoveKind.WalkKite,
@@ -82,8 +251,8 @@ public static class TacticalPositioningEngine
             LandingNearbyEnemies: best.Value.NearbyEnemies,
             Distance: best.Value.StepDist,
             Reason: useRoll
-                ? $"roll_escape:{triggerHazard.ShortName}(minMob={best.Value.MinMonsterDist:F1})"
-                : $"walk_escape:{triggerHazard.ShortName}(minMob={best.Value.MinMonsterDist:F1})");
+                ? $"roll_escape:{triggerHazard.ShortName}(ttc={minTtcMs:F0}ms,exit={maxWalkExitMs:F0}ms,minMob={best.Value.MinMonsterDist:F1})"
+                : $"walk_escape:{triggerHazard.ShortName}(ttc={minTtcMs:F0}ms,exit={maxWalkExitMs:F0}ms,minMob={best.Value.MinMonsterDist:F1})");
     }
 
     public static TacticalMovePlan PlanRangedKite(
@@ -94,44 +263,170 @@ public static class TacticalPositioningEngine
         Vector2? primaryTargetPos,
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
-        bool emergencyLowHp,
-        bool canDodgeRoll)
+        bool emergencyLowHp = false,
+        bool canDodgeRoll = false,
+        IReadOnlyList<Vector2>? keepoutPoints = null,
+        int kiteOrbitSign = 1)
     {
         if (monsterPositions.Count == 0)
             return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, true, true, 999f, 0, 0f, "no_monsters");
 
         var currentMinMob = MinMonsterDist(playerGrid, monsterPositions);
-        var awayDir = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
         var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 5f, 12f);
         ReadOnlySpan<float> stepDistances = [rollDist, 12f, 16f];
 
-        var best = EvaluateCandidates(
-            playerGrid,
-            terrain,
-            hazards,
-            exitingHazardId: 0,
-            monsterPositions,
-            awayDir,
-            stepDistances,
-            safetyMargin: evasionPolicy.BaseHazardMargin,
-            rangePolicy,
-            evasionPolicy,
-            requireExitHazards: true,
-            primaryTargetPos: primaryTargetPos,
-            currentMinMonsterDist: currentMinMob);
+        ScoredCandidate? best = null;
+        if (primaryTargetPos is { } bossPt && rangePolicy.PreferredMinRange >= 18f)
+        {
+            var toPlayer = playerGrid - bossPt;
+            var curBossDist = toPlayer.Length();
+            if (curBossDist > 0.5f)
+            {
+                var awayFromBoss = toPlayer / curBossDist;
+                var initialSign = kiteOrbitSign >= 0 ? 1 : -1;
+                ReadOnlySpan<int> candidateSigns = [initialSign, -initialSign];
+                ScoredCandidate? fallbackUnsafe = null;
+
+                for (int i = 0; i < candidateSigns.Length; i++)
+                {
+                    var sign = candidateSigns[i];
+                    var perp = new Vector2(-awayFromBoss.Y * sign, awayFromBoss.X * sign);
+                    var desiredDir = curBossDist < rangePolicy.PreferredMinRange * 0.78f
+                        ? Vector2.Normalize(perp * 0.78f + awayFromBoss * 0.62f)
+                        : Vector2.Normalize(perp * 0.90f + awayFromBoss * 0.44f);
+
+                    var cand = EvaluateContextSteering(
+                        playerGrid,
+                        terrain,
+                        hazards,
+                        exitingHazardId: 0,
+                        monsterPositions,
+                        desiredDir,
+                        stepDistances,
+                        safetyMargin: evasionPolicy.BaseHazardMargin,
+                        rangePolicy,
+                        evasionPolicy,
+                        requireExitHazards: true,
+                        primaryTargetPos: primaryTargetPos,
+                        currentMinMonsterDist: currentMinMob,
+                        keepoutPoints: keepoutPoints,
+                        preferRetreatFromMonsters: true,
+                        preferredDirWeight: 42f,
+                        penalizeCollinearRetreat: true);
+
+                    if (cand is not { } c)
+                        continue;
+
+                    if (IsKiteCandidateSafe(c, playerGrid, currentMinMob, primaryTargetPos, rangePolicy))
+                    {
+                        var moveVec = c.Point - playerGrid;
+                        var moveLen = moveVec.Length();
+                        var nonCollinear = moveLen > 0.1f
+                            && MathF.Abs(Vector2.Dot(moveVec / moveLen, awayFromBoss)) < 0.85f;
+                        if (best is null || c.Score > best.Value.Score)
+                            best = c;
+                        if (c.IsMonsterSafe && nonCollinear)
+                            break;
+                    }
+                    else
+                    {
+                        fallbackUnsafe ??= c;
+                    }
+                }
+
+                best ??= fallbackUnsafe;
+            }
+            else
+            {
+                var awayDir = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
+                best = EvaluateContextSteering(
+                    playerGrid,
+                    terrain,
+                    hazards,
+                    exitingHazardId: 0,
+                    monsterPositions,
+                    awayDir,
+                    stepDistances,
+                    safetyMargin: evasionPolicy.BaseHazardMargin,
+                    rangePolicy,
+                    evasionPolicy,
+                    requireExitHazards: true,
+                    primaryTargetPos: primaryTargetPos,
+                    currentMinMonsterDist: currentMinMob,
+                    keepoutPoints: keepoutPoints,
+                    preferRetreatFromMonsters: true);
+            }
+        }
+        else
+        {
+            var awayDir = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
+            best = EvaluateContextSteering(
+                playerGrid,
+                terrain,
+                hazards,
+                exitingHazardId: 0,
+                monsterPositions,
+                awayDir,
+                stepDistances,
+                safetyMargin: evasionPolicy.BaseHazardMargin,
+                rangePolicy,
+                evasionPolicy,
+                requireExitHazards: true,
+                primaryTargetPos: primaryTargetPos,
+                currentMinMonsterDist: currentMinMob,
+                keepoutPoints: keepoutPoints,
+                preferRetreatFromMonsters: true);
+        }
 
         if (best is null)
             return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, currentMinMob, CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance), 0f, "kite_boxed_in");
 
-        // Never kite into a spot that is strictly closer to monsters than where we already stand!
+        // Control Barrier / Hard Safety Filter:
+        // 1) Never return a kite destination that moves strictly closer to the nearest hostile monster
+        if ((rangePolicy.PreferredMinRange >= 18f && best.Value.MinMonsterDist < currentMinMob - 0.25f)
+            || (currentMinMob < rangePolicy.PreferredMaxRange && best.Value.MinMonsterDist < currentMinMob - 0.5f))
+        {
+            return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, true, false,
+                best.Value.MinMonsterDist, best.Value.NearbyEnemies, 0f, "refused_kite_closer_to_monsters");
+        }
+
+        // 2) Never kite inward into a ranged Boss/target safety envelope
+        if (primaryTargetPos is { } pt && rangePolicy.PreferredMinRange >= 18f)
+        {
+            var curPrimaryDist = Vector2.Distance(playerGrid, pt);
+            var nextPrimaryDist = Vector2.Distance(best.Value.Point, pt);
+            if (nextPrimaryDist < curPrimaryDist - 0.5f && nextPrimaryDist < MathF.Max(rangePolicy.PreferredMinRange, 22f))
+            {
+                return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, true, false,
+                    best.Value.MinMonsterDist, best.Value.NearbyEnemies, 0f, "refused_kite_into_boss_envelope");
+            }
+        }
+
+        // Fallback pack-clearance guard for short-range policies
         if (rangePolicy.ForbidRollIntoMonsters && best.Value.MinMonsterDist < currentMinMob - 0.5f && best.Value.MinMonsterDist < rangePolicy.MinLandingMonsterClearance)
             return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, true, false, best.Value.MinMonsterDist, best.Value.NearbyEnemies, 0f, "refused_kite_into_pack");
 
-        // Ranged builds walk-kite on normal spacing and reserve dodge roll for emergency low HP + safe landing
+        // Ranged builds ALWAYS walk-kite on normal spacing (emergencyLowHp == false) and reserve dodge roll for emergency low HP + safe landing
+        var kiteRollSweptSafe = true;
+        if (rangePolicy.ForbidRollIntoMonsters && monsterPositions.Count > 0)
+        {
+            var kv = best.Value.Point - playerGrid;
+            var kLen = kv.Length();
+            if (kLen > 0.5f)
+            {
+                var rollEnd = playerGrid + (kv / kLen) * MathF.Min(rollDist, kLen);
+                var sweptMob = ComputeSweptMinMonsterDist(playerGrid, rollEnd, monsterPositions);
+                var curPack = CountMonstersWithin(playerGrid, monsterPositions, 10f);
+                var endPack = CountMonstersWithin(rollEnd, monsterPositions, 10f);
+                if (sweptMob < MathF.Min(7.5f, MathF.Max(4.5f, currentMinMob - 0.5f))
+                    || (endPack >= 2 && endPack > curPack))
+                    kiteRollSweptSafe = false;
+            }
+        }
+
         var shouldRoll = canDodgeRoll
             && emergencyLowHp
-            && (!rangePolicy.RollOnlyOnEmergencyOrHazard || emergencyLowHp)
-            && (!rangePolicy.ForbidRollIntoMonsters || best.Value.IsMonsterSafe)
+            && (!rangePolicy.ForbidRollIntoMonsters || (best.Value.IsMonsterSafe && best.Value.MinMonsterDist >= 8f && kiteRollSweptSafe))
             && best.Value.MinMonsterDist >= currentMinMob;
 
         return new TacticalMovePlan(
@@ -155,7 +450,8 @@ public static class TacticalPositioningEngine
         Vector2 bossPos,
         int orbitSign,
         CombatRangePolicy rangePolicy,
-        CombatEvasionPolicy evasionPolicy)
+        CombatEvasionPolicy evasionPolicy,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
     {
         var toBoss = bossPos - playerGrid;
         var len = toBoss.Length();
@@ -169,7 +465,7 @@ public static class TacticalPositioningEngine
             : (len > rangePolicy.IdealBandMax ? Vector2.Normalize(perp + toBoss * 0.25f) : perp);
 
         ReadOnlySpan<float> stepDistances = [10f, 14f, 7f];
-        var best = EvaluateCandidates(
+        var best = EvaluateContextSteering(
             playerGrid,
             terrain,
             hazards,
@@ -182,10 +478,22 @@ public static class TacticalPositioningEngine
             evasionPolicy,
             requireExitHazards: true,
             primaryTargetPos: bossPos,
-            currentMinMonsterDist: MinMonsterDist(playerGrid, monsterPositions));
+            currentMinMonsterDist: MinMonsterDist(playerGrid, monsterPositions),
+            keepoutPoints: keepoutPoints);
 
         if (best is null || (rangePolicy.ForbidRollIntoMonsters && !best.Value.IsMonsterSafe))
             return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, false, false, MinMonsterDist(playerGrid, monsterPositions), 0, 0f, "orbit_blocked_by_pack_or_hazard");
+
+        if (rangePolicy.PreferredMinRange >= 18f)
+        {
+            var nextBossDist = Vector2.Distance(best.Value.Point, bossPos);
+            var safeBossFloor = MathF.Max(rangePolicy.PreferredMinRange - 1f, 22f);
+            if (nextBossDist < safeBossFloor || best.Value.MinMonsterDist < 18f)
+            {
+                return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, true, false,
+                    best.Value.MinMonsterDist, best.Value.NearbyEnemies, 0f, "refused_orbit_into_boss_envelope");
+            }
+        }
 
         return new TacticalMovePlan(
             PositioningMoveKind.OrbitStrafe,
@@ -198,6 +506,431 @@ public static class TacticalPositioningEngine
             Reason: $"safe_orbit(minMob={best.Value.MinMonsterDist:F1})");
     }
 
+    public static TacticalMovePlan PlanPerpendicularStutterStep(
+        Vector2 playerGrid,
+        Poe2Live.TerrainData? terrain,
+        IReadOnlyList<GroundHazard> hazards,
+        IReadOnlyList<Vector2> monsterPositions,
+        Vector2 bossPos,
+        int strafeSign,
+        CombatRangePolicy rangePolicy,
+        CombatEvasionPolicy evasionPolicy,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
+    {
+        var toBoss = bossPos - playerGrid;
+        var len = toBoss.Length();
+        if (len < 0.1f)
+            return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, true, true, 0f, monsterPositions.Count, 0f, "zero_dist");
+
+        toBoss /= len;
+        var curMinMob = MinMonsterDist(playerGrid, monsterPositions);
+        var initialSign = strafeSign >= 0 ? 1 : -1;
+        ReadOnlySpan<int> candidateSigns = [initialSign, -initialSign];
+        ReadOnlySpan<float> stepDistances = [6.0f, 8.0f, 4.5f];
+        var safeBossFloor = MathF.Max(rangePolicy.PreferredMinRange - 1f, 22f);
+
+        for (int i = 0; i < candidateSigns.Length; i++)
+        {
+            var usedSign = candidateSigns[i];
+            var perp = new Vector2(-toBoss.Y * usedSign, toBoss.X * usedSign);
+            var desiredDir = len < rangePolicy.PreferredMinRange + 3f
+                ? Vector2.Normalize(perp - toBoss * 0.28f)
+                : perp;
+
+            var best = EvaluateContextSteering(
+                playerGrid,
+                terrain,
+                hazards,
+                exitingHazardId: 0,
+                monsterPositions,
+                desiredDir,
+                stepDistances,
+                safetyMargin: evasionPolicy.BaseHazardMargin,
+                rangePolicy,
+                evasionPolicy,
+                requireExitHazards: true,
+                primaryTargetPos: bossPos,
+                currentMinMonsterDist: curMinMob,
+                keepoutPoints: keepoutPoints,
+                preferRetreatFromMonsters: true,
+                preferredDirWeight: 65f);
+
+            if (best is null)
+                continue;
+
+            var nextBossDist = Vector2.Distance(best.Value.Point, bossPos);
+            if (rangePolicy.PreferredMinRange >= 18f
+                && (nextBossDist < safeBossFloor || best.Value.MinMonsterDist < 14f))
+                continue;
+
+            return new TacticalMovePlan(
+                PositioningMoveKind.OrbitStrafe,
+                best.Value.Point,
+                IsHazardSafe: true,
+                IsMonsterSafe: best.Value.IsMonsterSafe,
+                LandingMinMonsterDist: best.Value.MinMonsterDist,
+                LandingNearbyEnemies: best.Value.NearbyEnemies,
+                Distance: best.Value.StepDist,
+                Reason: $"stutter_strafe(sign={usedSign},d={nextBossDist:F1},minMob={best.Value.MinMonsterDist:F1})");
+        }
+
+        return new TacticalMovePlan(
+            PositioningMoveKind.NoSafeEscape,
+            playerGrid,
+            IsHazardSafe: false,
+            IsMonsterSafe: false,
+            LandingMinMonsterDist: curMinMob,
+            LandingNearbyEnemies: CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance),
+            Distance: 0f,
+            Reason: "no_safe_stutter_strafe");
+    }
+
+    /// <summary>
+    /// 8-direction dual-ring wall-distance openness score in <c>[0, 1]</c> (0 = walled/deep corner pocket,
+    /// 1 = open central arena). Evaluates inner ring (2.5 &amp; 5 cells) and outer ring (8 &amp; 11 cells)
+    /// along all 8 compass directions without jumping through walls, and incorporates PoE2's native
+    /// 1..5 distance-transform walkability nibble when present.
+    /// </summary>
+    public static float ComputeOpenSpaceScore(Poe2Live.TerrainData? terrain, Vector2 point)
+    {
+        if (terrain is null)
+            return 1f;
+
+        var cx = (int)MathF.Round(point.X);
+        var cy = (int)MathF.Round(point.Y);
+        if (!terrain.IsWalkable(cx, cy))
+            return 0f;
+
+        const float Diag = 0.70710678f;
+        ReadOnlySpan<(float Dx, float Dy)> dirs =
+        [
+            (1f, 0f), (-1f, 0f), (0f, 1f), (0f, -1f),
+            (Diag, Diag), (-Diag, Diag), (Diag, -Diag), (-Diag, -Diag)
+        ];
+
+        var centerNibble = terrain.Walkable[cy * terrain.Width + cx];
+        int maxObservedNibble = centerNibble;
+        int innerClear = 0;
+        int outerClear = 0;
+
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            var (dx, dy) = dirs[i];
+            var x1 = (int)MathF.Round(point.X + dx * 2.5f);
+            var y1 = (int)MathF.Round(point.Y + dy * 2.5f);
+            if (!terrain.IsWalkable(x1, y1))
+                continue;
+            var n1 = terrain.Walkable[y1 * terrain.Width + x1];
+            if (n1 > maxObservedNibble) maxObservedNibble = n1;
+
+            var x2 = (int)MathF.Round(point.X + dx * 5.0f);
+            var y2 = (int)MathF.Round(point.Y + dy * 5.0f);
+            if (!terrain.IsWalkable(x2, y2))
+                continue;
+            var n2 = terrain.Walkable[y2 * terrain.Width + x2];
+            if (n2 > maxObservedNibble) maxObservedNibble = n2;
+            innerClear++;
+
+            var x3 = (int)MathF.Round(point.X + dx * 8.0f);
+            var y3 = (int)MathF.Round(point.Y + dy * 8.0f);
+            if (!terrain.IsWalkable(x3, y3))
+                continue;
+
+            var x4 = (int)MathF.Round(point.X + dx * 11.0f);
+            var y4 = (int)MathF.Round(point.Y + dy * 11.0f);
+            if (!terrain.IsWalkable(x4, y4))
+                continue;
+            var n4 = terrain.Walkable[y4 * terrain.Width + x4];
+            if (n4 > maxObservedNibble) maxObservedNibble = n4;
+            outerClear++;
+        }
+
+        var rayOpenness = 0.60f * (innerClear / 8f) + 0.40f * (outerClear / 8f);
+        if (maxObservedNibble > 1)
+        {
+            var nibbleNorm = Math.Clamp((centerNibble - 1f) / 4f, 0f, 1f);
+            return Math.Clamp(0.85f * rayOpenness + 0.15f * nibbleNorm, 0f, 1f);
+        }
+
+        return Math.Clamp(rayOpenness, 0f, 1f);
+    }
+
+    /// <summary>
+    /// Computes the unit direction vector pointing from <paramref name="origin"/> out toward
+    /// the most open central arena space (using 16-ray openness-weighted sampling).
+    /// </summary>
+    public static Vector2 ComputeOpenArenaDirection(Poe2Live.TerrainData? terrain, Vector2 origin)
+    {
+        if (terrain is null)
+            return Vector2.Zero;
+
+        const int RayCount = 16;
+        const float RayStep = 2f * MathF.PI / RayCount;
+        ReadOnlySpan<float> probeDistances = [6f, 10f, 15f];
+        var ox = (int)MathF.Round(origin.X);
+        var oy = (int)MathF.Round(origin.Y);
+        var startWalkable = terrain.IsWalkable(ox, oy);
+        var sum = Vector2.Zero;
+
+        for (int i = 0; i < RayCount; i++)
+        {
+            var ang = i * RayStep;
+            var dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            float bestRayWeight = 0f;
+            for (int d = 0; d < probeDistances.Length; d++)
+            {
+                var dist = probeDistances[d];
+                var pt = origin + dir * dist;
+                var px = (int)MathF.Round(pt.X);
+                var py = (int)MathF.Round(pt.Y);
+                if (!terrain.IsWalkable(px, py))
+                    break;
+                if (startWalkable && !AStarPathfinder.HasLineOfSight(
+                        terrain.Walkable, terrain.Width, terrain.Height, ox, oy, px, py))
+                    break;
+
+                var open = ComputeOpenSpaceScore(terrain, pt);
+                var weight = open * (0.5f + dist / 15f);
+                if (weight > bestRayWeight)
+                    bestRayWeight = weight;
+            }
+
+            if (bestRayWeight > 0.01f)
+                sum += dir * bestRayWeight;
+        }
+
+        return sum.LengthSquared() > 1e-4f ? Vector2.Normalize(sum) : Vector2.Zero;
+    }
+
+    /// <summary>
+    /// Returns true when the player is trapped in a wall corner / dead-end alcove
+    /// (<c>ComputeOpenSpaceScore &lt; 0.46</c>) with a valid breakout vector toward open space.
+    /// </summary>
+    public static bool IsCornerTrapped(
+        Poe2Live.TerrainData? terrain,
+        Vector2 playerGrid,
+        out float openScore,
+        out Vector2 openArenaDir)
+    {
+        openScore = ComputeOpenSpaceScore(terrain, playerGrid);
+        if (terrain is null || openScore >= 0.46f)
+        {
+            openArenaDir = Vector2.Zero;
+            return false;
+        }
+
+        openArenaDir = ComputeOpenArenaDirection(terrain, playerGrid);
+        return openArenaDir.LengthSquared() > 0.01f;
+    }
+
+    /// <summary>
+    /// Corner Breakout planner: when the player is already pinned in a wall corner or alcove,
+    /// plans an i-frame cross-side dodge roll (or walk breakout if roll is on cooldown) back into
+    /// the open arena interior, bypassing the strict "never decrease boss distance" kite filter
+    /// while refusing to roll into solid walls, active hazards, or dead-center onto a monster.
+    /// </summary>
+    public static TacticalMovePlan PlanCornerBreakout(
+        Vector2 playerGrid,
+        Poe2Live.TerrainData? terrain,
+        IReadOnlyList<GroundHazard> hazards,
+        IReadOnlyList<Vector2> monsterPositions,
+        Vector2? primaryTargetPos,
+        CombatRangePolicy rangePolicy,
+        CombatEvasionPolicy evasionPolicy,
+        bool canDodgeRoll,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
+    {
+        var curMinMob = MinMonsterDist(playerGrid, monsterPositions);
+        if (terrain is null)
+            return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, true, true, curMinMob, 0, 0f, "no_terrain");
+
+        var playerOpenness = ComputeOpenSpaceScore(terrain, playerGrid);
+        if (playerOpenness >= 0.50f)
+            return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, true, true, curMinMob, 0, 0f, "not_corner_trapped");
+
+        var openCenterDir = ComputeOpenArenaDirection(terrain, playerGrid);
+        if (openCenterDir.LengthSquared() < 1e-4f)
+            return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, curMinMob, 0, 0f, "corner_breakout_no_open_dir");
+
+        var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
+        var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 6f, 12f);
+        ReadOnlySpan<float> stepDistances = [rollDist, MathF.Max(rollDist + 3f, 12f), 16f];
+
+        var pGx = (int)MathF.Round(playerGrid.X);
+        var pGy = (int)MathF.Round(playerGrid.Y);
+        var startWalkable = terrain.IsWalkable(pGx, pGy);
+
+        var hasBoss = primaryTargetPos.HasValue;
+        var bossPos = primaryTargetPos ?? Vector2.Zero;
+        var toBoss = hasBoss && Vector2.DistanceSquared(bossPos, playerGrid) > 0.25f
+            ? Vector2.Normalize(bossPos - playerGrid)
+            : Vector2.Zero;
+
+        var hasBest = false;
+        var bestScore = float.NegativeInfinity;
+        var bestPoint = playerGrid;
+        var bestStep = 0f;
+        var bestOpenness = playerOpenness;
+        var bestMinMob = curMinMob;
+        var bestNearby = 0;
+
+        for (int sIdx = 0; sIdx < stepDistances.Length; sIdx++)
+        {
+            var stepDist = stepDistances[sIdx];
+            if (stepDist <= 0.5f) continue;
+
+            for (int a = 0; a < ContextSlotCount; a++)
+            {
+                var angle = a * ContextAngleStep;
+                var dir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+                var cand = playerGrid + dir * stepDist;
+                var cGx = (int)MathF.Round(cand.X);
+                var cGy = (int)MathF.Round(cand.Y);
+
+                if (!terrain.IsWalkable(cGx, cGy))
+                    continue;
+                if (startWalkable && !AStarPathfinder.HasLineOfSight(
+                        terrain.Walkable, terrain.Width, terrain.Height, pGx, pGy, cGx, cGy))
+                    continue;
+
+                var samples = Math.Max(4, (int)MathF.Ceiling(stepDist / 2f));
+                var blocked = false;
+                var pathHazardPenalty = 0f;
+                for (int k = 1; k <= samples; k++)
+                {
+                    var pt = playerGrid + dir * (stepDist * (k / (float)samples));
+                    if (!terrain.IsWalkable((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y)))
+                    {
+                        blocked = true;
+                        break;
+                    }
+                    if (!canDodgeRoll && k < samples)
+                    {
+                        for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
+                        {
+                            var h = hazards[hIdx];
+                            if (WorldModel.IsPointInsideHazard(playerGrid, h, 0.5f))
+                                continue;
+                            if (WorldModel.ComputeHazardClearance(pt, h) <= 0.5f)
+                                pathHazardPenalty += 120f * h.ThreatWeight;
+                        }
+                    }
+                }
+                if (blocked) continue;
+
+                // Must exit into genuinely open arena space (never down a 5-cell dead-end corridor)
+                var candOpenness = ComputeOpenSpaceScore(terrain, cand);
+                if (candOpenness < 0.52f || candOpenness < playerOpenness + 0.14f)
+                    continue;
+
+                // Must never land inside any lethal hazard
+                var minRawHazard = float.PositiveInfinity;
+                var minMarginHazard = float.PositiveInfinity;
+                var hazardScore = -pathHazardPenalty;
+                for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
+                {
+                    var h = hazards[hIdx];
+                    var raw = WorldModel.ComputeHazardClearance(cand, h);
+                    var marg = raw - safetyMargin;
+                    if (raw < minRawHazard) minRawHazard = raw;
+                    if (marg < minMarginHazard) minMarginHazard = marg;
+                    if (raw <= 0f)
+                        hazardScore -= 4000f * h.ThreatWeight;
+                    else if (marg <= 0f)
+                        hazardScore -= 250f * h.ThreatWeight;
+                }
+                if (minRawHazard <= 0f)
+                    continue;
+
+                var minMobDist = MinMonsterDist(cand, monsterPositions);
+                var sweptMinMob = ComputeSweptMinMonsterDist(playerGrid, cand, monsterPositions);
+                var sweptRollMinMob = stepDist > rollDist + 0.5f
+                    ? ComputeSweptMinMonsterDist(playerGrid, playerGrid + dir * rollDist, monsterPositions)
+                    : sweptMinMob;
+                var effectiveSweptMob = MathF.Min(sweptMinMob, sweptRollMinMob);
+                var nearbyCount = CountMonstersWithin(cand, monsterPositions, MathF.Max(6f, rangePolicy.MinLandingMonsterClearance * 0.6f));
+
+                // Swept-Segment CCD Hard Danger Mask for corner breakout: never roll directly through the Boss's chest
+                if (rangePolicy.ForbidRollIntoMonsters && curMinMob >= 7.0f && effectiveSweptMob < 5.5f)
+                    continue;
+
+                var score = hazardScore
+                    + candOpenness * 600f
+                    + (candOpenness - playerOpenness) * 480f
+                    + Vector2.Dot(dir, openCenterDir) * 260f
+                    + MathF.Min(minMobDist, 22f) * 22f;
+
+                if (float.IsFinite(minMarginHazard))
+                    score += MathF.Min(minMarginHazard, 20f) * 8f;
+
+                // Never land directly on top of a monster; favor cross-side flanking past Boss into open center
+                if (minMobDist < 3.5f || effectiveSweptMob < 3.5f)
+                    score -= 1600f;
+                else if (minMobDist < 6.0f || effectiveSweptMob < 6.0f)
+                    score -= (6.0f - MathF.Min(minMobDist, effectiveSweptMob)) * 180f;
+
+                if (hasBoss && toBoss.LengthSquared() > 0.25f)
+                {
+                    var bossAlign = Vector2.Dot(dir, toBoss);
+                    var candBossDist = Vector2.Distance(cand, bossPos);
+                    if (bossAlign > 0.88f && candBossDist < 9f)
+                        score -= 650f;
+                    else if (bossAlign is >= -0.25f and <= 0.78f && Vector2.Dot(dir, openCenterDir) > 0.25f)
+                        score += 120f;
+                }
+
+                if (keepoutPoints is { Count: > 0 })
+                {
+                    for (int kIdx = 0; kIdx < keepoutPoints.Count; kIdx++)
+                    {
+                        var kpDist = Vector2.Distance(cand, keepoutPoints[kIdx]);
+                        if (kpDist < KeepoutRadiusCells)
+                            score -= (KeepoutRadiusCells - kpDist) * KeepoutPenaltyWeight;
+                    }
+                }
+
+                if (canDodgeRoll && stepDist <= rollDist + 0.5f)
+                    score += 35f;
+
+                if (!hasBest || score > bestScore)
+                {
+                    hasBest = true;
+                    bestScore = score;
+                    bestPoint = cand;
+                    bestStep = stepDist;
+                    bestOpenness = candOpenness;
+                    bestMinMob = minMobDist;
+                    bestNearby = nearbyCount;
+                }
+            }
+        }
+
+        if (!hasBest)
+        {
+            return new TacticalMovePlan(
+                PositioningMoveKind.NoSafeEscape,
+                playerGrid,
+                IsHazardSafe: false,
+                IsMonsterSafe: false,
+                LandingMinMonsterDist: curMinMob,
+                LandingNearbyEnemies: CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance),
+                Distance: 0f,
+                Reason: "corner_breakout_blocked");
+        }
+
+        return new TacticalMovePlan(
+            Kind: canDodgeRoll ? PositioningMoveKind.RollEscape : PositioningMoveKind.WalkKite,
+            TargetGrid: bestPoint,
+            IsHazardSafe: true,
+            IsMonsterSafe: bestMinMob >= 6.0f,
+            LandingMinMonsterDist: bestMinMob,
+            LandingNearbyEnemies: bestNearby,
+            Distance: bestStep,
+            Reason: canDodgeRoll
+                ? $"corner_breakout_roll(open:{playerOpenness:F2}->{bestOpenness:F2},minMob={bestMinMob:F1})"
+                : $"corner_breakout_walk(open:{playerOpenness:F2}->{bestOpenness:F2},minMob={bestMinMob:F1})");
+    }
+
     private readonly record struct ScoredCandidate(
         Vector2 Point,
         float StepDist,
@@ -206,7 +939,34 @@ public static class TacticalPositioningEngine
         float MinMonsterDist,
         int NearbyEnemies);
 
-    private static ScoredCandidate? EvaluateCandidates(
+    private static bool IsKiteCandidateSafe(
+        ScoredCandidate cand,
+        Vector2 playerGrid,
+        float currentMinMob,
+        Vector2? primaryTargetPos,
+        CombatRangePolicy rangePolicy)
+    {
+        if ((rangePolicy.PreferredMinRange >= 18f && cand.MinMonsterDist < currentMinMob - 0.25f)
+            || (currentMinMob < rangePolicy.PreferredMaxRange && cand.MinMonsterDist < currentMinMob - 0.5f))
+            return false;
+
+        if (primaryTargetPos is { } pt && rangePolicy.PreferredMinRange >= 18f)
+        {
+            var curPrimaryDist = Vector2.Distance(playerGrid, pt);
+            var nextPrimaryDist = Vector2.Distance(cand.Point, pt);
+            if (nextPrimaryDist < curPrimaryDist - 0.5f && nextPrimaryDist < MathF.Max(rangePolicy.PreferredMinRange, 22f))
+                return false;
+        }
+
+        if (rangePolicy.ForbidRollIntoMonsters
+            && cand.MinMonsterDist < currentMinMob - 0.5f
+            && cand.MinMonsterDist < rangePolicy.MinLandingMonsterClearance)
+            return false;
+
+        return true;
+    }
+
+    private static ScoredCandidate? EvaluateContextSteering(
         Vector2 playerGrid,
         Poe2Live.TerrainData? terrain,
         IReadOnlyList<GroundHazard> hazards,
@@ -219,29 +979,73 @@ public static class TacticalPositioningEngine
         CombatEvasionPolicy evasionPolicy,
         bool requireExitHazards,
         Vector2? primaryTargetPos = null,
-        float currentMinMonsterDist = 999f)
+        float currentMinMonsterDist = 999f,
+        IReadOnlyList<Vector2>? keepoutPoints = null,
+        bool preferRetreatFromMonsters = false,
+        float preferredDirWeight = 12f,
+        bool penalizeCollinearRetreat = false)
     {
-        const int AngleCount = 24;
-        const float AngleStep = 2f * MathF.PI / AngleCount;
         ScoredCandidate? best = null;
         var minClearance = MathF.Max(4f, rangePolicy.MinLandingMonsterClearance);
+        var pGx = (int)MathF.Round(playerGrid.X);
+        var pGy = (int)MathF.Round(playerGrid.Y);
+        var startWalkable = terrain is not null && terrain.IsWalkable(pGx, pGy);
+        var playerOpenness = terrain is not null ? ComputeOpenSpaceScore(terrain, playerGrid) : 1f;
+
+        Span<float> interestMap = stackalloc float[ContextSlotCount];
+        Span<float> dangerMap = stackalloc float[ContextSlotCount];
+        Span<float> slotScore = stackalloc float[ContextSlotCount];
+        Span<float> slotMinMob = stackalloc float[ContextSlotCount];
+        Span<int> slotNearby = stackalloc int[ContextSlotCount];
+        Span<bool> slotMonsterSafe = stackalloc bool[ContextSlotCount];
+        Span<bool> slotValid = stackalloc bool[ContextSlotCount];
+        Span<Vector2> slotPoint = stackalloc Vector2[ContextSlotCount];
 
         for (int sIdx = 0; sIdx < stepDistances.Length; sIdx++)
         {
             var stepDist = stepDistances[sIdx];
             if (stepDist <= 0.5f) continue;
 
-            for (int a = 0; a < AngleCount; a++)
+            interestMap.Clear();
+            dangerMap.Clear();
+            slotValid.Clear();
+
+            for (int a = 0; a < ContextSlotCount; a++)
             {
-                var angle = a * AngleStep;
+                var angle = a * ContextAngleStep;
                 var dir = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
                 var cand = playerGrid + dir * stepDist;
 
-                // Full segment path walkability + intermediate hazard + path-through-monster check
+                // 1) Terrain wall raycast (IsWalkable + HasLineOfSight clear-path check)
+                var cGx = (int)MathF.Round(cand.X);
+                var cGy = (int)MathF.Round(cand.Y);
+                if (terrain is not null)
+                {
+                    if (!terrain.IsWalkable(cGx, cGy))
+                    {
+                        dangerMap[a] = 1.0f;
+                        continue;
+                    }
+                    if (startWalkable && !AStarPathfinder.HasLineOfSight(
+                            terrain.Walkable, terrain.Width, terrain.Height, pGx, pGy, cGx, cGy))
+                    {
+                        dangerMap[a] = 1.0f;
+                        continue;
+                    }
+                }
+
+                // 2) Full segment sampling (covers t = 0.25, 0.5, 0.75, 1.0 and finer for longer steps)
                 var samples = Math.Max(4, (int)MathF.Ceiling(stepDist / 2f));
                 var blocked = false;
+                var sweptBossBlocked = false;
                 var pathHazardPenalty = 0f;
                 var pathMonsterHits = 0;
+                var slotDanger = 0f;
+                var slotInterest = 0f;
+                var hardSweptMobRadius = rangePolicy.ForbidRollIntoMonsters
+                    ? MathF.Min(8.5f, MathF.Max(4.5f, currentMinMonsterDist - 1.0f))
+                    : 0f;
+
                 for (int k = 1; k <= samples; k++)
                 {
                     var pt = playerGrid + dir * (stepDist * (k / (float)samples));
@@ -261,52 +1065,132 @@ public static class TacticalPositioningEngine
                         for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
                         {
                             var h = hazards[hIdx];
-                            if (h.EntityId == exitingHazardId) continue;
-                            if (Vector2.Distance(pt, h.Grid) <= h.Radius + 1.0f)
-                                pathHazardPenalty += 150f * h.ThreatWeight;
+                            if ((exitingHazardId != 0 && h.EntityId == exitingHazardId)
+                                || WorldModel.IsPointInsideHazard(playerGrid, h, 0.5f))
+                                continue;
+
+                            var segClear = WorldModel.ComputeHazardClearance(pt, h);
+                            if (segClear <= 1.0f)
+                            {
+                                pathHazardPenalty += (segClear <= 0f ? 180f : 90f) * h.ThreatWeight;
+                                slotDanger += segClear <= 0f ? 0.35f : 0.15f;
+                            }
                         }
 
                         for (int mIdx = 0; mIdx < monsters.Count; mIdx++)
                         {
-                            if (Vector2.Distance(pt, monsters[mIdx]) <= 5.5f)
+                            var md = Vector2.Distance(pt, monsters[mIdx]);
+                            if (md <= 5.5f)
                                 pathMonsterHits++;
+                            if (hardSweptMobRadius > 0f && md < hardSweptMobRadius && md < currentMinMonsterDist - 0.5f)
+                            {
+                                sweptBossBlocked = true;
+                                break;
+                            }
                         }
+                        if (sweptBossBlocked)
+                            break;
                     }
                 }
-                if (blocked) continue;
+                if (blocked || sweptBossBlocked)
+                {
+                    dangerMap[a] = 1.0f;
+                    continue;
+                }
 
-                // Check all hazards at landing point
+                // 3) Multi-shape hitbox evaluation at destination (Circle / Cone / Line)
                 var minRawHazardClear = float.PositiveInfinity;
                 var minMarginHazardClear = float.PositiveInfinity;
                 var hazardScore = -pathHazardPenalty;
                 for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
                 {
                     var h = hazards[hIdx];
-                    var raw = Vector2.Distance(cand, h.Grid) - h.Radius;
+                    var raw = WorldModel.ComputeHazardClearance(cand, h);
                     var marg = raw - safetyMargin;
                     if (raw < minRawHazardClear) minRawHazardClear = raw;
                     if (marg < minMarginHazardClear) minMarginHazardClear = marg;
-                    if (raw <= 0f) hazardScore -= 4000f * h.ThreatWeight;
-                    else if (marg <= 0f) hazardScore -= 300f * h.ThreatWeight;
+                    if (raw <= 0f)
+                    {
+                        slotDanger = 1.0f;
+                        hazardScore -= 4000f * h.ThreatWeight;
+                    }
+                    else if (marg <= 0f)
+                    {
+                        slotDanger += 0.35f * (1f - raw / MathF.Max(0.1f, safetyMargin));
+                        hazardScore -= 300f * h.ThreatWeight;
+                    }
                 }
                 if (requireExitHazards && minRawHazardClear <= 0f)
+                {
+                    dangerMap[a] = 1.0f;
                     continue;
+                }
 
-                // Check monster cluster density & minimum distance at landing point
+                // 4) Velocity Obstacle (VO) & 2D Sector SDF (Cone) axis penalty:
+                //    Retreating radially down a Line charge or Cone shockwave keeps you inside the expanding threat;
+                //    sidestepping perpendicularly (tangential SDF negative gradient) exits in minimum distance.
+                var voScore = 0f;
+                for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
+                {
+                    var h = hazards[hIdx];
+                    var hasVelocity = h.Velocity.LengthSquared() > 9f;
+                    var isDirectionalThreat = hasVelocity || h.Shape is HazardShapeKind.Line or HazardShapeKind.Cone;
+                    if (!isDirectionalThreat)
+                        continue;
+
+                    Vector2 axis;
+                    if (hasVelocity)
+                        axis = Vector2.Normalize(h.Velocity);
+                    else if (h.Direction.LengthSquared() > 1e-4f)
+                        axis = Vector2.Normalize(h.Direction);
+                    else
+                        continue;
+
+                    var playerClear = WorldModel.ComputeHazardClearance(playerGrid, h);
+                    if (playerClear > 18f && Vector2.Distance(playerGrid, h.Grid) > MathF.Max(h.Length, h.Radius) + 20f)
+                        continue;
+
+                    var dot = Vector2.Dot(dir, axis);
+                    var collinear = MathF.Abs(dot);
+                    var threatScale = MathF.Max(1f, h.ThreatWeight);
+                    if (dot > 0.65f)
+                    {
+                        // Retreating straight down the incoming charge/projectile/shockwave cone centerline is lethal
+                        slotDanger += 0.65f;
+                        voScore -= 550f * threatScale;
+                    }
+                    else if (collinear > 0.70f)
+                    {
+                        // Moving directly along the threat axis into the incoming hazard / Boss origin
+                        slotDanger += 0.55f;
+                        voScore -= 450f * threatScale;
+                    }
+                    else if (collinear < 0.38f)
+                    {
+                        // Clean perpendicular lateral / tangential escape
+                        slotInterest += 0.45f;
+                        voScore += 155f;
+                    }
+                }
+
+                // 5) Monster cluster density & minimum distance at landing point (DWA pack repulsion)
                 var minMobDist = MinMonsterDist(cand, monsters);
                 var nearbyCount = CountMonstersWithin(cand, monsters, minClearance);
+                var curPack10 = CountMonstersWithin(playerGrid, monsters, 10f);
+                var candPack10 = CountMonstersWithin(cand, monsters, 10f);
                 var isMonsterSafe = nearbyCount <= rangePolicy.MaxAcceptableLandingEnemies
                     && minMobDist >= minClearance
-                    && pathMonsterHits == 0;
+                    && pathMonsterHits == 0
+                    && !(rangePolicy.ForbidRollIntoMonsters && candPack10 >= 2 && candPack10 > curPack10);
 
-                var score = hazardScore;
+                var score = hazardScore + voScore;
                 if (float.IsFinite(minMarginHazardClear))
                     score += MathF.Min(minMarginHazardClear, 22f) * 3.5f;
 
-                // Strong monster-pack avoidance: prevent rolling/kiting into enemy clusters!
                 if (minMobDist < minClearance)
                 {
                     var deficit = minClearance - minMobDist;
+                    slotDanger += Math.Clamp(deficit / MathF.Max(1f, minClearance), 0f, 0.85f);
                     score -= deficit * (rangePolicy.ForbidRollIntoMonsters ? evasionPolicy.MonsterDensityPenaltyWeight : 25f);
                 }
                 else
@@ -314,15 +1198,99 @@ public static class TacticalPositioningEngine
                     score += MathF.Min(minMobDist - minClearance, 20f) * 6f;
                 }
 
+                // Strictly deter landing within 8 cells of any monster cluster when ForbidRollIntoMonsters is active
+                if (rangePolicy.ForbidRollIntoMonsters && minMobDist < 8f)
+                {
+                    slotDanger += 0.85f;
+                    score -= (8f - minMobDist) * 260f;
+                }
+
                 if (nearbyCount > rangePolicy.MaxAcceptableLandingEnemies)
+                {
+                    slotDanger += 0.80f;
                     score -= (nearbyCount - rangePolicy.MaxAcceptableLandingEnemies) * (rangePolicy.ForbidRollIntoMonsters ? 1200f : 90f);
+                }
 
                 if (pathMonsterHits > 0)
+                {
+                    slotDanger += 0.45f;
                     score -= pathMonsterHits * (rangePolicy.ForbidRollIntoMonsters ? 650f : 50f);
+                }
+
+                // Multi-monster pack repulsion: strictly deter escaping into a denser monster pack than where we started
+                if (rangePolicy.ForbidRollIntoMonsters && candPack10 >= 2 && candPack10 > curPack10)
+                {
+                    slotDanger += 0.85f;
+                    score -= (candPack10 - curPack10) * 1150f;
+                }
+
+                // 6) Interactable Keepout Zones (Checkpoints, Waypoints, Portals)
+                if (keepoutPoints is { Count: > 0 })
+                {
+                    for (int kIdx = 0; kIdx < keepoutPoints.Count; kIdx++)
+                    {
+                        var kpDist = Vector2.Distance(cand, keepoutPoints[kIdx]);
+                        if (kpDist < KeepoutRadiusCells)
+                        {
+                            var frac = (KeepoutRadiusCells - kpDist) / KeepoutRadiusCells;
+                            slotDanger += 0.60f * frac;
+                            score -= (KeepoutRadiusCells - kpDist) * KeepoutPenaltyWeight;
+                        }
+                    }
+                }
 
                 // Bonus for strictly increasing distance from closest monster when under pressure
+                var radialUnderPressureWeight = penalizeCollinearRetreat ? 6f : 18f;
+                var radialRetreatWeight = penalizeCollinearRetreat ? 5f : 14f;
                 if (currentMinMonsterDist < rangePolicy.PreferredMinRange && minMobDist > currentMinMonsterDist)
-                    score += MathF.Min(minMobDist - currentMinMonsterDist, 16f) * 18f;
+                    score += MathF.Min(minMobDist - currentMinMonsterDist, 16f) * radialUnderPressureWeight;
+
+                if (preferRetreatFromMonsters && requireExitHazards)
+                {
+                    if (minMobDist >= currentMinMonsterDist)
+                    {
+                        slotInterest += 0.45f;
+                        score += 180f + MathF.Min(minMobDist - currentMinMonsterDist, 16f) * radialRetreatWeight;
+                    }
+                    else if (minMobDist < currentMinMonsterDist - 0.25f)
+                    {
+                        slotDanger += 0.65f;
+                        score -= 420f + (currentMinMonsterDist - minMobDist) * 120f;
+                    }
+
+                    if (primaryTargetPos is { } kitePt && rangePolicy.PreferredMinRange >= 18f)
+                    {
+                        var curPtDist = Vector2.Distance(playerGrid, kitePt);
+                        var nextPtDist = Vector2.Distance(cand, kitePt);
+                        if (nextPtDist < curPtDist - 0.5f && nextPtDist < MathF.Max(rangePolicy.PreferredMinRange, 22f))
+                        {
+                            slotDanger += 0.75f;
+                            score -= 1200f;
+                        }
+                    }
+                }
+
+                if (penalizeCollinearRetreat && primaryTargetPos is { } rotPt)
+                {
+                    var v0 = playerGrid - rotPt;
+                    var v1 = cand - rotPt;
+                    var len0 = v0.Length();
+                    var len1 = v1.Length();
+                    if (len0 > 1f && len1 > 1f)
+                    {
+                        var awayUnit = v0 / len0;
+                        var deltaTheta = MathF.Acos(Math.Clamp(Vector2.Dot(awayUnit, v1 / len1), -1f, 1f));
+                        score += deltaTheta * 140f;
+
+                        var backAlign = Vector2.Dot(dir, awayUnit);
+                        if (backAlign > 0.82f)
+                        {
+                            var alignFrac = (backAlign - 0.82f) / 0.18f;
+                            slotDanger += 0.35f + 0.35f * alignFrac;
+                            score -= 140f * (alignFrac + 0.5f);
+                        }
+                    }
+                }
 
                 // Keep ranged target within ideal shooting band [IdealBandMin..IdealBandMax] and LOS
                 if (primaryTargetPos is { } tp)
@@ -337,24 +1305,79 @@ public static class TacticalPositioningEngine
 
                     if (terrain is not null && !AStarPathfinder.HasLineOfSight(
                             terrain.Walkable, terrain.Width, terrain.Height,
-                            (int)MathF.Round(cand.X), (int)MathF.Round(cand.Y),
+                            cGx, cGy,
                             (int)MathF.Round(tp.X), (int)MathF.Round(tp.Y)))
                     {
                         score -= 35f;
                     }
                 }
 
-                // Wall clearance bonus (avoid getting trapped in tight corners)
+                // 8-direction dual-ring Obstacle Clearance openness score (heavily penalizes wall-hugging & corner alcoves)
                 if (terrain is not null)
                 {
-                    var wallClear = ComputeLocalOpenNeighbors(terrain, (int)MathF.Round(cand.X), (int)MathF.Round(cand.Y));
-                    score += wallClear * evasionPolicy.WallClearanceWeight;
+                    var openness = ComputeOpenSpaceScore(terrain, cand);
+                    score += openness * (evasionPolicy.WallClearanceWeight * 16f);
+                    if (openness < 0.65f)
+                    {
+                        var wallDeficit = 0.65f - openness;
+                        score -= wallDeficit * 420f;
+                        slotDanger += wallDeficit * 0.55f;
+                    }
+                    if (openness < 0.42f)
+                    {
+                        var cornerDeficit = 0.42f - openness;
+                        score -= cornerDeficit * 950f;
+                        slotDanger += Math.Clamp(cornerDeficit * 1.4f, 0f, 0.65f);
+                    }
+                    if (playerOpenness < 0.65f)
+                    {
+                        var openGain = openness - playerOpenness;
+                        if (openGain > 0.06f)
+                        {
+                            score += openGain * 280f;
+                            slotInterest += MathF.Min(0.45f, openGain * 0.9f);
+                        }
+                        else if (openGain < -0.04f)
+                        {
+                            score += openGain * 520f;
+                            slotDanger += Math.Clamp(-openGain * 1.2f, 0f, 0.45f);
+                        }
+                    }
                 }
 
-                score += Vector2.Dot(dir, preferredDir) * 12f;
+                var prefDot = Vector2.Dot(dir, preferredDir);
+                slotInterest += MathF.Max(0f, prefDot) * 0.5f;
+                score += prefDot * preferredDirWeight;
 
-                if (best is null || score > best.Value.Score)
-                    best = new ScoredCandidate(cand, stepDist, score, isMonsterSafe, minMobDist, nearbyCount);
+                interestMap[a] = slotInterest;
+                dangerMap[a] = Math.Clamp(slotDanger, 0f, 1f);
+                slotScore[a] = score;
+                slotPoint[a] = cand;
+                slotMonsterSafe[a] = isMonsterSafe;
+                slotMinMob[a] = minMobDist;
+                slotNearby[a] = nearbyCount;
+                slotValid[a] = true;
+            }
+
+            // Pass 2: Combine InterestMap[24] and adjacent DangerMap[24] angular clearance to select best open direction
+            for (int a = 0; a < ContextSlotCount; a++)
+            {
+                if (!slotValid[a]) continue;
+                var prevDanger = dangerMap[(a + ContextSlotCount - 1) % ContextSlotCount];
+                var nextDanger = dangerMap[(a + 1) % ContextSlotCount];
+                var angularDanger = 0.5f * (prevDanger + nextDanger);
+                var combinedScore = slotScore[a] + interestMap[a] * 24f - angularDanger * 28f;
+
+                if (best is null || combinedScore > best.Value.Score)
+                {
+                    best = new ScoredCandidate(
+                        slotPoint[a],
+                        stepDist,
+                        combinedScore,
+                        slotMonsterSafe[a],
+                        slotMinMob[a],
+                        slotNearby[a]);
+                }
             }
         }
 
@@ -373,7 +1396,8 @@ public static class TacticalPositioningEngine
         Vector2 targetPos,
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
-        int preferredSign = 1)
+        int preferredSign = 1,
+        IReadOnlyList<Vector2>? keepoutPoints = null)
     {
         if (terrain is null)
             return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, 0f, 0, 0f, "no_terrain_for_los");
@@ -385,17 +1409,15 @@ public static class TacticalPositioningEngine
 
         // Search progressively wider lateral & angled offsets (6..24 cells) that achieve clean LOS to target
         ReadOnlySpan<float> stepDistances = [8f, 12f, 16f, 20f, 24f];
-        const int AngleCount = 24;
-        const float AngleStep = 2f * MathF.PI / AngleCount;
         ScoredCandidate? bestLos = null;
         var minClearance = MathF.Max(4f, rangePolicy.MinLandingMonsterClearance);
 
         for (int sIdx = 0; sIdx < stepDistances.Length; sIdx++)
         {
             var step = stepDistances[sIdx];
-            for (int a = 0; a < AngleCount; a++)
+            for (int a = 0; a < ContextSlotCount; a++)
             {
-                var ang = a * AngleStep;
+                var ang = a * ContextAngleStep;
                 var d = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
                 var cand = playerGrid + d * step;
 
@@ -413,24 +1435,16 @@ public static class TacticalPositioningEngine
                 }
                 if (blocked) continue;
 
-                // Must have unobstructed LOS to target from landing point!
-                if (!AStarPathfinder.HasLineOfSight(
+                // Must have unobstructed projectile LOS to target from landing point!
+                if (!AStarPathfinder.HasProjectileLineOfSight(
                         terrain.Walkable, terrain.Width, terrain.Height,
                         (int)MathF.Round(cand.X), (int)MathF.Round(cand.Y),
                         (int)MathF.Round(targetPos.X), (int)MathF.Round(targetPos.Y)))
                     continue;
 
-                // Must NOT land in hazard
-                var inHazard = false;
-                for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
-                {
-                    if (Vector2.Distance(cand, hazards[hIdx].Grid) <= hazards[hIdx].Radius + evasionPolicy.BaseHazardMargin)
-                    {
-                        inHazard = true;
-                        break;
-                    }
-                }
-                if (inHazard) continue;
+                // Must NOT land in any multi-shape hazard
+                if (IsInsideAnyHazard(cand, hazards, evasionPolicy.BaseHazardMargin))
+                    continue;
 
                 var minMobDist = MinMonsterDist(cand, monsters);
                 var nearbyCount = CountMonstersWithin(cand, monsters, minClearance);
@@ -445,9 +1459,29 @@ public static class TacticalPositioningEngine
                 else
                     score -= (newTargetDist - rangePolicy.PreferredMaxRange) * 8f;
 
+                if (rangePolicy.PreferredMinRange >= 18f
+                    && dist >= 20f
+                    && newTargetDist < MathF.Min(rangePolicy.PreferredMinRange - 2f, 20f))
+                    score -= 900f;
+
                 if (!isMonsterSafe && rangePolicy.ForbidRollIntoMonsters)
                     score -= 600f;
+
+                if (keepoutPoints is { Count: > 0 })
+                {
+                    for (int kIdx = 0; kIdx < keepoutPoints.Count; kIdx++)
+                    {
+                        var kpDist = Vector2.Distance(cand, keepoutPoints[kIdx]);
+                        if (kpDist < KeepoutRadiusCells)
+                            score -= (KeepoutRadiusCells - kpDist) * KeepoutPenaltyWeight;
+                    }
+                }
+
                 score += Vector2.Dot(d, perp) * 18f;
+                var losOpenness = ComputeOpenSpaceScore(terrain, cand);
+                score += losOpenness * (evasionPolicy.WallClearanceWeight * 10f);
+                if (losOpenness < 0.45f)
+                    score -= (0.45f - losOpenness) * 350f;
 
                 if (bestLos is null || score > bestLos.Value.Score)
                     bestLos = new ScoredCandidate(cand, step, score, isMonsterSafe, minMobDist, nearbyCount);
@@ -456,12 +1490,75 @@ public static class TacticalPositioningEngine
 
         if (bestLos is { } b)
         {
+            if (rangePolicy.PreferredMinRange >= 18f)
+            {
+                var curDist = Vector2.Distance(playerGrid, targetPos);
+                var nextDist = Vector2.Distance(b.Point, targetPos);
+                if (curDist >= 20f && nextDist < MathF.Min(rangePolicy.PreferredMinRange - 2f, 20f))
+                {
+                    return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, true, false,
+                        b.MinMonsterDist, b.NearbyEnemies, 0f, "refused_los_close_in");
+                }
+            }
+
             return new TacticalMovePlan(
                 PositioningMoveKind.WalkKite, b.Point, true, b.IsMonsterSafe, b.MinMonsterDist, b.NearbyEnemies, b.StepDist,
                 $"los_reposition(step={b.StepDist:F0},minMob={b.MinMonsterDist:F1})");
         }
 
         return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, 0f, 0, 0f, "no_los_reposition_found");
+    }
+
+    private static float ResolveEffectiveTtcMs(GroundHazard hazard)
+    {
+        if (hazard.TimeToImpactMs > 0f)
+            return hazard.TimeToImpactMs;
+        if (hazard.IsFromActorAction)
+            return 0f; // Active actor action hitbox
+        return 180f; // Legacy static ground explosion without explicit TTC -> treat as urgent
+    }
+
+    private static Vector2 ComputePreferredEscapeDir(
+        Vector2 playerGrid,
+        GroundHazard triggerHazard,
+        IReadOnlyList<Vector2> monsterPositions)
+    {
+        if (triggerHazard.Shape == HazardShapeKind.Line && triggerHazard.Direction.LengthSquared() > 1e-4f)
+        {
+            var dir = Vector2.Normalize(triggerHazard.Direction);
+            var rel = playerGrid - triggerHazard.Grid;
+            var cross = dir.X * rel.Y - dir.Y * rel.X;
+            var perpA = new Vector2(-dir.Y, dir.X);
+            var perpB = new Vector2(dir.Y, -dir.X);
+            if (MathF.Abs(cross) > 0.25f)
+                return cross > 0f ? perpA : perpB;
+            var awayMobs = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
+            return Vector2.Dot(perpA, awayMobs) >= Vector2.Dot(perpB, awayMobs) ? perpA : perpB;
+        }
+
+        if (triggerHazard.Shape == HazardShapeKind.Cone && triggerHazard.Direction.LengthSquared() > 1e-4f)
+        {
+            var dir = Vector2.Normalize(triggerHazard.Direction);
+            var rel = playerGrid - triggerHazard.Grid;
+            var len = triggerHazard.Length > 0.5f ? triggerHazard.Length : MathF.Max(triggerHazard.Radius, 12f);
+            // 2D Sector SDF negative gradient: across the cone interior (up to 90% of cone length),
+            // exit tangentially (perpendicular to the cone axis) instead of retreating radially down the cone centerline.
+            if (rel.Length() < len * 0.90f)
+            {
+                var cross = dir.X * rel.Y - dir.Y * rel.X;
+                var perpA = new Vector2(-dir.Y, dir.X);
+                var perpB = new Vector2(dir.Y, -dir.X);
+                if (MathF.Abs(cross) > 0.35f)
+                    return cross > 0f ? perpA : perpB;
+                var awayMobs = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
+                return Vector2.Dot(perpA, awayMobs) >= Vector2.Dot(perpB, awayMobs) ? perpA : perpB;
+            }
+        }
+
+        var awayFromTrigger = playerGrid - triggerHazard.Grid;
+        return awayFromTrigger.LengthSquared() > 1e-4f
+            ? Vector2.Normalize(awayFromTrigger)
+            : ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
     }
 
     private static Vector2 ComputeAwayFromMonstersDir(Vector2 player, IReadOnlyList<Vector2> monsters)
@@ -475,6 +1572,31 @@ public static class TacticalPositioningEngine
                 away += (delta / len) * (1f / MathF.Max(3f, len));
         }
         return away.LengthSquared() > 1e-4f ? Vector2.Normalize(away) : Vector2.UnitX;
+    }
+
+    public static float ComputeSweptMinMonsterDist(
+        Vector2 origin,
+        Vector2 target,
+        IReadOnlyList<Vector2> monsters)
+    {
+        if (monsters.Count == 0)
+            return 999f;
+
+        var delta = target - origin;
+        var len = delta.Length();
+        if (len < 0.25f)
+            return MinMonsterDist(target, monsters);
+
+        var samples = Math.Max(4, (int)MathF.Ceiling(len / 2f));
+        var minDist = float.PositiveInfinity;
+        for (int k = 1; k <= samples; k++)
+        {
+            var pt = origin + delta * (k / (float)samples);
+            var d = MinMonsterDist(pt, monsters);
+            if (d < minDist)
+                minDist = d;
+        }
+        return float.IsFinite(minDist) ? minDist : 999f;
     }
 
     private static float MinMonsterDist(Vector2 point, IReadOnlyList<Vector2> monsters)
@@ -498,16 +1620,5 @@ public static class TacticalPositioningEngine
                 count++;
         }
         return count;
-    }
-
-    private static int ComputeLocalOpenNeighbors(Poe2Live.TerrainData t, int x, int y)
-    {
-        int open = 0;
-        ReadOnlySpan<(int Dx, int Dy)> dirs = [(3, 0), (-3, 0), (0, 3), (0, -3), (3, 3), (-3, 3), (3, -3), (-3, -3)];
-        for (int i = 0; i < dirs.Length; i++)
-        {
-            if (t.IsWalkable(x + dirs[i].Dx, y + dirs[i].Dy)) open++;
-        }
-        return open;
     }
 }

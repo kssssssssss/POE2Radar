@@ -50,11 +50,22 @@ public static class CombatReauditFixSuite
             CheckFix3_LegacyMigrationAndCorruptFileHonesty(),
             CheckFix4_ClosedLoopFeedbackAndWallBlockedDodge(),
             CheckFix4_PerHazardDedupAndCrossZoneIdReuse(),
+            CheckMillerForecast("CHARGE", expectedHazard: "BossForecast:charge"),
+            CheckMillerForecast("SLAM", stepX: 0f, slamElapsed: 600, expectedHazard: "SwollenMillerSlam:estimated"),
+            CheckMillerForecast("EARLY", stepX: 0f, slamElapsed: 40),
+            CheckMillerForecast("RECOVERY", stepX: 0f, slamElapsed: 950),
+            CheckMillerForecast("PARALLEL", offsetY: 12f),
+            CheckMillerForecast("STATIONARY", stepX: 0f),
+            CheckMillerForecast("UNFOCUSED", loseFocus: true),
+            CheckMillerForecast("DISABLED", dodgeHazards: false),
+            CheckMillerForecast("GROUND-FIRST", groundWarning: true, expectedHazard: "IceExplosion#701"),
+            CheckBossMoveScriptApi(),
             CheckFix5_LethalStaticControlDies(),
             CheckFix5_Act1LethalMultiZone3ModesAndWeb(root),
             CheckFix5_Candlemass3StatesAndDeterminism3x(root),
             CheckFix5_OtherCampaignScriptsRealCombatSmoke(root),
         };
+        checks.AddRange(BossMoveChecks.Run(new StrictCombatSimulator(CreateSimpleBossScenario()).GetSnapshot()));
 
         var passed = checks.Count(c => c.Passed);
         return new ReauditFixReport(
@@ -588,6 +599,112 @@ public static class CombatReauditFixSuite
                     ["sameDedup"] = sameDedup,
                     ["distinctNotSwallowed"] = distinctNotSwallowed,
                     ["crossZoneNotCollided"] = crossZoneNotCollided,
+                });
+        }
+        finally { SafeDelete(dir); }
+    }
+
+    private static ReauditFixCheckResult CheckBossMoveScriptApi()
+    {
+        var dir = CreateTempDir("boss_catalog");
+        try
+        {
+            var sim = new StrictCombatSimulator(CreateSimpleBossScenario());
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            storage.Save("moves.js", """
+                const hag = "Metadata/Monsters/Hags/UrchinHagBoss";
+                const miller = "Metadata/Monsters/SwollenMiller/SwollenMillerBoss";
+                const skills = combat.getBossMoves(miller, "G1_1");
+                let slam = null;
+                for (let i = 0; i < skills.length; i++)
+                    if (skills[i].id === "SwollenMillerSlam") slam = skills[i];
+                script.set("verified", skills.length === 19 && slam && slam.cooldownMs === 9000 &&
+                    slam.estimatedShape === "Line" && combat.getBossMoves(miller).length === 0 &&
+                    combat.getBossMoves(hag).length === 21 ? 1 : 0);
+                """);
+            using var engine = new ScriptEngine(sim, storage, combatHub: CombatConfigHub.CreateIsolated(dir));
+            engine.RunFile("moves.js", dryRun: false);
+            WaitEngine(engine, 5000);
+            bool ok = Convert.ToInt32(storage.GetState("verified", 0)) == 1;
+            return new("BOSS-JS-API", "BossForecast", ok, $"Jint catalog, area filter and cooldown verified={ok}",
+                new Dictionary<string, object?>());
+        }
+        finally { SafeDelete(dir); }
+    }
+
+    // Replay observed Miller positions only. No future position, skill ID, or damage event
+    // is supplied to the combat service. Only the simulator can receive an input.
+    private static ReauditFixCheckResult CheckMillerForecast(
+        string id, float offsetY = 0f, float stepX = 3f, bool loseFocus = false,
+        bool dodgeHazards = true, bool groundWarning = false, string? expectedHazard = null, int? slamElapsed = null)
+    {
+        var dir = CreateTempDir("boss_forecast");
+        try
+        {
+            const string miller = "Metadata/Monsters/SwollenMiller/SwollenMillerBoss";
+            var cfg = new StrictScenarioConfig(
+                Name: "Miller_" + id, AreaCode: "G1_1", AreaHash: 0xA101, Seed: 101,
+                GridWidth: 120, GridHeight: 120, Walkable: Act1CombatBenchmark.CreateOpenArena(120, 120),
+                SpawnX: 60f, SpawnY: 60f, PlayerHpMax: 250, PlayerManaStart: 120, PlayerManaMax: 120,
+                Enemies: [new StrictEnemySpec(601, miller, 82f, 60f + offsetY, 1000,
+                    IsBoss: true, Rarity: Poe2Live.Rarity.Unique)],
+                Hazards: groundWarning
+                    ? [new StrictHazardSpec(701, "Metadata/Effects/Spells/ground_effects/IceExplosion",
+                        60f, 60f, 8f, VisibleAtMs: 200, DetonateAtMs: 900, FadeAtMs: 1200, Damage: 120)]
+                    : Array.Empty<StrictHazardSpec>(),
+                UnfocusStartMs: loseFocus ? 200 : -1, UnfocusEndMs: 1000);
+            var sim = new StrictCombatSimulator(cfg);
+            var svc = new UnifiedCombatService(CombatConfigHub.CreateIsolated(dir), sim.Clock);
+            var session = new CombatSessionState(1, sim.Clock);
+            var world = new WorldModel(sim.Clock);
+            var spec = new CombatEngagementSpec("miller_forecast", true, TargetPattern: "Miller",
+                DodgeHazards: dodgeHazards);
+            // Hold movement during the two observation frames to keep the player stationary.
+            using var arbiter = new InputArbiter(sim.Input, sim.Clock, isUserYielding: _ => sim.VirtualElapsedMs < 200);
+            CombatTickOutcome Tick(int frame)
+            {
+                if (frame > 0) sim.AdvanceTime(100);
+                var snap = sim.GetSnapshot();
+                var dots = snap.Entities.ToArray();
+                var idx = Array.FindIndex(dots, e => e.Id == 601);
+                var pos = new NumVec2(82f - frame * stepX, 60f + offsetY);
+                dots[idx] = dots[idx] with
+                {
+                    Grid = pos,
+                    Action = frame == 2 && slamElapsed is { } elapsed
+                        ? new Poe2Live.EntityActionState("SwollenMillerSlam", 0,
+                            elapsed >= 900 ? Poe2Live.ActorActionPhase.Recovery : Poe2Live.ActorActionPhase.Startup,
+                            elapsed, 800, 100, 300, DestinationGrid: snap.PlayerGrid)
+                        : null,
+                    World = new() { X = pos.X * Poe2.WorldToGridRatio, Y = pos.Y * Poe2.WorldToGridRatio },
+                };
+                snap = snap with { Entities = dots };
+                world.Update(new WorldFrameInput(snap.InGame, new AreaIdentity(snap.AreaCode, snap.AreaHash),
+                    snap.AreaLevel, snap.PlayerGrid, snap.Vitals, snap.Entities, snap.Landmarks,
+                    snap.Terrain, snap.NpcDialog, snap.Quests, snap.ResurrectDialog));
+                return svc.EvaluateSingleTick(snap, world, arbiter, spec, session, sim, false, true,
+                    CancellationToken.None, ensureFocused: _ => snap.IsFocused);
+            }
+
+            var first = Tick(0);
+            var second = Tick(1);
+            var last = Tick(2);
+            var hazard = last.Trace.HazardState;
+            var dispatched = last.Kind == CombatDecisionKind.HazardEscape && last.Dispatch is { Accepted: true };
+            var ok = first.Trace.VirtualMs == 0 && second.Trace.VirtualMs == 100 && last.Trace.VirtualMs == 200
+                && first.Kind != CombatDecisionKind.HazardEscape
+                && second.Kind != CombatDecisionKind.HazardEscape
+                && (expectedHazard is null
+                    ? last.Kind != CombatDecisionKind.HazardEscape && !hazard.Contains("BossForecast:", StringComparison.Ordinal)
+                    : dispatched && hazard.Contains(expectedHazard, StringComparison.Ordinal));
+            return new("BOSS-MILLER-" + id, "BossForecast", ok,
+                $"expected={expectedHazard ?? "clear"}, observed={hazard}, decision={last.Kind}, dispatched={dispatched}",
+                new Dictionary<string, object?>
+                {
+                    ["framesMs"] = new[] { first.Trace.VirtualMs, second.Trace.VirtualMs, last.Trace.VirtualMs },
+                    ["hazards"] = new[] { first.Trace.HazardState, second.Trace.HazardState, hazard },
+                    ["chosenReason"] = last.Trace.ChosenReason,
+                    ["dispatch"] = last.Dispatch,
                 });
         }
         finally { SafeDelete(dir); }
