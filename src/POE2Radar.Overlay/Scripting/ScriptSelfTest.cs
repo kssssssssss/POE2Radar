@@ -14634,6 +14634,17 @@ internal static class ScriptSelfTest
                 && boneMatch?.SkillId == "bone_blast" && siphonMatch?.SkillId == "power_siphon",
                 $"Part 4l7d4e: Empty MainHand must allow buying Normal Wand ({buyEmptyMhWand.ShouldBuy}/{buyEmptyMhWand.TargetSlot}) and SkillAliasCatalog must recognize BoneBlast/PowerSiphon");
 
+            // 4l7d4f: Ranged/Spell Witch rotation must exclude UnarmedDefaultSkill when real spells are bound
+            var unarmedBar = new Poe2Live.SkillBarUiInfo(
+            [
+                new(2, "RMB", new(0, 0, 40, 40), "Art/2DArt/SkillIcons/UnarmedDefaultSkill.dds", true),
+                new(3, "Q", new(50, 0, 40, 40), "Art/2DArt/SkillIcons/WitchUnearth.dds", true),
+                new(5, "E", new(100, 0, 40, 40), "Art/2DArt/SkillIcons/WitchContagion.dds", true),
+            ], IsPickerOpen: false, PickerTiles: Array.Empty<Poe2Live.SkillPickerTileInfo>(), CanvasHeight: 1600f);
+            var filteredRot = CombatPrepPlanner.BuildLiveSyncedCombatRotation(witchBuild, null, 8, unarmedBar);
+            Assert(filteredRot.Count == 2 && !filteredRot.Any(r => r.Key == "RMB"),
+                $"Part 4l7d4f: Ranged Witch rotation must exclude UnarmedDefaultSkill when spells exist, got [{string.Join(",", filteredRot.Select(r => r.Key + "=" + r.Name))}]");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

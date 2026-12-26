@@ -1716,11 +1716,28 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
                     _ctx.Sleep(115);
 
-                    // Closed-loop verification: confirm the target equipment slot now holds the new item
+                    // Closed-loop verification: confirm the target equipment slot now holds the new item.
+                    // In PoE2, dropping a Sceptre onto OffHand while MainHand is empty auto-snaps it into MainHand;
+                    // verify MainHand too so the bot recognizes the successful equip instead of misclassifying it as rejected!
+                    var actualSlot = decision.TargetSlot;
                     var afterEquip = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetPt.Value.Sx, targetPt.Value.Sy));
                     var swapConfirmed = afterEquip is not null
                         && (string.Equals(afterEquip.Name, cand.Name, StringComparison.OrdinalIgnoreCase)
                             || string.Equals(afterEquip.BaseType, cand.BaseType, StringComparison.OrdinalIgnoreCase));
+                    if (!swapConfirmed && decision.TargetSlot == EquipmentSlot.OffHand
+                        && string.Equals(cand.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+                        && GetEquipSlotScreenCenter(EquipmentSlot.MainHand) is { } mhVerifyPt)
+                    {
+                        var mhAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(mhVerifyPt.Sx, mhVerifyPt.Sy));
+                        if (mhAfter is not null
+                            && (string.Equals(mhAfter.Name, cand.Name, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(mhAfter.BaseType, cand.BaseType, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            afterEquip = mhAfter;
+                            actualSlot = EquipmentSlot.MainHand;
+                            swapConfirmed = true;
+                        }
+                    }
 
                     // Move off the bag grid before checking postSwapInv (eliminates PoE2 hover-preview ghost cells!)
                     // and ALWAYS run TryParkStuckCursorItemInBag when bag item count dropped (clicking an empty cell
@@ -1738,8 +1755,8 @@ public sealed class MissionApi
                     if (swapConfirmed)
                     {
                         equippedCount++;
-                        equippedCache[decision.TargetSlot] = afterEquip;
-                        _ctx.Log($"[MISSION][EQUIP] 升级换装 [{decision.TargetSlot}]: 换上 \"{cand.Name}\" (原 \"{oldName}\") | {decision.ReasonZh}");
+                        equippedCache[actualSlot] = afterEquip;
+                        _ctx.Log($"[MISSION][EQUIP] 升级换装 [{actualSlot}]: 换上 \"{cand.Name}\" (原 \"{oldName}\") | {decision.ReasonZh}");
 
                         // Inspect what now sits in the original bag slot (replaced old gear -> sellable; empty -> skip)
                         var bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));

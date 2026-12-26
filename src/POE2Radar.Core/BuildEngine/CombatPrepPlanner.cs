@@ -475,7 +475,12 @@ public static class CombatPrepPlanner
                     || (skillsPanel?.Rows.Any(r => r.IsItemGranted && IsCasterWeaponToken(r.Title)) == true);
                 var hasSpearWeaponSkill = (skillBar?.Slots.Any(sl => sl.IsBound && sl.IconPath.Contains("Spear", StringComparison.OrdinalIgnoreCase)) == true)
                     || (skillsPanel?.Rows.Any(r => r.IsItemGranted && (r.Title.Contains("Spear", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("長矛", StringComparison.Ordinal) || r.Title.Contains("长矛", StringComparison.Ordinal))) == true);
-                var skipSpearOnlySkills = hasCasterWeaponSkill && !hasSpearWeaponSkill;
+                // Never waste an Uncut Skill Gem on Spear-only skills (e.g. Explosive Spear) on a Witch or caster
+                // until a Spear is actually equipped; engrave Contagion / Essence Drain first!
+                var skipSpearOnlySkills = !hasSpearWeaponSkill
+                    && (hasCasterWeaponSkill
+                        || string.Equals(profile.ClassName, "Witch", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(profile.ClassName, "Sorceress", StringComparison.OrdinalIgnoreCase));
 
                 // 1) Missing active skill from current stage (unlocked for char level & uncut gem level)
                 GemSpec? pick = null;
@@ -893,13 +898,21 @@ public static class CombatPrepPlanner
             foreach (var row in skillsPanel.Rows)
             {
                 if (row.IsMinionRow) continue;
-                var entry = SkillAliasCatalog.FindByLocalizedName(row.Title);
+                var rowTitle = row.Title?.Trim() ?? "";
+                if (rowTitle.Length == 0
+                    || rowTitle.Equals("正拳", StringComparison.Ordinal)
+                    || rowTitle.Equals("普通攻擊", StringComparison.Ordinal)
+                    || rowTitle.Equals("普通攻击", StringComparison.Ordinal)
+                    || rowTitle.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
+                    || rowTitle.Contains("Default Attack", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var entry = SkillAliasCatalog.FindByLocalizedName(rowTitle);
                 var id = entry?.SkillId ?? $"row_{row.RowIndex}";
                 if (plannedSkillIds.Contains(id)) continue;
                 var stems = entry is { IconStems.Length: > 0 } ? entry.IconStems : Array.Empty<string>();
                 if (stems.Length > 0 && IsAlreadyBoundOnBar(stems)) continue;
                 if (plannedSkillIds.Add(id))
-                    desiredSkills.Add((id, row.Title, stems, $"已装备主动技能 {row.Title}"));
+                    desiredSkills.Add((id, rowTitle, stems, $"已装备主动技能 {rowTitle}"));
             }
         }
 
@@ -1041,6 +1054,18 @@ public static class CombatPrepPlanner
         var hasClear = false;
 
         // Evaluate non-LMB/MMB active slots in deterministic priority: RMB + Q/W/E/R/T
+        // Never include UnarmedDefaultSkill / bare-hand melee strike in a ranged/spell/minion rotation when
+        // real spells or minion commands are bound (otherwise melee fallback walks into Boss face!).
+        var hasRealNonUnarmedSkill = skillBar.Slots.Any(s =>
+            s.IsBound
+            && !string.Equals(s.KeyName, "LMB", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(s.KeyName, "MMB", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrEmpty(s.IconPath)
+            && !s.IconPath.Contains("MoveOnly", StringComparison.OrdinalIgnoreCase)
+            && !s.IconPath.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+            && !s.IconPath.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
+            && !s.IconPath.Contains("DefaultSkill", StringComparison.OrdinalIgnoreCase));
+
         string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
         foreach (var key in scanOrder)
         {
@@ -1051,6 +1076,10 @@ public static class CombatPrepPlanner
             if (string.IsNullOrEmpty(stem)
                 || stem.Contains("MoveOnly", StringComparison.OrdinalIgnoreCase)
                 || stem.Contains("Portal", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (isRanged && hasRealNonUnarmedSkill
+                && (stem.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
+                    || stem.Contains("DefaultSkill", StringComparison.OrdinalIgnoreCase)))
                 continue;
 
             var alias = SkillAliasCatalog.FindByIconPath(slot.IconPath);
