@@ -1065,6 +1065,10 @@ public sealed class MissionApi
 
                     if (targets.Count > 0 && _ctx.EnsureInputReady("mission.sellInTown.ctrl_click", needsMouse: true, allowModalOverlay: true))
                     {
+                        // Never attempt Ctrl+Click vendor sales while an item is stuck on the cursor (PoE2 ignores Ctrl+Click sells!).
+                        if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                            _ctx.TryParkStuckCursorItemInBag("mission.sellInTown.pre_sell_cursor", keepInventoryOpen: true, allowSwapPark: true);
+
                         const string modeDesc = "已鉴定筛选后的无用装备（自动保护通货/卷轴/宝石/任务物品/传奇）";
                         _ctx.Log($"[MISSION][SELL] 商人界面已开启，准备 Ctrl+Click 出售 {targets.Count} 件{modeDesc}");
                         var useNativeCtrl = UseNativeModifierKeys();
@@ -1079,12 +1083,23 @@ public sealed class MissionApi
                                 var curInv = _ctx.Snap().InventoryUi;
                                 if (curInv is { IsVendorWindowOpen: false, IsInventoryOpen: false })
                                     break;
+                                var preItems = curInv?.Items.Count ?? 0;
+                                var preGold = curInv?.Gold ?? 0;
                                 var (sx, sy) = targets[i];
                                 _ctx.EffectiveInput.MouseMove(sx, sy);
                                 _ctx.Sleep(25);
                                 _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
-                                soldCount++;
-                                _ctx.Sleep(95);
+                                _ctx.Sleep(110);
+                                if (_ctx.IsLiveNativeInput)
+                                {
+                                    var afterClick = _ctx.Snap().InventoryUi;
+                                    if (afterClick is not null && (afterClick.Items.Count < preItems || afterClick.Gold > preGold))
+                                        soldCount++;
+                                }
+                                else
+                                {
+                                    soldCount++;
+                                }
                             }
                         }
                         finally
@@ -1534,6 +1549,7 @@ public sealed class MissionApi
                 {
                     // Identify one-by-one (RMB Scroll -> LMB Item) and verify the scroll cell is still occupied before each
                     // item so running out of scrolls mid-batch NEVER LMB-lifts the next item onto the mouse cursor.
+                    var scrollsExhaustedMidBatch = false;
                     foreach (var ue in unidEntries)
                     {
                         _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -1542,6 +1558,7 @@ public sealed class MissionApi
                             && preInv is { IsInventoryOpen: true }
                             && !preInv.IsCellOccupied(wisdomScrollEntry.Slot.Col, wisdomScrollEntry.Slot.Row))
                         {
+                            scrollsExhaustedMidBatch = true;
                             _ctx.Log("[MISSION][IDENTIFY] 知识卷轴已用尽，停止继续鉴定以防误拾装备");
                             break;
                         }
@@ -1558,9 +1575,10 @@ public sealed class MissionApi
                         _ctx.Sleep(110);
 
                         var postInv = _ctx.Snap().InventoryUi;
-                        if (beforeItems > 0 && postInv is { IsInventoryOpen: true } && postInv.Items.Count < beforeItems - 1)
+                        if ((postInv?.HasCursorItem == true)
+                            || (beforeItems > 0 && postInv is { IsInventoryOpen: true } && postInv.Items.Count < beforeItems - 1))
                         {
-                            _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true);
+                            _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true, allowSwapPark: true);
                             break;
                         }
                     }
@@ -1571,6 +1589,7 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseClick(cancelX, cancelY, MouseButton.Right, 35, _ctx.CancellationToken);
                     _ctx.Sleep(60);
 
+                    var remainingUnid = 0;
                     foreach (var ue in unidEntries)
                     {
                         var reRaw = TryCopyItemTextAt(ue.ScreenX, ue.ScreenY);
@@ -1580,7 +1599,18 @@ public sealed class MissionApi
                             ue.Parsed = reParsed;
                             if (!reParsed.IsUnidentified)
                                 identifiedCount++;
+                            else
+                                remainingUnid++;
                         }
+                    }
+
+                    // If scrolls ran out mid-batch leaving unidentified Sceptres/Wands/gear behind, defer to Phase C
+                    // so the bot buys the remaining Wisdom Scrolls from the vendor and evaluates every item!
+                    if ((scrollsExhaustedMidBatch || remainingUnid > 0) && !allowVendorScrollBuy && !usedHoodedOne && inv.Gold >= 25)
+                    {
+                        _ctx.Log($"[MISSION][IDENTIFY] 中途卷轴用尽仍有 {Math.Max(1, remainingUnid)} 件未鉴定装备 (金币={inv.Gold})，前往商人补买卷轴后继续鉴定与换装");
+                        needsScrollBuyInPhaseC = true;
+                        return;
                     }
                 }
             }
@@ -1614,15 +1644,24 @@ public sealed class MissionApi
                     var parsed = Poe2ItemTextParser.Parse(raw);
                     if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
                     {
-                        // Jitter cursor off-pixel and back to force PoE2 WM_MOUSEMOVE tooltip refresh
+                        // Jitter cursor off-pixel and sweep upper/center points to force PoE2 WM_MOUSEMOVE tooltip refresh
                         _ctx.EffectiveInput.MouseMove(Math.Max(12, pt.Value.Sx - 10), Math.Max(12, pt.Value.Sy - 10));
                         _ctx.Sleep(45);
                         raw = TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy);
                         parsed = Poe2ItemTextParser.Parse(raw);
+                        if (parsed is null && equipSlots.TryGetValue(slot.ToString(), out var eqRect) && eqRect.IsOccupied)
+                        {
+                            raw = TryCopyItemTextAt(pt.Value.Sx, Math.Max(12, pt.Value.Sy - 28));
+                            parsed = Poe2ItemTextParser.Parse(raw);
+                        }
                     }
                     equippedCache[slot] = parsed;
                     return parsed;
                 }
+
+                // Never treat a memory-confirmed occupied MainHand/OffHand slot as empty if Ctrl+C failed to read it!
+                bool IsSlotOccupiedButUnreadable(EquipmentSlot slot) =>
+                    equipSlots.TryGetValue(slot.ToString(), out var r) && r.IsOccupied && GetEquippedSlot(slot) is null;
 
                 // For Wand/Spear + Sceptre profiles: if a Sceptre is sitting in MainHand while OffHand is empty,
                 // relocate it to OffHand first so MainHand is open to equip a Wand/Spear (preserving +100 Spirit!).
@@ -1663,6 +1702,12 @@ public sealed class MissionApi
                     var decision = Poe2ItemTextParser.DecideUpgrade(profile, baseChar, cand, eqPrimary, eqSecondary, mhCtx, ohCtx);
                     if (!decision.ShouldEquip)
                         continue;
+                    if (decision.TargetSlot is EquipmentSlot.MainHand or EquipmentSlot.OffHand
+                        && IsSlotOccupiedButUnreadable(decision.TargetSlot))
+                    {
+                        _ctx.Log($"[MISSION][EQUIP] 槽位 [{decision.TargetSlot}] 内存已占用但 Ctrl+C 未读出原装，跳过盲目覆盖以保护现有武器");
+                        continue;
+                    }
 
                     if (!bestBySlot.TryGetValue(decision.TargetSlot, out var curBest)
                         || decision.ScoreDelta > curBest.Decision.ScoreDelta)
@@ -1745,10 +1790,10 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseMove(snap.WindowX + 40, snap.WindowY + 40);
                     _ctx.Sleep(160);
                     var postSwapInv = _ctx.Snap().InventoryUi;
-                    if (preEquipItems > 0 && postSwapInv is { IsInventoryOpen: true }
-                        && postSwapInv.Items.Count < preEquipItems)
+                    if ((postSwapInv?.HasCursorItem == true)
+                        || (preEquipItems > 0 && postSwapInv is { IsInventoryOpen: true } && postSwapInv.Items.Count < preEquipItems))
                     {
-                        var confirmedCursorItem = oldName != "空" || !swapConfirmed;
+                        var confirmedCursorItem = (postSwapInv?.HasCursorItem == true) || oldName != "空" || !swapConfirmed;
                         _ctx.TryParkStuckCursorItemInBag($"mission.equip.park({oldName})", keepInventoryOpen: true, allowSwapPark: confirmedCursorItem);
                     }
 
@@ -2695,6 +2740,10 @@ public sealed class MissionApi
             }
             if (_ctx.Snap().InventoryUi?.IsInventoryOpen != true)
                 return;
+
+            // Park any lingering cursor-held item before right-clicking Uncut Gems (PoE2 ignores right-clicks while holding an item!)
+            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                _ctx.TryParkStuckCursorItemInBag("mission.prepareCombat.pre_gem_cursor", keepInventoryOpen: true, allowSwapPark: true);
 
             var bagGems = ScanBagGemsWhileInventoryOpen();
             if (bagGems.Count == 0)

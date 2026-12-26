@@ -372,15 +372,25 @@ internal sealed class ScriptHostContext
 
             var beforeOcc = inv.OccupiedCells;
             var beforeCount = inv.Items.Count;
+            var hadLiveCursorItem = inv.HasCursorItem;
+            // Live-verified via UiRoot[135]: when we have a live memory cursor read and it confirms the cursor
+            // is already empty (and not called from a ConfirmDialog modal), skip unnecessary bag clicks immediately.
+            if (IsLiveNativeInput && !hadLiveCursorItem && !allowSwapPark && !caller.StartsWith("modal:", StringComparison.Ordinal))
+                return false;
+
             var scale = s.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
             var winW = Math.Max(800, s.WindowWidth);
             var winH = Math.Max(600, s.WindowHeight);
 
             bool TryDirectEmptyDrop(ref int curBeforeOcc, ref int curBeforeCount, string phaseTag)
             {
-                (int W, int H)[] sizes = [(2, 4), (2, 3), (2, 2), (1, 4), (1, 3), (1, 2), (1, 1)];
+                var sizeList = new List<(int W, int H)>(8);
+                if (inv.HasCursorItem && inv.CursorItemCellsW is >= 1 and <= 4 && inv.CursorItemCellsH is >= 1 and <= 4)
+                    sizeList.Add((inv.CursorItemCellsW, inv.CursorItemCellsH));
+                foreach (var sz in new (int W, int H)[] { (2, 4), (2, 3), (2, 2), (1, 4), (1, 3), (1, 2), (1, 1) })
+                    if (!sizeList.Contains(sz)) sizeList.Add(sz);
                 var triedPixels = new HashSet<(int Sx, int Sy)>();
-                foreach (var (w, h) in sizes)
+                foreach (var (w, h) in sizeList)
                 {
                     CancellationToken.ThrowIfCancellationRequested();
                     var curSnap = Snap();
@@ -405,8 +415,10 @@ internal sealed class ScriptHostContext
                     Sleep(190);
 
                     var afterInv = Snap().InventoryUi;
-                    if (afterInv is { IsInventoryOpen: true }
-                        && (afterInv.OccupiedCells > curBeforeOcc || afterInv.Items.Count > curBeforeCount))
+                    var cursorCleared = hadLiveCursorItem && afterInv is { HasCursorItem: false };
+                    var occGrew = afterInv is { IsInventoryOpen: true }
+                        && (afterInv.OccupiedCells > curBeforeOcc || afterInv.Items.Count > curBeforeCount);
+                    if (afterInv is { IsInventoryOpen: true } && (cursorCleared || (occGrew && !afterInv.HasCursorItem)))
                     {
                         Log($"[CURSOR-GUARD] 检测到鼠标吸附道具，已安全放回背包空格 ({slot.Value.Col},{slot.Value.Row}) [size={w}x{h}, occ={curBeforeOcc}->{afterInv.OccupiedCells}, {phaseTag}caller={caller}]");
                         curBeforeOcc = afterInv.OccupiedCells;
@@ -421,9 +433,9 @@ internal sealed class ScriptHostContext
                 return true;
 
             // Phase 2 (Fragmented Bag Swap-Park): ONLY run when an item is confirmed held on the cursor
-            // (never click an existing bag item when probing an empty cursor!).
+            // (UiRoot[135] HasCursorItem OR ConfirmDialog OR swap into an occupied slot).
             var curInv2 = Snap().InventoryUi;
-            if (allowSwapPark && curInv2 is { IsInventoryOpen: true, FreeCells: >= 4 })
+            if ((allowSwapPark || curInv2?.HasCursorItem == true) && curInv2 is { IsInventoryOpen: true, FreeCells: >= 4 })
             {
                 (int W, int H)[] swapSizes = [(2, 4), (2, 3), (2, 2)];
                 foreach (var (sw, sh) in swapSizes)

@@ -14596,7 +14596,7 @@ internal static class ScriptSelfTest
                 稀有度: 魔法
                 火花的電流長杖
                 --------
-                需求: 等級 5
+                需求: 等級 4
                 --------
                 所有閃電法術技能等級 +1
                 增加 24% 法術傷害
@@ -14644,6 +14644,63 @@ internal static class ScriptSelfTest
             var filteredRot = CombatPrepPlanner.BuildLiveSyncedCombatRotation(witchBuild, null, 8, unarmedBar);
             Assert(filteredRot.Count == 2 && !filteredRot.Any(r => r.Key == "RMB"),
                 $"Part 4l7d4f: Ranged Witch rotation must exclude UnarmedDefaultSkill when spells exist, got [{string.Join(",", filteredRot.Select(r => r.Key + "=" + r.Name))}]");
+
+            // 4l7d4g: Class-aware gear comparison (Witch vs Huntress Spear / Warrior Armour / ES Robe; Ranger vs Wand / Int Robe)
+            const string huntressSpearRaw = """
+                物品種類: 長矛
+                稀有度: 魔法
+                硬木長矛
+                --------
+                物理傷害: 12-22
+                需求: 等級 4
+                """;
+            const string highStrPlateRaw = """
+                物品種類: 身體護甲
+                稀有度: 稀有
+                戰士重鎧
+                --------
+                護甲: 85
+                需求: 等級 6, 力量 26
+                --------
+                +24 最大生命
+                """;
+            const string witchEsRobeRaw = """
+                物品種類: 身體護甲
+                稀有度: 魔法
+                學徒長袍
+                --------
+                能量護盾: 38
+                需求: 等級 4, 智慧 16
+                --------
+                +18 最大生命
+                """;
+            const string lowStrArmourRaw = """
+                物品種類: 身體護甲
+                稀有度: 魔法
+                輕型胸甲
+                --------
+                護甲: 38
+                需求: 等級 4
+                --------
+                +18 最大生命
+                """;
+            var pSpear4g = Poe2ItemTextParser.Parse(huntressSpearRaw)!;
+            var pHighStrPlate4g = Poe2ItemTextParser.Parse(highStrPlateRaw)!;
+            var pEsRobe4g = Poe2ItemTextParser.Parse(witchEsRobeRaw)!;
+            var pLowArmour4g = Poe2ItemTextParser.Parse(lowStrArmourRaw)!;
+            var witchLv8Char = new CharacterState { ProfileId = witchBuild.Id, ClassName = "Witch", Level = 8, BaseAttributes = new AttributeSet(7, 7, 15) };
+            witchLv8Char.KnownMissingFields.Add("EquippedItems");
+            var witchSpearReject = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchLv8Char, pSpear4g, null, null, null, pSceptre4c);
+            var witchShieldReject = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchLv8Char, pTowerShield4c, null, null, pWand4c, null);
+            var witchStrPlateReject = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchLv8Char, pHighStrPlate4g, null, null, null, null);
+            var witchWandReplacesSpear = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchLv8Char, pWand4c, pSpear4g, null, pSpear4g, pSceptre4c);
+            var witchEsOverArmour = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchLv8Char, pEsRobe4g, pLowArmour4g, null, null, null);
+            var deadeyeWandReject = Poe2ItemTextParser.DecideUpgrade(deadeyeProfile, lv5Char, pWand4c, null, null, null, null);
+            Assert(!witchSpearReject.ShouldEquip && !witchShieldReject.ShouldEquip && !witchStrPlateReject.ShouldEquip
+                && witchWandReplacesSpear.ShouldEquip && witchWandReplacesSpear.TargetSlot == EquipmentSlot.MainHand
+                && witchEsOverArmour.ShouldEquip
+                && !deadeyeWandReject.ShouldEquip,
+                $"Part 4l7d4g: Class-aware gear rules failed (witchSpear={witchSpearReject.ShouldEquip}, witchShield={witchShieldReject.ShouldEquip}, witchStrPlate={witchStrPlateReject.ShouldEquip}, wandOverSpear={witchWandReplacesSpear.ShouldEquip}, esOverArmour={witchEsOverArmour.ShouldEquip}, deadeyeWand={deadeyeWandReject.ShouldEquip})");
 
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """

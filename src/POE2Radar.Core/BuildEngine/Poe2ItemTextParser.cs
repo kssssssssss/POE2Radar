@@ -249,14 +249,32 @@ public static partial class Poe2ItemTextParser
                         reqDex = Math.Max(0, (int)Math.Round(dexVal));
                     else if (TryReadPrefixedValue(line, ["Int:", "Intelligence:", "智慧:", "智慧：", "智力:", "智力："], out var intStr) && TryReadFirstNumber(intStr, out var intVal))
                         reqInt = Math.Max(0, (int)Math.Round(intVal));
+                    else
+                    {
+                        // Single-line requirements header (e.g. "需求: 等級 6, 力量 26" or "Requires Level 6, 26 Str")
+                        if (ContainsAny(line, ["Level", "等級", "等级"]) && TryReadNumberAfter(line, ["Level", "等級", "等级"], out var rlv0))
+                            reqLevel = Math.Max(reqLevel, (int)Math.Round(rlv0));
+                        if (ContainsAny(line, ["Str", "Strength", "力量"]) && TryReadNumberAfter(line, ["Strength", "Str", "力量"], out var rstr0))
+                            reqStr = Math.Max(reqStr, (int)Math.Round(rstr0));
+                        if (ContainsAny(line, ["Dex", "Dexterity", "敏捷"]) && TryReadNumberAfter(line, ["Dexterity", "Dex", "敏捷"], out var rdex0))
+                            reqDex = Math.Max(reqDex, (int)Math.Round(rdex0));
+                        if (ContainsAny(line, ["Int", "Intelligence", "智慧", "智力"]) && TryReadNumberAfter(line, ["Intelligence", "Int", "智慧", "智力"], out var rint0))
+                            reqInt = Math.Max(reqInt, (int)Math.Round(rint0));
+                    }
                     continue;
                 }
 
-                // Inline single-line requirements (e.g. "Requires Level 4, 12 Dex")
+                // Inline single-line requirements (e.g. "Requires Level 4, 12 Dex" or "需求: 等級 6, 力量 26")
                 if (line.StartsWith("Requires ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("需求", StringComparison.Ordinal))
                 {
                     if (ContainsAny(line, ["Level", "等級", "等级"]) && TryReadNumberAfter(line, ["Level", "等級", "等级"], out var rlv))
                         reqLevel = Math.Max(reqLevel, (int)Math.Round(rlv));
+                    if (ContainsAny(line, ["Str", "Strength", "力量"]) && TryReadNumberAfter(line, ["Strength", "Str", "力量"], out var rstr))
+                        reqStr = Math.Max(reqStr, (int)Math.Round(rstr));
+                    if (ContainsAny(line, ["Dex", "Dexterity", "敏捷"]) && TryReadNumberAfter(line, ["Dexterity", "Dex", "敏捷"], out var rdex))
+                        reqDex = Math.Max(reqDex, (int)Math.Round(rdex));
+                    if (ContainsAny(line, ["Int", "Intelligence", "智慧", "智力"]) && TryReadNumberAfter(line, ["Intelligence", "Int", "智慧", "智力"], out var rint))
+                        reqInt = Math.Max(reqInt, (int)Math.Round(rint));
                     continue;
                 }
 
@@ -376,7 +394,7 @@ public static partial class Poe2ItemTextParser
         }
 
         // Rattling Sceptre base type check (grants free Skeletal Warriors even if header phrasing varies)
-        if (ContainsAny(baseType, ["Rattling Sceptre", "震顫權杖", "震颤权杖"]) && grantedFreeMinions == 0)
+        if (ContainsAny(baseType, ["Rattling Sceptre", "雜響權杖", "杂响权杖", "震顫權杖", "震颤权杖"]) && grantedFreeMinions == 0)
         {
             grantedSkillIds.Add("skeletal_warrior");
             grantedFreeMinions = 2;
@@ -730,9 +748,159 @@ public static partial class Poe2ItemTextParser
             $"Vendor gain insufficient for gold spend ({baseDecision.ReasonEn})");
     }
 
+    public sealed record ClassGearAffinity(
+        string ClassName,
+        string PrimaryStat,
+        double StrPerLevel,
+        double DexPerLevel,
+        double IntPerLevel,
+        double ArmourWeight,
+        double EvasionWeight,
+        double EnergyShieldWeight,
+        string[] PreferredMainWeapons,
+        string[] RejectedMainWeapons,
+        string[] AllowedOffHands);
+
+    /// <summary>
+    /// Typed class-identity affinity table for PoE2 classes so weapon selection, offhand filtering,
+    /// attribute requirement realism, and Armour/Evasion/EnergyShield defence scoring always respect
+    /// the character's actual class (e.g. Witch = INT/ES + Wand/Sceptre, Ranger = DEX/Evasion + Bow/Quiver).
+    /// </summary>
+    public static ClassGearAffinity ResolveClassGearAffinity(BuildProfile profile)
+    {
+        var cls = (profile.ClassName ?? "").Trim();
+        var isMinion = profile.Scaling.PrimaryOffenseMode.Equals("Minion", StringComparison.OrdinalIgnoreCase)
+            || profile.ArchetypeTags.Any(t => t.Contains("Minion", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("Summoner", StringComparison.OrdinalIgnoreCase));
+
+        if (cls.Equals("Witch", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Witch",
+                PrimaryStat: "Int",
+                StrPerLevel: 1.0, DexPerLevel: 1.0, IntPerLevel: 4.0,
+                ArmourWeight: 0.20, EvasionWeight: 0.25, EnergyShieldWeight: 1.35,
+                PreferredMainWeapons: isMinion ? ["Wand", "Sceptre"] : ["Wand", "Staff", "Sceptre"],
+                RejectedMainWeapons: ["Spear", "Bow", "Crossbow", "Quarterstaff", "Mace", "Sword", "Axe", "Dagger", "Claw", "Flail", "OneHandWeapon", "TwoHandWeapon", "TalismanWeapon"],
+                AllowedOffHands: isMinion ? ["Sceptre", "Focus"] : ["Sceptre", "Focus"]);
+        }
+        if (cls.Equals("Sorceress", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Sorceress",
+                PrimaryStat: "Int",
+                StrPerLevel: 1.0, DexPerLevel: 1.0, IntPerLevel: 4.0,
+                ArmourWeight: 0.20, EvasionWeight: 0.25, EnergyShieldWeight: 1.35,
+                PreferredMainWeapons: ["Wand", "Staff"],
+                RejectedMainWeapons: ["Spear", "Bow", "Crossbow", "Quarterstaff", "Mace", "Sword", "Axe", "Dagger", "Claw", "Flail", "OneHandWeapon", "TwoHandWeapon", "TalismanWeapon"],
+                AllowedOffHands: ["Focus", "Sceptre"]);
+        }
+        if (cls.Equals("Ranger", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Ranger",
+                PrimaryStat: "Dex",
+                StrPerLevel: 1.0, DexPerLevel: 4.0, IntPerLevel: 1.0,
+                ArmourWeight: 0.25, EvasionWeight: 1.35, EnergyShieldWeight: 0.25,
+                PreferredMainWeapons: ["Bow"],
+                RejectedMainWeapons: ["Wand", "Sceptre", "Staff", "Mace", "Axe", "TwoHandWeapon", "OneHandWeapon", "Quarterstaff"],
+                AllowedOffHands: ["Quiver"]);
+        }
+        if (cls.Equals("Huntress", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Huntress",
+                PrimaryStat: "Dex",
+                StrPerLevel: 1.0, DexPerLevel: 4.0, IntPerLevel: 1.0,
+                ArmourWeight: 0.25, EvasionWeight: 1.35, EnergyShieldWeight: 0.25,
+                PreferredMainWeapons: ["Spear", "Bow"],
+                RejectedMainWeapons: ["Wand", "Sceptre", "Staff", "Mace", "Axe", "TwoHandWeapon"],
+                AllowedOffHands: ["Buckler", "Shield", "Quiver"]);
+        }
+        if (cls.Equals("Monk", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Monk",
+                PrimaryStat: "DexInt",
+                StrPerLevel: 1.0, DexPerLevel: 2.8, IntPerLevel: 2.8,
+                ArmourWeight: 0.25, EvasionWeight: 1.15, EnergyShieldWeight: 1.15,
+                PreferredMainWeapons: ["Quarterstaff"],
+                RejectedMainWeapons: ["Bow", "Crossbow", "Wand", "Sceptre", "Staff", "Mace", "Axe"],
+                AllowedOffHands: []);
+        }
+        if (cls.Equals("Mercenary", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Mercenary",
+                PrimaryStat: "StrDex",
+                StrPerLevel: 2.8, DexPerLevel: 2.8, IntPerLevel: 1.0,
+                ArmourWeight: 1.15, EvasionWeight: 1.15, EnergyShieldWeight: 0.20,
+                PreferredMainWeapons: ["Crossbow"],
+                RejectedMainWeapons: ["Wand", "Sceptre", "Staff", "Bow", "Quarterstaff"],
+                AllowedOffHands: []);
+        }
+        if (cls.Equals("Warrior", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ClassGearAffinity(
+                ClassName: "Warrior",
+                PrimaryStat: "Str",
+                StrPerLevel: 4.0, DexPerLevel: 1.0, IntPerLevel: 1.0,
+                ArmourWeight: 1.35, EvasionWeight: 0.25, EnergyShieldWeight: 0.20,
+                PreferredMainWeapons: ["OneHandWeapon", "TwoHandWeapon", "Mace"],
+                RejectedMainWeapons: ["Wand", "Sceptre", "Staff", "Bow", "Crossbow", "Quarterstaff"],
+                AllowedOffHands: ["Shield"]);
+        }
+
+        return new ClassGearAffinity(
+            ClassName: cls,
+            PrimaryStat: "Balanced",
+            StrPerLevel: 2.5, DexPerLevel: 2.5, IntPerLevel: 2.5,
+            ArmourWeight: 0.8, EvasionWeight: 0.8, EnergyShieldWeight: 0.8,
+            PreferredMainWeapons: [],
+            RejectedMainWeapons: [],
+            AllowedOffHands: []);
+    }
+
+    private static AttributeSet EstimateClassAttributes(BuildProfile profile, CharacterState ch)
+    {
+        var aff = ResolveClassGearAffinity(profile);
+        var lv = Math.Max(1, ch.Level);
+        var estStr = Math.Max(ch.BaseAttributes.Strength, (int)Math.Round(profile.BaseAttributes.Strength + lv * aff.StrPerLevel));
+        var estDex = Math.Max(ch.BaseAttributes.Dexterity, (int)Math.Round(profile.BaseAttributes.Dexterity + lv * aff.DexPerLevel));
+        var estInt = Math.Max(ch.BaseAttributes.Intelligence, (int)Math.Round(profile.BaseAttributes.Intelligence + lv * aff.IntPerLevel));
+        return new AttributeSet(estStr, estDex, estInt);
+    }
+
+    private static double ComputeClassDefenceAffinityScore(ClassGearAffinity aff, EquipmentItem item)
+    {
+        if (item.Slot is not (EquipmentSlot.Helm or EquipmentSlot.BodyArmour or EquipmentSlot.Gloves or EquipmentSlot.Boots))
+            return 0.0;
+
+        var arm = item.Stats.Armour;
+        var eva = item.Stats.Evasion;
+        var es = item.Stats.EnergyShield;
+        var total = arm + eva + es;
+        if (total <= 0.1) return 0.0;
+
+        var weighted = (arm * aff.ArmourWeight + eva * aff.EvasionWeight + es * aff.EnergyShieldWeight) / total;
+        // Neutral baseline = 0.80; strong class-matching base (e.g. pure ES on Witch -> 1.35) gets +14,
+        // pure off-class base (e.g. pure Armour on Witch -> 0.20) gets -15.
+        return (weighted - 0.80) * 25.0;
+    }
+
+    private static bool IsOffClassMainWeapon(ClassGearAffinity aff, string? itemType)
+    {
+        if (string.IsNullOrWhiteSpace(itemType) || aff.RejectedMainWeapons.Length == 0)
+            return false;
+        return aff.RejectedMainWeapons.Any(r =>
+            itemType.Equals(r, StringComparison.OrdinalIgnoreCase)
+            || itemType.Contains(r, StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>
     /// Decides whether <paramref name="candidate"/> is a net build upgrade over the currently equipped
-    /// item(s) using <see cref="EquipmentEvaluator.CompareSwap"/> plus build weapon-type and level guards.
+    /// item(s) using <see cref="EquipmentEvaluator.CompareSwap"/> plus class-aware weapon, offhand,
+    /// attribute-budget, defence-affinity, and level guards.
     /// </summary>
     public static TownGearUpgradeDecision DecideUpgrade(
         BuildProfile profile,
@@ -758,8 +926,25 @@ public static partial class Poe2ItemTextParser
                 $"Requires Lv {candItem.RequiredLevel} > current Lv {charLevel}");
         }
 
-        // Enforce build weapon & offhand compatibility so a Bow build never equips a Mace/Sceptre
-        // and a Witch Minion build never equips a Bow/Quiver or a 2H Staff that strips her +100 Spirit Sceptre.
+        var classAffinity = ResolveClassGearAffinity(profile);
+        var estAttrs = baseCharacter.KnownMissingFields.Contains("EquippedItems")
+            ? EstimateClassAttributes(profile, baseCharacter)
+            : baseCharacter.BaseAttributes;
+
+        // Class-aware attribute requirement guard: prevent an INT Witch from trying to equip high-STR Warrior
+        // plate/shields or high-DEX Huntress/Ranger bows/spears/leather (and vice-versa for Ranger/Warrior).
+        var reqAttrs = candItem.RequiredAttributes;
+        if (reqAttrs.Strength > estAttrs.Strength
+            || reqAttrs.Dexterity > estAttrs.Dexterity
+            || reqAttrs.Intelligence > estAttrs.Intelligence)
+        {
+            return new TownGearUpgradeDecision(false, candItem.Slot, SwapVerdict.BlockedByRequirements,
+                $"不符合职业 {classAffinity.ClassName} 属性预算（需求 力{reqAttrs.Strength}/敏{reqAttrs.Dexterity}/智{reqAttrs.Intelligence}，估算 {estAttrs.Strength}/{estAttrs.Dexterity}/{estAttrs.Intelligence}）",
+                $"Exceeds {classAffinity.ClassName} attribute budget (req {reqAttrs.Strength}/{reqAttrs.Dexterity}/{reqAttrs.Intelligence} vs est {estAttrs.Strength}/{estAttrs.Dexterity}/{estAttrs.Intelligence})");
+        }
+
+        // Enforce class & build weapon / offhand compatibility so a Witch never equips a Huntress Spear or
+        // Warrior Shield or 2H Staff that strips her +100 Spirit Sceptre, and a Bow Ranger never equips a Wand/Mace.
         var targetSlot = candItem.Slot;
         var isBowProfile = profile.PrimaryWeaponTypes.Any(w => w.Contains("Bow", StringComparison.OrdinalIgnoreCase) && !w.Contains("Crossbow", StringComparison.OrdinalIgnoreCase));
         var isSceptreProfile = profile.PrimaryWeaponTypes.Any(w => w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase));
@@ -771,13 +956,10 @@ public static partial class Poe2ItemTextParser
                 || t.Contains("Spirit", StringComparison.OrdinalIgnoreCase)));
         var hasOneHandMainPairing = profile.PrimaryWeaponTypes.Any(w =>
             w.Contains("Wand", StringComparison.OrdinalIgnoreCase)
-            || w.Contains("Spear", StringComparison.OrdinalIgnoreCase));
+            || (w.Contains("Spear", StringComparison.OrdinalIgnoreCase) && !IsOffClassMainWeapon(classAffinity, "Spear")));
 
         if (candItem.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase) && isSceptreProfile)
         {
-            // In PoE2, Sceptres pair in OffHand alongside a 1H Wand/Spear. Route Sceptre to OffHand whenever
-            // MainHand is not already a Sceptre (and not 2H), including when MainHand is temporarily empty on a
-            // Wand/Spear+Sceptre profile, so MainHand stays open for Wand/Spear instead of locking out Wands.
             var mhType = equippedMainHandContext?.Equipment?.ItemType ?? "";
             if (!mhType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase)
                 && equippedMainHandContext?.Equipment?.IsTwoHanded != true
@@ -789,8 +971,15 @@ public static partial class Poe2ItemTextParser
             }
         }
 
-        if (targetSlot == EquipmentSlot.MainHand && profile.PrimaryWeaponTypes.Count > 0)
+        if (targetSlot == EquipmentSlot.MainHand)
         {
+            if (IsOffClassMainWeapon(classAffinity, candItem.ItemType))
+            {
+                return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade,
+                    $"主手武器 {candItem.ItemType} 不符合职业 {classAffinity.ClassName} 定位",
+                    $"MainHand {candItem.ItemType} does not match class {classAffinity.ClassName}");
+            }
+
             if (candItem.IsTwoHanded && !isBowProfile && (isMinionSceptreProfile
                 || string.Equals(equippedOffHandContext?.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)))
             {
@@ -799,8 +988,9 @@ public static partial class Poe2ItemTextParser
                     $"2H {candItem.ItemType} rejected for Sceptre/Minion build (would unequip OffHand Sceptre)");
             }
 
-            if (!profile.PrimaryWeaponTypes.Any(w => candItem.ItemType.Contains(w, StringComparison.OrdinalIgnoreCase)
-                                                  || w.Contains(candItem.ItemType, StringComparison.OrdinalIgnoreCase)))
+            if (profile.PrimaryWeaponTypes.Count > 0
+                && !profile.PrimaryWeaponTypes.Any(w => candItem.ItemType.Contains(w, StringComparison.OrdinalIgnoreCase)
+                                                     || w.Contains(candItem.ItemType, StringComparison.OrdinalIgnoreCase)))
             {
                 return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade,
                     $"主手类型 {candItem.ItemType} 不符合当前流派武器 ({string.Join("/", profile.PrimaryWeaponTypes)})",
@@ -814,6 +1004,13 @@ public static partial class Poe2ItemTextParser
                 return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade, "非弓流派不装备箭袋", "Quiver rejected for non-bow build");
             if (!isQuiver && isBowProfile)
                 return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade, "弓流派副手仅装备箭袋", "Non-quiver offhand rejected for bow build");
+            if (classAffinity.AllowedOffHands.Length > 0
+                && !classAffinity.AllowedOffHands.Any(a => candItem.ItemType.Equals(a, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade,
+                    $"副手类型 {candItem.ItemType} 不符合职业 {classAffinity.ClassName} 副手定位 ({string.Join("/", classAffinity.AllowedOffHands)})",
+                    $"OffHand {candItem.ItemType} does not match class {classAffinity.ClassName} offhand ({string.Join("/", classAffinity.AllowedOffHands)})");
+            }
             if (equippedMainHandContext?.Equipment is { IsTwoHanded: true } mh2h
                 && !(mh2h.ItemType.Contains("Bow", StringComparison.OrdinalIgnoreCase) && isQuiver))
             {
@@ -832,16 +1029,32 @@ public static partial class Poe2ItemTextParser
 
             var c1 = candItem.Clone(); c1.Slot = EquipmentSlot.Ring1;
             var c2 = candItem.Clone(); c2.Slot = EquipmentSlot.Ring2;
-            var d1 = EvaluateSingleSlot(profile, baseCharacter, c1, equippedPrimary.Equipment, equippedMainHandContext?.Equipment, equippedOffHandContext?.Equipment);
-            var d2 = EvaluateSingleSlot(profile, baseCharacter, c2, equippedSecondary.Equipment, equippedMainHandContext?.Equipment, equippedOffHandContext?.Equipment);
+            var d1 = EvaluateSingleSlot(profile, baseCharacter, classAffinity, c1, equippedPrimary.Equipment, equippedMainHandContext?.Equipment, equippedOffHandContext?.Equipment);
+            var d2 = EvaluateSingleSlot(profile, baseCharacter, classAffinity, c2, equippedSecondary.Equipment, equippedMainHandContext?.Equipment, equippedOffHandContext?.Equipment);
             return d2.ScoreDelta > d1.ScoreDelta ? d2 : d1;
         }
 
-        // Empty equipment slot (for any valid matching piece) -> immediate upgrade, ranked by build fit
-        // so best-per-slot selection picks a Sceptre/Focus/Rare over a white 2x4 Tower Shield on the first swap!
+        // Replacing an off-class MainHand weapon (e.g. Witch accidentally holding a Huntress Spear) with a true
+        // class-matching weapon (e.g. Wand) is an immediate priority upgrade!
+        if (targetSlot == EquipmentSlot.MainHand
+            && equippedPrimary?.Equipment is { } curMhEq
+            && IsOffClassMainWeapon(classAffinity, curMhEq.ItemType)
+            && !IsOffClassMainWeapon(classAffinity, candItem.ItemType))
+        {
+            return new TownGearUpgradeDecision(true, targetSlot, SwapVerdict.Upgrade,
+                $"替换跨职业主手 {curMhEq.ItemType} 为本职业武器 {candItem.ItemType} ({candidate.Name})",
+                $"Replacing off-class {curMhEq.ItemType} with class weapon {candItem.ItemType} ({candidate.Name})", 120.0);
+        }
+
+        // Empty equipment slot (for any valid class-matching piece) -> immediate upgrade, ranked by class & build fit
         if (equippedPrimary?.Equipment is null)
         {
-            var emptyRank = 50.0;
+            var emptyRank = 50.0 + ComputeClassDefenceAffinityScore(classAffinity, candItem);
+            if (targetSlot == EquipmentSlot.MainHand
+                && classAffinity.PreferredMainWeapons.Any(w => candItem.ItemType.Equals(w, StringComparison.OrdinalIgnoreCase)))
+            {
+                emptyRank += 120.0;
+            }
             if (targetSlot == EquipmentSlot.OffHand && isSceptreProfile)
             {
                 if (candItem.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
@@ -854,33 +1067,28 @@ public static partial class Poe2ItemTextParser
             else if (candidate.Rarity.Equals("Magic", StringComparison.OrdinalIgnoreCase)) emptyRank += 10.0;
             emptyRank += Math.Min(30.0, candItem.RequiredLevel * 1.5 + candidate.ModLineCount * 3.0);
             return new TownGearUpgradeDecision(true, targetSlot, SwapVerdict.Upgrade,
-                $"槽位 {targetSlot} 为空，直接装备 {candidate.Name}",
-                $"Slot {targetSlot} is empty; equipping {candidate.Name}", emptyRank);
+                $"槽位 {targetSlot} 为空，直接装备本职业适配装备 {candidate.Name}",
+                $"Slot {targetSlot} is empty; equipping class-fit {candidate.Name}", emptyRank);
         }
 
-        return EvaluateSingleSlot(profile, baseCharacter, candItem, equippedPrimary.Equipment,
+        return EvaluateSingleSlot(profile, baseCharacter, classAffinity, candItem, equippedPrimary.Equipment,
             equippedMainHandContext?.Equipment, equippedOffHandContext?.Equipment);
     }
 
     private static TownGearUpgradeDecision EvaluateSingleSlot(
         BuildProfile profile,
         CharacterState baseCharacter,
+        ClassGearAffinity classAffinity,
         EquipmentItem candidate,
         EquipmentItem currentEquipped,
         EquipmentItem? mainHandCtx,
         EquipmentItem? offHandCtx)
     {
         var sim = baseCharacter.Clone();
-        // When running live without full attribute memory reads, provide a level-appropriate attribute budget
-        // so EquipmentEvaluator scores the actual combat/survival gain while closed-loop PoE2 equip enforces exact reqs.
+        // When running live without full attribute memory reads, use class-scaled attribute estimates
+        // (primary stat scales 4/lv, off-class stats scale 1/lv) rather than flat uniform stats across all classes.
         if (sim.KnownMissingFields.Contains("EquippedItems"))
-        {
-            var estAttr = Math.Max(20, 12 + sim.Level * 4);
-            sim.BaseAttributes = new AttributeSet(
-                Math.Max(sim.BaseAttributes.Strength, estAttr),
-                Math.Max(sim.BaseAttributes.Dexterity, estAttr),
-                Math.Max(sim.BaseAttributes.Intelligence, estAttr));
-        }
+            sim.BaseAttributes = EstimateClassAttributes(profile, sim);
 
         var curClone = currentEquipped.Clone();
         curClone.Slot = candidate.Slot;
@@ -891,11 +1099,20 @@ public static partial class Poe2ItemTextParser
             sim.EquippedItems[EquipmentSlot.OffHand] = offHandCtx.Clone();
 
         var cmp = EquipmentEvaluator.CompareSwap(profile, sim, candidate);
-        var scoreDelta = cmp.DpsDeltaPct + cmp.EhpDeltaPct + cmp.MovementSpeedDelta;
-        var shouldEquip = cmp.Verdict == SwapVerdict.Upgrade;
-        var zh = cmp.Reasons.LastOrDefault()?.Zh ?? cmp.Verdict.ToString();
-        var en = cmp.Reasons.LastOrDefault()?.En ?? cmp.Verdict.ToString();
-        return new TownGearUpgradeDecision(shouldEquip, candidate.Slot, cmp.Verdict, zh, en, scoreDelta);
+        var affinityDelta = ComputeClassDefenceAffinityScore(classAffinity, candidate)
+            - ComputeClassDefenceAffinityScore(classAffinity, currentEquipped);
+        var scoreDelta = cmp.DpsDeltaPct + cmp.EhpDeltaPct + cmp.MovementSpeedDelta + affinityDelta;
+
+        var verdict = cmp.Verdict;
+        if (verdict == SwapVerdict.Sidegrade && affinityDelta >= 12.0 && cmp.NewlyBrokenRequirements.Count == 0)
+            verdict = SwapVerdict.Upgrade;
+        else if (verdict == SwapVerdict.Upgrade && affinityDelta <= -12.0 && scoreDelta < 5.0)
+            verdict = SwapVerdict.Sidegrade;
+
+        var shouldEquip = verdict == SwapVerdict.Upgrade;
+        var zh = cmp.Reasons.LastOrDefault()?.Zh ?? verdict.ToString();
+        var en = cmp.Reasons.LastOrDefault()?.En ?? verdict.ToString();
+        return new TownGearUpgradeDecision(shouldEquip, candidate.Slot, verdict, zh, en, scoreDelta);
     }
 
     private static (Poe2ItemCategory Category, EquipmentSlot? Slot, string CanonicalType, bool IsTwoHanded) ClassifyItemClass(

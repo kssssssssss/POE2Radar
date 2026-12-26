@@ -364,7 +364,8 @@ public sealed class Poe2Live
         float AbsX,
         float AbsY,
         float Width,
-        float Height);
+        float Height,
+        bool IsOccupied = false);
 
     public sealed record InventoryUiInfo(
         bool IsInventoryOpen,
@@ -380,10 +381,13 @@ public sealed class Poe2Live
         float CanvasHeight = 1600f,
         UiNode? PortalHudButton = null,
         IReadOnlyDictionary<string, EquipmentSlotRect>? EquipmentSlots = null,
-        IReadOnlyList<InventorySlotItem>? VendorShopItems = null)
+        IReadOnlyList<InventorySlotItem>? VendorShopItems = null,
+        bool HasCursorItem = false,
+        int CursorItemCellsW = 0,
+        int CursorItemCellsH = 0)
     {
         public static readonly InventoryUiInfo Empty = new(
-            false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, 1600f, null, null, null);
+            false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, 1600f, null, null, null, false, 0, 0);
 
         public bool HasItemScan => IsInventoryOpen && Items.Count > 0;
         public int FreeCells => Math.Max(0, TotalCells - OccupiedCells);
@@ -3157,9 +3161,14 @@ public sealed class Poe2Live
             {
                 var (sName, bIdx, fIdx) = slotBindings[si];
                 float sx = 0f, sy = 0f, sw = 0f, sh = 0f;
+                var isSlotOccupied = false;
                 if (bIdx < bodyKids.Count)
                 {
                     var bEl = bodyKids[bIdx];
+                    // Live-verified on PoE2 UiRoot[36].5.15..32: when Inventory is open, empty slots have 2 children
+                    // (placeholder + build_planner_indicator) whereas occupied slots spawn a 3rd item widget child.
+                    if (invOpen)
+                        isSlotOccupied = ReadUiChildPtrs(bEl, 6).Count >= 3;
                     var brx = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosX);
                     var bry = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosY);
                     var brw = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Width);
@@ -3188,7 +3197,7 @@ public sealed class Poe2Live
                     }
                 }
                 if (sw >= 60f && sh >= 60f)
-                    equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh);
+                    equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh, isSlotOccupied);
             }
 
             // [36.5.39] 12x5 backpack grid (936x390 on 1600p virtual canvas).
@@ -3330,6 +3339,29 @@ public sealed class Poe2Live
             ? ReadVendorShopItems(vendorEl)
             : null;
 
+        // Live-verified on PoE2: UiRoot[135] is the cursor-held item container.
+        // Empty cursor -> kids=0, sz=(0,0); holding an item -> kids>=1, sz=(cellsW*78, cellsH*78).
+        bool hasCursorItem = false;
+        int cursorCellsW = 0, cursorCellsH = 0;
+        const int cursorPanelIdx = 135;
+        if (count > cursorPanelIdx)
+        {
+            var curEl = Ptr(first + cursorPanelIdx * 8);
+            if (curEl != 0 && IsVisible(curEl))
+            {
+                var curKids = ReadUiChildPtrs(curEl, 4);
+                var cw = ReadFiniteFloat(curEl + Poe2.UiElementTextAndRect.Width);
+                var ch = ReadFiniteFloat(curEl + Poe2.UiElementTextAndRect.Height);
+                if (curKids.Count > 0 && cw >= 20f && ch >= 20f)
+                {
+                    hasCursorItem = true;
+                    var cellUnit = gridW >= 400f ? gridW / 12f : 78f;
+                    cursorCellsW = Math.Clamp((int)MathF.Round(cw / MathF.Max(24f, cellUnit)), 1, 4);
+                    cursorCellsH = Math.Clamp((int)MathF.Round(ch / MathF.Max(24f, cellUnit)), 1, 4);
+                }
+            }
+        }
+
         return new InventoryUiInfo(
             IsInventoryOpen: invOpen,
             IsVendorWindowOpen: vendorOpen,
@@ -3344,7 +3376,10 @@ public sealed class Poe2Live
             CanvasHeight: canvasH,
             PortalHudButton: portalHudBtn,
             EquipmentSlots: equipSlots.Count > 0 ? equipSlots : null,
-            VendorShopItems: vendorShopItems);
+            VendorShopItems: vendorShopItems,
+            HasCursorItem: hasCursorItem,
+            CursorItemCellsW: cursorCellsW,
+            CursorItemCellsH: cursorCellsH);
     }
 
     /// <summary>
