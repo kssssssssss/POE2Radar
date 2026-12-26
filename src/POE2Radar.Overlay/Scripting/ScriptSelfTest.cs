@@ -12186,6 +12186,36 @@ internal static class ScriptSelfTest
             Assert(escTaps5h == 1 && tick5h2.Trace.ChosenReason.Contains("modal_dismiss_already_closed", StringComparison.Ordinal),
                 $"Part 5h2: Bucket 0 must re-check snapshot after ensureFocused and NEVER double-tap Esc into PauseMenu (taps={escTaps5h}, reason={tick5h2.Trace.ChosenReason})");
 
+            // 5h2b: Bucket 0 must enforce >= 450ms cooldown between retries and reset ConsecutiveModalDismissAttempts once closed
+            var escTaps5h2b = 0;
+            var modalOpen5h2b = true;
+            var escInput5h2b = new T77PassiveCanvasMockInput(
+                onTap: vk => { if (vk == 0x1B) escTaps5h2b++; },
+                onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { }, onMouseClick: (_, _, _) => { });
+            var escArbiter5h2b = new InputArbiter(escInput5h2b, vClock);
+            ScriptGameSnapshot Make5h2bSnap() => snap5c with
+            {
+                ModalOverlay = modalOpen5h2b ? new Poe2Live.ModalOverlayInfo(true, "遊戲已暫停", "PauseMenu", 103) : Poe2Live.ModalOverlayInfo.Closed,
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5h2b = new T73DynamicRuntime(Make5h2bSnap, escInput5h2b, vClock);
+            var session5h2b = new POE2Radar.Overlay.Combat.CombatSessionState(7411, vClock);
+            vClock.Advance(TimeSpan.FromMilliseconds(600));
+            var t5h2b1 = svc.EvaluateSingleTick(Make5h2bSnap(), world, escArbiter5h2b, spec, session5h2b, rt5h2b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(250)); // < 450ms poll window -> MUST wait, NOT re-press Esc!
+            var t5h2bWait = svc.EvaluateSingleTick(Make5h2bSnap(), world, escArbiter5h2b, spec, session5h2b, rt5h2b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(250)); // >= 500ms total -> allowed 1 retry Esc
+            var t5h2b2 = svc.EvaluateSingleTick(Make5h2bSnap(), world, escArbiter5h2b, spec, session5h2b, rt5h2b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            modalOpen5h2b = false;
+            vClock.Advance(TimeSpan.FromMilliseconds(100));
+            svc.EvaluateSingleTick(Make5h2bSnap(), world, escArbiter5h2b, spec, session5h2b, rt5h2b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(escTaps5h2b == 2
+                && t5h2b1.Trace.ChosenKey == "Esc"
+                && t5h2bWait.Trace.ChosenKey == ""
+                && t5h2b2.Trace.ChosenKey == "Esc"
+                && session5h2b.ConsecutiveModalDismissAttempts == 0,
+                $"Part 5h2b: Bucket 0 must wait >=450ms between single Esc taps and reset consecutive counter on close (taps={escTaps5h2b}, waitKey='{t5h2bWait.Trace.ChosenKey}', consec={session5h2b.ConsecutiveModalDismissAttempts})");
+
             // 5h3: Anti-16-cell oscillation + Checkpoint keepout avoidance in ComputeApproachWaypoint:
             // Wall sits 24 cells ahead (> maxStep=16), so 16-cell directGoal has clear LOS, while full target at x=170 is wall-blocked -> MUST still route around wall via A*!
             var midWallCells = Act1CombatBenchmark.CreateOpenArena(200, 140);

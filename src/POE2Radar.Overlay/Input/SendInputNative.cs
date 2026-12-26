@@ -130,6 +130,24 @@ internal static class SendInputNative
     public static extern bool SetForegroundWindow(nint hWnd);
 
     [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(nint hWnd, bool fAltTab);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindow(nint hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
@@ -160,8 +178,36 @@ internal static class SendInputNative
     public static bool FocusWindow(nint hwnd)
     {
         if (hwnd == 0) return false;
+        if (GetForegroundWindow() == hwnd) return true;
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        return SetForegroundWindow(hwnd);
+        if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd)
+            return true;
+
+        var fg = GetForegroundWindow();
+        var curTid = GetCurrentThreadId();
+        var fgTid = fg != 0 ? GetWindowThreadProcessId(fg, out _) : 0u;
+        var tgtTid = GetWindowThreadProcessId(hwnd, out _);
+        var attachedFg = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+        var attachedTgt = tgtTid != 0 && tgtTid != curTid && tgtTid != fgTid && AttachThreadInput(curTid, tgtTid, true);
+        try
+        {
+            BringWindowToTop(hwnd);
+            ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : 5 /* SW_SHOW */);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedTgt) AttachThreadInput(curTid, tgtTid, false);
+            if (attachedFg) AttachThreadInput(curTid, fgTid, false);
+        }
+
+        if (GetForegroundWindow() == hwnd)
+            return true;
+
+        // When GetForegroundWindow() == 0 (e.g. desktop/taskbar active), SwitchToThisWindow reliably activates the target.
+        SwitchToThisWindow(hwnd, true);
+        SetForegroundWindow(hwnd);
+        return GetForegroundWindow() == hwnd;
     }
 
     public static bool ResizeClientWindow(nint hwnd, int clientWidth, int clientHeight)

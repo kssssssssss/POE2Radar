@@ -168,6 +168,7 @@ public sealed class CombatSessionState
     public int LastBossFightPlayerHp { get; set; } = -1;
     public DateTime LastModalDismissUtc { get; set; } = DateTime.MinValue;
     public int ModalDismissCount { get; set; }
+    internal int ConsecutiveModalDismissAttempts { get; set; }
     internal DateTime LastWatchdogEscUtc { get; set; } = DateTime.MinValue;
     internal int ConsecutiveZeroMoveNearInteractable { get; set; }
     internal DateTime ZeroMoveStreakStartUtc { get; set; } = DateTime.MinValue;
@@ -373,6 +374,7 @@ public sealed class CombatSessionState
         LastBossFightPlayerHp = -1;
         LastModalDismissUtc = DateTime.MinValue;
         ModalDismissCount = 0;
+        ConsecutiveModalDismissAttempts = 0;
         LastWatchdogEscUtc = DateTime.MinValue;
         ConsecutiveZeroMoveNearInteractable = 0;
         ZeroMoveStreakStartUtc = DateTime.MinValue;
@@ -1083,7 +1085,9 @@ public sealed class UnifiedCombatService
         {
             session.ConsecutiveZeroMoveNearInteractable = 0;
             session.LastMoveCommandOriginGrid = null;
-            if (!dryRun && (now - session.LastModalDismissUtc).TotalMilliseconds >= 220)
+            // Use >= 450ms cooldown so RadarApp's slow UI poll always refreshes ModalOverlay=Closed
+            // before considering a second Esc (preventing PauseMenu close+reopen toggle loops).
+            if (!dryRun && (now - session.LastModalDismissUtc).TotalMilliseconds >= 450)
             {
                 var escActId = ++session.ActionSeq;
                 var escDesc = $"modal_dismiss:{modalKind}";
@@ -1101,26 +1105,37 @@ public sealed class UnifiedCombatService
                 {
                     session.LastModalDismissUtc = now;
                     session.ModalDismissCount++;
+                    session.ConsecutiveModalDismissAttempts = 0;
                     candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "", modalName, $"modal_already_closed:{modalKind}", true));
                     return Finish(true, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "",
                         $"modal_dismiss_already_closed:{modalKind}({modalName})", "modal_dismiss", null, modalName, 0f, null, "modal_closed", sleepMs: 25);
                 }
 
                 var escIntent = new StrictActionIntent(escActId, null, "modal_dismiss", null, "modal_dismiss", $"{modalKind}:{modalName}");
-                var dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, EscapeVk, 35, escIntent, intentSink, ensureFocused: null, dryRun, escDesc, ct, escActId);
-                if (!dryRun
+                // NEVER dispatch BOTH PostMessage(Esc) and SendInput(Esc) in the same tick!
+                // On attempt 0 send arbiter Esc (PostMessage in Hybrid); ONLY if the SAME modal remains open
+                // after the 450ms poll window (attempt >= 1), send a single foreground SendInput Esc INSTEAD.
+                var useNativeFallbackOnly = !dryRun
                     && !IsOfflineSimulator(runtime)
-                    && session.ModalDismissCount >= 1
+                    && session.ConsecutiveModalDismissAttempts >= 1
                     && arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys
-                    && postFocusSnap.IsFocused)
+                    && postFocusSnap.IsFocused;
+                ActionDispatchResult dRes;
+                if (useNativeFallbackOnly)
                 {
                     SendInputNative.Tap(EscapeVk, 40, ct);
+                    dRes = new ActionDispatchResult(true, ActionDispatchOutcome.Accepted, "", escActId);
+                }
+                else
+                {
+                    dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, EscapeVk, 35, escIntent, intentSink, ensureFocused: null, dryRun, escDesc, ct, escActId);
                 }
                 candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "Esc", modalName, escDesc, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
                 {
                     session.LastModalDismissUtc = now;
                     session.ModalDismissCount++;
+                    session.ConsecutiveModalDismissAttempts++;
                 }
                 return Finish(dRes.Accepted, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "Esc",
                     $"modal_dismiss:{modalKind}({modalName})", "modal_dismiss", null, modalName, 0f, dRes, "modal_open", sleepMs: 22);
@@ -1128,6 +1143,10 @@ public sealed class UnifiedCombatService
             candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "", modalName, $"modal_dismiss_wait:{modalKind}", true));
             return Finish(true, CombatDecisionKind.None, CombatEncounterOutcome.InProgress, "",
                 $"modal_dismiss_wait:{modalKind}({modalName})", "modal_dismiss", null, modalName, 0f, null, "modal_open", sleepMs: 20);
+        }
+        else
+        {
+            session.ConsecutiveModalDismissAttempts = 0;
         }
 
         if (session.LastMoveCommandOriginGrid is { } prevMoveOrigin)
