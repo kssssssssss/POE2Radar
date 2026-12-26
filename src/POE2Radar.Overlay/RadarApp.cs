@@ -1105,6 +1105,7 @@ public sealed class RadarApp : IDisposable
         _bossSysIdProbe.Dispose();
         _api.Dispose();
         if (_ownsAutoLogin) _autoLogin.Dispose();
+        else _autoLogin.DetachLiveProviders();
         _strategy.Dispose();
         _scripts.Dispose();
         _inputArbiter.Dispose();

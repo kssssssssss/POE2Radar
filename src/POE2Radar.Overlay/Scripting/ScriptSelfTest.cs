@@ -6524,6 +6524,7 @@ internal static class ScriptSelfTest
         private bool _inGame;
 
         public bool SimulateCaptcha { get; set; }
+        public bool ForceStaleInGameWhileStopped { get; set; }
         public Func<Poe2Live.LoginUiSnapshot?>? LoginUiProvider { get; set; }
         public int WindowX { get; set; } = 100;
         public int WindowY { get; set; } = 50;
@@ -6604,7 +6605,7 @@ internal static class ScriptSelfTest
 
         public bool IsInGame()
         {
-            lock (_lock) return _inGame;
+            lock (_lock) return _inGame || (ForceStaleInGameWhileStopped && !_processRunning);
         }
 
         public bool HasCaptchaOrTwoFactorPrompt() => SimulateCaptcha;
@@ -7422,6 +7423,44 @@ internal static class ScriptSelfTest
                 $"POST /api/autologin/test-point expected apiMockHost.MoveCalls>=1, got {apiMockHost.MoveCalls}");
             Assert(apiMockHost.Clicks.Count == apiClicksBeforeTestPoint,
                 $"POST /api/autologin/test-point must not click; before={apiClicksBeforeTestPoint}, after={apiMockHost.Clicks.Count}");
+
+            // 8. Regression: stale InGame provider from an exited RadarApp must NEVER mask a stopped process,
+            //    and DetachLiveProviders() must clear dead RadarApp callbacks on LiveAutoLoginHost.
+            var staleHost = new MockAutoLoginHost { ForceStaleInGameWhileStopped = true };
+            var staleCfg = AutoLoginConfig.Load(Path.Combine(dir, "stale_ingame_relaunch.json"));
+            staleCfg.GameExePath = fakeExePath;
+            staleCfg.AccountEmail = testEmail;
+            staleCfg.SetPassword(secret);
+            staleCfg.AutoLaunchIfNotRunning = true;
+            staleCfg.AutoSelectCharacter = true;
+            staleCfg.EnforceWindowSize = false;
+            using (var staleSvc = new AutoLoginService(staleCfg, staleHost))
+            {
+                var preObs = staleSvc.GetCurrentObservation(forceRefresh: true);
+                Assert(preObs.Screen == nameof(ObservedGameScreen.NotRunning),
+                    $"Stopped process with stale IsInGame=true must observe NotRunning, got {preObs.Screen}");
+                var (sOk, sErr, _) = staleSvc.Start(dryRun: false);
+                Assert(sOk && sErr is null, $"AutoLogin start after game exit failed: {sErr}");
+                staleSvc.WaitForCompletionAsync().Wait(TimeSpan.FromSeconds(5));
+                Assert(staleHost.LaunchCalled,
+                    "AutoLogin must relaunch game when process is stopped even if stale IsInGame was true");
+                Assert(staleSvc.GetStatus().State == nameof(AutoLoginState.InGame),
+                    $"Expected InGame after relaunch, got {staleSvc.GetStatus().State}");
+            }
+
+            var liveHostDetach = new LiveAutoLoginHost(
+                isInGame: () => true,
+                getGameHwnd: () => (nint)0x1234,
+                readLoginUi: () => new Poe2Live.LoginUiSnapshot(
+                    true, false, null, null, null, false, false, null, null, null, null, Array.Empty<Poe2Live.UiNode>()));
+            using (var liveDetachSvc = new AutoLoginService(staleCfg, liveHostDetach))
+            {
+                liveDetachSvc.DetachLiveProviders();
+                Assert(!liveHostDetach.IsInGame(),
+                    "LiveAutoLoginHost.IsInGame must return false after DetachLiveProviders()");
+                Assert(liveHostDetach.ReadLoginUi() is null,
+                    "LiveAutoLoginHost.ReadLoginUi must return null after DetachLiveProviders()");
+            }
         }
         finally
         {

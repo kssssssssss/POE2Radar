@@ -457,6 +457,7 @@ while (!exitRequested)
         scriptBeforeExit = app.ScriptNameBeforeProcessExit;
         activeApp = null;
     }
+    sharedAutoLogin.DetachLiveProviders();
 
     if (processExited && !exitRequested && !qaOptions.QaTestMode)
     {

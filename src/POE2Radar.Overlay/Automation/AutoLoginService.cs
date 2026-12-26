@@ -226,9 +226,22 @@ public sealed class LiveAutoLoginHost : IAutoLoginHost
         }
     }
 
+    public void DetachLiveProviders()
+    {
+        _isInGame = null;
+        _getGameHwnd = null;
+        _readLoginUi = null;
+        _hasCaptchaOrTwoFactor = null;
+        lock (_cacheLock)
+        {
+            _cachedHwnd = 0;
+            _lastProcScanTicks = -1500;
+        }
+    }
+
     public Poe2Live.LoginUiSnapshot? ReadLoginUi()
     {
-        if (_readLoginUi is null) return null;
+        if (_readLoginUi is null || !IsGameProcessRunning()) return null;
         try { return _readLoginUi(); }
         catch { return null; }
     }
@@ -413,9 +426,11 @@ public sealed class LiveAutoLoginHost : IAutoLoginHost
 
     public bool IsInGame()
     {
+        if (_isInGame is null || !IsGameProcessRunning())
+            return false;
         try
         {
-            return _isInGame?.Invoke() ?? false;
+            return _isInGame();
         }
         catch
         {
@@ -808,6 +823,21 @@ public sealed class AutoLoginService : IDisposable
         {
             _cachedWindowCheck = null;
             _cachedWindowCheckTicks = -400;
+            _cachedObservation = null;
+            _cachedObservationTicks = -400;
+        }
+    }
+
+    public void DetachLiveProviders()
+    {
+        if (_liveHost is LiveAutoLoginHost live)
+            live.DetachLiveProviders();
+        lock (_sync)
+        {
+            _lastWindowCheck = null;
+            _cachedWindowCheck = null;
+            _cachedWindowCheckTicks = -400;
+            _lastObservation = null;
             _cachedObservation = null;
             _cachedObservationTicks = -400;
         }
@@ -1521,6 +1551,21 @@ public sealed class AutoLoginService : IDisposable
 
     private static ObservedState ObserveScreen(IAutoLoginHost host)
     {
+        if (!host.IsGameProcessRunning())
+        {
+            return new ObservedState(
+                ObservedGameScreen.NotRunning,
+                new AutoLoginObservationSnapshot(
+                    nameof(ObservedGameScreen.NotRunning),
+                    "Game Not Running",
+                    "游戏未启动",
+                    string.Empty,
+                    "Launch Path of Exile 2 client.",
+                    "将自动启动流放之路 2 客户端。",
+                    HasLiveMemoryUi: false),
+                0, 0, 0, 0, 0, null);
+        }
+
         if (host.IsInGame())
         {
             host.TryGetGameWindowRect(out var igHwnd, out var igX, out var igY, out var igW, out var igH);
@@ -1535,21 +1580,6 @@ public sealed class AutoLoginService : IDisposable
                     "已登录且在游戏内，无需重复输入账密。",
                     HasLiveMemoryUi: true),
                 igHwnd, igX, igY, igW, igH, null);
-        }
-
-        if (!host.IsGameProcessRunning())
-        {
-            return new ObservedState(
-                ObservedGameScreen.NotRunning,
-                new AutoLoginObservationSnapshot(
-                    nameof(ObservedGameScreen.NotRunning),
-                    "Game Not Running",
-                    "游戏未启动",
-                    string.Empty,
-                    "Launch Path of Exile 2 client.",
-                    "将自动启动流放之路 2 客户端。",
-                    HasLiveMemoryUi: false),
-                0, 0, 0, 0, 0, null);
         }
 
         if (host.HasCaptchaOrTwoFactorPrompt())
