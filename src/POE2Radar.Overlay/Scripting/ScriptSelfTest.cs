@@ -14723,6 +14723,26 @@ internal static class ScriptSelfTest
                 && !deadeyeWandReject.ShouldEquip,
                 $"Part 4l7d4g: Class-aware gear rules failed (witchSpear={witchSpearReject.ShouldEquip}, witchShield={witchShieldReject.ShouldEquip}, witchStrPlate={witchStrPlateReject.ShouldEquip}, wandOverSpear={witchWandReplacesSpear.ShouldEquip}, esOverArmour={witchEsOverArmour.ShouldEquip}, deadeyeWand={deadeyeWandReject.ShouldEquip})");
 
+            // 4l7d4h: PlanSkillBarBindings must overwrite bare-hand UnarmedDefaultSkill on RMB with an unbound spell/wand skill
+            var rmbUnarmedBar = new Poe2Live.SkillBarUiInfo(
+            [
+                new(0, "LMB", new(100, 900, 48, 48), "MoveOnly", true),
+                new(1, "MMB", new(160, 900, 48, 48), "MoveOnly", true),
+                new(2, "RMB", new(220, 900, 48, 48), "Art/2DArt/SkillIcons/UnarmedDefaultSkill.dds", true),
+                new(3, "Q", new(100, 960, 48, 48), "Art/2DArt/SkillIcons/WitchUnearth.dds", true),
+                new(4, "W", new(160, 960, 48, 48), "Art/2DArt/SkillIcons/WitchArcherSkeleton.dds", true),
+                new(5, "E", new(220, 960, 48, 48), "Art/2DArt/SkillIcons/WitchContagion.dds", true),
+                new(6, "R", new(280, 960, 48, 48), "Art/2DArt/SkillIcons/WitchEssenceDrain.dds", true),
+                new(7, "T", new(340, 960, 48, 48), "Art/2DArt/SkillIcons/FlameWall.dds", true),
+            ], IsPickerOpen: false, PickerTiles: Array.Empty<Poe2Live.SkillPickerTileInfo>(), CanvasHeight: 1600f);
+            var rmbWandPanel = new Poe2Live.SkillsPanelUiInfo(
+                true, 10, 100, 0, 0, 0, 0, 0, 0,
+                [new Poe2Live.SkillPanelRowInfo(0, "魔力吸取", 2, "", true, false, 0, null, null, new Poe2Live.UiRect(0, 0, 40, 40), Array.Empty<Poe2Live.SupportSocketUiInfo>())],
+                Array.Empty<Poe2Live.UiRect>());
+            var rmbBindPlan = CombatPrepPlanner.PlanSkillBarBindings(witchBuild, witchBuild.Stages[0], 8, rmbWandPanel, rmbUnarmedBar);
+            Assert(rmbBindPlan.Count == 1 && rmbBindPlan[0].TargetKey == "RMB" && rmbBindPlan[0].DesiredSkillId == "mana_drain",
+                $"Part 4l7d4h: UnarmedDefaultSkill on RMB must be replaceable by unbound Wand skill Mana Drain (count={rmbBindPlan.Count}, key={rmbBindPlan.FirstOrDefault()?.TargetKey}, id={rmbBindPlan.FirstOrDefault()?.DesiredSkillId})");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

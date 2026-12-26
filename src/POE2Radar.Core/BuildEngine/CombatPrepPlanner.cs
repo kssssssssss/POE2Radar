@@ -86,6 +86,9 @@ public static class SkillAliasCatalog
         new("power_siphon", "Power Siphon", "clear",
             ["Power Siphon", "力量抽取", "吸取力量"],
             ["PowerSiphonWeaponSkill", "PowerSiphon"]),
+        new("mana_drain", "Mana Drain", "clear",
+            ["Mana Drain", "魔力吸取", "法力吸取", "魔力虹吸"],
+            ["ManaDrainWeaponSkill", "ManaDrain"]),
         new("lightning_bolt", "Lightning Bolt", "clear",
             ["Lightning Bolt", "閃電彈", "闪电弹"],
             ["LightningBoltWeaponSkill", "LightningBolt"]),
@@ -469,6 +472,8 @@ public static class CombatPrepPlanner
                     || s.Contains("FreezingShards", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("LivingBomb", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("PowerSiphon", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("ManaDrain", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("魔力吸取", StringComparison.Ordinal)
                     || s.Contains("LightningBolt", StringComparison.OrdinalIgnoreCase);
 
                 var hasCasterWeaponSkill = (skillBar?.Slots.Any(sl => sl.IsBound && IsCasterWeaponToken(sl.IconPath)) == true)
@@ -853,12 +858,20 @@ public static class CombatPrepPlanner
             return false;
         }
 
-        // Free non-LMB slots in preferred binding order (keep already-bound RMB intact if occupied!)
+        static bool IsReplaceableUnarmedSlot(string? iconPath) =>
+            !string.IsNullOrWhiteSpace(iconPath)
+            && (iconPath.Contains("UnarmedDefaultSkill", StringComparison.OrdinalIgnoreCase)
+                || iconPath.Contains("Unarmed", StringComparison.OrdinalIgnoreCase));
+
+        // Free non-LMB slots in preferred binding order (also allow overwriting bare-hand UnarmedDefaultSkill!)
         var availableKeys = new Queue<string>();
         foreach (var k in PreferredActiveKeys)
         {
-            if (slotByKey.TryGetValue(k, out var slot) && !slot.IsBound && slot.Rect.IsValid)
+            if (slotByKey.TryGetValue(k, out var slot) && slot.Rect.IsValid
+                && (!slot.IsBound || IsReplaceableUnarmedSlot(slot.IconPath)))
+            {
                 availableKeys.Enqueue(k);
+            }
         }
         if (availableKeys.Count == 0) return plan;
 

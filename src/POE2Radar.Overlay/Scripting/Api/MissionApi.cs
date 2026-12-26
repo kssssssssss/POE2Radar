@@ -1720,6 +1720,15 @@ public sealed class MissionApi
                 foreach (var (_, (entry, decision)) in bestBySlot)
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                    {
+                        _ctx.TryParkStuckCursorItemInBag("mission.equip.pre_loop_cursor", keepInventoryOpen: true, allowSwapPark: true);
+                        if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                        {
+                            _ctx.Log("[MISSION][EQUIP] 背包空间不足导致鼠标仍有待放置装备，停止后续换装以避免覆盖刚装备的武器");
+                            break;
+                        }
+                    }
                     var cand = entry.Parsed!;
                     var targetPt = GetEquipSlotScreenCenter(decision.TargetSlot);
                     if (targetPt is null)
@@ -1822,11 +1831,19 @@ public sealed class MissionApi
                         entry.KeepForStash = true;
                         _ctx.Log($"[MISSION][EQUIP] 暂不满足穿戴条件，保留提升装 \"{cand.Name}\" [{decision.TargetSlot}] 存入仓库（绝不出售）");
                     }
+
+                    if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                    {
+                        _ctx.Log("[MISSION][EQUIP] 换装后旧装备暂无法放回满包，保留当前新装并转交商人阶段先清包");
+                        break;
+                    }
                 }
 
                 // 4.5) Low-tier safe crafting on equipped gear (Transmutation / Augmentation / Alchemy / Regal / Quality orbs ONLY;
                 //      strictly protects Mirror, Divine, Chaos, Exalted, Annul, Vaal, Chance!).
-                craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
+                //      NEVER run currency crafting while an item is stuck on the cursor!
+                if (_ctx.Snap().InventoryUi?.HasCursorItem != true)
+                    craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
             }
 
             // 5) Partition remaining backpack items into:
@@ -2097,15 +2114,43 @@ public sealed class MissionApi
             updated = null;
             if (!_ctx.EnsureInputReady($"mission.craft({orbLabel}->{targetSlot})", needsMouse: true, allowModalOverlay: true))
                 return false;
+            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                return false;
+
+            // Live guard: re-verify the orb still resides at orbEntry before right-clicking so we never
+            // LMB-click an equipment slot without an active currency cursor (which would unequip the weapon!).
+            if (_ctx.IsLiveNativeInput)
+            {
+                var verifyOrb = Poe2ItemTextParser.Parse(TryCopyItemTextAt(orbEntry.ScreenX, orbEntry.ScreenY));
+                if (verifyOrb is null || verifyOrb.CraftOrbKind == SafeCraftOrbKind.None || verifyOrb.IsHighValueProtectedCurrency)
+                {
+                    orbEntry.Parsed = verifyOrb;
+                    orbEntry.IsNowEmpty = verifyOrb is null;
+                    return false;
+                }
+            }
 
             _ctx.EffectiveInput.MouseMove(orbEntry.ScreenX, orbEntry.ScreenY);
-            _ctx.Sleep(30);
+            _ctx.Sleep(35);
             _ctx.EffectiveInput.MouseClick(orbEntry.ScreenX, orbEntry.ScreenY, MouseButton.Right, 40, _ctx.CancellationToken);
-            _ctx.Sleep(65);
+            _ctx.Sleep(85);
             _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
-            _ctx.Sleep(30);
+            _ctx.Sleep(35);
             _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-            _ctx.Sleep(120);
+            _ctx.Sleep(130);
+
+            // Closed-loop cursor recovery: if currency mode failed to activate, LMB picked up the equipped item
+            // onto the cursor instead of crafting it -> immediately re-click eqPt to restore the equipped item!
+            if (_ctx.IsLiveNativeInput && _ctx.Snap().InventoryUi?.HasCursorItem == true)
+            {
+                _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(130);
+                _ctx.Log($"[MISSION][CRAFT] 检测到通货模式未激活导致取下 [{targetSlot}]，已立即放回原装备槽保护武器");
+                return false;
+            }
+
             // Cancel orb cursor mode cleanly so no orb stays stuck on cursor
             _ctx.EffectiveInput.MouseClick(cancelX, cancelY, MouseButton.Right, 35, _ctx.CancellationToken);
             _ctx.Sleep(55);
@@ -3545,6 +3590,25 @@ public sealed class MissionApi
                             : 1;
                         lastFailedKey = failKey;
                         var maxAllowedFails = (action.Equals("killboss", StringComparison.OrdinalIgnoreCase) && stepReason == "player_died") ? 8 : 3;
+                        if (action.Equals("killboss", StringComparison.OrdinalIgnoreCase)
+                            && stepReason == "player_died"
+                            && (consecutiveStepFails == 2 || consecutiveStepFails == 5)
+                            && !areaCode.Contains("town", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Auto town power-up after repeated Boss deaths: resurrect safely, then portal to town
+                            // to sell clutter, buy class-matching weapons/upgrades, engrave uncut gems & sync skills!
+                            EnsureAliveAndCleanModal("RunMission.PostBossDeathPowerUp");
+                            if (!_player.isDead() && _ctx.Snap().InGame)
+                            {
+                                _ctx.Log($"[MISSION][POWER-UP] 首领战连续阵亡 {consecutiveStepFails} 次，自动回城整理背包/选购本职业武器/铭刻技能辅助宝石后再战");
+                                sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                                {
+                                    ["returnToField"] = true,
+                                    ["buyUpgrades"] = true,
+                                    ["prepareCombat"] = true,
+                                });
+                            }
+                        }
                         if (consecutiveStepFails >= maxAllowedFails)
                         {
                             _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 连续失败 {consecutiveStepFails} 次 (reason={stepReason})，终止任务避免静默空转");
