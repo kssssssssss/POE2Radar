@@ -1592,6 +1592,30 @@ public sealed class UnifiedCombatService
                 if (closeAdd.Id != 0)
                     primaryOpt = closeAdd;
             }
+            else
+            {
+                // Even when Boss ignores endless summoned melee adds (e.g. Rust King skeletons), quickly clear nearby
+                // wild ranged/caster map intruders (e.g. SnakeFlowerMan / RisenArbalest) shooting us in the back!
+                var bossHpRatio = be.HpMax > 0 ? (float)be.HpCur / be.HpMax : 1f;
+                if (bossHpRatio > 0.20f)
+                {
+                    var wildRangedIntruder = hostileMonsters
+                        .Where(m => m.Id != be.Id
+                            && m.IsTargetable
+                            && (m.Grid - snap.PlayerGrid).Length() <= 32f
+                            && !(m.Metadata ?? "").Contains("Boss", StringComparison.OrdinalIgnoreCase)
+                            && ((m.Metadata ?? "").Contains("SnakeFlower", StringComparison.OrdinalIgnoreCase)
+                                || (m.Metadata ?? "").Contains("Arbalest", StringComparison.OrdinalIgnoreCase)
+                                || (m.Metadata ?? "").Contains("Bow", StringComparison.OrdinalIgnoreCase)
+                                || (m.Metadata ?? "").Contains("Crossbow", StringComparison.OrdinalIgnoreCase)
+                                || (m.Metadata ?? "").Contains("Shaman", StringComparison.OrdinalIgnoreCase)
+                                || (m.Metadata ?? "").Contains("Caster", StringComparison.OrdinalIgnoreCase)))
+                        .OrderBy(m => (m.Grid - snap.PlayerGrid).Length())
+                        .FirstOrDefault();
+                    if (wildRangedIntruder.Id != 0)
+                        primaryOpt = wildRangedIntruder;
+                }
+            }
         }
         else if (hostileMonsters.Count > 0)
         {

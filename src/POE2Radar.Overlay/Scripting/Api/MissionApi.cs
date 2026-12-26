@@ -3491,6 +3491,41 @@ public sealed class MissionApi
                 var shortName = ScriptHostContext.ShortName(target.Metadata);
                 _ctx.Log($"[MISSION][POI] 沿途发现任务/POI物件 {shortName} (#{target.Id}, cat={target.Category}, d={(target.Grid - _ctx.Snap().PlayerGrid).Length():F1})，自动交互");
 
+                // Pre-clear wild packs around Boss/wave trigger objects (e.g. G1_5 QuestChestBase Obelisk, Altar, Ritual)
+                // BEFORE clicking them, so wild SnakeFlowerMan / RisenArbalest packs never join the Boss fight!
+                var isSummonTriggerPoi = shortName.Contains("QuestChest", StringComparison.OrdinalIgnoreCase)
+                    || shortName.Contains("Obelisk", StringComparison.OrdinalIgnoreCase)
+                    || shortName.Contains("Altar", StringComparison.OrdinalIgnoreCase)
+                    || shortName.Contains("Ritual", StringComparison.OrdinalIgnoreCase)
+                    || shortName.Contains("Memorial", StringComparison.OrdinalIgnoreCase);
+                if (isSummonTriggerPoi && !_ctx.DryRun && combatRadius > 0)
+                {
+                    var distToPoi = (target.Grid - _ctx.Snap().PlayerGrid).Length();
+                    if (distToPoi > 30f)
+                    {
+                        _nav.MoveToAlongPlannedRoute(target.Grid.X, target.Grid.Y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 26.0,
+                            ["combatRadius"] = Math.Max(combatRadius, 48.0),
+                            ["timeoutMs"] = 18_000,
+                            ["label"] = $"PreClearApproach:{shortName}",
+                        },
+                        shouldAbortEarly: null,
+                        onAfterCombat: null,
+                        onEnRouteTick: null);
+                    }
+                    if (_world.findMonsters(62.0).Length > 0)
+                    {
+                        _ctx.Log($"[MISSION][POI] 点击触发物件 {shortName} 前先清空 62 格内野生小怪，避免 Boss 战混战");
+                        _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["radius"] = 62.0,
+                            ["timeoutMs"] = 22_000,
+                            ["caller"] = $"mission.poi.pre_clear:{shortName}",
+                        });
+                    }
+                }
+
                 var filter = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)target.Id };
                 _nav.interact(filter, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
