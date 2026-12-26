@@ -26,7 +26,7 @@ public sealed class MissionApi
     private const string DefaultVendorPattern =
         "Renly|Una|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|扎卡";
     private const string DefaultVendorSellOptionPattern =
-        "Buy or Sell|Sell Items|Purchase|Sell|Trade|購買或出售|购买或出售|出售物品|出售|販售|贩售|交易";
+        "Buy or Sell|Sell Items|Purchase|Sell|Trade|購買或出售|购买或出售|購買或販售|购买或贩售|購買物品|购买物品|買賣|买卖|出售物品|出售|販售|贩售|交易|購買|购买";
     private const string DefaultHoodedOnePattern =
         "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂|辛";
     private const string DefaultIdentifyOptionPattern =
@@ -69,7 +69,8 @@ public sealed class MissionApi
         "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
         "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
         "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
-        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph"
+        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
+        "SummonAllyVarek", "VarekCrafting"
     ];
 
     private static readonly string[] EnRouteQuestObjectKeywords =
@@ -1302,8 +1303,9 @@ public sealed class MissionApi
             }
 
             var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
-                ?? _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
+                ?? _world.findNpcs(DefaultVendorPattern).FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
                 ?? _world.findNpcs().FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
+                ?? _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
                 ?? _world.findNpcs().FirstOrDefault(n => n.targetable);
             if (vendor is not null)
             {

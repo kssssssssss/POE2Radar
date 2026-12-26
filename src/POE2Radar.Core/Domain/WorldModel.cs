@@ -603,7 +603,8 @@ public sealed class WorldModel
         "Geyser", "Bubble", "Delayed", "Impact",
         "Cleave", "Sweep", "Swipe", "Smash", "Crush", "Charge", "Rush", "Lunge",
         "Leap", "Stomp", "Quake", "Tremor", "Cone", "Boulder", "Spike",
-        "Vomit", "Bile", "Warning", "Indicator", "Danger"
+        "Vomit", "Bile", "Warning", "Indicator", "Danger",
+        "Guillotine", "Solstice", "Avalanche", "Purge", "Thorngrip", "BloodTele", "BlazingLance"
     ];
 
     private static readonly string[] GroundEffectHazardKeywords =
@@ -613,7 +614,8 @@ public sealed class WorldModel
         "Effects/Monsters", "Effects/Spells", "Effects/Monster", "Effects/Boss", "AoE", "Trap", "Mine", "Wave",
         "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood",
         "Water", "Frost", "Ice", "Crystal", "Spike", "Swirl", "Warning",
-        "Rune", "Sigil", "Effects/", "Projectiles/", "Swollen", "Miller", "Bloat", "Putrid"
+        "Rune", "Sigil", "Effects/", "Projectiles/", "Swollen", "Miller", "Bloat", "Putrid",
+        "Ghostflame", "BoneWall", "Icicle", "ColdGround", "Degen", "Toad", "Effigy"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
@@ -629,7 +631,7 @@ public sealed class WorldModel
 
     private static readonly string[] ActionLineKeywords =
     [
-        "charge", "dash", "beam", "laser", "lunge", "rush", "pierce"
+        "charge", "dash", "beam", "laser", "lunge", "rush", "pierce", "thrust", "lance", "sunder"
     ];
 
     /// <summary>
@@ -968,6 +970,27 @@ public sealed class WorldModel
         // or concurrent with a Boss cast into multi-shape (Line / Cone / Circle) evasion hazards.
         if (activeBosses is { Count: > 0 })
         {
+            var hasApparitionMeteorBoss = false;
+            var hasLargeDelayedAoeBoss = false;
+            for (var bIdx = 0; bIdx < activeBosses.Count; bIdx++)
+            {
+                var bm = activeBosses[bIdx].Metadata ?? "";
+                if (bm.Contains("WifeMonster", StringComparison.OrdinalIgnoreCase)
+                    || bm.Contains("Apparition", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasApparitionMeteorBoss = true;
+                    hasLargeDelayedAoeBoss = true;
+                }
+                else if (bm.Contains("HusbandMonster", StringComparison.OrdinalIgnoreCase)
+                    || bm.Contains("Executioner", StringComparison.OrdinalIgnoreCase)
+                    || bm.Contains("IronCount", StringComparison.OrdinalIgnoreCase)
+                    || bm.Contains("PutridWolf", StringComparison.OrdinalIgnoreCase)
+                    || bm.Contains("Geonor", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasLargeDelayedAoeBoss = true;
+                }
+            }
+
             for (var i = 0; i < entities.Count; i++)
             {
                 var e = entities[i];
@@ -1006,12 +1029,18 @@ public sealed class WorldModel
                 // Require causal Boss attribution (Boss casting, within 22 cells of Boss, or fast incoming projectile)
                 // so player cast flashes, minion sparks, and footstep particles at dp<=6.5 while Boss is far & idle
                 // NEVER trigger self-dodge Space roll loops.
+                // Delayed ground detonations (e.g. WifeMonsterApparition Bone Ring / Meteor, Executioner / Geonor slams)
+                // linger on the floor 1-2s AFTER the Boss finishes its cast animation; keep tracking them until despawn.
                 var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
                 var directImpactZone = distToPlayer <= 6.5f && bossCausalLink;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
-                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
+                var delayedArenaDetonation = hasLargeDelayedAoeBoss
+                    && distToPlayer >= 4.0f
+                    && distToPlayer <= 26f
+                    && minBossDist <= 68f;
+                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile && !delayedArenaDetonation)
                     continue;
 
                 var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
@@ -1057,7 +1086,11 @@ public sealed class WorldModel
                     continue;
                 }
 
-                var circleRadius = Math.Clamp(9.5f * scale, 8.5f, 16f);
+                var circleRadius = hasApparitionMeteorBoss
+                    ? Math.Clamp(20.0f * scale, 19.0f, 25.0f)
+                    : (hasLargeDelayedAoeBoss
+                        ? Math.Clamp(14.5f * scale, 13.5f, 20.0f)
+                        : Math.Clamp(9.5f * scale, 8.5f, 16f));
                 var threatWeight = (anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f;
 
                 // If spawned along the vector between a casting Boss and the player beyond direct impact radius,

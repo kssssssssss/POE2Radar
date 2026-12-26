@@ -2049,10 +2049,19 @@ public sealed class UnifiedCombatService
         }
 
         // ── BUCKET 8: PERIODIC SAFE BOSS ORBIT STRAFE ──
+        // Never stand rooted for 5+ seconds during Boss / Endgame fights: weave a crisp sidestep every 2-3 casts
+        // (respecting bossStrat.OrbitIntervalMs instead of clamping live Boss fights to 5200ms) so delayed ground
+        // telegraphs and boss projectiles naturally miss while maintaining DPS uptime.
         var liveMinimalWeave = IsLiveGameRuntime(runtime, arbiter);
         var effOrbitIntervalMs = isRangedArchetype
-            ? Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, liveMinimalWeave ? 5200 : 3200)
+            ? (liveMinimalWeave && bossStrat is { OrbitStrafe: true }
+                ? Math.Clamp(bossStrat.OrbitIntervalMs, 1400, 2600)
+                : Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, liveMinimalWeave ? 3600 : 3200))
             : (bossStrat?.OrbitIntervalMs ?? 1800);
+        var minAttacksBeforeLiveStrafe = bossStrat is { OrbitStrafe: true } ? 2 : 4;
+        var minStutterStrafeMs = liveMinimalWeave
+            ? (bossStrat is { OrbitStrafe: true } ? 1300 : 2400)
+            : 1500;
         if (bossInRecovery)
         {
             candidates.Add(new CombatCandidateRecord(
@@ -2067,8 +2076,8 @@ public sealed class UnifiedCombatService
         else if (bossStrat is { OrbitStrafe: true }
             && session.TickSeq > 1
             && (!isRangedArchetype || primaryDist >= effMinRange + 2f)
-            && (!liveMinimalWeave || !isRangedArchetype || (session.AttacksSinceLastStrafe >= 5 && primaryDist <= effRangePolicy.IdealBandMax - 3f))
-            && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= (liveMinimalWeave ? 2600 : 1500)
+            && (!liveMinimalWeave || !isRangedArchetype || (session.AttacksSinceLastStrafe >= minAttacksBeforeLiveStrafe && primaryDist <= effRangePolicy.IdealBandMax))
+            && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= minStutterStrafeMs
             && (now - session.LastOrbitUtc).TotalMilliseconds >= effOrbitIntervalMs)
         {
             var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(

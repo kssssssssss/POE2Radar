@@ -3162,19 +3162,24 @@ public sealed class Poe2Live
         }
 
         // Patch-proof dynamic fallback: if PoE2 shifted the g.3.1.0.2 tier/card indices (yielding cards=0),
-        // scan visible text nodes inside the GemCut panel viewport so localized gem names (e.g. "瘟疫", "極速腐化")
+        // scan visible text nodes inside the GemCut panel viewport so localized gem names (e.g. "瘟疫", "烈焰之牆")
         // still resolve to clickable card rectangles.
+        // CRITICAL: exclude the search box area itself (n.Y >= searchBox.AbsY - 30) so typing a gem name into
+        // the search box NEVER gets mistaken for a clickable gem card!
         if (cards.Count == 0)
         {
-            var visNodes = CollectVisibleUiTextNodes(openEl, maxNodes: 900, maxDepth: 12);
+            var visNodes = CollectVisibleUiTextNodes(openEl, maxNodes: 1400, maxDepth: 16);
             var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var cardMaxY = searchBox is { IsValid: true } sbRect
+                ? MathF.Min(gy + 1320f, sbRect.AbsY - 32f)
+                : gy + 1320f;
             for (int i = 0; i < visNodes.Count; i++)
             {
                 var n = visNodes[i];
                 if (!n.Visible || n.Width < 18f || n.Height < 12f) continue;
                 var txt = n.Text.Trim();
                 if (txt.Length is < 2 or > 36) continue;
-                if (n.Y < gy + 140f || n.Y > gy + 1420f) continue;
+                if (n.Y < gy + 140f || n.Y > cardMaxY) continue;
                 if (ContainsAnyKeyword(txt, GemCutAllGemsKeywords)
                     || ContainsAnyKeyword(txt, GemCutAllValidKeywords)
                     || ContainsAnyKeyword(txt, GemCutEngraveKeywords)
@@ -3183,6 +3188,7 @@ public sealed class Poe2Live
                     || txt.Contains("Gemcutting", StringComparison.OrdinalIgnoreCase)
                     || txt.Contains("搜尋", StringComparison.Ordinal)
                     || txt.Contains("搜索", StringComparison.Ordinal)
+                    || txt.Contains("關鍵字", StringComparison.Ordinal)
                     || txt.Equals("Search", StringComparison.OrdinalIgnoreCase)
                     || txt.StartsWith("等級", StringComparison.Ordinal)
                     || txt.StartsWith("Level", StringComparison.OrdinalIgnoreCase)
