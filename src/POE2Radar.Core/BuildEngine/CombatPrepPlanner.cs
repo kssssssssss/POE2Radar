@@ -775,11 +775,19 @@ public static class CombatPrepPlanner
 
         var slotByKey = new Dictionary<string, Poe2Live.SkillBarSlotInfo>(StringComparer.OrdinalIgnoreCase);
         var boundIconStems = new List<string>();
+        var boundKeyboardSkills = 0;
         foreach (var s in skillBar.Slots)
         {
             slotByKey[s.KeyName] = s;
             if (!string.Equals(s.KeyName, "LMB", StringComparison.OrdinalIgnoreCase) && s.IsBound && !string.IsNullOrEmpty(s.IconPath))
+            {
                 boundIconStems.Add(SkillAliasCatalog.ExtractIconStem(s.IconPath));
+                if (!string.Equals(s.KeyName, "RMB", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(s.KeyName, "MMB", StringComparison.OrdinalIgnoreCase))
+                {
+                    boundKeyboardSkills++;
+                }
+            }
         }
 
         bool IsAlreadyBoundOnBar(IReadOnlyList<string> stems)
@@ -869,9 +877,9 @@ public static class CombatPrepPlanner
                 ReasonZh: $"将 {item.DisplayName} 绑定至技能栏 {targetKey} 键 ({item.Reason})"));
         }
 
-        // Fallback: if we had no SkillsPanel rows yet (or an unknown gem skill wasn't in alias catalog)
-        // and Q/W are empty, allow one discovery bind pass against skills_list "寶石技能" / "Gem Skills" tiles.
-        if (plan.Count == 0 && availableKeys.Count > 0 && (skillsPanel is null || skillsPanel.Rows.Count == 0))
+        // Fallback: if we had no SkillsPanel rows yet and NO keyboard skill (Q/W/E/R/T) is bound yet,
+        // allow one discovery bind pass against skills_list "寶石技能" / "Gem Skills" tiles.
+        if (plan.Count == 0 && boundKeyboardSkills == 0 && availableKeys.Count > 0 && (skillsPanel is null || skillsPanel.Rows.Count == 0))
         {
             var k = availableKeys.Dequeue();
             plan.Add(new PlannedSkillBarBinding(

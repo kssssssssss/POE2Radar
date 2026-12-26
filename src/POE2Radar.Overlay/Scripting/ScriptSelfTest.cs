@@ -15515,6 +15515,46 @@ internal static class ScriptSelfTest
             Assert(engraved2 == 0 && equipped2 == 0 && supported2 == 0 && spirit2 == 0 && bound2 == 0,
                 $"Part 3e: Second prepareCombat call must be idempotent (got cut={engraved2}, eq={equipped2}, sup={supported2}, sp={spirit2}, bind={bound2})");
 
+            // Part 3f: WorldScreen (UiRoot[23]) must classify as blocking Waypoint modal even when visible text only lists zone names;
+            //          PlanSkillBarBindings must NOT emit blind discovery clicks on E when Q/W are already bound and SkillsPanel is unloaded!
+            var worldScreenModal = Poe2Live.ClassifyModalOverlayCandidate("WorldScreen", ["第一章", "赤谷", "葛瑞爾林"], 23);
+            Assert(worldScreenModal.IsOpen && worldScreenModal.Kind == "Waypoint" && worldScreenModal.RootChildIndex == 23,
+                $"Part 3f1: UiRoot[23] WorldScreen must classify as Open/Waypoint, got {worldScreenModal}");
+
+            var alreadyBoundBar = new Poe2Live.SkillBarUiInfo(
+                slotRects.Select((kv, idx) => new Poe2Live.SkillBarSlotInfo(idx, kv.Key, kv.Value, barIcons[kv.Key], !string.IsNullOrEmpty(barIcons[kv.Key]))).ToList(),
+                false, Array.Empty<Poe2Live.SkillPickerTileInfo>(), 1600f);
+            var noFlickerPlan = CombatPrepPlanner.PlanSkillBarBindings(witchProfile, stageEd, 5, Poe2Live.SkillsPanelUiInfo.Empty, alreadyBoundBar);
+            Assert(noFlickerPlan.Count == 0,
+                $"Part 3f2: PlanSkillBarBindings must return 0 steps when Q/W/E are bound and SkillsPanel is empty (got {noFlickerPlan.Count})");
+
+            var freshBar = new Poe2Live.SkillBarUiInfo(
+                slotRects.Select((kv, idx) =>
+                {
+                    var ic = kv.Key == "LMB" ? "Art/2DArt/SkillIcons/MoveOnly.dds"
+                           : kv.Key == "RMB" ? "Art/2DArt/SkillIcons/ChaosBolt.dds" : "";
+                    return new Poe2Live.SkillBarSlotInfo(idx, kv.Key, kv.Value, ic, !string.IsNullOrEmpty(ic));
+                }).ToList(),
+                false, Array.Empty<Poe2Live.SkillPickerTileInfo>(), 1600f);
+            var freshDiscoverPlan = CombatPrepPlanner.PlanSkillBarBindings(witchProfile, stageEd, 5, Poe2Live.SkillsPanelUiInfo.Empty, freshBar);
+            Assert(freshDiscoverPlan.Count == 1 && freshDiscoverPlan[0].TargetKey == "Q",
+                $"Part 3f3: Fresh bar with zero keyboard skills must still allow 1 discovery pass on Q (got {freshDiscoverPlan.Count})");
+
+            // Part 3g: MissionApi.run() skipIf/require hub-zone guards (e.g. G1_4 skips G1_5 once a1_rust_king is done!)
+            storage.SetState("mission:a1_rust_king", true);
+            var hubSteps = new List<Dictionary<string, object?>>
+            {
+                new(StringComparer.OrdinalIgnoreCase) { ["zone"] = "G1_4", ["action"] = "EnterZone", ["target"] = "RedVale|G1_5", ["skipIf"] = "a1_rust_king" },
+                new(StringComparer.OrdinalIgnoreCase) { ["zone"] = "G1_4", ["action"] = "EnterZone", ["target"] = "GrimTangle|G1_6", ["require"] = "a1_rust_king" },
+            };
+            var hubLogs = new List<string>();
+            var hubSnap = MakePrepSnap() with { AreaCode = "G1_4" };
+            var hubRt = new T73DynamicRuntime(() => hubSnap, mockInput, vClock);
+            var hubApi = new ScriptHostApi(hubRt, storage, m => hubLogs.Add(m), _ => { }, dryRun: true, CancellationToken.None);
+            _ = hubApi.Mission.run(hubSteps);
+            Assert(hubLogs.Any(m => m.Contains("GrimTangle|G1_6")) && !hubLogs.Any(m => m.Contains("RedVale|G1_5")),
+                $"Part 3g: MissionApi.run() must skip G1_5 (skipIf=a1_rust_king) and select G1_6 (require=a1_rust_king), logs={string.Join(" | ", hubLogs)}");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

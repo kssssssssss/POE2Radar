@@ -256,7 +256,33 @@ internal sealed class ScriptHostContext
         Sleep(130);
         var after = Snap();
         var closed = after.ModalOverlay is not { IsOpen: true };
-        Log($"[MODAL-GUARD] 自动关闭阻塞弹窗 {modal.Kind} ({modal.PanelName}) [caller={caller}] -> closed={closed}");
+        var usedNativeFallback = false;
+
+        // Full-screen PoE2 modals such as UiRoot[23] WorldScreen may ignore background PostMessage(VK_ESCAPE)
+        // in HybridBackgroundKeys mode; fall back to a verified native SendInput Esc tap when still open.
+        if (!closed && IsLiveNativeInput && Arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys)
+        {
+            if (!after.IsFocused
+                && IsAutoRefocusEnabled()
+                && !SendInputNative.IsUserMouseYielding(Clock.UtcNow)
+                && TryFocusGameWindow(skipIfMinimized: true))
+            {
+                Sleep(80);
+                after = Snap();
+            }
+
+            if (after.IsFocused && after.ModalOverlay is { IsOpen: true })
+            {
+                SendInputNative.Tap(EscapeVk, 40, CancellationToken);
+                usedNativeFallback = true;
+                Sleep(160);
+                after = Snap();
+                closed = after.ModalOverlay is not { IsOpen: true };
+            }
+        }
+
+        var via = usedNativeFallback ? " [via=SendInput]" : "";
+        Log($"[MODAL-GUARD] 自动关闭阻塞弹窗 {modal.Kind} ({modal.PanelName}) [caller={caller}]{via} -> closed={closed}");
         return true;
     }
 

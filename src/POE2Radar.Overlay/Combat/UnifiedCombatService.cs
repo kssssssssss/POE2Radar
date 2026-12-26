@@ -1106,6 +1106,14 @@ public sealed class UnifiedCombatService
 
                 var escIntent = new StrictActionIntent(escActId, null, "modal_dismiss", null, "modal_dismiss", $"{modalKind}:{modalName}");
                 var dRes = DispatchKeyAtomic(arbiter, InputPriority.Survival, EscapeVk, 35, escIntent, intentSink, ensureFocused: null, dryRun, escDesc, ct, escActId);
+                if (!dryRun
+                    && !IsOfflineSimulator(runtime)
+                    && session.ModalDismissCount >= 1
+                    && arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys
+                    && postFocusSnap.IsFocused)
+                {
+                    SendInputNative.Tap(EscapeVk, 40, ct);
+                }
                 candidates.Add(new CombatCandidateRecord("ModalGuard", CombatDecisionKind.None, "Esc", modalName, escDesc, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
                 {

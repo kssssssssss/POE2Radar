@@ -423,6 +423,7 @@ public static class Poe2
         public const int Width                  = 0x270; // ✓ live validated (screen pixels)
         public const int Height                 = 0x274; // ✓ live validated
         public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
+        public const int WorldScreenPanelIndex  = 23;    // ✓ live validated 2026-12-26 (rootChildIndex=23, "WorldScreen" World Map / Waypoint panel)
         public const int NpcDialogPanelIndex    = 24;    // ✓ live validated 2026-12-18 (rootChildIndex=24, NPC "Una" dialog)
         public const int PassiveTreePanelIndex         = 25;    // ✓ live validated 2026-12-21 (rootChildIndex=25, "天賦技能")
         public const int PassiveCanvasChildIdx         = 2;     // ✓ live validated 2026-12-21 (UiRoot[25].2, pos=Pan, +0x108/+0x10C=Pivot, +0x118=Zoom, size=37115x37150)

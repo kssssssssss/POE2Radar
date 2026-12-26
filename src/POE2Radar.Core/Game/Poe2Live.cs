@@ -1831,7 +1831,8 @@ public sealed class Poe2Live
 
     private static readonly string[] ModalWaypointKeywords =
     [
-        "waypoint", "world_map", "teleport", "travel_to", "atlas",
+        "waypoint", "world_map", "worldmap", "worldscreen", "world_screen", "world_panel",
+        "teleport", "travel_to", "atlas", "atlasscreen",
         "傳送點", "传送点", "傳送到", "传送到", "選擇目的地", "选择目的地",
         "世界地圖", "世界地图"
     ];
@@ -1943,6 +1944,7 @@ public sealed class Poe2Live
         var resIdx = Poe2.UiElementTextAndRect.ResurrectPanelIndex;
         var invIdx = Poe2.UiElementTextAndRect.InventoryPanelIndex;
         var vendorIdx = Poe2.UiElementTextAndRect.NpcBuyWindowIndex;
+        var worldScreenIdx = Poe2.UiElementTextAndRect.WorldScreenPanelIndex;
 
         for (var i = 0; i < limit; i++)
         {
@@ -1958,14 +1960,15 @@ public sealed class Poe2Live
                 continue;
 
             var nodes = CollectVisibleUiTextNodes(child, maxNodes: 48, maxDepth: 5);
-            if (nodes.Count == 0 && elName.Length == 0)
+            if (nodes.Count == 0 && elName.Length == 0 && i != worldScreenIdx)
                 continue;
 
             var texts = new string[nodes.Count];
             for (var n = 0; n < nodes.Count; n++)
                 texts[n] = nodes[n].Text;
 
-            var classified = ClassifyModalOverlayCandidate(elName, texts, i);
+            var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : "");
+            var classified = ClassifyModalOverlayCandidate(candidateName, texts, i);
             if (classified.IsOpen)
                 return classified;
         }

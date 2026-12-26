@@ -75,7 +75,8 @@ public sealed class MissionApi
 
     private static readonly string[] SellProtectedItemKeywords =
     [
-        "Quest", "任務", "任务", "Lute", "魯特琴", "鲁特琴", "Tools", "工具", "Runic", "符文石"
+        "Quest", "任務", "任务", "Lute", "魯特琴", "鲁特琴", "Tools", "工具",
+        "Runic", "Runed", "Spike", "符文", "釘", "钉", "Memorial", "Key", "鑰匙", "钥匙"
     ];
 
     internal MissionApi(
@@ -2981,7 +2982,7 @@ public sealed class MissionApi
         if (steps.Count == 0)
             return new { ok = false, executed = 0, completed = 0, reason = "empty_mission" };
 
-        var maxPasses = ScriptHostContext.OptInt(opts, "maxPasses", _ctx.DryRun ? 1 : 40);
+        var maxPasses = ScriptHostContext.OptInt(opts, "maxPasses", _ctx.DryRun ? 1 : 200);
         var autoPassivesInTown = ScriptHostContext.OptBool(opts, "autoPassivesInTown", true);
         var enforcePrereqs = ScriptHostContext.OptBool(opts, "enforcePrerequisites",
             !ScriptHostContext.OptBool(opts, "allowSkipPrereqZones", false));
@@ -3022,6 +3023,12 @@ public sealed class MissionApi
                 var step = steps[i];
                 var milestone = ScriptHostContext.OptString(step, "milestone", "");
                 if (IsMilestoneDone(milestone))
+                    continue;
+                var skipIf = ScriptHostContext.OptString(step, "skipIf", "");
+                if (!string.IsNullOrWhiteSpace(skipIf) && IsAnyMilestoneDone(skipIf))
+                    continue;
+                var requireMs = ScriptHostContext.OptString(step, "require", "");
+                if (!string.IsNullOrWhiteSpace(requireMs) && !AreAllMilestonesDone(requireMs))
                     continue;
 
                 var zoneFilter = ScriptHostContext.OptString(step, "zone", "");
@@ -3496,12 +3503,21 @@ public sealed class MissionApi
                 });
             if (!_ctx.DryRun)
             {
-                _ctx.Sleep(260);
-                _ctx.DismissBlockingModalIfOpen("waypoint_activate");
-                if (_ctx.Snap().ModalOverlay is { IsOpen: true })
+                // Character may still be walking 10-15 grid cells toward the Waypoint after the click;
+                // poll up to ~1s so WorldScreen (UiRoot[23]) is caught and dismissed as soon as it opens.
+                for (int wi = 0; wi < 8; wi++)
                 {
-                    _ctx.Sleep(220);
-                    _ctx.DismissBlockingModalIfOpen("waypoint_activate_verify");
+                    _ctx.Sleep(125);
+                    if (_ctx.Snap().ModalOverlay is { IsOpen: true })
+                    {
+                        _ctx.DismissBlockingModalIfOpen("waypoint_activate");
+                        if (_ctx.Snap().ModalOverlay is { IsOpen: true })
+                        {
+                            _ctx.Sleep(240);
+                            _ctx.DismissBlockingModalIfOpen("waypoint_activate_verify");
+                        }
+                        break;
+                    }
                 }
             }
             return true;
@@ -3555,6 +3571,14 @@ public sealed class MissionApi
         for (int p = 0; p < currentStepIndex; p++)
         {
             var prev = steps[p];
+            if (ScriptHostContext.OptBool(prev, "optional", false))
+                continue;
+            var prevSkipIf = ScriptHostContext.OptString(prev, "skipIf", "");
+            if (!string.IsNullOrWhiteSpace(prevSkipIf) && IsAnyMilestoneDone(prevSkipIf))
+                continue;
+            var prevReq = ScriptHostContext.OptString(prev, "require", "");
+            if (!string.IsNullOrWhiteSpace(prevReq) && !AreAllMilestonesDone(prevReq))
+                continue;
             var ms = ScriptHostContext.OptString(prev, "milestone", "");
             if (string.IsNullOrWhiteSpace(ms) || IsMilestoneDone(ms))
                 continue;
@@ -3724,8 +3748,26 @@ public sealed class MissionApi
     private bool IsMilestoneDone(string milestone)
     {
         if (string.IsNullOrWhiteSpace(milestone)) return false;
-        var val = _ctx.Storage.GetState($"mission:{milestone}", false);
+        var val = _ctx.Storage.GetState($"mission:{milestone.Trim()}", false);
         return val is true || string.Equals(val?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsAnyMilestoneDone(string csvMilestones)
+    {
+        if (string.IsNullOrWhiteSpace(csvMilestones)) return false;
+        var parts = csvMilestones.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < parts.Length; i++)
+            if (IsMilestoneDone(parts[i])) return true;
+        return false;
+    }
+
+    private bool AreAllMilestonesDone(string csvMilestones)
+    {
+        if (string.IsNullOrWhiteSpace(csvMilestones)) return true;
+        var parts = csvMilestones.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < parts.Length; i++)
+            if (!IsMilestoneDone(parts[i])) return false;
+        return true;
     }
 
     private void MarkMilestoneDone(string milestone)
