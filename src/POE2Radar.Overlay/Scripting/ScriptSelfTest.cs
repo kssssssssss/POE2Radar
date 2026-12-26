@@ -12081,6 +12081,20 @@ internal static class ScriptSelfTest
                 unpulledMobPositions: unpulledNorthPack, arenaOriginPos: arenaOrigin5c5);
             Assert(antiAggroPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && antiAggroPlan.TargetGrid.Y < player5c5.Y,
                 $"Part 5c5: Must kite South away from memory-visible unpulled North pack, got {antiAggroPlan.Kind} target=({antiAggroPlan.TargetGrid.X:F1},{antiAggroPlan.TargetGrid.Y:F1})");
+
+            // 5c5b: Boss Arena Leash outward penalty must stay active even during close kites (minMobDist=14 < PreferredMinRange=26)
+            //       so Boss combat orbits inside the cleared arena instead of drifting 365 cells into uncleared map packs!
+            var arenaOrigin5c5b = new NumVec2(50f, 80f);
+            var player5c5b = new NumVec2(142f, 80f); // 92 cells East of arenaOrigin (right at hard leash!)
+            var boss5c5b = new NumVec2(128f, 80f);   // Boss 14 cells West of player -> pure away-from-Boss would drift further East (+X)!
+            var leashPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                player5c5b, snap5c.Terrain, Array.Empty<GroundHazard>(), [boss5c5b], boss5c5b,
+                dzProfile.Range, dzProfile.Evasion, emergencyLowHp: false, canDodgeRoll: false,
+                kiteOrbitSign: 1, bossAnchorPos: boss5c5b,
+                unpulledMobPositions: Array.Empty<NumVec2>(), arenaOriginPos: arenaOrigin5c5b);
+            Assert(leashPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite
+                && NumVec2.Distance(leashPlan.TargetGrid, arenaOrigin5c5b) <= NumVec2.Distance(player5c5b, arenaOrigin5c5b) + 4f,
+                $"Part 5c5b: Boss Arena Leash must prevent further outward drift when close-kiting at d=92 (target=({leashPlan.TargetGrid.X:F1},{leashPlan.TargetGrid.Y:F1}), dAfter={NumVec2.Distance(leashPlan.TargetGrid, arenaOrigin5c5b):F1})");
             rotHub.SetManualProfile(rotProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
 
             // 5d: approach_to_range A* obstacle detour around solid wall at x=112..116, y=48..72

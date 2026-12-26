@@ -807,7 +807,12 @@ public static partial class Poe2ItemTextParser
             if (playerGold < 40 || (shopPriceGold.HasValue && shopPriceGold.Value > playerGold))
                 return new VendorPurchaseDecision(false, shopItem.Slot.Value, 0, "金币不足", "Insufficient gold");
             var flaskDec = DecideUpgrade(profile, baseCharacter, shopItem, equippedPrimary);
-            if (flaskDec.ShouldEquip)
+            var recGain = shopItem.FlaskRecoveryAmount - (equippedPrimary?.FlaskRecoveryAmount ?? 0);
+            var worthBuying = flaskDec.ShouldEquip && (
+                equippedPrimary is null
+                || recGain >= 20
+                || (shopItem.Slot == EquipmentSlot.LifeFlask && shopItem.FlaskHasInstantRecovery && !equippedPrimary.FlaskHasInstantRecovery && recGain >= 0));
+            if (worthBuying)
             {
                 var pScore = 45.0 + flaskDec.ScoreDelta + (shopItem.Slot == EquipmentSlot.LifeFlask ? 25.0 : 10.0);
                 return new VendorPurchaseDecision(true, shopItem.Slot.Value, pScore,

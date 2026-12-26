@@ -1620,8 +1620,8 @@ public static class TacticalPositioningEngine
                 // 7) Memory-Wide Anti-Aggro Repulsion (never kite a Boss into unpulled wild map packs visible in memory!)
                 if (unpulledMobPositions is { Count: > 0 })
                 {
-                    const float aggroGuardRadius = 48f;
-                    const float hardAggroRadius = 42f;
+                    const float aggroGuardRadius = 68f;
+                    const float hardAggroRadius = 54f;
                     var curUnpulledMin = MinMonsterDist(playerGrid, unpulledMobPositions);
                     var candUnpulledMin = MinMonsterDist(cand, unpulledMobPositions);
                     var curInAggro = CountMonstersWithin(playerGrid, unpulledMobPositions, hardAggroRadius);
@@ -1630,39 +1630,43 @@ public static class TacticalPositioningEngine
                     {
                         var deficit = aggroGuardRadius - candUnpulledMin;
                         var approachDelta = curUnpulledMin - candUnpulledMin;
-                        score -= deficit * 18f + approachDelta * 50f;
-                        slotDanger += Math.Clamp((deficit / aggroGuardRadius) * 0.75f, 0f, 0.75f);
+                        score -= deficit * 20f + approachDelta * 55f;
+                        slotDanger += Math.Clamp((deficit / aggroGuardRadius) * 0.80f, 0f, 0.80f);
                     }
                     else if (curUnpulledMin < aggroGuardRadius && candUnpulledMin > curUnpulledMin + 1.0f)
                     {
-                        score += MathF.Min(candUnpulledMin - curUnpulledMin, 14f) * 14f;
+                        score += MathF.Min(candUnpulledMin - curUnpulledMin, 14f) * 16f;
                     }
                     if (candInAggro > curInAggro)
                     {
-                        score -= (candInAggro - curInAggro) * 420f;
-                        slotDanger += 0.55f;
+                        score -= (candInAggro - curInAggro) * 480f;
+                        slotDanger += 0.65f;
                     }
                 }
 
-                // 8) Fixed Boss Arena Leash (keep Boss combat anchored inside the already-cleared arena instead of dragging 500 cells,
-                //    while NEVER pulling the player back into a Boss/monster melee envelope < 20 cells!)
-                if (arenaOriginPos is { } arenaCenter && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                // 8) Fixed Boss Arena Leash: ALWAYS penalize drifting further outside the pre-cleared Boss arena
+                //    even when Boss/adds are within 26 cells (previously gated on minMobDist>=26 which disabled the leash
+                //    on 95% of kites and dragged Bosses 365 cells into wild packs!). Gate ONLY the inward pull bonus
+                //    on safe melee clearance so we orbit inside the cleared arena without stepping into melee range.
+                if (arenaOriginPos is { } arenaCenter)
                 {
-                    const float arenaSoftRadius = 85f;
-                    const float arenaHardRadius = 115f;
+                    const float arenaSoftRadius = 68f;
+                    const float arenaHardRadius = 92f;
                     var curArenaDist = Vector2.Distance(playerGrid, arenaCenter);
                     var candArenaDist = Vector2.Distance(cand, arenaCenter);
                     if (candArenaDist > arenaSoftRadius && candArenaDist > curArenaDist + 0.5f)
                     {
                         var outwardDelta = candArenaDist - curArenaDist;
-                        var outwardWeight = candArenaDist > arenaHardRadius ? 150f : 48f;
-                        score -= (candArenaDist - arenaSoftRadius) * 20f + outwardDelta * outwardWeight;
-                        slotDanger += candArenaDist > arenaHardRadius ? 0.65f : 0.30f;
+                        var outwardWeight = candArenaDist > arenaHardRadius ? 260f : 95f;
+                        score -= (candArenaDist - arenaSoftRadius) * 26f + outwardDelta * outwardWeight;
+                        slotDanger += candArenaDist > arenaHardRadius ? 0.80f : 0.40f;
                     }
-                    else if (curArenaDist > arenaSoftRadius && candArenaDist < curArenaDist - 0.5f)
+                    else if (curArenaDist > arenaSoftRadius
+                        && candArenaDist < curArenaDist - 0.5f
+                        && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange * 0.65f, 15f))
                     {
-                        score += 120f + MathF.Min(curArenaDist - candArenaDist, 16f) * 18f;
-                        slotInterest += 0.30f;
+                        score += 140f + MathF.Min(curArenaDist - candArenaDist, 16f) * 20f;
+                        slotInterest += 0.35f;
                     }
                 }
 

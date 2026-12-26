@@ -1329,15 +1329,16 @@ public sealed class UnifiedCombatService
                 bossAnchorGrid = nearBoss.Grid;
         }
         var arenaOriginGrid = spec.IsBossEncounter ? session.BossArenaOriginGrid : null;
-        // Memory-wide unpulled wild map pack scan (46..135 cells from player AND >50 cells from Boss):
+        // Memory-wide unpulled wild map pack scan (36..160 cells from player, >45 cells from Boss, >52 cells from arena center):
         // excludes Boss's own active adds while preventing outward kiting from pulling wild map packs!
         var unpulledMapMobs = spec.IsBossEncounter && wideHostiles.Count > 0
             ? wideHostiles
                 .Where(m => !m.IsBoss
                     && m.Rarity != Poe2Live.Rarity.Unique
                     && !(m.Metadata ?? "").Contains("Boss", StringComparison.OrdinalIgnoreCase)
-                    && (m.Grid - snap.PlayerGrid).Length() > 46f
-                    && (!bossAnchorGrid.HasValue || (m.Grid - bossAnchorGrid.Value).Length() > 50f))
+                    && (m.Grid - snap.PlayerGrid).Length() > 36f
+                    && (!bossAnchorGrid.HasValue || (m.Grid - bossAnchorGrid.Value).Length() > 45f)
+                    && (!arenaOriginGrid.HasValue || (m.Grid - arenaOriginGrid.Value).Length() > 52f))
                 .Select(m => m.Grid)
                 .ToArray()
             : Array.Empty<NumVec2>();
