@@ -416,6 +416,26 @@ public static class CombatPrepPlanner
 {
     private static readonly string[] PreferredActiveKeys = ["Q", "W", "E", "R", "T", "RMB"];
 
+    public static bool IsSkillBoundOnBar(Poe2Live.SkillBarUiInfo? bar, GemSpec? spec, string? skillId = null)
+    {
+        if (bar is null || bar.Slots.Count == 0) return false;
+        var stems = SkillAliasCatalog.GetIconStems(spec, skillId);
+        if (stems.Count == 0) return false;
+        for (int i = 0; i < bar.Slots.Count; i++)
+        {
+            var s = bar.Slots[i];
+            if (!s.IsBound || string.IsNullOrEmpty(s.IconPath)) continue;
+            var iconStem = SkillAliasCatalog.ExtractIconStem(s.IconPath);
+            for (int j = 0; j < stems.Count; j++)
+            {
+                if (iconStem.Contains(stems[j], StringComparison.OrdinalIgnoreCase)
+                    || stems[j].Contains(iconStem, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     public static bool IsSkillOwnedInPanel(Poe2Live.SkillsPanelUiInfo? panel, GemSpec? spec, string? skillId = null)
     {
         if (panel is null || panel.Rows.Count == 0) return false;
@@ -496,7 +516,9 @@ public static class CombatPrepPlanner
                     if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
-                    if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id) || AlreadyInBagCut(spec)) continue;
+                    if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
+                        || IsSkillBoundOnBar(skillBar, spec, spec.Id)
+                        || AlreadyInBagCut(spec)) continue;
                     pick = spec;
                     break;
                 }
@@ -542,7 +564,9 @@ public static class CombatPrepPlanner
                     if (spec.Tags.Any(t => t.Equals("ItemGranted", StringComparison.OrdinalIgnoreCase))) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
-                    if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id) || AlreadyInBagCut(spec)) continue;
+                    if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
+                        || IsSkillBoundOnBar(skillBar, spec, spec.Id)
+                        || AlreadyInBagCut(spec)) continue;
                     pick = spec;
                     break;
                 }

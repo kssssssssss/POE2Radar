@@ -13129,6 +13129,26 @@ internal static class ScriptSelfTest
             Assert(afterChurnWp.HasValue && afterChurnWp.Value.X > 85 && afterChurnRem.All(w => w.X > 75),
                 $"Part 4j5b: Same-zone TerrainData.Revision churn (2->3) must preserve visited coverage/landmarks and never backtrack into explored west wing (next={afterChurnWp}, rem={afterChurnRem.Count})");
 
+            // 3c) Town Portal round-trip (Field A -> Town B -> Field A) must preserve BOTH ExplorationTracker
+            //     and KnownMapCoveragePlanner progress so returning from Town never re-explores the zone from scratch!
+            var tpTracker = new ExplorationTracker();
+            var fieldId = new AreaIdentity("G1_5", 0x4C14B378);
+            var townId = new AreaIdentity("G1_town", 0x11223344);
+            tpTracker.Update(20f, 40f, fieldId, rev2Terrain);
+            tpTracker.Update(55f, 40f, fieldId, rev2Terrain);
+            var exploredBeforeTp = tpTracker.ExploredCount;
+            var tpTownTerrain = new Poe2Live.TerrainData(new byte[64 * 64], 64, 64, Revision: 1);
+            Array.Fill(tpTownTerrain.Walkable, (byte)3);
+            tpTracker.Update(30f, 30f, townId, tpTownTerrain);
+            _ = churnCov.SelectNextWaypoint(0x11223344, tpTownTerrain, 30f, 30f, dynClock.UtcNow.AddSeconds(3));
+            tpTracker.Update(55f, 40f, fieldId, rev3Terrain);
+            var afterTpWp = churnCov.SelectNextWaypoint(
+                0x4C14B378, rev3Terrain, 55f, 40f, dynClock.UtcNow.AddSeconds(4),
+                landmarks: westLandmark,
+                isExplored: tpTracker.IsExplored);
+            Assert(tpTracker.ExploredCount >= exploredBeforeTp && afterTpWp.HasValue && afterTpWp.Value.X > 85,
+                $"Part 4j5c: Town Portal round-trip must preserve explored cells ({tpTracker.ExploredCount}>={exploredBeforeTp}) and coverage progress (next={afterTpWp})");
+
             // 4) Pure Pursuit Lookahead + Single-Source Overlay Telemetry (never clicks player's own feet)
             var stepRes = dynApi.Nav.stepToward(135, 40);
             var stepMoved = stepRes.GetType().GetProperty("moved")?.GetValue(stepRes) is true;
@@ -14753,6 +14773,22 @@ internal static class ScriptSelfTest
             var wandSlidesSceptre = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pWand4c, pSceptre4c, null, pSceptre4c, null);
             Assert(wandSlidesSceptre.ShouldEquip && wandSlidesSceptre.TargetSlot == EquipmentSlot.MainHand && wandSlidesSceptre.ScoreDelta >= 100.0,
                 $"Part 4l7d4i: 1H Wand must equip into MainHand while MainHand Sceptre slides to empty OffHand (ok={wandSlidesSceptre.ShouldEquip}, slot={wandSlidesSceptre.TargetSlot}, delta={wandSlidesSceptre.ScoreDelta})");
+
+            // 4l7d4j: PlanUncutGemEngraving must skip skills already bound on HUD skillBar (e.g. E=WitchContagion) even if SkillsPanel is empty,
+            //         and engrave the next missing spell (Essence Drain)!
+            const string uncutLv2Raw = """
+                物品種類: 技能寶石
+                稀有度: 寶石
+                未切割的技能寶石（等級 2）
+                --------
+                需求: 等級 2
+                """;
+            var parsedUncutLv2 = Poe2ItemTextParser.Parse(uncutLv2Raw)!;
+            var bagUncutLv2 = new List<BagGemCandidate> { new(0, 100, 100, parsedUncutLv2) };
+            var edStage = witchBuild.Stages.First(st => st.SkillSetups.Any(s => s.SkillId == "essence_drain"));
+            var engravePlan = CombatPrepPlanner.PlanUncutGemEngraving(witchBuild, edStage, 8, Poe2Live.SkillsPanelUiInfo.Empty, bagUncutLv2, rmbManaDrainBar);
+            Assert(engravePlan.Count == 1 && engravePlan[0].TargetGemId == "essence_drain",
+                $"Part 4l7d4j: Uncut Lv2 gem must skip Contagion already bound on E and engrave Essence Drain (count={engravePlan.Count}, pick={engravePlan.FirstOrDefault()?.TargetGemId})");
 
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """

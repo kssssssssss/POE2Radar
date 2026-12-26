@@ -6,7 +6,24 @@ namespace POE2Radar.Core.Pathfinding;
 
 public sealed class ExplorationTracker
 {
+    private sealed class ZoneMemory(
+        HashSet<long> visited,
+        Dictionary<long, int> sectorVisits,
+        bool hasSpawnOrigin,
+        Vector2 spawnOrigin)
+    {
+        public HashSet<long> Visited { get; } = visited;
+        public Dictionary<long, int> SectorVisits { get; } = sectorVisits;
+        public bool HasSpawnOrigin { get; } = hasSpawnOrigin;
+        public Vector2 SpawnOrigin { get; } = spawnOrigin;
+        public long LastTouchedSeq { get; set; }
+    }
+
+    private const int MaxCachedZones = 4;
+
     private readonly object _lock = new();
+    private readonly Dictionary<AreaIdentity, ZoneMemory> _zoneCache = new();
+    private long _zoneSeq;
     private HashSet<long> _visited = new();
     private Dictionary<long, int> _sectorVisits = new();
     private nint _areaPtr;
@@ -76,6 +93,8 @@ public sealed class ExplorationTracker
     {
         lock (_lock)
         {
+            _zoneCache.Clear();
+            _zoneSeq = 0;
             _visited = new();
             _sectorVisits = new();
             _areaPtr = 0;
@@ -112,7 +131,26 @@ public sealed class ExplorationTracker
         {
             if (!_hasAreaId || area != _areaId)
             {
-                ResetZoneStateLocked();
+                if (_hasAreaId && _areaId.Hash != 0 && _visited.Count > 0)
+                    SaveCurrentZoneToCacheLocked(_areaId);
+
+                if (area.Hash != 0 && _zoneCache.TryGetValue(area, out var cached))
+                {
+                    cached.LastTouchedSeq = ++_zoneSeq;
+                    _visited = cached.Visited;
+                    _sectorVisits = cached.SectorVisits;
+                    _hasSpawnOrigin = cached.HasSpawnOrigin;
+                    _spawnOrigin = cached.SpawnOrigin;
+                    _hasLastReveal = false;
+                    _lastRevealPos = default;
+                    _lastRevealHadTerrain = false;
+                    _lastSectorKey = long.MinValue;
+                }
+                else
+                {
+                    ResetZoneStateLocked();
+                }
+
                 _areaId = area;
                 _areaPtr = 0;
                 _hasAreaId = true;
@@ -131,6 +169,31 @@ public sealed class ExplorationTracker
             foreach (var key in _visited)
                 result[i++] = (unchecked((int)key), unchecked((int)(key >> 32)));
             return result;
+        }
+    }
+
+    private void SaveCurrentZoneToCacheLocked(AreaIdentity id)
+    {
+        _zoneCache[id] = new ZoneMemory(_visited, _sectorVisits, _hasSpawnOrigin, _spawnOrigin)
+        {
+            LastTouchedSeq = ++_zoneSeq,
+        };
+        while (_zoneCache.Count > MaxCachedZones)
+        {
+            AreaIdentity? oldestKey = null;
+            var oldestSeq = long.MaxValue;
+            foreach (var kv in _zoneCache)
+            {
+                if (kv.Key != id && kv.Value.LastTouchedSeq < oldestSeq)
+                {
+                    oldestSeq = kv.Value.LastTouchedSeq;
+                    oldestKey = kv.Key;
+                }
+            }
+            if (oldestKey is { } evict)
+                _zoneCache.Remove(evict);
+            else
+                break;
         }
     }
 

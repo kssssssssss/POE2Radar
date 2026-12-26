@@ -42,7 +42,28 @@ public sealed class KnownMapCoveragePlanner
     private const double DefaultBlacklistTtlSec = 45.0;
     private const int MaxCoverageWaypoints = 48;
 
+    private sealed class ZoneCoverageCache(
+        int width,
+        int height,
+        int coarseScale,
+        bool[] sweptCoarse,
+        List<(int X, int Y)> visitedAnchors,
+        List<(int X, int Y, float RadiusSq, DateTime ExpiresUtc)> blockedHistory)
+    {
+        public int Width { get; } = width;
+        public int Height { get; } = height;
+        public int CoarseScale { get; } = coarseScale;
+        public bool[] SweptCoarse { get; } = sweptCoarse;
+        public List<(int X, int Y)> VisitedAnchors { get; } = visitedAnchors;
+        public List<(int X, int Y, float RadiusSq, DateTime ExpiresUtc)> BlockedHistory { get; } = blockedHistory;
+        public long LastTouchedSeq { get; set; }
+    }
+
+    private const int MaxCachedZoneCoverages = 4;
+
     private readonly object _lock = new();
+    private readonly Dictionary<uint, ZoneCoverageCache> _zoneCache = new();
+    private long _zoneCacheSeq;
 
     private uint _areaHash;
     private int _terrainW;
@@ -108,6 +129,8 @@ public sealed class KnownMapCoveragePlanner
             _terrainW = 0;
             _terrainH = 0;
             _terrainRev = -1;
+            _zoneCache.Clear();
+            _zoneCacheSeq = 0;
             _reachableCoarse = null;
             _persistentSweptCoarse = null;
             _visitedAnchors.Clear();
@@ -455,9 +478,58 @@ public sealed class KnownMapCoveragePlanner
 
         if (!isSameZoneRebuild)
         {
-            _persistentSweptCoarse = new bool[cTotal];
-            _visitedAnchors.Clear();
-            _blockedHistory.Clear();
+            // Persist outgoing zone's swept progress so Town Portal round-trips (Field -> Town -> Field)
+            // never lose already-explored territory and resume right where the player left off!
+            if (_built && _areaHash != 0 && _areaHash != areaHash && _persistentSweptCoarse is not null)
+            {
+                _zoneCache[_areaHash] = new ZoneCoverageCache(
+                    _terrainW,
+                    _terrainH,
+                    _coarseScale,
+                    _persistentSweptCoarse,
+                    new List<(int X, int Y)>(_visitedAnchors),
+                    new List<(int X, int Y, float RadiusSq, DateTime ExpiresUtc)>(_blockedHistory))
+                {
+                    LastTouchedSeq = ++_zoneCacheSeq,
+                };
+                while (_zoneCache.Count > MaxCachedZoneCoverages)
+                {
+                    uint oldestHash = 0;
+                    var oldestSeq = long.MaxValue;
+                    foreach (var kv in _zoneCache)
+                    {
+                        if (kv.Key != _areaHash && kv.Value.LastTouchedSeq < oldestSeq)
+                        {
+                            oldestSeq = kv.Value.LastTouchedSeq;
+                            oldestHash = kv.Key;
+                        }
+                    }
+                    if (oldestHash != 0) _zoneCache.Remove(oldestHash);
+                    else break;
+                }
+            }
+
+            if (areaHash != 0
+                && _zoneCache.TryGetValue(areaHash, out var cachedZone)
+                && cachedZone.Width == w
+                && cachedZone.Height == h
+                && cachedZone.CoarseScale == scale
+                && cachedZone.SweptCoarse.Length == cTotal)
+            {
+                cachedZone.LastTouchedSeq = ++_zoneCacheSeq;
+                _persistentSweptCoarse = cachedZone.SweptCoarse;
+                _visitedAnchors.Clear();
+                _visitedAnchors.AddRange(cachedZone.VisitedAnchors);
+                _blockedHistory.Clear();
+                _blockedHistory.AddRange(cachedZone.BlockedHistory);
+                PruneBlockedHistoryLocked(nowUtc);
+            }
+            else
+            {
+                _persistentSweptCoarse = new bool[cTotal];
+                _visitedAnchors.Clear();
+                _blockedHistory.Clear();
+            }
         }
         else
         {
