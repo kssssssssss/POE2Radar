@@ -670,40 +670,67 @@ public sealed class CombatApi
 
         var cfg = _ctx.CombatService.ResolveEffectiveProfile(_ctx.CombatSession, out var cfgVer, out _, out var plug);
 
-        // Post-Boss auto-loot sweep: wait briefly on live PoE2 for Boss loot fountain to finish dropping,
-        // aborting immediately if a hazard/monster appears, then sweep ground labels & WorldItems.
+        // Post-Boss auto-loot sweep: wait on live PoE2 for Boss death animation + loot fountain + QuestItem drops
+        // (e.g. Rust King 3rd Rune takes ~2.5-3.5s after kill!), aborting immediately if a hazard appears.
         object? postKillLoot = null;
         var autoLootAfterKill = ScriptHostContext.OptBool(opts, "autoLootAfterKill", true);
         if (res.ConfirmedKilled && autoLootAfterKill && !_ctx.DryRun && _pickupNearby is not null)
         {
             if (_ctx.IsLiveNativeInput)
             {
-                var settleDeadline = _ctx.Clock.UtcNow.AddMilliseconds(1250);
+                var settleDeadline = _ctx.Clock.UtcNow.AddMilliseconds(3800);
+                var sawFirstDrop = false;
                 while (_ctx.Clock.UtcNow < settleDeadline)
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
                     var cur = _ctx.Snap();
                     if (!cur.InGame || cur.AreaHash != s0.AreaHash || _player.isDead() || _world.inHazard())
                         break;
-                    if (cur.GroundLabels is { Count: > 0 })
+                    var hasDrop = (cur.GroundLabels is { Count: > 0 })
+                        || cur.Entities.Any(e => e.Category == Poe2Live.EntityCategory.Loot && e.IsTargetable
+                            && (e.Grid - cur.PlayerGrid).Length() <= 75f);
+                    if (hasDrop)
                     {
-                        // Give remaining fountain drops 320ms to finish landing after first label appears
-                        _ctx.Sleep(320);
+                        sawFirstDrop = true;
+                        // Give remaining fountain & QuestItem drops 650ms to finish landing after first label appears
+                        _ctx.Sleep(650);
                         break;
                     }
-                    _ctx.Sleep(160);
+                    _ctx.Sleep(180);
                 }
+                if (!sawFirstDrop && !_player.isDead() && !_world.inHazard())
+                    _ctx.Sleep(350);
             }
 
             if (!_player.isDead() && !_world.inHazard() && _ctx.Snap().AreaHash == s0.AreaHash)
             {
                 postKillLoot = _pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["maxDist"] = 65.0,
-                    ["maxItems"] = 12,
+                    ["maxDist"] = 72.0,
+                    ["maxItems"] = 14,
                     ["dangerRadius"] = 22.0,
-                    ["timeoutMs"] = 9000,
+                    ["timeoutMs"] = 11_000,
                 });
+
+                // Second quick sweep if delayed QuestItem/fountain drops landed while picking up the first batch
+                if (_ctx.IsLiveNativeInput && !_player.isDead() && !_world.inHazard() && _ctx.Snap().AreaHash == s0.AreaHash)
+                {
+                    _ctx.Sleep(450);
+                    var postSnap = _ctx.Snap();
+                    var stillHasDrop = (postSnap.GroundLabels is { Count: > 0 })
+                        || postSnap.Entities.Any(e => e.Category == Poe2Live.EntityCategory.Loot && e.IsTargetable
+                            && (e.Grid - postSnap.PlayerGrid).Length() <= 72f);
+                    if (stillHasDrop)
+                    {
+                        _pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["maxDist"] = 72.0,
+                            ["maxItems"] = 10,
+                            ["dangerRadius"] = 22.0,
+                            ["timeoutMs"] = 8_000,
+                        });
+                    }
+                }
             }
         }
 

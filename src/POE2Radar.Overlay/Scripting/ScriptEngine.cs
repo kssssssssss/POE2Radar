@@ -904,7 +904,7 @@ public sealed class ScriptEngine : IDisposable
         var skipHosts = new HashSet<string>(StringComparer.Ordinal)
         {
             "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "build", "loot", "mission", "script",
-            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "SellInTown", "PrepareCombat", "AllocatePassives", "CheckAndAllocatePassives", "RunMission",
+            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "SellInTown", "PrepareCombat", "RespawnAtCheckpoint", "AllocatePassives", "CheckAndAllocatePassives", "RunMission",
         };
 
         foreach (var scope in info.CurrentScopeChain)
@@ -981,6 +981,7 @@ public sealed class ScriptEngine : IDisposable
         engine.SetValue("LootNearby", new Func<IDictionary<string, object?>?, object>(o => api.Mission.lootNearby(o)));
         engine.SetValue("SellInTown", new Func<IDictionary<string, object?>?, object>(o => api.Mission.sellInTown(o)));
         engine.SetValue("PrepareCombat", new Func<IDictionary<string, object?>?, object>(o => api.Mission.prepareCombat(o)));
+        engine.SetValue("RespawnAtCheckpoint", new Func<IDictionary<string, object?>?, object>(o => api.Mission.respawnAtCheckpoint(o)));
         engine.SetValue("AllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.allocatePassives(o)));
         engine.SetValue("CheckAndAllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.checkAndAllocatePassives(o)));
         engine.SetValue("EnsureLoggedIn", new Func<int, object>(ms => api.Game.ensureLoggedIn(ms <= 0 ? 150_000 : ms)));

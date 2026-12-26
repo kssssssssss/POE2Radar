@@ -30,7 +30,7 @@ const ACT1_MISSION = [
   { zone: "G1_2", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
   { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|黑衣幽魂|烏娜", landmark: "Corpse Tree", milestone: "a1_corpse_tree" },
   { zone: "G1_4", action: "EnterZone", target: "RedVale|Red Vale|G1_5|赤谷", landmark: "The Red Vale|Red Vale|赤谷", skipIf: "a1_rust_king" },
-  { zone: "G1_4", action: "Interact",  target: "TreeOfSouls|CorpseTree|NailStake|UnaTreeSummon|HoodedMentor|屍樹|尸树|符文", landmark: "Corpse Tree", require: "a1_renly_spikes", milestone: "a1_hooded_freed" },
+  { zone: "G1_4", action: "Interact",  target: "TreeOfSoulsNailStake|NailStake", landmark: "Corpse Tree", require: "a1_renly_spikes", milestone: "a1_hooded_freed", interactAll: true },
   { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|Una|黑衣幽魂|兜帽人|烏娜", landmark: "Corpse Tree", require: "a1_hooded_freed", milestone: "a1_grelwood_hooded_talk" },
   { zone: "G1_4", action: "EnterZone", target: "GrimTangle|Grim Tangle|G1_6|纏繞幽暗|缠绕幽暗|陰鬱纏繞", landmark: "The Grim Tangle|Grim Tangle|纏繞幽暗", require: "a1_hooded_freed" },
   { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust|Rustking", milestone: "a1_rust_king" },

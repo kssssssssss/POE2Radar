@@ -201,7 +201,9 @@ public sealed class Poe2Live
         bool IsOpen,
         string PanelName,
         string Kind,
-        int RootChildIndex = -1)
+        int RootChildIndex = -1,
+        UiRect? RespawnCheckpointButton = null,
+        float CanvasHeight = 1600f)
     {
         public static readonly ModalOverlayInfo Closed = new(false, "", "");
     }
@@ -1982,6 +1984,11 @@ public sealed class Poe2Live
         "請問要摧毀", "请问要摧毁", "Would you like to destroy", "destroy this item"
     ];
 
+    private static readonly string[] ModalRespawnCheckpointButtonKeywords =
+    [
+        "在記錄點重生", "在记录点重生", "Respawn at Checkpoint"
+    ];
+
     private static readonly string[] ModalPauseMenuKeywords =
     [
         "escape_menu", "pause_menu", "options_panel", "settings_window",
@@ -2138,7 +2145,25 @@ public sealed class Poe2Live
             var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : "");
             var classified = ClassifyModalOverlayCandidate(candidateName, texts, i);
             if (classified.IsOpen)
+            {
+                if (string.Equals(classified.Kind, "PauseMenu", StringComparison.OrdinalIgnoreCase))
+                {
+                    UiRect? respawnBtn = null;
+                    for (var n = 0; n < nodes.Count; n++)
+                    {
+                        if (ContainsAnyKeyword(nodes[n].Text, ModalRespawnCheckpointButtonKeywords)
+                            && nodes[n].Width > 10f && nodes[n].Height > 8f)
+                        {
+                            respawnBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
+                            break;
+                        }
+                    }
+                    var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
+                    if (canvasH is < 200f or > 8000f) canvasH = 1600f;
+                    return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH };
+                }
                 return classified;
+            }
         }
 
         // PoE2 hosts the Escape/Pause overlay ("遊戲已暫停" / "繼續遊戲" / "離開遊戲") inside UiRoot[103] (HUD)
@@ -2147,7 +2172,9 @@ public sealed class Poe2Live
         if (hudIdx >= 0 && hudIdx < count)
         {
             var hudChild = Ptr(first + (nint)(hudIdx * 8));
-            var hudPause = ReadHudPauseOverlay(hudChild, hudIdx);
+            var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
+            if (canvasH is < 200f or > 8000f) canvasH = 1600f;
+            var hudPause = ReadHudPauseOverlay(hudChild, hudIdx, canvasH);
             if (hudPause.IsOpen)
                 return hudPause;
         }
@@ -2155,7 +2182,7 @@ public sealed class Poe2Live
         return ModalOverlayInfo.Closed;
     }
 
-    private ModalOverlayInfo ReadHudPauseOverlay(nint hudChild, int rootChildIndex)
+    private ModalOverlayInfo ReadHudPauseOverlay(nint hudChild, int rootChildIndex, float canvasH = 1600f)
     {
         if (hudChild == 0 || !IsVisible(hudChild))
             return ModalOverlayInfo.Closed;
@@ -2165,22 +2192,35 @@ public sealed class Poe2Live
             return ModalOverlayInfo.Closed;
 
         var texts = new List<string>(64);
-        var queue = new Queue<(nint Addr, int Depth)>();
+        UiRect? respawnBtn = null;
+        var queue = new Queue<(nint Addr, int Depth, float ParentAbsX, float ParentAbsY)>();
         var visited = new HashSet<nint>();
-        queue.Enqueue((hudChild, 0));
+        queue.Enqueue((hudChild, 0, 0f, 0f));
 
-        const int maxVisited = 1024;
-        const int maxDepth = 5;
+        const int maxVisited = 1280;
+        const int maxDepth = 6;
 
         while (queue.Count > 0 && visited.Count < maxVisited)
         {
-            var (el, depth) = queue.Dequeue();
+            var (el, depth, parentAbsX, parentAbsY) = queue.Dequeue();
             if (el == 0 || !visited.Add(el) || !IsVisible(el))
                 continue;
 
+            var absX = parentAbsX + ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosX);
+            var absY = parentAbsY + ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosY);
+
             var text = ReadUiStdWString(el + textOff).Trim();
             if (text.Length > 0)
+            {
                 texts.Add(text);
+                if (respawnBtn is null && ContainsAnyKeyword(text, ModalRespawnCheckpointButtonKeywords))
+                {
+                    var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
+                    var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
+                    if (w > 10f && h > 8f)
+                        respawnBtn = new UiRect(absX, absY, w, h);
+                }
+            }
 
             if (depth is >= 1 and <= 2)
             {
@@ -2203,11 +2243,16 @@ public sealed class Poe2Live
             {
                 var child = Ptr(first + (nint)(k * 8));
                 if (child != 0)
-                    queue.Enqueue((child, depth + 1));
+                    queue.Enqueue((child, depth + 1, absX, absY));
             }
         }
 
-        return texts.Count == 0 ? ModalOverlayInfo.Closed : ClassifyHudPauseOverlay(texts, rootChildIndex);
+        if (texts.Count == 0)
+            return ModalOverlayInfo.Closed;
+        var res = ClassifyHudPauseOverlay(texts, rootChildIndex);
+        return res.IsOpen
+            ? res with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH }
+            : res;
     }
 
     /// <summary>

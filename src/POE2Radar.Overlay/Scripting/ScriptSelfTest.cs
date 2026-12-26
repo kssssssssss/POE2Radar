@@ -16024,6 +16024,25 @@ internal static class ScriptSelfTest
             Assert(foundObelisk is { Id: 18 },
                 $"Part 3i: FindNearbyQuestInteractable must detect G1_5 QuestChestBase Obelisk at d=146 (got {foundObelisk?.Id})");
 
+            // Part 3i2: En-route POI must exclude decorative TreeOfSoulsRoots/TreeOfSoulsBodies (preventing infinite G1_4 loop)
+            //           while keeping TreeOfSoulsNailStake targetable; PauseMenu classifier must recognize Respawn menu cleanly.
+            var g14TreeSnap = MakePrepSnap() with
+            {
+                AreaCode = "G1_4",
+                AreaHash = 204582201u,
+                PlayerGrid = new NumVec2(690f, 1342f),
+                Entities =
+                [
+                    new(178, 0x178, new NumVec2(705f, 1345f), default, Poe2Live.EntityCategory.Other, "Metadata/QuestObjects/Act1/TreeOfSoulsRoots", 0, 0, Poi: true, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, IsTargetable: true),
+                    new(35, 0x35, new NumVec2(706f, 1346f), default, Poe2Live.EntityCategory.Object, "Metadata/QuestObjects/Act1/TreeOfSoulsBodies", 0, 0, Poi: true, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, IsTargetable: true),
+                    new(181, 0x181, new NumVec2(718f, 1350f), default, Poe2Live.EntityCategory.Object, "Metadata/QuestObjects/Act1/TreeOfSoulsNailStake3", 0, 0, Poi: true, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, IsTargetable: true),
+                ],
+            };
+            var g14PoiPick = MissionApi.FindNearbyQuestInteractable(g14TreeSnap, new HashSet<uint>(), maxDist: 48.0);
+            var pauseModal = Poe2Live.ClassifyHudPauseOverlay(["遊戲已暫停", "繼續遊戲", "在記錄點重生", "離開遊戲"], 103);
+            Assert(g14PoiPick is { Id: 181 } && pauseModal.IsOpen && pauseModal.Kind == "PauseMenu",
+                $"Part 3i2: TreeOfSoulsRoots/Bodies must be excluded while TreeOfSoulsNailStake3 (#181) is picked (got #{g14PoiPick?.Id}), and PauseMenu must classify cleanly");
+
             // Part 3j: LootApi must catch PoE2 full-bag WorldItem ID churn (clicking ent:1588 drops/respawns ent:1589 at same tile)
             //          instead of looping indefinitely thinking every click was a successful pickup!
             uint churnId = 1588;

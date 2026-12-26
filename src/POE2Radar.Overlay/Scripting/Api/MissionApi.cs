@@ -19,7 +19,7 @@ namespace POE2Radar.Overlay.Scripting;
 public sealed class MissionApi
 {
     private const string DefaultDialogAdvancePattern =
-        "Continue|Accept|Complete|Reward|Take|Help|Talk|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取";
+        "Continue|Accept|Complete|Reward|Take|Help|Talk|Forge|Reforge|Runic|Rune|Spike|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|鍛造|锻造|符文|重鑄|重铸";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
     private const string DefaultStashPattern = "Stash|倉庫|仓库";
@@ -54,7 +54,7 @@ public sealed class MissionApi
     private string _lastSpiritExhaustedKey = "";
     private uint _enRouteAreaHash;
     private readonly HashSet<uint> _enRouteInteractedIds = new();
-    private readonly Dictionary<uint, (int CloseAttempts, DateTime CooldownUntilUtc)> _enRoutePoiCooldowns = new();
+    private readonly Dictionary<uint, (int CloseAttempts, int TotalAttempts, DateTime CooldownUntilUtc)> _enRoutePoiCooldowns = new();
     private readonly HashSet<uint> _activatedCheckpoints = new();
     private readonly HashSet<uint> _activatedWaypoints = new();
     private readonly HashSet<uint> _visitedBossCheckpoints = new();
@@ -67,7 +67,8 @@ public sealed class MissionApi
     [
         "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
         "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
-        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert"
+        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
+        "TreeOfSoulsRoots", "TreeOfSoulsBodies"
     ];
 
     private static readonly string[] EnRouteQuestObjectKeywords =
@@ -189,6 +190,24 @@ public sealed class MissionApi
                 if (defeated)
                 {
                     _lastKnownBossByArea.Remove(bossCacheKey);
+                    // Final safety sweep for delayed Boss quest drops (e.g. Rust King 3rd Rune) before leaving arena!
+                    if (!_ctx.DryRun && autoLoot && !_player.isDead() && !_world.inHazard())
+                    {
+                        var postSnap = _ctx.Snap();
+                        var leftoverLoot = (postSnap.GroundLabels is { Count: > 0 })
+                            || postSnap.Entities.Any(e => e.Category == Poe2Live.EntityCategory.Loot && e.IsTargetable
+                                && (e.Grid - postSnap.PlayerGrid).Length() <= 72f);
+                        if (leftoverLoot)
+                        {
+                            _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["maxDist"] = 72.0,
+                                ["maxItems"] = 10,
+                                ["dangerRadius"] = 22.0,
+                                ["timeoutMs"] = 8_000,
+                            });
+                        }
+                    }
                     MarkMilestoneDone(milestone);
                     _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 完成！");
                     if (!_ctx.DryRun)
@@ -667,12 +686,18 @@ public sealed class MissionApi
 
     /// <summary>
     /// Declarative verb: navigate to and interact with a quest object, chest, shrine, or waypoint.
+    /// Supports <c>interactAll: true</c> to sequentially trigger multi-part quest objects (e.g. all 3 Corpse Tree
+    /// <c>TreeOfSoulsNailStake</c> stakes) and verifies live state change before marking milestones complete.
     /// </summary>
     public object interact(string pattern, IDictionary<string, object?>? opts = null)
     {
         var milestone = ScriptHostContext.OptString(opts, "milestone", "");
         if (IsMilestoneDone(milestone))
             return new { ok = true, skipped = true, reason = "milestone_already_done" };
+
+        var interactAll = ScriptHostContext.OptBool(opts, "interactAll", false)
+            || pattern.Contains("NailStake", StringComparison.OrdinalIgnoreCase);
+        var maxPasses = interactAll ? ScriptHostContext.OptInt(opts, "maxObjects", 5) : 1;
 
         _ctx.SetStep($"[Mission] 交互目标: {pattern}");
         var navRes = navTo(pattern, opts);
@@ -681,16 +706,162 @@ public sealed class MissionApi
         if (_ctx.DryRun)
             return new { ok = true, skipped = false, reason = "dry_run_preview" };
 
-        var ir = _nav.interact(pattern, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        var attemptedIds = new HashSet<uint>();
+        var stateChangedCount = 0;
+        var clickedAny = false;
+        object? lastIr = null;
+
+        for (int pass = 0; pass < maxPasses; pass++)
         {
-            ["arriveDist"] = ScriptHostContext.OptDouble(opts, "arriveDist", 18.0),
-            ["expectZoneChange"] = ScriptHostContext.OptBool(opts, "expectZoneChange", false),
-            ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 36.0),
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 15_000),
-        });
-        var ok = ReadBoolProp(ir, "ok");
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var matching = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["pattern"] = pattern,
+                ["targetable"] = true,
+            }).Where(e => !e.opened && !e.iconComplete && !attemptedIds.Contains(e.id))
+              .OrderBy(e => e.dist)
+              .FirstOrDefault();
+
+            if (matching is null)
+                break;
+
+            var targetFilter = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)matching.id };
+            var ir = _nav.interact(targetFilter, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = ScriptHostContext.OptDouble(opts, "arriveDist", 16.0),
+                ["expectZoneChange"] = ScriptHostContext.OptBool(opts, "expectZoneChange", false),
+                ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 36.0),
+                ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 15_000),
+            });
+            lastIr = ir;
+            attemptedIds.Add(matching.id);
+            if (!ReadBoolProp(ir, "ok"))
+                continue;
+            clickedAny = true;
+
+            _ctx.Sleep(300);
+            var afterEnt = _world.findNearest(targetFilter);
+            var consumed = afterEnt is null || !afterEnt.targetable || afterEnt.opened || afterEnt.iconComplete || _ui.isDialogOpen();
+            if (consumed)
+            {
+                stateChangedCount++;
+                for (int di = 0; di < 6 && _ui.isDialogOpen(); di++)
+                {
+                    if (ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 220), "ok"))
+                        continue;
+                    if (ReadBoolProp(_ui.selectDialog(DefaultDialogClosePattern, 160), "ok"))
+                        break;
+                    _ui.closeDialog();
+                    break;
+                }
+                if (_ui.isDialogOpen())
+                    _ui.closeDialog();
+            }
+
+            if (!interactAll)
+                break;
+        }
+
+        var ok = interactAll ? stateChangedCount > 0 : clickedAny;
         if (ok) MarkMilestoneDone(milestone);
-        return new { ok, skipped = false, reason = ReadStringProp(ir, "reason"), result = ir };
+        var reason = ok
+            ? (interactAll ? $"interacted_{stateChangedCount}" : ReadStringProp(lastIr, "reason"))
+            : (clickedAny ? "no_state_change" : ReadStringProp(lastIr, "reason"));
+        return new { ok, skipped = false, interacted = stateChangedCount, reason, result = lastIr };
+    }
+
+    /// <summary>
+    /// Opens the PoE2 Escape/Pause menu (<c>Esc</c>), clicks live <c>在記錄點重生</c> / <c>Respawn at Checkpoint</c>
+    /// using memory-read <see cref="Poe2Live.ModalOverlayInfo.RespawnCheckpointButton"/>, and waits for the checkpoint
+    /// reset to complete (clears per-area POI &amp; Boss caches). Useful for deterministic multi-run Boss verification.
+    /// </summary>
+    public object respawnAtCheckpoint(IDictionary<string, object?>? opts = null)
+    {
+        if (!_ctx.AllowSideEffect("mission.respawnAtCheckpoint", "Esc pause menu -> Respawn at Checkpoint"))
+            return new { ok = false, respawned = false, reason = "blocked_by_qa_guard" };
+        if (_ctx.DryRun)
+            return new { ok = true, respawned = false, reason = "dry_run_preview" };
+
+        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 10_000);
+        var startSnap = _ctx.Snap();
+        if (!startSnap.InGame)
+            return new { ok = false, respawned = false, reason = "not_in_game" };
+        var startGrid = startSnap.PlayerGrid;
+        var startHash = startSnap.AreaHash;
+
+        // 1) Open Escape Pause Menu cleanly
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var cur = _ctx.Snap();
+            if (cur.ModalOverlay is { IsOpen: true, Kind: "PauseMenu" })
+                break;
+            if (!TapUiKey(EscapeVk, 45, "mission.respawnCheckpoint.open_pause"))
+                return new { ok = false, respawned = false, reason = "input_blocked" };
+            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(900);
+            while (_ctx.Clock.UtcNow < waitOpen && _ctx.Snap().ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" })
+                _ctx.Sleep(80);
+        }
+
+        var pauseSnap = _ctx.Snap();
+        var modal = pauseSnap.ModalOverlay;
+        if (modal is not { IsOpen: true, Kind: "PauseMenu" })
+            return new { ok = false, respawned = false, reason = "pause_menu_not_open" };
+
+        int btnX, btnY;
+        if (modal.RespawnCheckpointButton is { IsValid: true } r)
+        {
+            var scale = pauseSnap.WindowHeight / Math.Max(1.0, modal.CanvasHeight > 100f ? modal.CanvasHeight : 1600.0);
+            var winW = Math.Max(800, pauseSnap.WindowWidth);
+            var winH = Math.Max(600, pauseSnap.WindowHeight);
+            btnX = pauseSnap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
+            btnY = pauseSnap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
+        }
+        else
+        {
+            TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_no_btn");
+            return new { ok = false, respawned = false, reason = "respawn_button_not_found" };
+        }
+
+        if (!_ctx.EnsureInputReady("mission.respawnCheckpoint.click", needsMouse: true, allowModalOverlay: true))
+            return new { ok = false, respawned = false, reason = "input_blocked" };
+
+        _ctx.Log($"[MISSION][CHECKPOINT-RESET] 点击暂停菜单 \"在記錄點重生\" -> ({btnX},{btnY})");
+        _ctx.EffectiveInput.MouseMove(btnX, btnY);
+        _ctx.Sleep(45);
+        _ctx.EffectiveInput.MouseClick(btnX, btnY, MouseButton.Left, 50, _ctx.CancellationToken);
+
+        var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(3000, timeoutMs));
+        var respawned = false;
+        while (_ctx.Clock.UtcNow < deadline)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            _ctx.Sleep(180);
+            var cur = _ctx.Snap();
+            if (!cur.InGame)
+                continue;
+            var movedDist = (cur.PlayerGrid - startGrid).Length();
+            if (cur.ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" }
+                && (movedDist >= 8f || (startHash != 0 && cur.AreaHash != startHash) || _ctx.Clock.UtcNow > deadline.AddMilliseconds(-timeoutMs + 1800)))
+            {
+                respawned = true;
+                break;
+            }
+        }
+
+        if (respawned)
+        {
+            _enRouteInteractedIds.Clear();
+            _enRoutePoiCooldowns.Clear();
+            _lastKnownBossByArea.Clear();
+            _ctx.Sleep(600);
+            _ctx.Log("[MISSION][CHECKPOINT-RESET] 已在记录点重生并重置首领/区域进度");
+        }
+        else if (_ctx.Snap().ModalOverlay is { IsOpen: true, Kind: "PauseMenu" })
+        {
+            TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_timeout");
+        }
+
+        return new { ok = respawned, respawned, reason = respawned ? "respawned" : "timeout" };
     }
 
     /// <summary>
@@ -1449,6 +1620,8 @@ public sealed class MissionApi
             }
         }
 
+        (int Sx, int Sy)? lastTouchedEquipPt = null;
+        string lastTouchedEquipLabel = "";
         try
         {
             var snap = _ctx.Snap();
@@ -1573,13 +1746,22 @@ public sealed class MissionApi
                         _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
                         _ctx.Sleep(30);
                         _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
-                        _ctx.Sleep(110);
+                        _ctx.Sleep(_ctx.IsLiveNativeInput ? 220 : 110);
 
                         var postInv = _ctx.Snap().InventoryUi;
                         if ((postInv?.HasCursorItem == true)
                             || (beforeItems > 0 && postInv is { IsInventoryOpen: true } && postInv.Items.Count < beforeItems - 1))
                         {
-                            _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true, allowSwapPark: true);
+                            // Put lifted item straight back into its own bag cell first before falling back to general bag park
+                            if (postInv?.HasCursorItem == true)
+                            {
+                                _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
+                                _ctx.Sleep(35);
+                                _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                                _ctx.Sleep(220);
+                            }
+                            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                                _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true, allowSwapPark: true);
                             break;
                         }
                     }
@@ -1875,7 +2057,7 @@ public sealed class MissionApi
                 //      use while Vendor is open, so LMB would unequip the weapon!) or while an item is stuck on the cursor!
                 var preCraftInv = _ctx.Snap().InventoryUi;
                 if (preCraftInv?.IsVendorWindowOpen != true && preCraftInv?.HasCursorItem != true)
-                    craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
+                    craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH, ref lastTouchedEquipPt, ref lastTouchedEquipLabel);
             }
 
             // 5) Partition remaining backpack items into:
@@ -1909,6 +2091,28 @@ public sealed class MissionApi
         }
         finally
         {
+            // Hard cursor-safety invariant BEFORE closing Inventory: NEVER walk away holding an equipped weapon/item!
+            if (_ctx.IsLiveNativeInput && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            {
+                _ctx.Sleep(180);
+                if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                {
+                    if (lastTouchedEquipPt is { } eqRestorePt)
+                    {
+                        for (int rTry = 0; rTry < 3 && _ctx.Snap().InventoryUi?.HasCursorItem == true; rTry++)
+                        {
+                            _ctx.EffectiveInput.MouseMove(eqRestorePt.Sx, eqRestorePt.Sy);
+                            _ctx.Sleep(40);
+                            _ctx.EffectiveInput.MouseClick(eqRestorePt.Sx, eqRestorePt.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+                            _ctx.Sleep(240);
+                        }
+                        if (_ctx.Snap().InventoryUi?.HasCursorItem == false)
+                            _ctx.Log($"[MISSION][EQUIP-GUARD] 关闭背包前已将鼠标滞留装备安全放回原槽位 [{lastTouchedEquipLabel}]");
+                    }
+                    if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                        _ctx.TryParkStuckCursorItemInBag("mission.town_inv.finally_guard", keepInventoryOpen: true, allowSwapPark: true);
+                }
+            }
             if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
             {
                 if (TapUiKey(EscapeVk, 35, "mission.sellInTown.close_inventory"))
@@ -2122,7 +2326,9 @@ public sealed class MissionApi
         Func<EquipmentSlot, ParsedPoe2Item?> getEquipped,
         double scale,
         int winW,
-        int winH)
+        int winH,
+        ref (int Sx, int Sy)? lastTouchedEquipPt,
+        ref string lastTouchedEquipLabel)
     {
         var orbEntries = entries
             .Where(e => !e.IsNowEmpty && e.Parsed is { CraftOrbKind: not SafeCraftOrbKind.None, IsHighValueProtectedCurrency: false })
@@ -2141,6 +2347,8 @@ public sealed class MissionApi
         var orbActivationFailed = false;
         var cancelX = snap.WindowX + Math.Clamp((int)Math.Round((inv.GridAbsX + inv.GridWidth * 0.5) * scale), 12, winW - 12);
         var cancelY = snap.WindowY + Math.Clamp((int)Math.Round(Math.Max(40.0, inv.GridAbsY - 30.0) * scale), 12, winH - 12);
+        (int Sx, int Sy)? localLastEqPt = lastTouchedEquipPt;
+        string localLastEqLabel = lastTouchedEquipLabel;
 
         bool TryApplyOrb(ScannedBagEntry orbEntry, EquipmentSlot targetSlot, (int Sx, int Sy) eqPt, string orbLabel, out ParsedPoe2Item? updated)
         {
@@ -2150,6 +2358,17 @@ public sealed class MissionApi
             var curCraftInv = _ctx.Snap().InventoryUi;
             if (curCraftInv?.HasCursorItem == true || curCraftInv?.IsVendorWindowOpen == true)
                 return false;
+
+            // Avoid clicking orbs tucked under bottom-right desktop floating widgets (e.g. ToDesk) when targeting
+            // critical MainHand/OffHand weapon slots so a blocked right-click can never unequip the weapon!
+            if (_ctx.IsLiveNativeInput
+                && targetSlot is EquipmentSlot.MainHand or EquipmentSlot.OffHand
+                && orbEntry.ScreenX >= snap.WindowX + winW - 220
+                && orbEntry.ScreenY >= snap.WindowY + winH - 320)
+            {
+                _ctx.Log($"[MISSION][CRAFT] 通货 \"{orbLabel}\" 位于右下角遮挡风险区 ({orbEntry.ScreenX},{orbEntry.ScreenY})，跳过对 [{targetSlot}] 强化以保护武器");
+                return false;
+            }
 
             // Live guard: re-verify the orb still resides at orbEntry before right-clicking so we never
             // LMB-click an equipment slot without an active currency cursor (which would unequip the weapon!).
@@ -2162,27 +2381,38 @@ public sealed class MissionApi
                     orbEntry.IsNowEmpty = verifyOrb is null;
                     return false;
                 }
+                // Ensure Ctrl from TryCopyItemTextAt is fully settled and refresh hover before Right-Click
+                _ctx.Sleep(110);
+                _ctx.EffectiveInput.MouseMove(Math.Max(12, orbEntry.ScreenX - 6), Math.Max(12, orbEntry.ScreenY - 6));
+                _ctx.Sleep(35);
             }
 
+            localLastEqPt = eqPt;
+            localLastEqLabel = targetSlot.ToString();
+
             _ctx.EffectiveInput.MouseMove(orbEntry.ScreenX, orbEntry.ScreenY);
-            _ctx.Sleep(35);
-            _ctx.EffectiveInput.MouseClick(orbEntry.ScreenX, orbEntry.ScreenY, MouseButton.Right, 40, _ctx.CancellationToken);
-            _ctx.Sleep(95);
+            _ctx.Sleep(45);
+            _ctx.EffectiveInput.MouseClick(orbEntry.ScreenX, orbEntry.ScreenY, MouseButton.Right, 55, _ctx.CancellationToken);
+            _ctx.Sleep(150);
             _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
-            _ctx.Sleep(35);
-            _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-            _ctx.Sleep(_ctx.IsLiveNativeInput ? 260 : 120);
+            _ctx.Sleep(45);
+            _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+            _ctx.Sleep(_ctx.IsLiveNativeInput ? 280 : 120);
 
             // Closed-loop cursor recovery: if currency mode failed to activate, LMB picked up the equipped item
-            // onto the cursor instead of crafting it -> immediately re-click eqPt to restore the equipped item!
+            // onto the cursor instead of crafting it -> retry clicking eqPt up to 3x UNTIL HasCursorItem == false!
             if (_ctx.IsLiveNativeInput && _ctx.Snap().InventoryUi?.HasCursorItem == true)
             {
                 orbActivationFailed = true;
-                _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
-                _ctx.Sleep(35);
-                _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-                _ctx.Sleep(240);
-                _ctx.Log($"[MISSION][CRAFT] 检测到通货模式未激活导致取下 [{targetSlot}]，已立即放回原装备槽保护武器");
+                for (int rTry = 0; rTry < 3 && _ctx.Snap().InventoryUi?.HasCursorItem == true; rTry++)
+                {
+                    _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
+                    _ctx.Sleep(45);
+                    _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+                    _ctx.Sleep(260);
+                }
+                var restoredOk = _ctx.Snap().InventoryUi?.HasCursorItem != true;
+                _ctx.Log($"[MISSION][CRAFT] 检测到通货模式未激活导致取下 [{targetSlot}]，闭环放回原装备槽 -> restored={restoredOk}");
                 return false;
             }
 
@@ -2210,7 +2440,7 @@ public sealed class MissionApi
                 continue;
 
             // 1) Normal (white) gear -> Alchemy (on top-value slots) or Transmutation -> Magic/Rare
-            if (string.Equals(cur.Rarity, "Normal", StringComparison.OrdinalIgnoreCase))
+            if (!orbActivationFailed && string.Equals(cur.Rarity, "Normal", StringComparison.OrdinalIgnoreCase))
             {
                 var isHighPrioSlot = slot is EquipmentSlot.MainHand or EquipmentSlot.Boots or EquipmentSlot.OffHand or EquipmentSlot.Amulet or EquipmentSlot.Ring1;
                 var orb = (isHighPrioSlot ? orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Alchemy) : null)
@@ -2226,7 +2456,7 @@ public sealed class MissionApi
             }
 
             // 2) 1-mod Magic (blue) gear -> Augmentation -> 2-mod Magic
-            if (string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase) && cur.ModLineCount <= 1)
+            if (!orbActivationFailed && string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase) && cur.ModLineCount <= 1)
             {
                 var prevMods = cur.ModLineCount;
                 var aug = orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Augmentation);
@@ -2241,7 +2471,7 @@ public sealed class MissionApi
             }
 
             // 3) Strong Magic MainHand/Boots/OffHand -> Regal -> Rare
-            if (string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase)
+            if (!orbActivationFailed && string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase)
                 && cur.Equipment is { } curEq3
                 && slot is EquipmentSlot.MainHand or EquipmentSlot.Boots or EquipmentSlot.OffHand
                 && (curEq3.Stats.MovementSpeedPct >= 10.0
@@ -2260,7 +2490,7 @@ public sealed class MissionApi
             }
 
             // 4) Low-quality (< 15%) weapon / armour -> Whetstone / Armourer's Scrap / Arcanist's Etcher
-            if (cur.QualityPct < 15 && applied < 4 && cur.Equipment is { } curEq4)
+            if (!orbActivationFailed && cur.QualityPct < 15 && applied < 4 && cur.Equipment is { } curEq4)
             {
                 var isCasterWeapon = curEq4.ItemType is "Wand" or "Staff" or "Sceptre"
                     || cur.BaseType.Contains("Sceptre", StringComparison.OrdinalIgnoreCase)
@@ -2287,6 +2517,8 @@ public sealed class MissionApi
             }
         }
 
+        lastTouchedEquipPt = localLastEqPt;
+        lastTouchedEquipLabel = localLastEqLabel;
         return applied;
     }
 
@@ -3902,17 +4134,18 @@ public sealed class MissionApi
                         _enRoutePoiCooldowns.TryGetValue(target.Id, out var prevAttempts);
                         var wasClose = afterEnt!.dist <= 22.0;
                         var nextClose = prevAttempts.CloseAttempts + (wasClose ? 1 : 0);
-                        if (nextClose >= 4)
+                        var nextTotal = prevAttempts.TotalAttempts + 1;
+                        if (nextClose >= 4 || nextTotal >= 5)
                         {
                             _enRouteInteractedIds.Add(target.Id);
                             _enRoutePoiCooldowns.Remove(target.Id);
-                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}) 连续近距交互 {nextClose} 次仍未触发，本区跳过");
+                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}) 连续交互 {nextTotal} 次 (近距={nextClose}) 仍未触发，本区跳过防死循环");
                         }
                         else
                         {
-                            var cdSec = wasClose ? 8.0 : 3.0;
-                            _enRoutePoiCooldowns[target.Id] = (nextClose, _ctx.Clock.UtcNow.AddSeconds(cdSec));
-                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}, dist={afterEnt.dist:F1}) 仍可交互，{cdSec:F0}s 后重试 (close={nextClose}/4)");
+                            var cdSec = wasClose ? 8.0 : Math.Min(25.0, 5.0 * nextTotal);
+                            _enRoutePoiCooldowns[target.Id] = (nextClose, nextTotal, _ctx.Clock.UtcNow.AddSeconds(cdSec));
+                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}, dist={afterEnt.dist:F1}) 仍可交互，{cdSec:F0}s 后重试 (close={nextClose}/4, total={nextTotal}/5)");
                         }
                     }
 
