@@ -971,7 +971,23 @@ public sealed class MissionApi
                     while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
                         _ctx.Sleep(100);
 
-                    for (int click = 0; click < 3 && _ui.isDialogOpen() && !IsVendorOrInventoryOpen(); click++)
+                    if (!_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                    {
+                        _nav.interact(
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)vendor.id },
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 10.0,
+                                ["expectZoneChange"] = false,
+                                ["retries"] = 2,
+                                ["timeoutMs"] = 9_000,
+                            });
+                        var waitDlg2 = _ctx.Clock.UtcNow.AddMilliseconds(1400);
+                        while (_ctx.Clock.UtcNow < waitDlg2 && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                            _ctx.Sleep(100);
+                    }
+
+                    for (int click = 0; click < 4 && _ui.isDialogOpen() && !IsVendorOrInventoryOpen(); click++)
                     {
                         if (ReadBoolProp(_ui.selectDialog(DefaultVendorSellOptionPattern, 320), "ok"))
                             break;
@@ -3319,10 +3335,10 @@ public sealed class MissionApi
                 var eqCnt = ReadIntProp(sellRes, "equipped");
                 var consCnt = ReadIntProp(sellRes, "consumed");
                 var sellReason = ReadStringProp(sellRes, "reason");
-                if (sellReason is "portal_spawn_failed" or "portal_enter_failed")
+                if (sellReason is "portal_spawn_failed" or "portal_enter_failed" or "vendor_open_failed")
                 {
-                    _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(35);
-                    _ctx.Log($"[MISSION][SELL] 回城传送门未成功开启/进入 ({sellReason})，35 秒后重试回城");
+                    _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(sellReason == "vendor_open_failed" ? 60 : 35);
+                    _ctx.Log($"[MISSION][SELL] 本次回城未完成 ({sellReason})，稍后重试回城");
                 }
                 else if (soldCnt == 0 && stashCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
                 {

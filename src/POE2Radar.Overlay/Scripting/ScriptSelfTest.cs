@@ -15654,6 +15654,31 @@ internal static class ScriptSelfTest
             Assert(churnClicks <= 2,
                 $"Part 3j: WorldItem ID-churn at same spot must blacklist in <=2 clicks instead of looping (clicks={churnClicks})");
 
+            // Part 3k: NavigationApi.findUnexploredPoint must exclude waypoints within 65 cells of AreaTransition
+            //          so spawning beside a zone entrance never ping-pongs back through the doorway!
+            var doorGrid = new byte[220 * 220];
+            Array.Fill(doorGrid, (byte)1);
+            var doorTerrain = new Poe2Live.TerrainData(doorGrid, 220, 220, Revision: 1);
+            var doorSnap = MakePrepSnap() with
+            {
+                AreaCode = "G1_5",
+                AreaHash = 7856u,
+                PlayerGrid = new NumVec2(45f, 110f),
+                Terrain = doorTerrain,
+                Entities =
+                [
+                    new(3, 0x3, new NumVec2(30f, 110f), default,
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+            };
+            var doorRt = new T73DynamicRuntime(() => doorSnap, churnInput, vClock);
+            var doorApi = new ScriptHostApi(doorRt, storage, _ => { }, _ => { }, dryRun: true, CancellationToken.None);
+            var safeWp = doorApi.Nav.findUnexploredPoint(25, 220);
+            var safeWpDist = safeWp is null ? 0.0 : Math.Sqrt((safeWp.x - 30.0) * (safeWp.x - 30.0) + (safeWp.y - 110.0) * (safeWp.y - 110.0));
+            Assert(safeWp is not null && safeWpDist > 64.0,
+                $"Part 3k: findUnexploredPoint must keep >65 cells away from AreaTransition doorway (got {safeWp?.x},{safeWp?.y} d={safeWpDist:F1})");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

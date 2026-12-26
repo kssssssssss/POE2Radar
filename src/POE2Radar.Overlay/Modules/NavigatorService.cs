@@ -850,10 +850,17 @@ public sealed class NavigatorService
 
         if (snap.GroundLabels is { Count: > 0 } labels)
         {
-            var pad = (int)MathF.Round(16f * hScale);
+            var basePad = (int)MathF.Round(20f * hScale);
+            var modalPad = (int)MathF.Round(42f * hScale);
             for (int i = 0; i < labels.Count; i++)
             {
                 var lb = labels[i];
+                var meta = lb.Metadata ?? "";
+                var isHighRiskLabel = meta.Contains("Transition", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Portal", StringComparison.OrdinalIgnoreCase);
+                var pad = isHighRiskLabel ? modalPad : basePad;
                 var scale = h / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
                 var left = (int)Math.Round(lb.X * scale) - pad;
                 var top = (int)Math.Round(lb.Y * scale) - pad;
@@ -872,6 +879,9 @@ public sealed class NavigatorService
             var modalHalfW = (int)MathF.Round(84f * hScale);
             var modalTopPad = (int)MathF.Round(132f * hScale);
             var modalBotPad = (int)MathF.Round(54f * hScale);
+            var transHalfW = (int)MathF.Round(155f * hScale);
+            var transTopPad = (int)MathF.Round(210f * hScale);
+            var transBotPad = (int)MathF.Round(105f * hScale);
 
             for (int i = 0; i < entities.Count; i++)
             {
@@ -890,10 +900,12 @@ public sealed class NavigatorService
                     snap.WindowHeight);
                 if (!ep.OnScreen) continue;
 
+                var isTransition = e.Category == Poe2Live.EntityCategory.Transition
+                    || (e.Metadata?.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase) ?? false);
                 var isHighRiskModal = IsModalTriggerInteractable(e);
-                var rw = isHighRiskModal ? modalHalfW : halfW;
-                var rt = isHighRiskModal ? modalTopPad : topPad;
-                var rb = isHighRiskModal ? modalBotPad : botPad;
+                var rw = isTransition ? transHalfW : (isHighRiskModal ? modalHalfW : halfW);
+                var rt = isTransition ? transTopPad : (isHighRiskModal ? modalTopPad : topPad);
+                var rb = isTransition ? transBotPad : (isHighRiskModal ? modalBotPad : botPad);
 
                 rects.Add(new ScreenRect(
                     ep.ClientX - rw,

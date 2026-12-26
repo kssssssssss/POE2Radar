@@ -579,15 +579,44 @@ public sealed class NavApi
 
         var now = _ctx.Clock.UtcNow;
         EnsureDynamicBlockedFresh(s.AreaHash, t.Revision);
+        // Never pick an exploration waypoint right on top of / behind an AreaTransition doorway
+        // (prevents immediate entrance ping-pong right after entering zones like G1_5 Red Vale!).
+        var transitionPts = new List<NumVec2>();
+        if (s.Entities is { Count: > 0 } ents)
+        {
+            for (int i = 0; i < ents.Count; i++)
+            {
+                var e = ents[i];
+                if (e.Category == Poe2Live.EntityCategory.Transition
+                    && !e.Metadata.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase)
+                    && !e.Metadata.Contains("TownPortal", StringComparison.OrdinalIgnoreCase))
+                {
+                    transitionPts.Add(e.Grid);
+                }
+            }
+        }
         Func<int, int, bool>? blockedFn = null;
-        if (_dynamicBlocked.Count > 0)
+        if (_dynamicBlocked.Count > 0 || transitionPts.Count > 0)
         {
             var tw = t.Width;
             var th = t.Height;
+            const float transitionKeepoutSq = 65f * 65f;
             blockedFn = (gx, gy) =>
-                (uint)gx < (uint)tw && (uint)gy < (uint)th
-                && _dynamicBlocked.TryGetValue(gy * tw + gx, out var exp)
-                && exp > now;
+            {
+                if (_dynamicBlocked.Count > 0
+                    && (uint)gx < (uint)tw && (uint)gy < (uint)th
+                    && _dynamicBlocked.TryGetValue(gy * tw + gx, out var exp)
+                    && exp > now)
+                    return true;
+                for (int ti = 0; ti < transitionPts.Count; ti++)
+                {
+                    var dx = gx - transitionPts[ti].X;
+                    var dy = gy - transitionPts[ti].Y;
+                    if (dx * dx + dy * dy <= transitionKeepoutSq)
+                        return true;
+                }
+                return false;
+            };
         }
 
         // Primary: Known-Map Global Coverage (AOI Watchman Route + Rare .tdt Semantic Tile Prior)
