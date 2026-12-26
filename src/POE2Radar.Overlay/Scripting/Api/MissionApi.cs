@@ -3267,7 +3267,7 @@ public sealed class MissionApi
                             if (trimmed.Length > 0 && !queries.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
                             {
                                 queries.Add(trimmed);
-                                if (queries.Count >= 3) break;
+                                if (queries.Count >= 5) break;
                             }
                         }
                         if (queries.Count == 0 && !string.IsNullOrWhiteSpace(step.TargetNameEn))

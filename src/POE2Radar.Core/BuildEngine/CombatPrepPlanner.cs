@@ -451,6 +451,22 @@ public static class CombatPrepPlanner
     }
 
     /// <summary>
+    /// Maps a PoE2 active/spirit skill's character UnlockLevel to its minimum Uncut Gem Tier (I/III/V/VII/IX/XI/XIII),
+    /// verified live on TW PoE2 1.0 GemCutting UI (Row I = UnlockLevel 1-4, Row III = UnlockLevel 5-8 e.g. Essence Drain).
+    /// Prevents Lv 1-2 uncut gems from endlessly clicking greyed-out Tier III+ cards like Essence Drain.
+    /// </summary>
+    public static int EstimateRequiredUncutGemTier(int unlockLevel) => unlockLevel switch
+    {
+        <= 2 => 1,
+        <= 6 => 3,
+        <= 11 => 5,
+        <= 16 => 7,
+        <= 22 => 9,
+        <= 28 => 11,
+        _ => 13,
+    };
+
+    /// <summary>
     /// Plans which uncut Skill / Spirit / Support gems in the bag should be engraved via <c>UiRoot[57/58/59]</c>.
     /// Idempotent: skips any skill already socketed in <c>SkillsPanel</c> or already sitting cut in the bag.
     /// </summary>
@@ -515,6 +531,7 @@ public static class CombatPrepPlanner
                     if (spec is null || spec.Kind != GemKind.Active) continue;
                     if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
+                    if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
                     if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
                         || IsSkillBoundOnBar(skillBar, spec, spec.Id)
@@ -563,6 +580,7 @@ public static class CombatPrepPlanner
                     if (spec is null || spec.Kind != GemKind.Spirit) continue;
                     if (spec.Tags.Any(t => t.Equals("ItemGranted", StringComparison.OrdinalIgnoreCase))) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
+                    if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
                     if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
                         || IsSkillBoundOnBar(skillBar, spec, spec.Id)

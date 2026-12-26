@@ -14846,9 +14846,9 @@ internal static class ScriptSelfTest
             const string uncutLv2Raw = """
                 物品種類: 技能寶石
                 稀有度: 寶石
-                未切割的技能寶石（等級 2）
+                未切割的技能寶石（等級 3）
                 --------
-                需求: 等級 2
+                需求: 等級 6
                 """;
             var parsedUncutLv2 = Poe2ItemTextParser.Parse(uncutLv2Raw)!;
             var bagUncutLv2 = new List<BagGemCandidate> { new(0, 100, 100, parsedUncutLv2) };
@@ -16218,6 +16218,27 @@ internal static class ScriptSelfTest
                 Assert(qrModal.IsOpen && qrModal.Kind == "QuestReward"
                     && !UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(108, "notification_display", toastNodes, 2560f, 1600f),
                     $"Part 3i5: QuestReward must classify cleanly (got {qrModal.Kind}) and notification_display must be skipped");
+
+                // 7) Part 3i6: Uncut Gem Tier Gate — Lv 1-2 uncut gem skips Tier III Essence Drain (UnlockLevel=6)
+                //    and engraves Tier I Flame Wall, while Lv 3 uncut gem engraves Essence Drain!
+                var lv9Stage = witchProfile.Stages.First(st => st.Id == "witch_act1_sniper_spear");
+                var barWithContagion = new Poe2Live.SkillBarUiInfo(
+                    [
+                        new(2, "RMB", new(100, 100, 60, 60), "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds", true),
+                        new(5, "E", new(220, 100, 60, 60), "Art/2DArt/SkillIcons/WitchContagion.dds", true),
+                    ],
+                    false, Array.Empty<Poe2Live.SkillPickerTileInfo>(), 1600f);
+                var uncutLv1 = Poe2ItemTextParser.Parse("物品種類: 技能寶石\n稀有度: 寶石\n未切割的技能寶石（等級 1）\n--------\n需求: 等級 1")!;
+                var uncutLv3 = Poe2ItemTextParser.Parse("物品種類: 技能寶石\n稀有度: 寶石\n未切割的技能寶石（等級 3）\n--------\n需求: 等級 6")!;
+                var planLv1 = CombatPrepPlanner.PlanUncutGemEngraving(
+                    witchProfile, lv9Stage, charLevel: 9, Poe2Live.SkillsPanelUiInfo.Empty,
+                    [new BagGemCandidate(0, 100, 100, uncutLv1)], barWithContagion);
+                var planLv3 = CombatPrepPlanner.PlanUncutGemEngraving(
+                    witchProfile, lv9Stage, charLevel: 9, Poe2Live.SkillsPanelUiInfo.Empty,
+                    [new BagGemCandidate(0, 100, 100, uncutLv3)], barWithContagion);
+                Assert(planLv1.Count == 1 && planLv1[0].TargetGemId == "flame_wall"
+                    && planLv3.Count == 1 && planLv3[0].TargetGemId == "essence_drain",
+                    $"Part 3i6: Lv1 uncut gem must pick Tier I flame_wall (got {planLv1.FirstOrDefault()?.TargetGemId}), Lv3 must pick Tier III essence_drain (got {planLv3.FirstOrDefault()?.TargetGemId})");
             }
 
             // Part 3i3: Flask tier parsing, upgrade decision, and Vendor flask purchase (EN + Traditional ZH)

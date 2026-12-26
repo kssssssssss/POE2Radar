@@ -4413,6 +4413,7 @@ public sealed class Poe2Live
         "MiscellaneousObjects/Doodad", "/Doodad",
         "MiscellaneousObjects/Checkpoint", "/Checkpoint",
         "MiscellaneousObjects/Waypoint", "/Waypoint",
+        "MiscellaneousObjects/BossForceFieldDoor", "BossForceFieldDoor",
         "/Chests/", "/Barrels/", "PermanentEffect"
     ];
 
