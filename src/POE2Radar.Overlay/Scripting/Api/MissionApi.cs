@@ -66,7 +66,7 @@ public sealed class MissionApi
     [
         "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
         "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
-        "Posting", "Noticeboard", "Lore", "OldForestGlyph"
+        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert"
     ];
 
     private static readonly string[] EnRouteQuestObjectKeywords =

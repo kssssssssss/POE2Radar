@@ -12216,7 +12216,19 @@ internal static class ScriptSelfTest
                 && session5h2b.ConsecutiveModalDismissAttempts == 0,
                 $"Part 5h2b: Bucket 0 must wait >=450ms between single Esc taps and reset consecutive counter on close (taps={escTaps5h2b}, waitKey='{t5h2bWait.Trace.ChosenKey}', consec={session5h2b.ConsecutiveModalDismissAttempts})");
 
-            // 5h3: Anti-16-cell oscillation + Checkpoint keepout avoidance in ComputeApproachWaypoint:
+            // 5h3a: Anti-16-cell oscillation + Checkpoint keepout avoidance in ComputeApproachWaypoint:
+            // Also verify EnRouteExcludeKeywords skips non-interactive TheRustKingInert while selecting QuestChestBase!
+            var inertSnap = snap5c with
+            {
+                Entities =
+                [
+                    new Poe2Live.EntityDot(901, 0x901, new NumVec2(105f, 60f), default, Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_5/Objects/TheRustKingInert", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    new Poe2Live.EntityDot(902, 0x902, new NumVec2(120f, 60f), default, Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_5/Objects/QuestChestBase", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+            };
+            var pickedPoi = MissionApi.FindNearbyQuestInteractable(inertSnap, new HashSet<uint>(), 180.0);
+            Assert(pickedPoi is { Id: 902 },
+                $"Part 5h3_inert: FindNearbyQuestInteractable must skip TheRustKingInert and select QuestChestBase #902, got {pickedPoi?.Metadata}");
             // Wall sits 24 cells ahead (> maxStep=16), so 16-cell directGoal has clear LOS, while full target at x=170 is wall-blocked -> MUST still route around wall via A*!
             var midWallCells = Act1CombatBenchmark.CreateOpenArena(200, 140);
             for (int y = 42; y <= 78; y++)

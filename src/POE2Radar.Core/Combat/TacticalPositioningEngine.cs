@@ -244,7 +244,7 @@ public static class TacticalPositioningEngine
         }
 
         var allowAdjacentAddPhasing = isBodyBlockedByNonBossAdds
-            || (forceRollEscalation && currentMinMob <= 7.5f && curBossDistForRoll >= 8.5f);
+            || (forceRollEscalation && currentMinMob <= 10.5f && curBossDistForRoll >= 8.0f);
 
         // Swept-Segment CCD + Multi-Monster Pack Density Hard Mask on the actual fixed-distance roll path
         // so rolling toward a far safe point never plunges underneath the Boss or into a denser monster pack.
@@ -282,11 +282,14 @@ public static class TacticalPositioningEngine
                     if (rollPathClear)
                     {
                         var sweptFarMob = ComputeSweptMinNonAdjacentMonsterDist(playerGrid, rollEnd, monsterPositions, adjacentRadius: 7.5f);
-                        if (sweptFarMob < 6.0f)
+                        if (sweptFarMob < (forceRollEscalation ? 4.8f : 6.0f))
                             rollPathClear = false;
                     }
                     // Must actually gain meaningful clearance at roll landing
-                    if (rollPathClear && rollEndMinMob < MathF.Max(7.0f, currentMinMob + 1.5f))
+                    var minClearReq = forceRollEscalation
+                        ? MathF.Max(6.0f, currentMinMob + 1.0f)
+                        : MathF.Max(7.0f, currentMinMob + 1.5f);
+                    if (rollPathClear && rollEndMinMob < minClearReq)
                         rollPathClear = false;
                 }
                 else

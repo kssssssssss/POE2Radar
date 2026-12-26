@@ -1393,19 +1393,31 @@ public sealed class UnifiedCombatService
                 forceRollEscalation: session.ConsecutiveStalledWalkEscapes >= 1,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
 
-            if (escape.Kind == PositioningMoveKind.NoSafeEscape
+            if ((escape.Kind == PositioningMoveKind.NoSafeEscape
+                    || (session.ConsecutiveStalledWalkEscapes >= 2 && escape.Kind == PositioningMoveKind.WalkKite))
                 && snap.Terrain is not null
-                && TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _))
+                && (session.ConsecutiveStalledWalkEscapes >= 2
+                    || TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)))
             {
                 var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
                     profile.Range, evasionPolicy, canRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
-                if (cornerEscape.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
+                if (cornerEscape.Kind == PositioningMoveKind.RollEscape
+                    || (escape.Kind == PositioningMoveKind.NoSafeEscape && cornerEscape.Kind == PositioningMoveKind.WalkKite))
                     escape = cornerEscape;
             }
 
-            if (escape.Kind == PositioningMoveKind.NoSafeEscape)
+            // Anti-livelock breaker (live blackbox inc_20261226_091905): if walk_escape stalled 4+ times in a row
+            // with <1.5 cells moved and no safe roll exists (e.g. boxed in by adds against a cliff), fall through
+            // to Bucket 3 to attack/clear blockers instead of burning 90 consecutive ticks clicking a wall!
+            if (escape.Kind == PositioningMoveKind.WalkKite && session.ConsecutiveStalledWalkEscapes >= 4)
+            {
+                session.ConsecutiveStalledWalkEscapes = 0;
+                session.LastWalkEscapeOriginGrid = null;
+                candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, "", triggerHazard.ShortName, "walk_escape_stall_yield_to_attack", false, "stalled_walk_4x"));
+            }
+            else if (escape.Kind == PositioningMoveKind.NoSafeEscape)
             {
                 candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, "", triggerHazard.ShortName, "no_safe_escape", false, escape.Reason));
             }

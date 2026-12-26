@@ -2978,6 +2978,46 @@ public sealed class Poe2Live
             }
         }
 
+        // Patch-proof dynamic fallback: if PoE2 shifted the g.3.1.0.2 tier/card indices (yielding cards=0),
+        // scan visible text nodes inside the GemCut panel viewport so localized gem names (e.g. "瘟疫", "極速腐化")
+        // still resolve to clickable card rectangles.
+        if (cards.Count == 0)
+        {
+            var visNodes = CollectVisibleUiTextNodes(openEl, maxNodes: 900, maxDepth: 12);
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < visNodes.Count; i++)
+            {
+                var n = visNodes[i];
+                if (!n.Visible || n.Width < 18f || n.Height < 12f) continue;
+                var txt = n.Text.Trim();
+                if (txt.Length is < 2 or > 36) continue;
+                if (n.Y < gy + 140f || n.Y > gy + 1420f) continue;
+                if (ContainsAnyKeyword(txt, GemCutAllGemsKeywords)
+                    || ContainsAnyKeyword(txt, GemCutAllValidKeywords)
+                    || ContainsAnyKeyword(txt, GemCutEngraveKeywords)
+                    || txt.Contains("寶石切割", StringComparison.Ordinal)
+                    || txt.Contains("宝石切割", StringComparison.Ordinal)
+                    || txt.Contains("Gemcutting", StringComparison.OrdinalIgnoreCase)
+                    || txt.Contains("搜尋", StringComparison.Ordinal)
+                    || txt.Contains("搜索", StringComparison.Ordinal)
+                    || txt.Equals("Search", StringComparison.OrdinalIgnoreCase)
+                    || txt.StartsWith("等級", StringComparison.Ordinal)
+                    || txt.StartsWith("Level", StringComparison.OrdinalIgnoreCase)
+                    || int.TryParse(txt, out _))
+                    continue;
+
+                if (seenNames.Add(txt))
+                {
+                    var cardRect = new UiRect(
+                        n.X,
+                        n.Y,
+                        MathF.Max(n.Width, 140f),
+                        MathF.Max(n.Height, 36f));
+                    cards.Add(new GemCutCardInfo(0, txt, cardRect, false, false));
+                }
+            }
+        }
+
         return new GemCuttingUiInfo(
             IsOpen: true,
             PanelIndex: openIdx,
