@@ -105,6 +105,7 @@ public sealed class UiOverlayKnowledgeBase
         "stash", "character_panel", "character_sheet", "party", "social", "guild",
         "microtransaction", "mtx", "shop", "cosmetic", "challenges", "help_panel_icon",
         "minimap", "overlay_map", "chat_box", "buff_bar", "debuff_bar", "xp_bar",
+        "notification_display", "notification", "toast",
         "performance_graph", "fps", "latency", "watermark", "version"
     ];
 

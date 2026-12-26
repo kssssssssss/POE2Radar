@@ -247,6 +247,16 @@ internal sealed class ScriptHostContext
         if (!s.InGame || (s.Vitals?.IsDead ?? false)) return false;
         if (s.ModalOverlay is not { IsOpen: true } modal) return false;
 
+        // Never Esc PoE2's QuestReward panel (UiRoot[67] "請選擇一個獎勵") while an NPC dialog / interaction
+        // is actively claiming it — let MissionApi.TryClaimOpenQuestRewards click the reward card cleanly.
+        if (string.Equals(modal.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrEmpty(caller)
+            && (caller.Contains("dialog", StringComparison.OrdinalIgnoreCase)
+                || caller.Contains("interact", StringComparison.OrdinalIgnoreCase)
+                || caller.Contains("moveMouse", StringComparison.OrdinalIgnoreCase)
+                || caller.Contains("click", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
         var now = Clock.UtcNow;
         if ((now - _lastModalEscUtc).TotalMilliseconds < 450.0)
             return false;

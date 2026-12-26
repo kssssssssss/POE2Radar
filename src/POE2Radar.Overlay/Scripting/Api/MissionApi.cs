@@ -19,7 +19,7 @@ namespace POE2Radar.Overlay.Scripting;
 public sealed class MissionApi
 {
     private const string DefaultDialogAdvancePattern =
-        "Continue|Accept|Complete|Reward|Take|Help|Talk|Forge|Reforge|Runic|Rune|Spike|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|鍛造|锻造|符文|重鑄|重铸";
+        "Continue|Accept|Complete|Reward|Take|Claim|Help|Talk|Forge|Reforge|Runic|Rune|Spike|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|拿取|魔符|尖刺|鍛造|锻造|符文|重鑄|重铸";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
     private const string DefaultStashPattern = "Stash|倉庫|仓库";
@@ -632,6 +632,7 @@ public sealed class MissionApi
             ["category"] = "Npc",
             ["targetable"] = true,
             ["arriveDist"] = 20.0,
+            ["autoInteractPoi"] = ScriptHostContext.OptBool(opts, "autoInteractPoi", false),
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 28.0),
             ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", string.IsNullOrWhiteSpace(landmark) ? 30_000 : 120_000),
         };
@@ -656,17 +657,26 @@ public sealed class MissionApi
         });
 
         var clickedOptions = 0;
+        var claimedRewards = 0;
         if (ReadBoolProp(ir, "ok"))
         {
-            var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(1200);
-            while (_ctx.Clock.UtcNow < waitUntil && !_ui.isDialogOpen())
+            var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(1300);
+            while (_ctx.Clock.UtcNow < waitUntil
+                && !_ui.isDialogOpen()
+                && _ctx.Snap().ModalOverlay is not { IsOpen: true, Kind: "QuestReward" })
+            {
                 _ctx.Sleep(100);
+            }
+
+            claimedRewards += TryClaimOpenQuestRewards(npcPattern);
 
             for (int i = 0; i < maxClicks && _ui.isDialogOpen(); i++)
             {
-                if (ReadBoolProp(_ui.selectDialog(optionPattern, 240), "ok"))
+                if (ReadBoolProp(_ui.selectDialog(optionPattern, 280), "ok"))
                 {
                     clickedOptions++;
+                    _ctx.Sleep(240);
+                    claimedRewards += TryClaimOpenQuestRewards(npcPattern);
                     continue;
                 }
                 if (ReadBoolProp(_ui.selectDialog(DefaultDialogClosePattern, 180), "ok"))
@@ -674,14 +684,76 @@ public sealed class MissionApi
                 _ui.closeDialog();
                 break;
             }
+            claimedRewards += TryClaimOpenQuestRewards(npcPattern);
             if (_ui.isDialogOpen())
                 _ui.closeDialog();
 
             MarkMilestoneDone(milestone);
-            return new { ok = true, skipped = false, clickedOptions, reason = "talked" };
+            return new { ok = true, skipped = false, clickedOptions, claimedRewards, reason = "talked" };
         }
 
-        return new { ok = false, skipped = false, clickedOptions, reason = ReadStringProp(ir, "reason") };
+        return new { ok = false, skipped = false, clickedOptions, claimedRewards, reason = ReadStringProp(ir, "reason") };
+    }
+
+    private int TryClaimOpenQuestRewards(string caller)
+    {
+        var claimed = 0;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var snap = _ctx.Snap();
+            if (snap.ModalOverlay is not { IsOpen: true, Kind: "QuestReward" } qr)
+                break;
+
+            if (!_ctx.EnsureInputReady($"quest_reward:{caller}", needsMouse: true, allowModalOverlay: true))
+                break;
+
+            var winW = Math.Max(800, snap.WindowWidth);
+            var winH = Math.Max(600, snap.WindowHeight);
+            int cx, cy;
+            if (qr.ActionButton is { IsValid: true } ab)
+            {
+                var scale = winH / Math.Max(1.0, qr.CanvasHeight > 100f ? qr.CanvasHeight : 1600.0);
+                cx = snap.WindowX + Math.Clamp((int)Math.Round((ab.AbsX + ab.Width * 0.5) * scale), 12, winW - 12);
+                cy = snap.WindowY + Math.Clamp((int)Math.Round((ab.AbsY + ab.Height * 0.5) * scale), 12, winH - 12);
+            }
+            else
+            {
+                cx = snap.WindowX + (int)Math.Round(winW * 0.501);
+                cy = snap.WindowY + (int)Math.Round(winH * 0.481);
+            }
+
+            _ctx.Log($"[MISSION][REWARD] 检测到任务奖励界面 (UiRoot[{qr.RootChildIndex}])，自动点击领取奖励 -> ({cx},{cy})");
+            _ctx.EffectiveInput.MouseMove(cx, cy);
+            _ctx.Sleep(100);
+            _ctx.EffectiveInput.KeyDown(0x11); // VK_CONTROL for instant claim to bag
+            _ctx.Sleep(50);
+            _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 60, _ctx.CancellationToken);
+            _ctx.Sleep(55);
+            _ctx.EffectiveInput.KeyUp(0x11);
+            _ctx.Sleep(450);
+
+            var after = _ctx.Snap();
+            if (after.ModalOverlay is not { IsOpen: true, Kind: "QuestReward" })
+            {
+                claimed++;
+                continue;
+            }
+
+            // Fallback: plain LMB picks the reward onto the cursor, then park directly into a free 12x5 backpack slot.
+            _ctx.EffectiveInput.MouseMove(cx, cy);
+            _ctx.Sleep(80);
+            _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 60, _ctx.CancellationToken);
+            _ctx.Sleep(320);
+            _ctx.TryParkStuckCursorItemInBag($"quest_reward:{caller}", keepInventoryOpen: false, allowSwapPark: false);
+            _ctx.Sleep(260);
+            if (_ctx.Snap().ModalOverlay is not { IsOpen: true, Kind: "QuestReward" })
+            {
+                claimed++;
+                continue;
+            }
+            break;
+        }
+        return claimed;
     }
 
     /// <summary>
@@ -700,7 +772,12 @@ public sealed class MissionApi
         var maxPasses = interactAll ? ScriptHostContext.OptInt(opts, "maxObjects", 5) : 1;
 
         _ctx.SetStep($"[Mission] 交互目标: {pattern}");
-        var navRes = navTo(pattern, opts);
+        var interactNavOpts = opts is not null
+            ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (!interactNavOpts.ContainsKey("autoInteractPoi"))
+            interactNavOpts["autoInteractPoi"] = false;
+        var navRes = navTo(pattern, interactNavOpts);
         if (!ReadBoolProp(navRes, "ok"))
             return new { ok = false, skipped = false, reason = "target_not_found" };
         if (_ctx.DryRun)
@@ -739,9 +816,18 @@ public sealed class MissionApi
                 continue;
             clickedAny = true;
 
-            _ctx.Sleep(300);
-            var afterEnt = _world.findNearest(targetFilter);
-            var consumed = afterEnt is null || !afterEnt.targetable || afterEnt.opened || afterEnt.iconComplete || _ui.isDialogOpen();
+            var consumed = false;
+            var settleDeadline = _ctx.Clock.UtcNow.AddMilliseconds(1300);
+            while (_ctx.Clock.UtcNow < settleDeadline)
+            {
+                _ctx.Sleep(220);
+                var afterEnt = _world.findNearest(targetFilter);
+                if (afterEnt is null || !afterEnt.targetable || afterEnt.opened || afterEnt.iconComplete || _ui.isDialogOpen())
+                {
+                    consumed = true;
+                    break;
+                }
+            }
             if (consumed)
             {
                 stateChangedCount++;

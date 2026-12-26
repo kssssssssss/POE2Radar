@@ -16193,6 +16193,17 @@ internal static class ScriptSelfTest
                 Assert(kbReloaded.Teach(obs1.SignatureKey, UiOverlayActionKind.Esc)
                     && kbReloaded.GetEntry(obs1.SignatureKey)?.LearnedAction == UiOverlayActionKind.Esc,
                     "Part 3i4: Teach must update strategy cleanly");
+
+                // 6) Part 3i5: QuestRewardPanel (UiRoot[67] "請選擇一個獎勵") classifies as QuestReward, and notification_display is skipped
+                var qrModal = Poe2Live.ClassifyModalOverlayCandidate("ui_67", ["獎勵", "請選擇一個獎勵"], 67);
+                var toastNodes = new List<Poe2Live.UiNode>
+                {
+                    new(0x401, "森林前哨:", 1580f, 1144f, 120f, 25f, true, 1),
+                    new(0x402, "在城鎮和瓦雷克交談", 1580f, 1170f, 210f, 25f, true, 1),
+                };
+                Assert(qrModal.IsOpen && qrModal.Kind == "QuestReward"
+                    && !UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(108, "notification_display", toastNodes, 2560f, 1600f),
+                    $"Part 3i5: QuestReward must classify cleanly (got {qrModal.Kind}) and notification_display must be skipped");
             }
 
             // Part 3i3: Flask tier parsing, upgrade decision, and Vendor flask purchase (EN + Traditional ZH)

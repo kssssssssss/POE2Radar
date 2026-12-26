@@ -436,6 +436,7 @@ public static class Poe2
         public const int GemCutSkillPanelIndex         = 57;    // ✓ live validated 2026-12-26 (UiRoot[57], "寶石切割 / 技能寶石")
         public const int GemCutSupportPanelIndex       = 58;    // ✓ live validated 2026-12-26 (UiRoot[58], "寶石切割 / 輔助寶石")
         public const int GemCutSpiritPanelIndex        = 59;    // ✓ live validated 2026-12-26 (UiRoot[59], "寶石切割 / 精魂技能寶石")
+        public const int QuestRewardPanelIndex         = 67;    // ✓ live validated 2026-12-26 (UiRoot[67], "獎勵" / "請選擇一個獎勵")
         public const int NpcBuyWindowIndex             = 86;    // ✓ live validated 2026-12-24 (UiRoot[86], "NPCBuyWindow" vendor buy/sell panel)
         public const int HudPanelIndex          = 103;   // ✓ live validated 2026-12-21 (UiRoot[103] -> available_points_button / num_points / HUDRight)
         public const int UiImageIconHolderOff   = 0x240; // ✓ live validated 2026-12-26 (ptr to icon path struct on skills_bar, skills_list, GemCut cards)

@@ -715,7 +715,19 @@ public sealed class NavApi
         if (!_ctx.AllowSideEffect("nav.interact", $"interact({patternOrFilter})"))
             return new { ok = false, reason = "blocked_by_qa_guard", zoneChanged = false, entity = (ScriptEntity?)null };
         var expectZoneChange = ScriptHostContext.OptBool(opts, "expectZoneChange", false);
-        var initialEntity = _world.findNearest(patternOrFilter);
+        ScriptEntity? initialEntity = null;
+        if (patternOrFilter is string strPat)
+        {
+            initialEntity = _world.findNearest(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["pattern"] = strPat,
+                ["targetable"] = true,
+            }) ?? _world.findNearest(patternOrFilter);
+        }
+        else
+        {
+            initialEntity = _world.findNearest(patternOrFilter);
+        }
         if (initialEntity == null)
             return new { ok = false, reason = "not_found", zoneChanged = false, portalUnavailable = false, entity = (ScriptEntity?)null };
 

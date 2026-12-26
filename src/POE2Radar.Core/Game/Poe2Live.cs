@@ -1996,6 +1996,11 @@ public sealed class Poe2Live
         "respawn at the last checkpoint", "區域進度將會重置", "区域进度将会重置"
     ];
 
+    private static readonly string[] ModalQuestRewardKeywords =
+    [
+        "請選擇一個獎勵", "请选择一个奖励", "Select a Reward", "Choose a Reward"
+    ];
+
     /// <summary>
     /// Optional persistent self-learning registry for unfamiliar UI overlays discovered during live scans.
     /// </summary>
@@ -2092,6 +2097,14 @@ public sealed class Poe2Live
         {
             if (ContainsAnyKeyword(visibleTexts[i], ModalRespawnConfirmKeywords))
                 return new ModalOverlayInfo(true, labelName, "RespawnConfirmDialog", rootChildIndex);
+        }
+
+        if (ContainsAnyKeyword(name, ModalQuestRewardKeywords))
+            return new ModalOverlayInfo(true, labelName, "QuestReward", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalQuestRewardKeywords))
+                return new ModalOverlayInfo(true, labelName, "QuestReward", rootChildIndex);
         }
 
         if (ContainsAnyKeyword(name, ModalPauseMenuKeywords))
@@ -2214,6 +2227,33 @@ public sealed class Poe2Live
                             confirmBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
                     }
                     return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn };
+                }
+                if (string.Equals(classified.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Compute exact reward card center dynamically from live header/subheader rects
+                    // (works identically whether Inventory is open or closed, since UiRoot[67] shifts left when I opens).
+                    float? centerX = null;
+                    float? subHeaderY = null;
+                    for (var n = 0; n < nodes.Count; n++)
+                    {
+                        var t = nodes[n].Text?.Trim() ?? "";
+                        if (t.Equals("獎勵", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("奖励", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("Reward", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (nodes[n].Width > 100f)
+                                centerX = nodes[n].X + nodes[n].Width * 0.5f;
+                        }
+                        if (ContainsAnyKeyword(t, ModalQuestRewardKeywords))
+                        {
+                            centerX ??= nodes[n].X + nodes[n].Width * 0.5f;
+                            subHeaderY = nodes[n].Y;
+                        }
+                    }
+                    UiRect? rewardBtn = null;
+                    if (centerX.HasValue && subHeaderY.HasValue)
+                        rewardBtn = new UiRect(centerX.Value - 48f, subHeaderY.Value + 92f, 96f, 96f);
+                    return classified with { CanvasHeight = canvasH, ActionButton = rewardBtn, ActionButtonText = "QuestRewardItem" };
                 }
                 return classified;
             }
