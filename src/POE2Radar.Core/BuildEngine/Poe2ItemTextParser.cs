@@ -812,12 +812,25 @@ public static partial class Poe2ItemTextParser
             return d2.ScoreDelta > d1.ScoreDelta ? d2 : d1;
         }
 
-        // Empty equipment slot (for any valid matching piece) -> immediate upgrade
+        // Empty equipment slot (for any valid matching piece) -> immediate upgrade, ranked by build fit
+        // so best-per-slot selection picks a Sceptre/Focus/Rare over a white 2x4 Tower Shield on the first swap!
         if (equippedPrimary?.Equipment is null)
         {
+            var emptyRank = 50.0;
+            if (targetSlot == EquipmentSlot.OffHand && isSceptreProfile)
+            {
+                if (candItem.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
+                    emptyRank += 200.0;
+                else if (candItem.ItemType.Equals("Focus", StringComparison.OrdinalIgnoreCase))
+                    emptyRank += 80.0;
+            }
+            if (candidate.Rarity.Equals("Unique", StringComparison.OrdinalIgnoreCase)) emptyRank += 40.0;
+            else if (candidate.Rarity.Equals("Rare", StringComparison.OrdinalIgnoreCase)) emptyRank += 25.0;
+            else if (candidate.Rarity.Equals("Magic", StringComparison.OrdinalIgnoreCase)) emptyRank += 10.0;
+            emptyRank += Math.Min(30.0, candItem.RequiredLevel * 1.5 + candidate.ModLineCount * 3.0);
             return new TownGearUpgradeDecision(true, targetSlot, SwapVerdict.Upgrade,
                 $"槽位 {targetSlot} 为空，直接装备 {candidate.Name}",
-                $"Slot {targetSlot} is empty; equipping {candidate.Name}", 50.0);
+                $"Slot {targetSlot} is empty; equipping {candidate.Name}", emptyRank);
         }
 
         return EvaluateSingleSlot(profile, baseCharacter, candItem, equippedPrimary.Equipment,

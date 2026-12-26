@@ -716,11 +716,19 @@ public sealed class MissionApi
         if (!ReadBoolProp(navRes, "ok"))
         {
             var available = _world.findTransitions();
-            var availDesc = available.Length == 0
-                ? "none"
-                : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
-            _ctx.Log($"[MISSION][ENTER-ZONE] 未找到匹配出口 \"{transitionPattern}\" | 当前区域可见出口({available.Length}): {availDesc}");
-            return new { ok = false, zoneChanged = false, reason = "transition_not_found" };
+            var visibleMatch = available.FirstOrDefault(t =>
+                t.targetable
+                && (ScriptHostContext.MatchesPattern(t.metadata, transitionPattern)
+                    || ScriptHostContext.MatchesPattern(t.shortName, transitionPattern)));
+            if (visibleMatch is null)
+            {
+                var availDesc = available.Length == 0
+                    ? "none"
+                    : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
+                _ctx.Log($"[MISSION][ENTER-ZONE] 未找到匹配出口 \"{transitionPattern}\" | 当前区域可见出口({available.Length}): {availDesc}");
+                return new { ok = false, zoneChanged = false, reason = "transition_not_found" };
+            }
+            _ctx.Log($"[MISSION][ENTER-ZONE] 导航未标记到达但匹配出口已在视野内 ({visibleMatch.metadata} d={visibleMatch.dist:F1})，直接交互切图");
         }
         if (_ctx.DryRun)
             return new { ok = true, zoneChanged = false, reason = "dry_run_preview" };
@@ -1614,6 +1622,9 @@ public sealed class MissionApi
                     return parsed;
                 }
 
+                // Rank all identified candidates first and equip ONLY the single highest-scoring upgrade per slot
+                // (prevents equipping junk 2x4 Tower Shields before a Sceptre, avoiding redundant size-mismatch swaps).
+                var bestBySlot = new Dictionary<EquipmentSlot, (ScannedBagEntry Entry, TownGearUpgradeDecision Decision)>();
                 foreach (var entry in entries)
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -1647,6 +1658,17 @@ public sealed class MissionApi
                     if (!decision.ShouldEquip)
                         continue;
 
+                    if (!bestBySlot.TryGetValue(decision.TargetSlot, out var curBest)
+                        || decision.ScoreDelta > curBest.Decision.ScoreDelta)
+                    {
+                        bestBySlot[decision.TargetSlot] = (entry, decision);
+                    }
+                }
+
+                foreach (var (_, (entry, decision)) in bestBySlot)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var cand = entry.Parsed!;
                     var targetPt = GetEquipSlotScreenCenter(decision.TargetSlot);
                     if (targetPt is null)
                         continue;
@@ -1654,7 +1676,7 @@ public sealed class MissionApi
                     if (!_ctx.EnsureInputReady($"mission.equip({cand.Name}->{decision.TargetSlot})", needsMouse: true, allowModalOverlay: true))
                         break;
 
-                    var oldName = (decision.TargetSlot == EquipmentSlot.Ring2 ? eqSecondary : eqPrimary)?.Name ?? "空";
+                    var oldName = GetEquippedSlot(decision.TargetSlot)?.Name ?? "空";
                     var preEquipItems = _ctx.Snap().InventoryUi?.Items.Count ?? 0;
 
                     // 3-click atomic safe swap: pick up bag item -> click equip slot -> click original bag cell

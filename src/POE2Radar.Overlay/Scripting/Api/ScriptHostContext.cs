@@ -345,6 +345,8 @@ internal sealed class ScriptHostContext
                 var waitUntil = Clock.UtcNow.AddMilliseconds(900);
                 while (Clock.UtcNow < waitUntil && Snap().InventoryUi?.IsInventoryOpen != true)
                     Sleep(80);
+                // Allow one extra slow UI poll tick so all InventoryUi.Items widgets finish populating before reading beforeOcc
+                Sleep(240);
                 s = Snap();
             }
 

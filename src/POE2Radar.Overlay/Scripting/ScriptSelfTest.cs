@@ -14525,6 +14525,41 @@ internal static class ScriptSelfTest
             Assert(parkDismissed && !parkModalOpen && parkParked && parkClicks.Count == 1 && !parkInvOpen,
                 $"Part 4l7d4b: ConfirmDialog guard must Esc, open bag, click free 2x4/2x3 slot, verify occ grew, and close bag (dismissed={parkDismissed}, parked={parkParked}, clicks={parkClicks.Count}, invOpen={parkInvOpen})");
 
+            // 4l7d4c: Empty OffHand ranking for Witch Sceptre profile must rank Sceptre far above white 2x4 Tower Shield
+            const string whiteTowerShieldRaw = """
+                物品種類: 盾
+                稀有度: 普通
+                朽木塔盾
+                --------
+                護甲: 18
+                格擋機率: 25%
+                """;
+            const string magicSceptreRaw = """
+                物品種類: 權杖
+                稀有度: 魔法
+                監督者的雜響權杖
+                --------
+                精魂: 100
+                需求: 等級 4
+                --------
+                召喚物造成 20% 更多傷害
+                """;
+            const string equippedWandRaw = """
+                物品種類: 法杖
+                稀有度: 魔法
+                凋零法杖
+                --------
+                需求: 等級 2
+                """;
+            var pTowerShield4c = Poe2ItemTextParser.Parse(whiteTowerShieldRaw)!;
+            var pSceptre4c = Poe2ItemTextParser.Parse(magicSceptreRaw)!;
+            var pWand4c = Poe2ItemTextParser.Parse(equippedWandRaw)!;
+            var shieldDec = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pTowerShield4c, null, null, pWand4c, null);
+            var sceptreDec = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pSceptre4c, pWand4c, null, pWand4c, null);
+            Assert(sceptreDec.ShouldEquip && sceptreDec.TargetSlot == EquipmentSlot.OffHand
+                && sceptreDec.ScoreDelta > shieldDec.ScoreDelta + 150.0,
+                $"Part 4l7d4c: Empty OffHand for Witch must rank Sceptre ({sceptreDec.ScoreDelta:F1}) far above Tower Shield ({shieldDec.ScoreDelta:F1})");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable
