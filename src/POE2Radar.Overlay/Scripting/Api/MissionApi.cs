@@ -24,7 +24,7 @@ public sealed class MissionApi
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
     private const string DefaultStashPattern = "Stash|倉庫|仓库";
     private const string DefaultVendorPattern =
-        "Renly|Una|Finn|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|芬恩|扎卡";
+        "Renly|Una|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|扎卡";
     private const string DefaultVendorSellOptionPattern =
         "Buy or Sell|Sell Items|Purchase|Sell|Trade|購買或出售|购买或出售|出售物品|出售|販售|贩售|交易";
     private const string DefaultHoodedOnePattern =
@@ -51,6 +51,7 @@ public sealed class MissionApi
     private readonly LootApi _loot;
     private readonly BuildApi _build;
     private string _lastPassivesAttemptKey = "";
+    private string _lastSpiritExhaustedKey = "";
     private uint _enRouteAreaHash;
     private readonly HashSet<uint> _enRouteInteractedIds = new();
     private readonly HashSet<uint> _activatedCheckpoints = new();
@@ -70,7 +71,8 @@ public sealed class MissionApi
     [
         "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
         "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
-        "CorpseTree", "Shrine", "Altar", "Obelisk", "Lever", "QuestObject"
+        "CorpseTree", "TreeOfSouls", "NailStake", "Shrine", "Altar", "Obelisk",
+        "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
     ];
 
     private static readonly string[] SellProtectedItemKeywords =
@@ -369,7 +371,7 @@ public sealed class MissionApi
                         if (_ctx.DryRun)
                             return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
                     }
-                    TryEnRouteLootAndInteract("KillBoss.BossCP", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 65.0);
+                    TryEnRouteLootAndInteract("KillBoss.BossCP", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 180.0);
                     continue;
                 }
             }
@@ -2248,8 +2250,16 @@ public sealed class MissionApi
         if (profile is null || stage is null || ch is null) return false;
         var prog = _ctx.Snap().ProgressionUi;
         if (prog is null) return false;
-        if (CombatPrepPlanner.PlanSpiritAllocation(profile, stage, prog.SkillsPanel).Count > 0)
-            return true;
+        var sp = prog.SkillsPanel;
+        if (sp is { SpiritAvailable: >= 20 })
+        {
+            var spiritStateKey = $"{sp.SpiritAvailable}:{sp.SpiritMax}";
+            if (!string.Equals(_lastSpiritExhaustedKey, spiritStateKey, StringComparison.Ordinal)
+                && (sp.Rows.Count == 0 || CombatPrepPlanner.PlanSpiritAllocation(profile, stage, sp).Count > 0))
+            {
+                return true;
+            }
+        }
         if (CombatPrepPlanner.PlanSkillBarBindings(profile, stage, ch.Level, prog.SkillsPanel, prog.SkillBar).Count > 0)
             return true;
         return false;
@@ -2676,8 +2686,13 @@ public sealed class MissionApi
 
     private int TryAllocateUnusedSpiritClosedLoop(BuildProfile profile, BuildStage stage)
     {
-        var initialPlan = CombatPrepPlanner.PlanSpiritAllocation(profile, stage, _ctx.Snap().ProgressionUi?.SkillsPanel);
-        if (initialPlan.Count == 0)
+        var sp0 = _ctx.Snap().ProgressionUi?.SkillsPanel;
+        if (sp0 is null || sp0.SpiritAvailable < 20)
+            return 0;
+        var initialSpiritKey = $"{sp0.SpiritAvailable}:{sp0.SpiritMax}";
+        if (string.Equals(_lastSpiritExhaustedKey, initialSpiritKey, StringComparison.Ordinal))
+            return 0;
+        if (sp0.Rows.Count > 0 && CombatPrepPlanner.PlanSpiritAllocation(profile, stage, sp0).Count == 0)
             return 0;
 
         var openedSkills = false;
@@ -2747,6 +2762,12 @@ public sealed class MissionApi
                     exhaustedRows.Add(next.RowIndex);
                 }
             }
+
+            // Record exhausted spirit state so we don't reopen SkillsPanel repeatedly when remaining Spirit
+            // is below the cheapest persistent minion's unit cost (e.g. 35/100 when Warrior/Sniper cost 38+).
+            var finalSp = _ctx.Snap().ProgressionUi?.SkillsPanel;
+            if (finalSp is { SpiritAvailable: >= 20 })
+                _lastSpiritExhaustedKey = $"{finalSp.SpiritAvailable}:{finalSp.SpiritMax}";
         }
         finally
         {
@@ -3377,15 +3398,36 @@ public sealed class MissionApi
                     if (_ui.isDialogOpen())
                         _ui.closeDialog();
 
-                    // Sweep any drops spilled by opening the caravan / quest chest
+                    // Quest summon triggers (e.g. G1_5 Rust Obelisk QuestChestBase, G1_12 Ritual Altars)
+                    // spawn an enemy wave or wake the Boss and drop a Quest Item right afterward.
+                    var isSummonTrigger = ContainsAnyKeyword(target.Metadata ?? "", ["QuestChest", "Obelisk", "Altar", "Ritual", "Shrine"]);
+                    if (isSummonTrigger)
+                    {
+                        _ctx.Sleep(450);
+                        if (_world.findBosses(140.0).Length > 0)
+                            return true;
+                        if (combatRadius > 0 && _world.findMonsters(48.0).Length > 0)
+                        {
+                            _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["radius"] = Math.Max(combatRadius, 48.0),
+                                ["timeoutMs"] = 18_000,
+                                ["caller"] = $"{caller}.poi_wave_clear",
+                            });
+                            if (_world.findBosses(140.0).Length > 0)
+                                return true;
+                        }
+                    }
+
+                    // Sweep any drops spilled by opening the caravan / quest chest / obelisk (including Runed Spikes!)
                     if (autoLoot && _world.findMonsters(20.0).Length == 0)
                     {
                         _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                         {
-                            ["maxDist"] = 40.0,
-                            ["maxItems"] = 6,
+                            ["maxDist"] = 48.0,
+                            ["maxItems"] = 8,
                             ["dangerRadius"] = 20.0,
-                            ["timeoutMs"] = 4500,
+                            ["timeoutMs"] = 5500,
                         });
                     }
                 }
@@ -3429,7 +3471,10 @@ public sealed class MissionApi
                 continue;
 
             var dist = (e.Grid - s.PlayerGrid).Length();
-            if (dist > maxDist) continue;
+            // High-priority quest/boss-trigger objects (e.g. G1_5 Rust Obelisk QuestChestBase, Ritual Altars,
+            // Corpse Tree stakes) are often 70-160 cells from the arena checkpoint; scan across full live AOI!
+            var effectiveMaxDist = (isPoiObject || isNamedQuestObj) ? Math.Max(maxDist, 180.0) : maxDist;
+            if (dist > effectiveMaxDist) continue;
 
             // Prioritize quest/POI doors & objects (PrisonerCartDoor) over generic chests
             var prioBonus = (isNamedQuestObj || isPoiObject) ? -18.0 : (isFieldQuestNpc ? -10.0 : 0.0);

@@ -15603,6 +15603,22 @@ internal static class ScriptSelfTest
             Assert(tpHudClicks == 1 && tpKeyTaps >= 1 && tpPortalSpawned,
                 $"Part 3h: sellInTown must try create_portal_button once ({tpHudClicks}) and fall back to hotkey T ({tpKeyTaps}) when portal fails to spawn");
 
+            // Part 3i: High-priority quest triggers like G1_5 Rust Obelisk (QuestChestBase, Poi=true) must be detected across live AOI (d=146 > 48)!
+            var obeliskSnap = MakePrepSnap() with
+            {
+                AreaCode = "G1_5",
+                PlayerGrid = new NumVec2(941f, 771f),
+                Entities =
+                [
+                    new(18, 0x18, new NumVec2(941f, 625f), default,
+                        Poe2Live.EntityCategory.Object, "Metadata/Chests/QuestChests/QuestChestBase",
+                        0, 0, Poi: true, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, IsTargetable: true),
+                ],
+            };
+            var foundObelisk = MissionApi.FindNearbyQuestInteractable(obeliskSnap, new HashSet<uint>(), maxDist: 48.0);
+            Assert(foundObelisk is { Id: 18 },
+                $"Part 3i: FindNearbyQuestInteractable must detect G1_5 QuestChestBase Obelisk at d=146 (got {foundObelisk?.Id})");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);
