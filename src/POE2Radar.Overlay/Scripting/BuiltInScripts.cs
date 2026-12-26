@@ -23,15 +23,16 @@ const ACT1_MISSION = [
   { zone: "G1_town", action: "Passives" },
   { zone: "G1_town", action: "TalkTo",    target: "Una|乌娜|烏娜", milestone: "a1_talk_una" },
   { zone: "G1_town", action: "TalkTo",    target: "Renly|伦利|倫利", milestone: "a1_talk_renly" },
+  { zone: "G1_town", action: "TalkTo",    target: "Renly|伦利|倫利", require: "a1_rust_king", milestone: "a1_renly_spikes" },
   { zone: "G1_town", action: "TalkTo",    target: "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂", require: "a1_geonor", milestone: "a1_travel_act2" },
   { zone: "G1_town", action: "EnterZone", target: "Clearfell|G1_2|皆伐荒野|皆伐", skipIf: "a1_geonor" },
   { zone: "G1_2", action: "KillBoss",  target: "Beira|UrchinHagBoss|HagWitch|贝伊拉|貝伊拉|腐烂贝拉", landmark: "Beira|HagWitch|Cold Res", milestone: "a1_beira" },
   { zone: "G1_2", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
   { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|黑衣幽魂|烏娜", landmark: "Corpse Tree", milestone: "a1_corpse_tree" },
   { zone: "G1_4", action: "EnterZone", target: "RedVale|Red Vale|G1_5|赤谷", landmark: "The Red Vale|Red Vale|赤谷", skipIf: "a1_rust_king" },
-  { zone: "G1_4", action: "Interact",  target: "TreeOfSouls|CorpseTree|NailStake|UnaTreeSummon|HoodedMentor|屍樹|尸树|符文", landmark: "Corpse Tree", require: "a1_rust_king", milestone: "a1_hooded_freed" },
+  { zone: "G1_4", action: "Interact",  target: "TreeOfSouls|CorpseTree|NailStake|UnaTreeSummon|HoodedMentor|屍樹|尸树|符文", landmark: "Corpse Tree", require: "a1_renly_spikes", milestone: "a1_hooded_freed" },
   { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|Una|黑衣幽魂|兜帽人|烏娜", landmark: "Corpse Tree", require: "a1_hooded_freed", milestone: "a1_grelwood_hooded_talk" },
-  { zone: "G1_4", action: "EnterZone", target: "GrimTangle|Grim Tangle|G1_6|纏繞幽暗|缠绕幽暗|陰鬱纏繞", landmark: "The Grim Tangle|Grim Tangle|纏繞幽暗", require: "a1_rust_king" },
+  { zone: "G1_4", action: "EnterZone", target: "GrimTangle|Grim Tangle|G1_6|纏繞幽暗|缠绕幽暗|陰鬱纏繞", landmark: "The Grim Tangle|Grim Tangle|纏繞幽暗", require: "a1_hooded_freed" },
   { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust|Rustking", milestone: "a1_rust_king" },
   { zone: "G1_5", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林", landmark: "The Grelwood|Grelwood|葛瑞爾林" },
   { zone: "G1_6", action: "EnterZone", target: "Cemetery|Graveyard|G1_7|永恆墓園|永恒墓园", landmark: "Cemetery of the Eternals|Cemetery|永恆墓園" },
@@ -58,6 +59,7 @@ const ACT1_MISSION = [
   { zone: "G1_14", action: "EnterZone", target: "OghamManor|Oghams Manor|Manor|GrandEntrance|G1_15|奧格姆莊園|奥格姆庄园|奧格姆宅第", landmark: "Oghams Manor|Ogham Manor" },
   { zone: "G1_15", action: "KillBoss",  target: "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", landmark: "Throne of the Wolf|ArenaTop", milestone: "a1_geonor" },
   { zone: "G1_15", action: "TalkTo",    target: "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂", require: "a1_geonor", milestone: "a1_geonor_turnin" },
+  { zone: "G1_15", action: "SellInTown", returnToField: false, require: "a1_geonor_turnin", skipIf: "a1_travel_act2" },
 ];
 EnsureLoggedIn(150000);
 RunMission(ACT1_MISSION, { autoPassivesInTown: true });

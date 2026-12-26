@@ -494,6 +494,8 @@ public static partial class Poe2ItemTextParser
         }
 
         int gemLevel = 1;
+        if (TryReadNumberAfter(combinedHeader, ["Level", "等級", "等级"], out var headerLvVal) && headerLvVal >= 1)
+            gemLevel = Math.Max(1, (int)Math.Round(headerLvVal));
         int reqStr = 0, reqDex = 0, reqInt = 0;
         for (int sIdx = 1; sIdx < sections.Count; sIdx++)
         {
@@ -867,7 +869,11 @@ public static partial class Poe2ItemTextParser
             return (Poe2ItemCategory.QuestItem, null, "QuestItem", false);
         // Check Gem/Uncut BEFORE Currency because PoE2 Uncut Skill/Support/Spirit Gems carry Rarity: Currency!
         if (ContainsAny(itemClass, ["Gem", "寶石", "宝石", "Uncut", "未切割", "未銘刻", "未铭刻"])
-            || ContainsAny(combined, ["Uncut Skill Gem", "Uncut Support Gem", "Uncut Spirit Gem", "未切割技能", "未銘刻技能", "未切割輔助", "未銘刻輔助", "未切割精魂", "未銘刻精魂"])
+            || ContainsAny(combined, [
+                "Uncut Skill Gem", "Uncut Support Gem", "Uncut Spirit Gem",
+                "未切割的技能", "未切割的輔助", "未切割的精魂", "未切割的辅助", "未切割的", "未銘刻的",
+                "未切割技能", "未銘刻技能", "未切割輔助", "未銘刻輔助", "未切割精魂", "未銘刻精魂"
+            ])
             || string.Equals(rarity, "Gem", StringComparison.OrdinalIgnoreCase))
             return (Poe2ItemCategory.Gem, null, "Gem", false);
         if (ContainsAny(itemClass, ["Currency", "通貨", "通货", "Rune", "符文", "Soul Core", "靈魂核心", "灵魂核心", "Essence", "精髓", "Omen", "預兆", "预兆"])

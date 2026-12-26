@@ -103,10 +103,10 @@ public static class BossStrategyRegistry
 
         new("a1_rust_king", "The Rust King", "锈蚀之王", 1,
             ["RustKing", "Rust King", "鏽蝕之王", "锈蚀之王"],
-            PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 48f, HazardMarginBonus: 5.0f,
-            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1500, PrimaryElement: "Physical",
-            TacticalNoteZh: "高频召唤飞剑与骸骨，优先清理小怪并绕圈规避剑雨齐射。",
-            GearTipZh: "提升群体清怪伤害与护甲/闪避。"),
+            PreferredMinRange: 18f, PreferredMaxRange: 44f, KiteHpPct: 48f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1500, PrimaryElement: "Physical",
+            TacticalNoteZh: "高频召唤飞剑与无限骸骨小兵，切忌追小怪拖延战线，应集中火力打 Boss 本体并绕圈规避剑雨齐射。",
+            GearTipZh: "提升单体与群体清怪伤害、补充护甲/闪避。"),
 
         new("a1_draven_asinia", "Draven / Asinia", "墓园双王（德雷文/阿西尼亚）", 1,
             ["Draven", "Asinia", "德雷文", "阿西尼亞", "阿西尼亚"],

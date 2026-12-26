@@ -56,6 +56,8 @@ public sealed class MissionApi
     private readonly HashSet<uint> _enRouteInteractedIds = new();
     private readonly HashSet<uint> _activatedCheckpoints = new();
     private readonly HashSet<uint> _activatedWaypoints = new();
+    private readonly HashSet<uint> _visitedBossCheckpoints = new();
+    private readonly Dictionary<(uint AreaHash, string BossPattern), (System.Numerics.Vector2 Grid, string Name, DateTime SeenUtc)> _lastKnownBossByArea = new();
     private DateTime _lastEnRouteLootUtc = DateTime.MinValue;
     private DateTime _lastAutoSellUtc = DateTime.MinValue;
     private DateTime _autoSellBlockedUntilUtc = DateTime.MinValue;
@@ -124,9 +126,15 @@ public sealed class MissionApi
         var landmarkArrived = false;
         var landmarkLogged = false;
         var landmarkUnreachableCount = 0;
-        var bossCheckpointVisited = false;
         System.Numerics.Vector2? lastKnownBossGrid = null;
         string lastKnownBossName = "";
+        var bossCacheKey = (startHash, bossPattern);
+        if (startHash != 0 && _lastKnownBossByArea.TryGetValue(bossCacheKey, out var cachedBoss)
+            && (_ctx.Clock.UtcNow - cachedBoss.SeenUtc).TotalMinutes <= 10.0)
+        {
+            lastKnownBossGrid = cachedBoss.Grid;
+            lastKnownBossName = cachedBoss.Name;
+        }
 
         bool IsBossReadyForEngage()
         {
@@ -166,10 +174,12 @@ public sealed class MissionApi
             {
                 lastKnownBossGrid = new System.Numerics.Vector2((float)boss.x, (float)boss.y);
                 lastKnownBossName = string.IsNullOrWhiteSpace(boss.shortName) ? bossPattern : boss.shortName;
+                if (startHash != 0)
+                    _lastKnownBossByArea[bossCacheKey] = (lastKnownBossGrid.Value, lastKnownBossName, _ctx.Clock.UtcNow);
                 var fightOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["searchRadius"] = searchRadius,
-                    ["timeoutMs"] = Math.Min(120_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
+                    ["timeoutMs"] = Math.Min(240_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
                     ["autoLootAfterKill"] = autoLoot,
                     ["caller"] = $"mission.killBoss:{bossPattern}",
                 };
@@ -177,6 +187,7 @@ public sealed class MissionApi
                 var defeated = ReadBoolProp(res, "defeated");
                 if (defeated)
                 {
+                    _lastKnownBossByArea.Remove(bossCacheKey);
                     MarkMilestoneDone(milestone);
                     _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 完成！");
                     if (!_ctx.DryRun)
@@ -345,14 +356,13 @@ public sealed class MissionApi
                 }
             }
 
-            // 3.5) Boss Checkpoint / Quest Summon Trigger fallback (e.g. G1_5 Rust King has CheckpointBoss_Rustking
+            // 3.5) Boss Checkpoint / Quest Summon Trigger fallback (e.g. G1_5 Rust King has multiple CheckpointBoss_Rustking
             //      + QuestChestBase "鐵鏽方尖碑" in live AOI even when static Landmarks have no boss tile name).
-            if (!bossCheckpointVisited)
             {
-                var bossCp = FindBossCheckpointEntity(s, bossPattern, searchRadius);
+                var bossCp = FindBossCheckpointEntity(s, bossPattern, searchRadius, _visitedBossCheckpoints);
                 if (bossCp is { } cp)
                 {
-                    bossCheckpointVisited = true;
+                    _visitedBossCheckpoints.Add(cp.Id);
                     var cpDist = (cp.Grid - s.PlayerGrid).Length();
                     if (cpDist > 20.0f)
                     {
@@ -941,6 +951,7 @@ public sealed class MissionApi
 
         // ── Phase C: Find town vendor, sell unwanted gear, AND scan vendor shop for build upgrades (+Skills / MS Boots / Spirit) ──
         var soldCount = 0;
+        var phaseCSawGems = false;
         var goldBefore = _ctx.Snap().InventoryUi?.Gold ?? 0;
         int? goldAfterOpen = null;
         var vendorOpened = false;
@@ -1017,7 +1028,7 @@ public sealed class MissionApi
                             _ctx.Sleep(75);
                         TryIdentifyAndEquipInTown(
                             out var cId, out var cEq, out var cCons, out var cCraft, out scannedSellTargets,
-                            out var phaseCStashTargets, out var phaseCOccupied, out _, out _,
+                            out var phaseCStashTargets, out var phaseCOccupied, out _, out phaseCSawGems,
                             allowEquipAndCraft: true,
                             allowVendorScrollBuy: true);
                         identifiedCount += cId;
@@ -1120,6 +1131,26 @@ public sealed class MissionApi
         else
         {
             vendorOpened = true; // All backpack gear was equipped or protected; no vendor trip needed
+        }
+
+        // Phase C.2.5: Engrave uncut gems, equip cut skills & socket supports BEFORE Phase C.3 stashes spare gems!
+        if (prepareCombatInTown && phaseCSawGems && !_ctx.DryRun)
+        {
+            var prepGemRes = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = false,
+                ["manageGems"] = true,
+                ["allocateSpirit"] = false,
+                ["bindSkillBar"] = false,
+                ["syncCombat"] = false,
+                ["requireSafe"] = false,
+            });
+            if (ReadIntProp(prepGemRes, "gemsEngraved") > 0
+                || ReadIntProp(prepGemRes, "skillsEquipped") > 0
+                || ReadIntProp(prepGemRes, "supportsSocketed") > 0)
+            {
+                scannedStashTargets = null;
+            }
         }
 
         // Phase C.3: If Phase C discovered Uniques/valuables/un-equippable upgrades while in Vendor, deposit them into town Stash now!
@@ -3100,11 +3131,35 @@ public sealed class MissionApi
                     continue;
 
                 // Strict prerequisite guard: never silently skip an unfinished earlier-zone required milestone
-                // (e.g. G1_2 Beira when starting in G1_4/G1_5). Attempt hop-by-hop backtrack or halt cleanly.
-                if (enforcePrereqs && !string.IsNullOrWhiteSpace(zoneFilter)
+                // (e.g. G1_2 Beira when starting in G1_4/G1_5, or G1_town Renly spike-forging after a1_rust_king).
+                var action = ScriptHostContext.OptString(step, "action", "");
+                var isTownPortalAction = action.Equals("sellintown", StringComparison.OrdinalIgnoreCase)
+                    || action.Equals("sell", StringComparison.OrdinalIgnoreCase);
+                if (enforcePrereqs && !isTownPortalAction && !string.IsNullOrWhiteSpace(zoneFilter)
                     && TryFindMissingEarlierMilestone(steps, i, areaCode, out var prereqZone, out var prereqMilestone, out var prereqAction, out var prereqTarget))
                 {
                     _ctx.Log($"[MISSION][PREREQ] 当前位于 [{areaCode}]，但前置区域 [{prereqZone}] 的必做里程碑 \"{prereqMilestone}\" ({prereqAction}:{prereqTarget}) 尚未完成，禁止跳过！");
+                    if (!_ctx.DryRun && prereqZone.Contains("town", StringComparison.OrdinalIgnoreCase) && !areaCode.Contains("town", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ctx.Log($"[MISSION][PREREQ] 前置目标位于城镇 [{prereqZone}]，直接开启回城传送门返回城镇完成 \"{prereqMilestone}\"");
+                        var townRes = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["returnToField"] = false,
+                        });
+                        executed++;
+                        if (!string.Equals(_game.areaCode(), areaCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            backtrackFailures = 0;
+                            didStep = true;
+                            break;
+                        }
+                        backtrackFailures++;
+                        if (backtrackFailures < 2)
+                        {
+                            didStep = true;
+                            break;
+                        }
+                    }
                     if (!_ctx.DryRun && backtrackFailures < 2 && TryResolveBacktrackPattern(steps, areaCode, prereqZone, out var backPat, out var backLandmark))
                     {
                         var lmDesc = string.IsNullOrWhiteSpace(backLandmark) ? "" : $", landmark=\"{backLandmark}\"";
@@ -3140,7 +3195,6 @@ public sealed class MissionApi
                     };
                 }
 
-                var action = ScriptHostContext.OptString(step, "action", "");
                 if (action.Equals("passives", StringComparison.OrdinalIgnoreCase)
                     || action.Equals("allocatepassives", StringComparison.OrdinalIgnoreCase)
                     || action.Equals("checkandallocatepassives", StringComparison.OrdinalIgnoreCase)
@@ -3290,6 +3344,7 @@ public sealed class MissionApi
             _enRouteInteractedIds.Clear();
             _activatedCheckpoints.Clear();
             _activatedWaypoints.Clear();
+            _visitedBossCheckpoints.Clear();
             _lastEnRouteLootUtc = DateTime.MinValue;
         }
 
@@ -3644,7 +3699,11 @@ public sealed class MissionApi
         return false;
     }
 
-    private static Poe2Live.EntityDot? FindBossCheckpointEntity(ScriptGameSnapshot s, string bossPattern, double maxDist)
+    private static Poe2Live.EntityDot? FindBossCheckpointEntity(
+        ScriptGameSnapshot s,
+        string bossPattern,
+        double maxDist,
+        HashSet<uint>? excludeIds = null)
     {
         Poe2Live.EntityDot? bestMatched = null;
         float bestMatchedDist = float.MaxValue;
@@ -3654,6 +3713,7 @@ public sealed class MissionApi
         for (int i = 0; i < s.Entities.Count; i++)
         {
             var e = s.Entities[i];
+            if (excludeIds is not null && excludeIds.Contains(e.Id)) continue;
             var meta = e.Metadata ?? "";
             if (!meta.Contains("CheckpointBoss", StringComparison.OrdinalIgnoreCase)) continue;
             var d = (e.Grid - s.PlayerGrid).Length();

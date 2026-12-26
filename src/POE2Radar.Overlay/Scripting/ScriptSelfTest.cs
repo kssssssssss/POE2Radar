@@ -15727,6 +15727,15 @@ internal static class ScriptSelfTest
             Assert(!fragInv.CanFitRect(2, 2) && !fragInv.CanFitRect(2, 3) && fragInv.CanFitRect(1, 2),
                 "Part 3m2: Fragmented 40/60 12x5 bag must detect zero 2x2/2x3 rectangles while still fitting 1x2");
 
+            // Part 3n: PoE2 TW Uncut Skill Gem ("未切割的技能寶石（等級 2）" with Currency rarity) must parse as UncutSkill Lv2,
+            //          and The Rust King strategy must keep PrioritizeAdds=false so endless skeletons don't starve Boss DPS!
+            var twUncut = Poe2ItemTextParser.Parse("物品種類: 可堆疊通貨\n稀有度: 通貨\n未切割的技能寶石（等級 2）\n--------\n右鍵點擊以銘刻技能寶石");
+            Assert(twUncut is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.UncutSkill, IsUncutGem: true, GemLevel: 2 },
+                $"Part 3n1: TW Uncut Skill Gem Lv2 must parse as UncutSkill Lv2, got cat={twUncut?.Category}, kind={twUncut?.GemKind}, lv={twUncut?.GemLevel}");
+            var rustStrat = POE2Radar.Core.Domain.BossStrategyRegistry.Match("Metadata/Monsters/RustKing/TheRustKingBoss@5", "G1_5");
+            Assert(rustStrat is { Id: "a1_rust_king", PrioritizeAdds: false },
+                $"Part 3n2: a1_rust_king must disable PrioritizeAdds to focus DPS on Boss, got id={rustStrat?.Id}, prioAdds={rustStrat?.PrioritizeAdds}");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

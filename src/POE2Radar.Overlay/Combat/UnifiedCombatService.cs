@@ -1559,7 +1559,9 @@ public sealed class UnifiedCombatService
             if (bossStrat is { PrioritizeAdds: true })
             {
                 var bossDistNow = (be.Grid - snap.PlayerGrid).Length();
-                var maxAddPriorityRadius = bossDistNow <= 60f ? 20f : 12f;
+                var bossHpRatio = be.HpMax > 0 ? (float)be.HpCur / be.HpMax : 1f;
+                // Execute phase (Boss <= 22% HP): only switch to adds that are melee body-blocking (<= 9 cells)
+                var maxAddPriorityRadius = bossHpRatio <= 0.22f ? 9f : (bossDistNow <= 60f ? 20f : 12f);
                 var closeAdd = hostileMonsters
                     .Where(m => m.Id != be.Id && (m.Grid - snap.PlayerGrid).Length() <= maxAddPriorityRadius && m.IsTargetable)
                     .OrderBy(m => (m.Grid - snap.PlayerGrid).Length())
