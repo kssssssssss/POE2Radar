@@ -1883,9 +1883,36 @@ public sealed class Poe2Live
     private static readonly string[] ModalPauseMenuKeywords =
     [
         "escape_menu", "pause_menu", "options_panel", "settings_window",
+        "遊戲已暫停", "游戏已暂停", "Game Paused",
         "繼續遊戲", "继续游戏", "返回角色選擇", "返回角色选择",
-        "返回登入畫面", "返回登录界面", "Exit to Character Selection", "Exit to Log In", "Resume Game"
+        "返回登入畫面", "返回登录界面", "離開遊戲", "离开游戏",
+        "Exit to Character Selection", "Exit to Log In", "Exit Path of Exile", "Resume Game"
     ];
+
+    /// <summary>
+    /// Pure classifier for Pause/Escape menu overlays embedded inside UiRoot[103] (HUD).
+    /// Matches ONLY strict PauseMenu keywords (never Checkpoint/Waypoint/HUD chrome) and
+    /// excludes active death screens.
+    /// </summary>
+    public static ModalOverlayInfo ClassifyHudPauseOverlay(
+        IReadOnlyList<string> visibleTexts,
+        int rootChildIndex = 103)
+    {
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalHardDeathExclusions))
+                return ModalOverlayInfo.Closed;
+        }
+
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            var txt = visibleTexts[i];
+            if (ContainsAnyKeyword(txt, ModalPauseMenuKeywords))
+                return new ModalOverlayInfo(true, txt, "PauseMenu", rootChildIndex);
+        }
+
+        return ModalOverlayInfo.Closed;
+    }
 
     /// <summary>
     /// Pure classifier for top-level UiRoot modal panel candidates (Checkpoint travel, Waypoint/WorldMap,
@@ -1983,11 +2010,12 @@ public sealed class Poe2Live
         var invIdx = Poe2.UiElementTextAndRect.InventoryPanelIndex;
         var vendorIdx = Poe2.UiElementTextAndRect.NpcBuyWindowIndex;
         var worldScreenIdx = Poe2.UiElementTextAndRect.WorldScreenPanelIndex;
+        var hudIdx = Poe2.UiElementTextAndRect.HudPanelIndex;
 
         for (var i = 0; i < limit; i++)
         {
             // Skip known non-modal HUD/ground-label/quest/NPC/death/inventory/vendor indices
-            if (i == 8 || i == 103 || i == npcIdx || i == questIdx || i == resIdx || i == invIdx || i == vendorIdx)
+            if (i == 8 || i == 103 || i == hudIdx || i == npcIdx || i == questIdx || i == resIdx || i == invIdx || i == vendorIdx)
                 continue;
 
             var child = Ptr(first + (nint)(i * 8));
@@ -2011,7 +2039,73 @@ public sealed class Poe2Live
                 return classified;
         }
 
+        // PoE2 hosts the Escape/Pause overlay ("遊戲已暫停" / "繼續遊戲" / "離開遊戲") inside UiRoot[103] (HUD)
+        // at depth 3..4 from HUD. Scan visible HUD text strictly for PauseMenu keywords so normal HUD chrome
+        // (Checkpoint labels, Spirit counters, skill bar) never false-triggers.
+        if (hudIdx >= 0 && hudIdx < count)
+        {
+            var hudChild = Ptr(first + (nint)(hudIdx * 8));
+            var hudPause = ReadHudPauseOverlay(hudChild, hudIdx);
+            if (hudPause.IsOpen)
+                return hudPause;
+        }
+
         return ModalOverlayInfo.Closed;
+    }
+
+    private ModalOverlayInfo ReadHudPauseOverlay(nint hudChild, int rootChildIndex)
+    {
+        if (hudChild == 0 || !IsVisible(hudChild))
+            return ModalOverlayInfo.Closed;
+
+        int textOff = Poe2.UiElementTextAndRect.TextStdWString;
+        if (textOff <= 0)
+            return ModalOverlayInfo.Closed;
+
+        var texts = new List<string>(64);
+        var queue = new Queue<(nint Addr, int Depth)>();
+        var visited = new HashSet<nint>();
+        queue.Enqueue((hudChild, 0));
+
+        const int maxVisited = 1024;
+        const int maxDepth = 5;
+
+        while (queue.Count > 0 && visited.Count < maxVisited)
+        {
+            var (el, depth) = queue.Dequeue();
+            if (el == 0 || !visited.Add(el) || !IsVisible(el))
+                continue;
+
+            var text = ReadUiStdWString(el + textOff).Trim();
+            if (text.Length > 0)
+                texts.Add(text);
+
+            if (depth is >= 1 and <= 2)
+            {
+                var elName = ReadUiStdWString(el + Poe2.UiElement.ElementName).Trim();
+                if (elName.Length > 0 && ContainsAnyKeyword(elName, ModalPauseMenuKeywords))
+                    texts.Add(elName);
+            }
+
+            if (depth >= maxDepth)
+                continue;
+
+            var first = Ptr(el + Poe2.UiElement.Children);
+            if (first == 0 || !_reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var last))
+                continue;
+            var childCount = ((long)last - (long)first) / 8;
+            if (childCount is <= 0 or > 4096)
+                continue;
+
+            for (long k = 0; k < childCount; k++)
+            {
+                var child = Ptr(first + (nint)(k * 8));
+                if (child != 0)
+                    queue.Enqueue((child, depth + 1));
+            }
+        }
+
+        return texts.Count == 0 ? ModalOverlayInfo.Closed : ClassifyHudPauseOverlay(texts, rootChildIndex);
     }
 
     /// <summary>

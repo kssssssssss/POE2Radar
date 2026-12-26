@@ -12157,8 +12157,13 @@ internal static class ScriptSelfTest
             // while actual DeathScreen containing "你已死亡" still returns Closed.
             var pauseMenuZh = Poe2Live.ClassifyModalOverlayCandidate("", ["繼續遊戲", "選項", "在記錄點重生", "返回角色選擇", "返回登入畫面"], 44);
             var deathOnlyZh = Poe2Live.ClassifyModalOverlayCandidate("", ["你已死亡", "在記錄點重生"], 94);
-            Assert(pauseMenuZh.IsOpen && pauseMenuZh.Kind == "PauseMenu" && !deathOnlyZh.IsOpen,
-                $"Part 5h1: PauseMenu with '在記錄點重生' must classify Open/PauseMenu while death screen stays Closed, got pause={pauseMenuZh} death={deathOnlyZh}");
+            var hudPauseZh = Poe2Live.ClassifyHudPauseOverlay(["精魂", "35/100", "遊戲已暫停", "繼續遊戲", "離開遊戲"], 103);
+            var hudNormal = Poe2Live.ClassifyHudPauseOverlay(["精魂", "35/100", "Checkpoint", "記錄點"], 103);
+            var hudDeath = Poe2Live.ClassifyHudPauseOverlay(["你已死亡", "繼續遊戲"], 103);
+            Assert(pauseMenuZh.IsOpen && pauseMenuZh.Kind == "PauseMenu" && !deathOnlyZh.IsOpen
+                && hudPauseZh.IsOpen && hudPauseZh.Kind == "PauseMenu" && hudPauseZh.RootChildIndex == 103
+                && !hudNormal.IsOpen && !hudDeath.IsOpen,
+                $"Part 5h1: PauseMenu (top-level & UiRoot[103] HUD-embedded) must classify Open/PauseMenu while normal HUD & death stay Closed, got pause={pauseMenuZh} hudPause={hudPauseZh} hudNormal={hudNormal} death={deathOnlyZh}");
 
             // 5h2: No double-Esc when outer focus/modal guard already dismissed the modal!
             var escTaps5h = 0;
