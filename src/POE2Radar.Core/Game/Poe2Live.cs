@@ -450,7 +450,10 @@ public sealed class Poe2Live
                     }
                     if (fits)
                     {
-                        var cx = GridAbsX + (c + rectW * 0.5f) * cellW;
+                        // Bias even-width placements slightly inward (-0.08 cell) so clicks never sit on the
+                        // exact inter-column seam and spill a 2-wide item 1 column right onto an occupied neighbor.
+                        var xBias = (rectW % 2 == 0) ? -0.08f : 0f;
+                        var cx = GridAbsX + (c + rectW * 0.5f + xBias) * cellW;
                         var cy = GridAbsY + (r + rectH * 0.5f) * cellH;
                         return (c, r, cx, cy);
                     }

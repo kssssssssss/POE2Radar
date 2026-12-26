@@ -15,6 +15,16 @@ public static class EquipmentEvaluator
         var candidateClone = candidate.Clone();
         var simulated = character.Clone();
         simulated.EquippedItems[candidateClone.Slot] = candidateClone;
+        // In PoE2, equipping a non-Bow 2H weapon (e.g. Staff / Quarterstaff / 2H Mace) automatically unequips OffHand
+        // (including an OffHand +100 Spirit Sceptre); reflect that in the swap simulation so Spirit/Minion loss is never hidden.
+        EquipmentItem? displacedOffHand = null;
+        if (candidateClone.Slot == EquipmentSlot.MainHand
+            && candidateClone.IsTwoHanded
+            && !candidateClone.ItemType.Contains("Bow", StringComparison.OrdinalIgnoreCase))
+        {
+            simulated.EquippedItems.TryGetValue(EquipmentSlot.OffHand, out displacedOffHand);
+            simulated.EquippedItems.Remove(EquipmentSlot.OffHand);
+        }
 
         var (activeStage, _) = StageResolver.Resolve(profile, character);
         var beforeStats = StatCalculator.Compute(profile, character);
@@ -47,7 +57,7 @@ public static class EquipmentEvaluator
         var movementSpeedDelta = afterStats.MovementSpeedPct - beforeStats.MovementSpeedPct;
 
         var isMinionBuild = IsMinionProfile(profile);
-        var minionEval = EvaluateMinionSwapImpact(profile, currentItem, candidateClone, beforeStats, afterStats);
+        var minionEval = EvaluateMinionSwapImpact(profile, currentItem, candidateClone, beforeStats, afterStats, displacedOffHand);
 
         var reasons = new List<BilingualText>
         {
@@ -708,7 +718,8 @@ public static class EquipmentEvaluator
         EquipmentItem? currentItem,
         EquipmentItem? candidateItem,
         ComputedCharacterStats beforeStats,
-        ComputedCharacterStats afterStats)
+        ComputedCharacterStats afterStats,
+        EquipmentItem? displacedOffHand = null)
     {
         if (!IsMinionProfile(profile))
             return default;
@@ -721,16 +732,26 @@ public static class EquipmentEvaluator
         bool lostFreeMinions = beforeStats.ItemGrantedFreeMinions > 0
             && afterStats.ItemGrantedFreeMinions < beforeStats.ItemGrantedFreeMinions;
 
-        bool lostGrantedMinionSkill = currentItem is not null
-            && currentItem.GrantedSkillIds.Any(gs =>
+        bool HasLostMinionSkill(EquipmentItem? item) =>
+            item is not null
+            && item.GrantedSkillIds.Any(gs =>
                 (candidateItem is null || !candidateItem.GrantedSkillIds.Contains(gs, StringComparer.OrdinalIgnoreCase))
                 && IsMinionSkillId(profile, gs));
+
+        bool lostGrantedMinionSkill = HasLostMinionSkill(currentItem) || HasLostMinionSkill(displacedOffHand);
 
         bool capDropped = beforeStats.ActivePersistentMinionCap > 0
             && afterStats.ActivePersistentMinionCap < beforeStats.ActivePersistentMinionCap;
 
+        // Even when OwnedGems is omitted (e.g. live clipboard-only town evaluation), losing >= 50 Spirit
+        // (such as unequipping a 100-Spirit Sceptre) on a Minion profile is a severe minion capability loss.
+        bool majorSpiritLost = beforeStats.SpiritMax >= 50
+            && afterStats.SpiritMax <= beforeStats.SpiritMax - 50
+            && minionCapDelta <= 0;
+
         bool capabilityLost = lostFreeMinions
             || lostGrantedMinionSkill
+            || majorSpiritLost
             || (capDropped && (afterStats.ActivePersistentMinionCap == 0 || afterStats.MinionDps <= beforeStats.MinionDps + 0.01));
 
         bool spareSpiritNoCapGain = spiritDelta > 0 && minionCapDelta <= 0;

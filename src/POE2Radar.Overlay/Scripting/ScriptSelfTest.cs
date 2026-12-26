@@ -14588,6 +14588,36 @@ internal static class ScriptSelfTest
                 && sceptreDec.ScoreDelta > shieldDec.ScoreDelta + 150.0,
                 $"Part 4l7d4c: Empty OffHand for Witch must rank Sceptre ({sceptreDec.ScoreDelta:F1}) far above Tower Shield ({shieldDec.ScoreDelta:F1})");
 
+            // 4l7d4d: Sceptre/Minion Witch must REJECT 2H Staff (would strip +100 Spirit Sceptre) in BOTH DecideUpgrade
+            //         and DecideVendorPurchase, CompareSwap must drop OffHand on 2H MainHand, and Sceptre must route to
+            //         OffHand even when MainHand is empty (leaving MainHand open for a Wand)!
+            const string twoHandStaffRaw = """
+                物品種類: 長杖
+                稀有度: 魔法
+                火花的電流長杖
+                --------
+                需求: 等級 5
+                --------
+                所有閃電法術技能等級 +1
+                增加 24% 法術傷害
+                """;
+            var pTwoHandStaff = Poe2ItemTextParser.Parse(twoHandStaffRaw)!;
+            var staffUpWithOh = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pTwoHandStaff, pWand4c, null, pWand4c, pSceptre4c);
+            var staffUpEmptyOh = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pTwoHandStaff, pWand4c, null, pWand4c, null);
+            var staffBuyDec = Poe2ItemTextParser.DecideVendorPurchase(witchBuild, witchChar, pTwoHandStaff, pWand4c, null, pWand4c, pSceptre4c, playerGold: 300);
+            var sceptreEmptyMhDec = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pSceptre4c, null, null, null, null);
+            var staffSimChar = witchChar.Clone();
+            staffSimChar.EquippedItems[EquipmentSlot.MainHand] = pWand4c.Equipment!.Clone();
+            staffSimChar.EquippedItems[EquipmentSlot.OffHand] = pSceptre4c.Equipment!.Clone();
+            staffSimChar.EquippedItems[EquipmentSlot.OffHand].Slot = EquipmentSlot.OffHand;
+            var staffCmp = EquipmentEvaluator.CompareSwap(witchBuild, staffSimChar, pTwoHandStaff.Equipment!);
+            Assert(pTwoHandStaff.Equipment!.IsTwoHanded
+                && !staffUpWithOh.ShouldEquip && !staffUpEmptyOh.ShouldEquip && !staffBuyDec.ShouldBuy
+                && staffCmp.AfterStats.SpiritMax < staffCmp.BeforeStats.SpiritMax
+                && staffCmp.Verdict == SwapVerdict.Downgrade
+                && sceptreEmptyMhDec.ShouldEquip && sceptreEmptyMhDec.TargetSlot == EquipmentSlot.OffHand,
+                $"Part 4l7d4d: Minion/Sceptre Witch must reject 2H Staff (upOh={staffUpWithOh.ShouldEquip}, upEmpty={staffUpEmptyOh.ShouldEquip}, buy={staffBuyDec.ShouldBuy}, spirit={staffCmp.BeforeStats.SpiritMax}->{staffCmp.AfterStats.SpiritMax}, verdict={staffCmp.Verdict}) and route Sceptre to OffHand when MainHand empty (slot={sceptreEmptyMhDec.TargetSlot})");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

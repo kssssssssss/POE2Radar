@@ -754,17 +754,29 @@ public static partial class Poe2ItemTextParser
         }
 
         // Enforce build weapon & offhand compatibility so a Bow build never equips a Mace/Sceptre
-        // and a Witch Minion build never equips a Bow/Quiver.
+        // and a Witch Minion build never equips a Bow/Quiver or a 2H Staff that strips her +100 Spirit Sceptre.
         var targetSlot = candItem.Slot;
         var isBowProfile = profile.PrimaryWeaponTypes.Any(w => w.Contains("Bow", StringComparison.OrdinalIgnoreCase) && !w.Contains("Crossbow", StringComparison.OrdinalIgnoreCase));
         var isSceptreProfile = profile.PrimaryWeaponTypes.Any(w => w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase));
+        var isMinionSceptreProfile = isSceptreProfile && (
+            profile.Scaling.PrimaryOffenseMode.Equals("Minion", StringComparison.OrdinalIgnoreCase)
+            || profile.ArchetypeTags.Any(t =>
+                t.Contains("Minion", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("Summoner", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("Spirit", StringComparison.OrdinalIgnoreCase)));
+        var hasOneHandMainPairing = profile.PrimaryWeaponTypes.Any(w =>
+            w.Contains("Wand", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("Spear", StringComparison.OrdinalIgnoreCase));
 
         if (candItem.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase) && isSceptreProfile)
         {
-            // In PoE2, Sceptres can be equipped in OffHand alongside a Wand/Spear OR in MainHand.
+            // In PoE2, Sceptres pair in OffHand alongside a 1H Wand/Spear. Route Sceptre to OffHand whenever
+            // MainHand is not already a Sceptre (and not 2H), including when MainHand is temporarily empty on a
+            // Wand/Spear+Sceptre profile, so MainHand stays open for Wand/Spear instead of locking out Wands.
             var mhType = equippedMainHandContext?.Equipment?.ItemType ?? "";
-            if (!string.IsNullOrEmpty(mhType) && !mhType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase)
-                && equippedMainHandContext?.Equipment?.IsTwoHanded != true)
+            if (!mhType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase)
+                && equippedMainHandContext?.Equipment?.IsTwoHanded != true
+                && (!string.IsNullOrEmpty(mhType) || hasOneHandMainPairing))
             {
                 targetSlot = EquipmentSlot.OffHand;
                 candItem.Slot = EquipmentSlot.OffHand;
@@ -774,6 +786,14 @@ public static partial class Poe2ItemTextParser
 
         if (targetSlot == EquipmentSlot.MainHand && profile.PrimaryWeaponTypes.Count > 0)
         {
+            if (candItem.IsTwoHanded && !isBowProfile && (isMinionSceptreProfile
+                || string.Equals(equippedOffHandContext?.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)))
+            {
+                return new TownGearUpgradeDecision(false, targetSlot, SwapVerdict.Downgrade,
+                    $"召唤/权杖流派禁止装备双手武器 {candItem.ItemType}（会卸下副手精魂权杖）",
+                    $"2H {candItem.ItemType} rejected for Sceptre/Minion build (would unequip OffHand Sceptre)");
+            }
+
             if (!profile.PrimaryWeaponTypes.Any(w => candItem.ItemType.Contains(w, StringComparison.OrdinalIgnoreCase)
                                                   || w.Contains(candItem.ItemType, StringComparison.OrdinalIgnoreCase)))
             {

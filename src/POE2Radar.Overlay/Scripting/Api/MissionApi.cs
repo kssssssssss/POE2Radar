@@ -1614,7 +1614,9 @@ public sealed class MissionApi
                     var parsed = Poe2ItemTextParser.Parse(raw);
                     if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
                     {
-                        _ctx.Sleep(70);
+                        // Jitter cursor off-pixel and back to force PoE2 WM_MOUSEMOVE tooltip refresh
+                        _ctx.EffectiveInput.MouseMove(Math.Max(12, pt.Value.Sx - 10), Math.Max(12, pt.Value.Sy - 10));
+                        _ctx.Sleep(45);
                         raw = TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy);
                         parsed = Poe2ItemTextParser.Parse(raw);
                     }
@@ -1677,17 +1679,31 @@ public sealed class MissionApi
                         break;
 
                     var oldName = GetEquippedSlot(decision.TargetSlot)?.Name ?? "空";
-                    var preEquipItems = _ctx.Snap().InventoryUi?.Items.Count ?? 0;
+                    var preInvSnap = _ctx.Snap().InventoryUi;
+                    var preEquipItems = preInvSnap?.Items.Count ?? 0;
+                    var preEquipOcc = preInvSnap?.OccupiedCells ?? 0;
 
-                    // 3-click atomic safe swap: pick up bag item -> click equip slot -> click original bag cell
-                    // (drops replaced old item back into bag OR safely returns candidate if game rejected equip!)
+                    // 3-click atomic safe swap: pick up bag item -> verify cursor lifted item -> click equip slot -> click original bag cell
+                    // (never click an equipment slot with an empty cursor, which would unequip the player's current weapon!).
                     _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
                     _ctx.Sleep(30);
                     _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
                     _ctx.Sleep(95);
 
                     _ctx.EffectiveInput.MouseMove(targetPt.Value.Sx, targetPt.Value.Sy);
-                    _ctx.Sleep(30);
+                    _ctx.Sleep(_ctx.IsLiveNativeInput ? 130 : 30);
+                    if (_ctx.IsLiveNativeInput && preEquipItems > 0)
+                    {
+                        var afterPickInv = _ctx.Snap().InventoryUi;
+                        if (afterPickInv is { IsInventoryOpen: true }
+                            && afterPickInv.Items.Count >= preEquipItems
+                            && afterPickInv.OccupiedCells >= preEquipOcc)
+                        {
+                            _ctx.Log($"[MISSION][EQUIP] 点击背包未拾起 \"{cand.Name}\" (items={afterPickInv.Items.Count}/{preEquipItems})，中止本次换装以保护 [{decision.TargetSlot}] 原装备");
+                            continue;
+                        }
+                    }
+
                     _ctx.EffectiveInput.MouseClick(targetPt.Value.Sx, targetPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
                     _ctx.Sleep(115);
 
@@ -2167,6 +2183,12 @@ public sealed class MissionApi
             var pt = GetEquipCenter(slot);
             if (pt is null) { equippedCache[slot] = null; return null; }
             var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy));
+            if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
+            {
+                _ctx.EffectiveInput.MouseMove(Math.Max(12, pt.Value.Sx - 10), Math.Max(12, pt.Value.Sy - 10));
+                _ctx.Sleep(45);
+                parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy));
+            }
             equippedCache[slot] = parsed;
             return parsed;
         }
@@ -2247,28 +2269,60 @@ public sealed class MissionApi
             bought++;
             _ctx.Log($"[MISSION][SHOP] 已购入商店好装 \"{cand.Item.Name}\" (花费 {Math.Max(0, goldPre - postInv!.Gold)} 金币) | {cand.Decision.ReasonZh}");
 
-            // Immediately equip the newly purchased item while Inventory is open!
+            // Immediately equip the newly purchased item while Inventory is open (closed-loop lift + cursor-park verified!)
             var newBagSlot = postInv.Items.FirstOrDefault(x => !prevBagKeys.Contains(x.Row * 12 + x.Col));
             var targetEqPt = GetEquipCenter(cand.Decision.TargetSlot);
             if (newBagSlot.Width > 0 && targetEqPt is not null)
             {
                 var bx = snap.WindowX + Math.Clamp((int)Math.Round((newBagSlot.AbsX + newBagSlot.Width * 0.5) * scale), 12, winW - 12);
                 var by = snap.WindowY + Math.Clamp((int)Math.Round((newBagSlot.AbsY + newBagSlot.Height * 0.5) * scale), 12, winH - 12);
+                var preShopItems = postInv.Items.Count;
+                var preShopOcc = postInv.OccupiedCells;
+                var hadPrevEquipped = GetEquipped(cand.Decision.TargetSlot) is not null;
 
                 _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
                 _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(95);
-                _ctx.EffectiveInput.MouseMove(targetEqPt.Value.Sx, targetEqPt.Value.Sy); _ctx.Sleep(30);
-                _ctx.EffectiveInput.MouseClick(targetEqPt.Value.Sx, targetEqPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
-                _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
-                _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+                _ctx.EffectiveInput.MouseMove(targetEqPt.Value.Sx, targetEqPt.Value.Sy);
+                _ctx.Sleep(_ctx.IsLiveNativeInput ? 130 : 30);
 
-                var verifyEq = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetEqPt.Value.Sx, targetEqPt.Value.Sy));
-                if (verifyEq is not null && (string.Equals(verifyEq.Name, cand.Item.Name, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(verifyEq.BaseType, cand.Item.BaseType, StringComparison.OrdinalIgnoreCase)))
+                var lifted = true;
+                if (_ctx.IsLiveNativeInput && preShopItems > 0)
                 {
-                    equippedCount++;
-                    equippedCache[cand.Decision.TargetSlot] = verifyEq;
-                    _ctx.Log($"[MISSION][SHOP-EQUIP] 购入即穿戴 [{cand.Decision.TargetSlot}]: \"{cand.Item.Name}\"");
+                    var midInv = _ctx.Snap().InventoryUi;
+                    if (midInv is { IsInventoryOpen: true }
+                        && midInv.Items.Count >= preShopItems
+                        && midInv.OccupiedCells >= preShopOcc)
+                    {
+                        lifted = false;
+                        _ctx.Log($"[MISSION][SHOP-EQUIP] 未能从背包拾起新购装备 \"{cand.Item.Name}\"，跳过自动穿戴以保护 [{cand.Decision.TargetSlot}] 原装备");
+                    }
+                }
+
+                if (lifted)
+                {
+                    _ctx.EffectiveInput.MouseClick(targetEqPt.Value.Sx, targetEqPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+                    _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
+                    _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+
+                    var verifyEq = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetEqPt.Value.Sx, targetEqPt.Value.Sy));
+                    var shopSwapOk = verifyEq is not null && (string.Equals(verifyEq.Name, cand.Item.Name, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(verifyEq.BaseType, cand.Item.BaseType, StringComparison.OrdinalIgnoreCase));
+
+                    _ctx.EffectiveInput.MouseMove(snap.WindowX + 40, snap.WindowY + 40);
+                    _ctx.Sleep(160);
+                    var postShopSwapInv = _ctx.Snap().InventoryUi;
+                    if (preShopItems > 0 && postShopSwapInv is { IsInventoryOpen: true }
+                        && postShopSwapInv.Items.Count < preShopItems)
+                    {
+                        _ctx.TryParkStuckCursorItemInBag($"mission.shop_equip.park({cand.Item.Name})", keepInventoryOpen: true, allowSwapPark: hadPrevEquipped || !shopSwapOk);
+                    }
+
+                    if (shopSwapOk)
+                    {
+                        equippedCount++;
+                        equippedCache[cand.Decision.TargetSlot] = verifyEq;
+                        _ctx.Log($"[MISSION][SHOP-EQUIP] 购入即穿戴 [{cand.Decision.TargetSlot}]: \"{cand.Item.Name}\"");
+                    }
                 }
             }
         }
