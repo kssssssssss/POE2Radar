@@ -543,7 +543,7 @@ public sealed class NavApi
             return Array.Empty<object>();
         _knownMapPlanner.SelectNextWaypoint(
             s.AreaHash, t, s.PlayerGrid.X, s.PlayerGrid.Y, _ctx.Clock.UtcNow,
-            tilePaths: s.TilePaths, landmarks: s.Landmarks);
+            tilePaths: s.TilePaths, landmarks: s.Landmarks, isExplored: s.IsCellExplored);
         return _knownMapPlanner.SnapshotRemainingWaypoints(s.PlayerGrid.X, s.PlayerGrid.Y)
             .Select(wp => (object)new
             {
@@ -631,7 +631,8 @@ public sealed class NavApi
             tilePaths: s.TilePaths,
             landmarks: s.Landmarks,
             isBlocked: blockedFn,
-            arriveDist: 16f);
+            arriveDist: 16f,
+            isExplored: s.IsCellExplored);
         if (covWp is { } wp)
             return new ScriptGridPoint(wp.X, wp.Y, Math.Round(wp.Distance, 1));
 

@@ -13108,6 +13108,27 @@ internal static class ScriptSelfTest
             Assert(expandedWps.Any(w => w.X > 85),
                 "Part 4j5: KnownMapCoveragePlanner must rebuild on TerrainData.Revision bump and include newly opened east zone");
 
+            // 3b) Same-zone dynamic TerrainData.Revision churn (rev 2->3) must PRESERVE visited landmarks/waypoints
+            //     and already-explored cells instead of resetting the tour and ping-ponging back to visited POIs!
+            var westLandmark = new List<Poe2Live.Landmark>
+            {
+                new("T2_WeaponDrop_West", "Metadata/Terrain/Gallows/Act1/1_5/Objects/T2_WeaponDrop_08.tdt", new NumVec2(55, 40), 1),
+                new("T2_WeaponDrop_East", "Metadata/Terrain/Gallows/Act1/1_5/Objects/T2_WeaponDrop_09.tdt", new NumVec2(140, 40), 1),
+            };
+            var churnCov = new KnownMapCoveragePlanner();
+            var rev2Terrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 2);
+            _ = churnCov.SelectNextWaypoint(0x4C14B378, rev2Terrain, 20f, 40f, dynClock.UtcNow, landmarks: westLandmark);
+            // Walk onto westLandmark (55, 40) so it is visited & persistently swept
+            _ = churnCov.SelectNextWaypoint(0x4C14B378, rev2Terrain, 55f, 40f, dynClock.UtcNow.AddSeconds(1), landmarks: westLandmark);
+            var rev3Terrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 3);
+            var afterChurnWp = churnCov.SelectNextWaypoint(
+                0x4C14B378, rev3Terrain, 65f, 40f, dynClock.UtcNow.AddSeconds(2),
+                landmarks: westLandmark,
+                isExplored: (gx, gy) => gx <= 75);
+            var afterChurnRem = churnCov.SnapshotRemainingWaypoints(65f, 40f);
+            Assert(afterChurnWp.HasValue && afterChurnWp.Value.X > 85 && afterChurnRem.All(w => w.X > 75),
+                $"Part 4j5b: Same-zone TerrainData.Revision churn (2->3) must preserve visited coverage/landmarks and never backtrack into explored west wing (next={afterChurnWp}, rem={afterChurnRem.Count})");
+
             // 4) Pure Pursuit Lookahead + Single-Source Overlay Telemetry (never clicks player's own feet)
             var stepRes = dynApi.Nav.stepToward(135, 40);
             var stepMoved = stepRes.GetType().GetProperty("moved")?.GetValue(stepRes) is true;

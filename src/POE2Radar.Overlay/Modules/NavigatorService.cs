@@ -141,7 +141,8 @@ public sealed class NavigatorService
             tilePaths: snap.TilePaths,
             landmarks: snap.Landmarks,
             isBlocked: blockedFn,
-            arriveDist: 16f);
+            arriveDist: 16f,
+            isExplored: snap.IsCellExplored);
 
         if (coverageWp is { } wp)
         {

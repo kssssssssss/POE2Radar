@@ -54,6 +54,7 @@ public sealed class MissionApi
     private string _lastSpiritExhaustedKey = "";
     private uint _enRouteAreaHash;
     private readonly HashSet<uint> _enRouteInteractedIds = new();
+    private readonly Dictionary<uint, (int CloseAttempts, DateTime CooldownUntilUtc)> _enRoutePoiCooldowns = new();
     private readonly HashSet<uint> _activatedCheckpoints = new();
     private readonly HashSet<uint> _activatedWaypoints = new();
     private readonly HashSet<uint> _visitedBossCheckpoints = new();
@@ -3632,6 +3633,7 @@ public sealed class MissionApi
         {
             _enRouteAreaHash = s.AreaHash;
             _enRouteInteractedIds.Clear();
+            _enRoutePoiCooldowns.Clear();
             _activatedCheckpoints.Clear();
             _activatedWaypoints.Clear();
             _visitedBossCheckpoints.Clear();
@@ -3717,7 +3719,18 @@ public sealed class MissionApi
         // 2) En-route Quest/POI Interactables (e.g. PrisonerCartDoor caravan door, quest chests, spawned quest NPCs)
         if (autoInteractPoi)
         {
-            var poi = FindNearbyQuestInteractable(_ctx.Snap(), _enRouteInteractedIds, maxDist: poiMaxDist);
+            var nowPoi = _ctx.Clock.UtcNow;
+            HashSet<uint> skipIds = _enRouteInteractedIds;
+            if (_enRoutePoiCooldowns.Count > 0)
+            {
+                skipIds = new HashSet<uint>(_enRouteInteractedIds);
+                foreach (var kv in _enRoutePoiCooldowns)
+                {
+                    if (kv.Value.CooldownUntilUtc > nowPoi)
+                        skipIds.Add(kv.Key);
+                }
+            }
+            var poi = FindNearbyQuestInteractable(_ctx.Snap(), skipIds, maxDist: poiMaxDist);
             if (poi is { } target)
             {
                 // Clear nearby hostiles before stopping to open a caravan / quest object
@@ -3731,7 +3744,6 @@ public sealed class MissionApi
                     });
                 }
 
-                _enRouteInteractedIds.Add(target.Id);
                 var shortName = ScriptHostContext.ShortName(target.Metadata);
                 _ctx.Log($"[MISSION][POI] 沿途发现任务/POI物件 {shortName} (#{target.Id}, cat={target.Category}, d={(target.Grid - _ctx.Snap().PlayerGrid).Length():F1})，自动交互");
 
@@ -3776,12 +3788,17 @@ public sealed class MissionApi
                     ["arriveDist"] = 14.0,
                     ["expectZoneChange"] = false,
                     ["combatRadius"] = Math.Min(combatRadius, 30.0),
-                    ["timeoutMs"] = 12_000,
+                    ["timeoutMs"] = 14_000,
                 });
 
-                if (!_ctx.DryRun)
+                if (_ctx.DryRun)
                 {
-                    // If the object (like PrisonerCartDoor) is still targetable & unopened and no dialog popped, retry once closer on its body
+                    _enRouteInteractedIds.Add(target.Id);
+                }
+                else
+                {
+                    // If the object (like PrisonerCartDoor or QuestChestBase Obelisk) is still targetable & unopened
+                    // and no dialog popped, retry once closer on its body before deciding cooldown vs permanent done.
                     _ctx.Sleep(240);
                     var afterEnt = _world.findNearest(filter);
                     if (!_ui.isDialogOpen() && afterEnt is not null && afterEnt.targetable && !afterEnt.opened && !afterEnt.iconComplete)
@@ -3791,9 +3808,38 @@ public sealed class MissionApi
                             ["arriveDist"] = 10.0,
                             ["expectZoneChange"] = false,
                             ["retries"] = 2,
-                            ["timeoutMs"] = 8000,
+                            ["timeoutMs"] = 9000,
                         });
                         _ctx.Sleep(240);
+                        afterEnt = _world.findNearest(filter);
+                    }
+
+                    // Closed-loop POI verification: only permanently mark interacted when the object actually
+                    // consumed/opened/became untargetable (or dialog/boss triggered), NEVER on a single distant miss!
+                    var stillPending = afterEnt is not null && afterEnt.targetable && !afterEnt.opened && !afterEnt.iconComplete
+                        && !_ui.isDialogOpen() && _world.findBosses(140.0).Length == 0;
+                    if (!stillPending)
+                    {
+                        _enRouteInteractedIds.Add(target.Id);
+                        _enRoutePoiCooldowns.Remove(target.Id);
+                    }
+                    else
+                    {
+                        _enRoutePoiCooldowns.TryGetValue(target.Id, out var prevAttempts);
+                        var wasClose = afterEnt!.dist <= 22.0;
+                        var nextClose = prevAttempts.CloseAttempts + (wasClose ? 1 : 0);
+                        if (nextClose >= 4)
+                        {
+                            _enRouteInteractedIds.Add(target.Id);
+                            _enRoutePoiCooldowns.Remove(target.Id);
+                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}) 连续近距交互 {nextClose} 次仍未触发，本区跳过");
+                        }
+                        else
+                        {
+                            var cdSec = wasClose ? 8.0 : 3.0;
+                            _enRoutePoiCooldowns[target.Id] = (nextClose, _ctx.Clock.UtcNow.AddSeconds(cdSec));
+                            _ctx.Log($"[MISSION][POI] 物件 {shortName} (#{target.Id}, dist={afterEnt.dist:F1}) 仍可交互，{cdSec:F0}s 后重试 (close={nextClose}/4)");
+                        }
                     }
 
                     // Auto-advance & close any quest NPC dialog spawned by opening the object (e.g. VarekTutorial)
@@ -3870,8 +3916,9 @@ public sealed class MissionApi
             if (ContainsAnyKeyword(meta, EnRouteExcludeKeywords))
                 continue;
 
-            var isPoiObject = e.Category == Poe2Live.EntityCategory.Object && e.Poi && !e.IconComplete;
-            var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest
+            var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other
+                && e.Poi && !e.IconComplete;
+            var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Other
                 && ContainsAnyKeyword(meta, EnRouteQuestObjectKeywords);
             var isValuableChest = e.Category == Poe2Live.EntityCategory.Chest
                 && (e.Poi || e.IsLarge || e.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique);
@@ -4278,6 +4325,7 @@ public sealed class MissionApi
             // PoE2 resets summon-triggered Boss objects (e.g. G1_5 Obelisk QuestChestBase) back to targetable on player death
             // within the same AreaHash; clear per-zone interacted caches so the character can re-trigger the Boss cleanly.
             _enRouteInteractedIds.Clear();
+            _enRoutePoiCooldowns.Clear();
             _visitedBossCheckpoints.Clear();
             _ui.clickResurrect();
             if (!_ctx.DryRun)

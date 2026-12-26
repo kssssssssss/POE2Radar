@@ -53,6 +53,9 @@ public sealed class KnownMapCoveragePlanner
     private int _cw;
     private int _ch;
     private bool[]? _reachableCoarse;
+    private bool[]? _persistentSweptCoarse;
+    private readonly List<(int X, int Y)> _visitedAnchors = new();
+    private readonly List<(int X, int Y, float RadiusSq, DateTime ExpiresUtc)> _blockedHistory = new();
     private int _reachableCount;
     private List<TourNode> _tour = new();
     private int _activeIndex = -1;
@@ -106,6 +109,9 @@ public sealed class KnownMapCoveragePlanner
             _terrainH = 0;
             _terrainRev = -1;
             _reachableCoarse = null;
+            _persistentSweptCoarse = null;
+            _visitedAnchors.Clear();
+            _blockedHistory.Clear();
             _reachableCount = 0;
             _tour.Clear();
             _activeIndex = -1;
@@ -143,6 +149,8 @@ public sealed class KnownMapCoveragePlanner
         {
             var rSq = radius * radius;
             var exp = nowUtc.AddSeconds(Math.Max(5.0, ttlSec));
+            PruneBlockedHistoryLocked(nowUtc);
+            _blockedHistory.Add((x, y, rSq, exp));
             for (int i = 0; i < _tour.Count; i++)
             {
                 var n = _tour[i];
@@ -173,7 +181,8 @@ public sealed class KnownMapCoveragePlanner
         Func<int, int, bool>? isBlocked = null,
         float arriveDist = 16f,
         float? aoiRadiusOverride = null,
-        double stallTimeoutMs = 4500.0)
+        double stallTimeoutMs = 4500.0,
+        Func<int, int, bool>? isExplored = null)
     {
         if (terrain is null || terrain.Walkable is null || terrain.Width <= 0 || terrain.Height <= 0)
             return null;
@@ -186,13 +195,17 @@ public sealed class KnownMapCoveragePlanner
                 || _terrainH != terrain.Height
                 || _terrainRev != terrain.Revision)
             {
-                BuildPlanLocked(areaHash, terrain, playerX, playerY, tilePaths, landmarks, aoiRadiusOverride);
+                BuildPlanLocked(areaHash, terrain, playerX, playerY, nowUtc, tilePaths, landmarks, aoiRadiusOverride, isExplored);
             }
 
             if (_tour.Count == 0)
                 return null;
 
             var playerPos = new Vector2(playerX, playerY);
+            // Record player's live swept footprint into persistent per-zone coarse memory so frequent PoE2
+            // dynamic TerrainData.Revision bumps never erase explored map progress.
+            StampPlayerSweepPersistentLocked(terrain, playerX, playerY, arriveDist);
+
             // Passively tick off any waypoint whose AOI zone we already walked through (e.g. during combat/questing)
             var passiveSweepRadius = MathF.Max(arriveDist + 6f, _aoiRadius * 0.58f);
             var passiveSweepSq = passiveSweepRadius * passiveSweepRadius;
@@ -207,8 +220,13 @@ public sealed class KnownMapCoveragePlanner
                 var dSq = dx * dx + dy * dy;
                 if (dSq <= arriveSq)
                 {
-                    n.Visited = true;
-                    if (i == _activeIndex) ClearActiveLocked();
+                    MarkNodeVisitedLocked(i, stampDisk: true);
+                }
+                else if (isExplored is not null && isExplored(n.X, n.Y))
+                {
+                    // ExplorationTracker only marks cells inside the 36-cell LOS visibility disc,
+                    // meaning PoE2's 100-130 cell server AOI already streamed this area.
+                    MarkNodeVisitedLocked(i, stampDisk: dSq <= passiveSweepSq);
                 }
                 else if (dSq <= passiveSweepSq && n.Kind == CoverageWaypointKind.AoiCoverage)
                 {
@@ -219,8 +237,7 @@ public sealed class KnownMapCoveragePlanner
                         Math.Clamp((int)MathF.Round(playerPos.Y), 0, terrain.Height - 1),
                         n.X, n.Y))
                     {
-                        n.Visited = true;
-                        if (i == _activeIndex) ClearActiveLocked();
+                        MarkNodeVisitedLocked(i, stampDisk: true);
                     }
                 }
             }
@@ -245,7 +262,10 @@ public sealed class KnownMapCoveragePlanner
                     else if (_lastProgressUtc != DateTime.MinValue
                         && (nowUtc - _lastProgressUtc).TotalMilliseconds >= stallTimeoutMs)
                     {
-                        active.BlockedUntilUtc = nowUtc.AddSeconds(DefaultBlacklistTtlSec);
+                        var exp = nowUtc.AddSeconds(DefaultBlacklistTtlSec);
+                        active.BlockedUntilUtc = exp;
+                        PruneBlockedHistoryLocked(nowUtc);
+                        _blockedHistory.Add((active.X, active.Y, 26f * 26f, exp));
                         ClearActiveLocked();
                     }
                     else
@@ -318,26 +338,139 @@ public sealed class KnownMapCoveragePlanner
         _lastProgressUtc = DateTime.MinValue;
     }
 
+    private void PruneBlockedHistoryLocked(DateTime nowUtc)
+    {
+        for (int i = _blockedHistory.Count - 1; i >= 0; i--)
+        {
+            if (_blockedHistory[i].ExpiresUtc <= nowUtc)
+                _blockedHistory.RemoveAt(i);
+        }
+    }
+
+    private void RecordVisitedAnchorLocked(int x, int y)
+    {
+        const float dedupSq = 12f * 12f;
+        for (int i = 0; i < _visitedAnchors.Count; i++)
+        {
+            var dx = _visitedAnchors[i].X - x;
+            var dy = _visitedAnchors[i].Y - y;
+            if (dx * dx + dy * dy <= dedupSq)
+                return;
+        }
+        _visitedAnchors.Add((x, y));
+    }
+
+    private void MarkNodeVisitedLocked(int index, bool stampDisk)
+    {
+        var n = _tour[index];
+        n.Visited = true;
+        if (index == _activeIndex)
+            ClearActiveLocked();
+
+        RecordVisitedAnchorLocked(n.X, n.Y);
+        if (_persistentSweptCoarse is { } swept && _reachableCoarse is { } reachable && _cw > 0 && _ch > 0)
+        {
+            if ((uint)n.CoarseIdx < (uint)swept.Length)
+                swept[n.CoarseIdx] = true;
+            if (stampDisk)
+            {
+                var r = Math.Max(3, (int)MathF.Round((_aoiRadius * 0.72f) / Math.Max(1, _coarseScale)));
+                StampCoarseDisk(n.CoarseIdx % _cw, n.CoarseIdx / _cw, r, r * r, _cw, _ch, reachable, swept);
+            }
+        }
+    }
+
+    private void StampPlayerSweepPersistentLocked(Poe2Live.TerrainData terrain, float playerX, float playerY, float arriveDist)
+    {
+        if (_persistentSweptCoarse is not { } swept || _reachableCoarse is not { } reachable || _cw <= 0 || _ch <= 0)
+            return;
+
+        var scale = Math.Max(1, _coarseScale);
+        var px = Math.Clamp((int)MathF.Round(playerX), 0, terrain.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(playerY), 0, terrain.Height - 1);
+        var pcx = Math.Clamp(px / scale, 0, _cw - 1);
+        var pcy = Math.Clamp(py / scale, 0, _ch - 1);
+
+        var immediateR = Math.Max(2, (int)MathF.Round(MathF.Max(arriveDist + 6f, _aoiRadius * 0.45f) / scale));
+        StampCoarseDisk(pcx, pcy, immediateR, immediateR * immediateR, _cw, _ch, reachable, swept);
+
+        var losR = Math.Max(immediateR + 1, (int)MathF.Round((_aoiRadius * 0.68f) / scale));
+        var losRSq = losR * losR;
+        var y0 = Math.Max(0, pcy - losR);
+        var y1 = Math.Min(_ch - 1, pcy + losR);
+        var x0 = Math.Max(0, pcx - losR);
+        var x1 = Math.Min(_cw - 1, pcx + losR);
+        for (int cy = y0; cy <= y1; cy++)
+        {
+            var dy = cy - pcy;
+            var dySq = dy * dy;
+            var row = cy * _cw;
+            for (int cx = x0; cx <= x1; cx++)
+            {
+                var dx = cx - pcx;
+                if (dx * dx + dySq > losRSq) continue;
+                var ci = row + cx;
+                if (!reachable[ci] || swept[ci]) continue;
+                var gx = Math.Clamp(cx * scale + scale / 2, 0, terrain.Width - 1);
+                var gy = Math.Clamp(cy * scale + scale / 2, 0, terrain.Height - 1);
+                if (AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, gx, gy))
+                    swept[ci] = true;
+            }
+        }
+    }
+
     private void BuildPlanLocked(
         uint areaHash,
         Poe2Live.TerrainData terrain,
         float playerX,
         float playerY,
+        DateTime nowUtc,
         IReadOnlyList<Poe2Live.TilePathEntry>? tilePaths,
         IReadOnlyList<Poe2Live.Landmark>? landmarks,
-        float? aoiRadiusOverride)
+        float? aoiRadiusOverride,
+        Func<int, int, bool>? isExplored)
     {
+        var w = terrain.Width;
+        var h = terrain.Height;
+        var walk = terrain.Walkable;
+        var scale = Math.Max(w, h) >= 240 ? 4 : 2;
+        var cw = (w + scale - 1) / scale;
+        var ch = (h + scale - 1) / scale;
+        var cTotal = cw * ch;
+
+        // Preserve swept coverage, visited semantic anchors, active commitment, and unexpired blocks
+        // across dynamic same-zone TerrainData.Revision bumps (only reset on zone/dimension change).
+        var isSameZoneRebuild = _built
+            && areaHash != 0
+            && areaHash == _areaHash
+            && _terrainW == w
+            && _terrainH == h
+            && _coarseScale == scale
+            && _persistentSweptCoarse is not null
+            && _persistentSweptCoarse.Length == cTotal;
+
+        (int X, int Y)? prevActiveTarget = isSameZoneRebuild && _activeIndex >= 0 && _activeIndex < _tour.Count && !_tour[_activeIndex].Visited
+            ? (_tour[_activeIndex].X, _tour[_activeIndex].Y)
+            : null;
+
+        if (!isSameZoneRebuild)
+        {
+            _persistentSweptCoarse = new bool[cTotal];
+            _visitedAnchors.Clear();
+            _blockedHistory.Clear();
+        }
+        else
+        {
+            PruneBlockedHistoryLocked(nowUtc);
+        }
+
         _areaHash = areaHash;
-        _terrainW = terrain.Width;
-        _terrainH = terrain.Height;
+        _terrainW = w;
+        _terrainH = h;
         _terrainRev = terrain.Revision;
         _tour.Clear();
         ClearActiveLocked();
         _built = true;
-
-        var w = terrain.Width;
-        var h = terrain.Height;
-        var walk = terrain.Walkable;
 
         // Scale AOI discovery radius safely on tiny synthetic arenas while keeping ~88 cells on live PoE2 maps (400..2000+)
         var minDim = Math.Min(w, h);
@@ -346,13 +479,9 @@ public sealed class KnownMapCoveragePlanner
             : DefaultAoiDiscoveryRadius;
         _aoiRadius = Math.Clamp(aoiRadiusOverride ?? defaultRadius, 20f, 130f);
 
-        var scale = Math.Max(w, h) >= 240 ? 4 : 2;
         _coarseScale = scale;
-        var cw = (w + scale - 1) / scale;
-        var ch = (h + scale - 1) / scale;
         _cw = cw;
         _ch = ch;
-        var cTotal = cw * ch;
 
         var cClearance = new byte[cTotal];
         var bestX = new int[cTotal];
@@ -432,16 +561,35 @@ public sealed class KnownMapCoveragePlanner
         if (_reachableCount == 0)
             return;
 
-        // 2) Prepare coverage state on reachable coarse cells; mark player's immediate AOI bubble already covered
+        // 2) Prepare coverage state on reachable coarse cells:
+        //    - carry forward per-zone persistent swept coverage across dynamic TerrainData.Revision rebuilds,
+        //    - seed from live ExplorationTracker visibility disc (isExplored),
+        //    - mark player's immediate AOI bubble already covered.
         var covered = new bool[cTotal];
+        var persistentSwept = _persistentSweptCoarse!;
+        var coveredCount = 0;
+        for (int ci = 0; ci < cTotal; ci++)
+        {
+            if (!reachable[ci]) continue;
+            if (persistentSwept[ci] || (isExplored is not null && isExplored(bestX[ci], bestY[ci])))
+            {
+                covered[ci] = true;
+                persistentSwept[ci] = true;
+                coveredCount++;
+            }
+        }
+
         var coarseRadius = Math.Max(4, (int)MathF.Round(_aoiRadius / scale));
         var coarseRadiusSq = coarseRadius * coarseRadius;
-        var coveredCount = StampCoarseDisk(startCx, startCy, coarseRadius, coarseRadiusSq, cw, ch, reachable, covered);
+        coveredCount += StampCoarseDisk(startCx, startCy, coarseRadius, coarseRadiusSq, cw, ch, reachable, covered);
+        var localPersistentR = Math.Max(2, (int)MathF.Round((_aoiRadius * 0.45f) / scale));
+        StampCoarseDisk(startCx, startCy, localPersistentR, localPersistentR * localPersistentR, cw, ch, reachable, persistentSwept);
 
         var nodes = new List<TourNode>(32);
 
         // 3) Seed Semantic Tile Priors: rare singleton .tdt tiles + landmarks on the reachable component
         var dedupDistSq = MathF.Pow(_aoiRadius * 0.55f, 2f);
+        var visitedAnchorSkipSq = MathF.Pow(MathF.Max(28f, _aoiRadius * 0.50f), 2f);
         void TryAddSemanticSeed(float gx, float gy, CoverageWaypointKind kind, string label)
         {
             if (nodes.Count >= 14) return;
@@ -453,9 +601,17 @@ public sealed class KnownMapCoveragePlanner
 
             var tx = bestX[snapped];
             var ty = bestY[snapped];
-            // Skip seeds already right on top of spawn
+            // Skip seeds already right on top of spawn or already swept/explored in this zone
             var dSpawnSq = (tx - playerX) * (tx - playerX) + (ty - playerY) * (ty - playerY);
             if (dSpawnSq < 28f * 28f) return;
+            if (persistentSwept[snapped]) return;
+            if (isExplored is not null && isExplored(tx, ty)) return;
+            for (int i = 0; i < _visitedAnchors.Count; i++)
+            {
+                var adx = _visitedAnchors[i].X - tx;
+                var ady = _visitedAnchors[i].Y - ty;
+                if (adx * adx + ady * ady <= visitedAnchorSkipSq) return;
+            }
 
             for (int i = 0; i < nodes.Count; i++)
             {
@@ -569,6 +725,51 @@ public sealed class KnownMapCoveragePlanner
         // 5) Nearest-Neighbor + 2-opt TSP ordering anchored at player's current position
         //    (using true coarse-grid BFS shortest-path distances when tractable so walls are respected!)
         _tour = OrderTourWithTsp(nodes, startCi, cw, ch, reachable);
+
+        // Restore unexpired dynamic blocks across same-zone terrain revision rebuilds
+        if (_blockedHistory.Count > 0)
+        {
+            for (int i = 0; i < _tour.Count; i++)
+            {
+                var n = _tour[i];
+                for (int b = 0; b < _blockedHistory.Count; b++)
+                {
+                    var blk = _blockedHistory[b];
+                    if (blk.ExpiresUtc <= nowUtc) continue;
+                    var dx = n.X - blk.X;
+                    var dy = n.Y - blk.Y;
+                    if (dx * dx + dy * dy <= blk.RadiusSq && blk.ExpiresUtc > n.BlockedUntilUtc)
+                        n.BlockedUntilUtc = blk.ExpiresUtc;
+                }
+            }
+        }
+
+        // Maintain active waypoint commitment across minor dynamic terrain revision bumps when still unvisited/unblocked
+        if (prevActiveTarget is { } prevAct)
+        {
+            const float keepDistSq = 24f * 24f;
+            var bestIdx = -1;
+            var bestDistSq = keepDistSq;
+            for (int i = 0; i < _tour.Count; i++)
+            {
+                var n = _tour[i];
+                if (n.Visited || n.BlockedUntilUtc > nowUtc) continue;
+                var dx = n.X - prevAct.X;
+                var dy = n.Y - prevAct.Y;
+                var dSq = dx * dx + dy * dy;
+                if (dSq <= bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0)
+            {
+                _activeIndex = bestIdx;
+                _bestDistToActive = Vector2.Distance(new Vector2(playerX, playerY), new Vector2(_tour[bestIdx].X, _tour[bestIdx].Y));
+                _lastProgressUtc = nowUtc;
+            }
+        }
     }
 
     private static List<TourNode> OrderTourWithTsp(
