@@ -24,6 +24,7 @@ public sealed class LootApi
 
     private uint _blacklistAreaHash;
     private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _spotClickCounts = new(StringComparer.OrdinalIgnoreCase);
     private int _totalPickedCount;
     private int _consecutiveFullBagRejects;
     private bool _inventoryFullLatched;
@@ -177,6 +178,10 @@ public sealed class LootApi
 
                 _ctx.Log($"[LOOT] 拾取 [{target.Classified.CategoryZh}] {target.DisplayName} (prio={target.Classified.Priority})");
                 var posBeforeClick = s.PlayerGrid;
+                var beforeNearWorldItems = CountNearbyWorldItems(s, posBeforeClick, 24f);
+                var spotClickKey = BuildSpotClickKey(posBeforeClick, target.DisplayName);
+                var spotClicks = _spotClickCounts.TryGetValue(spotClickKey, out var sc0) ? sc0 + 1 : 1;
+                _spotClickCounts[spotClickKey] = spotClicks;
                 _input.click(target.ScreenX, target.ScreenY, "LMB", 55);
 
                 if (_ctx.DryRun)
@@ -215,9 +220,22 @@ public sealed class LootApi
                     if (poll >= 1 && stepMoved < 0.8f)
                         break;
                 }
-                if (stillThere)
+                var afterSnap = _ctx.Snap();
+                var afterNearWorldItems = CountNearbyWorldItems(afterSnap, posBeforeClick, 24f);
+                var dropSwapChurn = target.Classified.Kind != LootKind.Gold
+                    && !stillThere
+                    && totalMoved < 8.0f
+                    && ((beforeNearWorldItems > 0 && afterNearWorldItems >= beforeNearWorldItems && spotClicks >= 2)
+                        || spotClicks >= 4);
+                if (stillThere || dropSwapChurn)
                 {
                     RecordFailedAttempt(target);
+                    if (dropSwapChurn)
+                    {
+                        // Blacklist both label and nearby WorldItem spatial buckets so cursor-drop ID churn cannot loop!
+                        RecordFailedAttempt(target);
+                        BlacklistNearbyWorldItemSpots(afterSnap, posBeforeClick, 24f);
+                    }
                     skipped++;
                     // Only count toward full-bag latch if it's a non-Gold item AND the player wasn't still walking a long distance to reach it
                     if (target.Classified.Kind != LootKind.Gold && totalMoved < 8.0f)
@@ -226,7 +244,7 @@ public sealed class LootApi
                         if (_consecutiveFullBagRejects >= 3)
                         {
                             _inventoryFullLatched = true;
-                            _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击地面物品 \"{target.DisplayName}\" 均未能拾取，判定背包已满，停止重试并准备回城出售");
+                            _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击地面物品 \"{target.DisplayName}\" 均未能入包（含原地回弹），判定背包已满，停止重试并准备回城出售");
                             break;
                         }
                     }
@@ -267,6 +285,13 @@ public sealed class LootApi
                     var sp = _world.gridToScreen(target.GridX, target.GridY);
                     if (sp.onScreen && _ctx.EnsureInputReady($"loot entity {target.DisplayName}", needsMouse: true))
                     {
+                        var beforeSnap = _ctx.Snap();
+                        var itemGrid = new System.Numerics.Vector2(target.GridX, target.GridY);
+                        var beforeNearWorldItems = CountNearbyWorldItems(beforeSnap, itemGrid, 14f);
+                        var spotClickKey = BuildSpotClickKey(itemGrid, target.DisplayName);
+                        var spotClicks = _spotClickCounts.TryGetValue(spotClickKey, out var sc0) ? sc0 + 1 : 1;
+                        _spotClickCounts[spotClickKey] = spotClicks;
+
                         _ctx.Log($"[LOOT] 点击拾取 [{target.Classified.CategoryZh}] {target.DisplayName}");
                         _input.click(sp.screenX, sp.screenY, "LMB", 55);
                         if (_ctx.DryRun)
@@ -277,17 +302,26 @@ public sealed class LootApi
                         }
                         _ctx.Sleep(260);
 
+                        var afterSnap = _ctx.Snap();
                         var entityStillPresent = target.EntityId != 0
-                            && _ctx.Snap().Entities.Any(e => e.Id == target.EntityId);
-                        if (entityStillPresent)
+                            && afterSnap.Entities.Any(e => e.Id == target.EntityId);
+                        var afterNearWorldItems = CountNearbyWorldItems(afterSnap, itemGrid, 14f);
+                        // Detect PoE2 full-bag/cursor-drop ID churn: old EntityId vanishes while a new WorldItem
+                        // immediately respawns on the exact same spot (afterNearWorldItems >= beforeNearWorldItems)!
+                        var entityChurn = !entityStillPresent
+                            && beforeNearWorldItems > 0
+                            && afterNearWorldItems >= beforeNearWorldItems;
+                        if (entityStillPresent || entityChurn || spotClicks >= 3)
                         {
                             RecordFailedAttempt(target);
+                            if (entityChurn || spotClicks >= 3)
+                                RecordFailedAttempt(target);
                             skipped++;
                             _consecutiveFullBagRejects++;
                             if (_consecutiveFullBagRejects >= 3)
                             {
                                 _inventoryFullLatched = true;
-                                _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击掉落实体 \"{target.DisplayName}\" 仍在地面，判定背包已满，准备回城出售");
+                                _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击掉落实体 \"{target.DisplayName}\" 仍在地面或原地回弹，判定背包已满，准备回城出售");
                                 break;
                             }
                         }
@@ -319,7 +353,11 @@ public sealed class LootApi
         };
     }
 
-    public void clearBlacklist() => _failedAttempts.Clear();
+    public void clearBlacklist()
+    {
+        _failedAttempts.Clear();
+        _spotClickCounts.Clear();
+    }
 
     private bool IsBlacklisted(LootCandidate c)
     {
@@ -343,7 +381,50 @@ public sealed class LootApi
         {
             _blacklistAreaHash = areaHash;
             _failedAttempts.Clear();
+            _spotClickCounts.Clear();
             _consecutiveFullBagRejects = 0;
+        }
+    }
+
+    private static string BuildSpotClickKey(System.Numerics.Vector2 grid, string displayName)
+        => $"spot:{(int)MathF.Round(grid.X / 12f)}:{(int)MathF.Round(grid.Y / 12f)}:{displayName.Trim()}";
+
+    private static string BuildEntitySpotKey(float gx, float gy)
+        => $"entspot:{(int)MathF.Round(gx / 8f)}:{(int)MathF.Round(gy / 8f)}";
+
+    private static int CountNearbyWorldItems(ScriptGameSnapshot snap, System.Numerics.Vector2 center, float radius)
+    {
+        var rSq = radius * radius;
+        var count = 0;
+        for (int i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Loot
+                && !e.Metadata.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
+                && !e.Metadata.Contains("/Items/", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (System.Numerics.Vector2.DistanceSquared(e.Grid, center) <= rSq)
+                count++;
+        }
+        return count;
+    }
+
+    private void BlacklistNearbyWorldItemSpots(ScriptGameSnapshot snap, System.Numerics.Vector2 center, float radius)
+    {
+        var rSq = radius * radius;
+        for (int i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Loot
+                && !e.Metadata.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
+                && !e.Metadata.Contains("/Items/", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (System.Numerics.Vector2.DistanceSquared(e.Grid, center) <= rSq)
+            {
+                var sk = BuildEntitySpotKey(e.Grid.X, e.Grid.Y);
+                _failedAttempts[sk] = 4;
+                _failedAttempts[$"ent:{e.Id}"] = 4;
+            }
         }
     }
 
@@ -418,8 +499,9 @@ public sealed class LootApi
 
             var key = $"ent:{e.Id}";
             if (!seenKeys.Add(key)) continue;
+            var stableEntityKey = BuildEntitySpotKey(e.Grid.X, e.Grid.Y);
             var display = ScriptHostContext.ShortName(e.Metadata);
-            list.Add(new LootCandidate(key, key, "entity", cls, string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display, false, 0, 0, e.Grid.X, e.Grid.Y, dist, e.Id));
+            list.Add(new LootCandidate(key, stableEntityKey, "entity", cls, string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display, false, 0, 0, e.Grid.X, e.Grid.Y, dist, e.Id));
         }
 
         list.Sort((a, b) =>

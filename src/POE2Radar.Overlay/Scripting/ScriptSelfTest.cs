@@ -15619,6 +15619,41 @@ internal static class ScriptSelfTest
             Assert(foundObelisk is { Id: 18 },
                 $"Part 3i: FindNearbyQuestInteractable must detect G1_5 QuestChestBase Obelisk at d=146 (got {foundObelisk?.Id})");
 
+            // Part 3j: LootApi must catch PoE2 full-bag WorldItem ID churn (clicking ent:1588 drops/respawns ent:1589 at same tile)
+            //          instead of looping indefinitely thinking every click was a successful pickup!
+            uint churnId = 1588;
+            int churnClicks = 0;
+            var churnInput = new T77PassiveCanvasMockInput(
+                onTap: _ => { }, onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (_, _, btn) => { if (btn == MouseButton.Left) { churnClicks++; churnId++; } });
+            ScriptGameSnapshot MakeChurnSnap() => MakePrepSnap() with
+            {
+                AreaCode = "G1_5",
+                AreaHash = 7855u,
+                PlayerGrid = new NumVec2(914f, 869f),
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+                CameraMatrix = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f],
+                Entities =
+                [
+                    new(churnId, (nint)churnId, new NumVec2(908f, 863f),
+                        new Vector3 { X = 908f * Poe2.WorldToGridRatio, Y = 863f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Loot, "Metadata/MiscellaneousObjects/WorldItem",
+                        0, 0, false, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+            };
+            var churnRt = new T73DynamicRuntime(MakeChurnSnap, churnInput, vClock);
+            var churnApi = new ScriptHostApi(churnRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            _ = churnApi.Loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["maxDist"] = 48.0,
+                ["maxItems"] = 10,
+                ["dangerRadius"] = 0.0,
+                ["timeoutMs"] = 5000,
+            });
+            Assert(churnClicks <= 2,
+                $"Part 3j: WorldItem ID-churn at same spot must blacklist in <=2 clicks instead of looping (clicks={churnClicks})");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

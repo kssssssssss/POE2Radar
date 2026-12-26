@@ -35,7 +35,8 @@ public static class LootClassifier
     private static readonly string[] QuestKeywords =
     [
         "/QuestItems/", "QuestItem", "Una's Lute", "烏娜的魯特琴", "乌娜的鲁特琴",
-        "Renly's Tools", "倫利的工具", "伦利的工具", "Runic", "符文石", "任務物品", "任务物品"
+        "Renly's Tools", "倫利的工具", "伦利的工具", "Runic", "Runed", "符文石", "符文之釘", "符文之钉",
+        "Rust Spike", "鐵鏽之釘", "铁锈之钉", "Memorial Key", "紀念鑰匙", "纪念钥匙", "任務物品", "任务物品"
     ];
 
     private static readonly string[] HighCurrencyKeywords =
