@@ -831,28 +831,18 @@
     },
     {
       "Id": "witch_act1_sniper_spear",
-      "Name": "Act 1 Mid-Late Boss Combo (Skeletal Sniper Gas Arrow + Explosive Spear)",
-      "NameZh": "第一章中后段 · 神射手瓦斯之箭+爆破战矛引爆（备战狼王）",
+      "Name": "Act 1 Mid-Late Boss Combo (Flame Wall + Skeletal Sniper Gas Arrow + Essence Drain)",
+      "NameZh": "第一章中后段 · 烈焰之墙+骷髅狙击手毒气引爆+灵魂吸取（正式服开荒最优）",
       "MinLevel": 7,
       "MaxLevel": 14,
       "Acts": [1],
       "AreaPrefixes": ["G1_"],
       "SkillSetups": [
         {
-          "SkillId": "explosive_spear",
-          "Purpose": "Boss",
-          "Priority": 1,
-          "Required": true,
-          "BossOnly": true,
-          "SupportOrder": [],
-          "MinSockets": 1,
-          "JewellerPriority": 2
-        },
-        {
           "SkillId": "contagion",
           "Purpose": "Clear",
-          "Priority": 2,
-          "Required": false,
+          "Priority": 1,
+          "Required": true,
           "BossOnly": false,
           "SupportOrder": ["swift_affliction_1"],
           "MinSockets": 1,
@@ -861,12 +851,22 @@
         {
           "SkillId": "essence_drain",
           "Purpose": "Clear",
-          "Priority": 3,
-          "Required": false,
+          "Priority": 2,
+          "Required": true,
           "BossOnly": false,
           "SupportOrder": ["swift_affliction_1", "chain_1"],
           "MinSockets": 2,
           "JewellerPriority": 1
+        },
+        {
+          "SkillId": "flame_wall",
+          "Purpose": "Boss",
+          "Priority": 3,
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 2
         },
         {
           "SkillId": "frost_bomb",
@@ -879,11 +879,11 @@
           "JewellerPriority": 4
         },
         {
-          "SkillId": "flame_wall",
+          "SkillId": "explosive_spear",
           "Purpose": "Utility",
           "Priority": 5,
           "Required": false,
-          "BossOnly": false,
+          "BossOnly": true,
           "SupportOrder": [],
           "MinSockets": 1,
           "JewellerPriority": 5

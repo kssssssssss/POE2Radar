@@ -540,21 +540,40 @@ public static class CombatPrepPlanner
                     break;
                 }
 
-                // 2) If all active skills for stage are already owned, check if a higher-level uncut gem can upgrade one
+                // 2) If all active skills for stage are already owned, check if a higher-level uncut gem can upgrade one.
+                //    Live PoE2 meta: prioritize upgrading persistent minion gems (e.g. Skeletal Sniper: Lv1 90->Lv3 50->Lv4 41 Spirit!)
+                //    and core damage skills (Essence Drain / Flame Wall), while avoiding upgrading Contagion early (mana spike).
                 var isUpgrade = false;
                 if (pick is null && skillsPanel is { Rows.Count: > 0 } && bg.Parsed.GemLevel > 1)
                 {
-                    foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
+                    foreach (var spiritId in stage.SpiritOrderDefault)
                     {
-                        var spec = profile.FindGem(setup.SkillId);
-                        if (spec is null || spec.Kind != GemKind.Active) continue;
-                        if (spec.MaxRecommendedLevel.HasValue && bg.Parsed.GemLevel > spec.MaxRecommendedLevel.Value) continue;
-                        var row = skillsPanel.Rows.FirstOrDefault(r => !r.IsItemGranted && SkillAliasCatalog.NameMatchesSpec(r.Title, spec, spec.Id));
-                        if (row is not null && row.GemLevel < bg.Parsed.GemLevel && plannedSkillIds.Add($"upg:{spec.Id}"))
+                        var mSpec = profile.FindGem(spiritId);
+                        if (mSpec is null || mSpec.Id.Contains("warrior", StringComparison.OrdinalIgnoreCase)) continue;
+                        var mRow = skillsPanel.Rows.FirstOrDefault(r => !r.IsItemGranted && SkillAliasCatalog.NameMatchesSpec(r.Title, mSpec, mSpec.Id));
+                        if (mRow is not null && mRow.GemLevel < bg.Parsed.GemLevel && plannedSkillIds.Add($"upg:{mSpec.Id}"))
                         {
-                            pick = spec;
+                            pick = mSpec;
                             isUpgrade = true;
                             break;
+                        }
+                    }
+
+                    if (pick is null)
+                    {
+                        foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
+                        {
+                            var spec = profile.FindGem(setup.SkillId);
+                            if (spec is null || spec.Kind != GemKind.Active) continue;
+                            if (string.Equals(spec.Id, "contagion", StringComparison.OrdinalIgnoreCase) && charLevel < 20) continue;
+                            if (spec.MaxRecommendedLevel.HasValue && bg.Parsed.GemLevel > spec.MaxRecommendedLevel.Value) continue;
+                            var row = skillsPanel.Rows.FirstOrDefault(r => !r.IsItemGranted && SkillAliasCatalog.NameMatchesSpec(r.Title, spec, spec.Id));
+                            if (row is not null && row.GemLevel < bg.Parsed.GemLevel && plannedSkillIds.Add($"upg:{spec.Id}"))
+                            {
+                                pick = spec;
+                                isUpgrade = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -973,6 +992,27 @@ public static class CombatPrepPlanner
                 if (plannedSkillIds.Add(id))
                     desiredSkills.Add((id, rowTitle, stems, $"已装备主动技能 {rowTitle}"));
             }
+
+            // 4) Picker-backed stage fallback: when SkillsPanel scrolled past row 5 (so a newly socketed gem like
+            //    Flame Wall sits below the visible 5 rows), still probe the HUD skill-bar picker for unbound stage skills
+            //    whenever free active slots (e.g. R/T) remain open. MatchPickerTile safely skips unowned tiles.
+            if (availableKeys.Count > desiredSkills.Count)
+            {
+                foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
+                {
+                    var spec = profile.FindGem(setup.SkillId);
+                    if (spec is null || spec.Kind != GemKind.Active) continue;
+                    if (spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(profile.ClassName, "Witch", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(profile.ClassName, "Sorceress", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    if (plannedSkillIds.Contains(spec.Id)) continue;
+                    var stageStems = SkillAliasCatalog.GetIconStems(spec, spec.Id);
+                    if (stageStems.Count == 0 || IsAlreadyBoundOnBar(stageStems)) continue;
+                    if (plannedSkillIds.Add(spec.Id))
+                        desiredSkills.Add((spec.Id, string.IsNullOrWhiteSpace(spec.NameZh) ? spec.Name : spec.NameZh, stageStems, $"阶段主动技能(技能选择器探测) {spec.Name}"));
+                }
+            }
         }
 
         // Emit binding steps only for skills NOT already bound on RMB/Q/W/E/R/T
@@ -1152,9 +1192,13 @@ public static class CombatPrepPlanner
 
             var isCommand = alias?.IsCommandSkill == true;
             var isUnearth = string.Equals(alias?.SkillId, "unearth", StringComparison.OrdinalIgnoreCase);
+            var isFlameWall = string.Equals(alias?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase);
+            var isEssenceDrain = string.Equals(alias?.SkillId, "essence_drain", StringComparison.OrdinalIgnoreCase);
+            var isContagion = string.Equals(alias?.SkillId, "contagion", StringComparison.OrdinalIgnoreCase);
             var isCurse = gemSpec?.Tags.Any(t => t.Equals("Curse", StringComparison.OrdinalIgnoreCase)) == true;
             var isOffering = gemSpec?.Tags.Any(t => t.Equals("Offering", StringComparison.OrdinalIgnoreCase)) == true
-                || string.Equals(alias?.SkillId, "soul_offering", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(alias?.SkillId, "soul_offering", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(alias?.SkillId, "pain_offering", StringComparison.OrdinalIgnoreCase);
             var isDefaultBasic = stem.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
                 || stem.Contains("Default", StringComparison.OrdinalIgnoreCase);
 
@@ -1163,10 +1207,13 @@ public static class CombatPrepPlanner
                 Name = displayName,
                 Key = key,
                 Role = isDefaultBasic ? "clear" : role,
-                CooldownMs = isCommand ? 3800
+                CooldownMs = isFlameWall ? 4500
+                    : isCommand ? 4000
                     : isOffering ? 5500
+                    : isEssenceDrain ? 3500
+                    : isContagion ? 5000
                     : isCurse ? 5000
-                    : isUnearth ? 1400
+                    : isUnearth ? 2600
                     : role switch
                     {
                         "buff" => 6000,
@@ -1174,24 +1221,30 @@ public static class CombatPrepPlanner
                         "combo" => 1800,
                         _ => 0,
                     },
-                MinManaPct = role == "clear" ? 0f : (isUnearth ? 8f : 10f),
+                MinManaPct = role == "clear" ? 0f : (isUnearth ? 12f : 8f),
                 MinTargets = 1,
-                MaxRange = isCommand ? MathF.Max(defaultRange, 46f) : defaultRange,
+                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 46f) : defaultRange,
                 HoldMs = 80,
-                Priority = isCommand ? 86
-                    : isOffering ? 90
+                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, ignites/buffs projectiles)
+                // > Command: Gas Arrow (86, fires through Flame Wall & detonates!) > Curse (84) > Essence Drain (82)
+                // > Contagion (74) > Chaos Bolt clear filler (55) > Unearth (32, low-DPS without corpses!).
+                Priority = isOffering ? 92
+                    : isFlameWall ? 90
+                    : isCommand ? 86
                     : isCurse ? 84
-                    : isUnearth ? 74
+                    : isEssenceDrain ? 82
+                    : isContagion ? 74
+                    : isUnearth ? 32
                     : role switch
                     {
                         "burst" => 80,
                         "combo" => 72,
-                        "clear" => 50,
+                        "clear" => 55,
                         _ => 60,
                     },
                 BossOrRareOnly = false,
-                AimMode = isCommand || isCurse ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
-                RequiresCorpse = false,
+                AimMode = isCommand || isCurse || isFlameWall || isContagion ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
+                RequiresCorpse = isUnearth,
                 RequiresMinionSacrifice = isOffering,
                 MinAliveMinions = isOffering ? 1 : 0,
                 SkillCategory = isOffering ? "Offering" : isCurse ? "Curse" : "",
