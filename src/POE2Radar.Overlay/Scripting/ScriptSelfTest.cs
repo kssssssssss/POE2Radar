@@ -15735,6 +15735,15 @@ internal static class ScriptSelfTest
             var rustStrat = POE2Radar.Core.Domain.BossStrategyRegistry.Match("Metadata/Monsters/RustKing/TheRustKingBoss@5", "G1_5");
             Assert(rustStrat is { Id: "a1_rust_king", PrioritizeAdds: false },
                 $"Part 3n2: a1_rust_king must disable PrioritizeAdds to focus DPS on Boss, got id={rustStrat?.Id}, prioAdds={rustStrat?.PrioritizeAdds}");
+            var wandSkillBar = new Poe2Live.SkillBarUiInfo(
+                [new Poe2Live.SkillBarSlotInfo(2, "RMB", new Poe2Live.UiRect(100, 100, 60, 60), "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds", true)],
+                false, Array.Empty<Poe2Live.SkillPickerTileInfo>(), 1600f);
+            var sniperStage = witchProfile.Stages.First(s => s.Id == "witch_act1_sniper_spear");
+            var wandCutPlan = CombatPrepPlanner.PlanUncutGemEngraving(
+                witchProfile, sniperStage, 7, null,
+                [new BagGemCandidate(0, 100, 100, twUncut!)], wandSkillBar);
+            Assert(wandCutPlan.Count == 1 && wandCutPlan[0].TargetGemId == "contagion",
+                $"Part 3n3: Wand-equipped Lv7 Witch must engrave contagion instead of explosive_spear, got {wandCutPlan.FirstOrDefault()?.TargetGemId}");
 
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);

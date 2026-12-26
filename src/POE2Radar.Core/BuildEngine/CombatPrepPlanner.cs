@@ -129,7 +129,7 @@ public static class SkillAliasCatalog
             ["Fireball", "火球"],
             ["Fireball"]),
         new("flame_wall", "Flame Wall", "combo",
-            ["Flame Wall", "烈焰之牆", "烈焰之墙", "火焰之牆", "火焰之墙", "烈焰墙", "烈焰牆"],
+            ["Flame Wall", "烈炎之牆", "烈焰之牆", "烈焰之墙", "火焰之牆", "火焰之墙", "烈焰墙", "烈焰牆"],
             ["FlameWall", "FireWall"]),
         new("explosive_spear", "Explosive Spear", "burst",
             ["Explosive Spear", "爆炸長矛", "爆炸长矛", "爆破战矛", "爆破戰矛", "爆裂長矛"],
@@ -201,7 +201,7 @@ public static class SkillAliasCatalog
 
         // Supports (EN + TW + CN)
         new("swift_affliction_1", "Swift Affliction I", "support",
-            ["Swift Affliction", "極速苦痛", "极速苦痛", "極速腐化", "极速腐化"], []),
+            ["Swift Affliction", "極速苦痛", "迅速折磨", "極速腐化", "极速苦痛", "极速腐化"], []),
         new("chain_1", "Chain I", "support",
             ["Chain", "連鎖", "连锁"], []),
         new("rapid_attacks_1", "Rapid Attacks I", "support",
@@ -418,7 +418,8 @@ public static class CombatPrepPlanner
         BuildStage stage,
         int charLevel,
         Poe2Live.SkillsPanelUiInfo? skillsPanel,
-        IReadOnlyList<BagGemCandidate> bagGems)
+        IReadOnlyList<BagGemCandidate> bagGems,
+        Poe2Live.SkillBarUiInfo? skillBar = null)
     {
         var plan = new List<PlannedGemCut>();
         if (bagGems.Count == 0) return plan;
@@ -434,12 +435,33 @@ public static class CombatPrepPlanner
 
             if (bg.Parsed.GemKind == Poe2GemKind.UncutSkill)
             {
+                // If the character is wielding a caster weapon (Wand/Staff skill present on HUD skill bar or G panel)
+                // without any Spear weapon skill, skip Spear-only attacks (e.g. Explosive Spear) so a Wand+Sceptre Witch
+                // engraves Contagion / Essence Drain first.
+                static bool IsCasterWeaponToken(string s) =>
+                    s.Contains("ChaosBolt", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("混沌箭", StringComparison.Ordinal)
+                    || s.Contains("混沌弩箭", StringComparison.Ordinal)
+                    || s.Contains("Firebolt", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("FreezingShards", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("LivingBomb", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("PowerSiphon", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("LightningBolt", StringComparison.OrdinalIgnoreCase);
+
+                var hasCasterWeaponSkill = (skillBar?.Slots.Any(sl => sl.IsBound && IsCasterWeaponToken(sl.IconPath)) == true)
+                    || (skillsPanel?.Rows.Any(r => r.IsItemGranted && IsCasterWeaponToken(r.Title)) == true);
+                var hasSpearWeaponSkill = (skillBar?.Slots.Any(sl => sl.IsBound && sl.IconPath.Contains("Spear", StringComparison.OrdinalIgnoreCase)) == true)
+                    || (skillsPanel?.Rows.Any(r => r.IsItemGranted && (r.Title.Contains("Spear", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("長矛", StringComparison.Ordinal) || r.Title.Contains("长矛", StringComparison.Ordinal))) == true);
+                var skipSpearOnlySkills = hasCasterWeaponSkill && !hasSpearWeaponSkill;
+
                 // 1) Missing active skill from current stage (unlocked for char level & uncut gem level)
                 GemSpec? pick = null;
                 foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
                 {
                     var spec = profile.FindGem(setup.SkillId);
                     if (spec is null || spec.Kind != GemKind.Active) continue;
+                    if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
                     if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id) || AlreadyInBagCut(spec)) continue;

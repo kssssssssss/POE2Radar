@@ -253,7 +253,7 @@ public sealed class MissionApi
                         },
                         shouldAbortEarly: IsBossReadyForEngage,
                         onAfterCombat: null,
-                        onEnRouteTick: null);
+                        onEnRouteTick: () => TryEnRouteLootAndInteract("KillBoss.Reengage", autoLoot: false, autoInteractPoi: autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 180.0));
                     if (_ctx.DryRun)
                         return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
                     var backReason = ReadStringProp(backRes, "reason");
@@ -2507,8 +2507,9 @@ public sealed class MissionApi
                 return;
 
             // 2a) Uncut Skill / Spirit / Support Gem Engraving (UiRoot[57/58/59])
+            var cutProg = _ctx.Snap().ProgressionUi;
             var cutPlan = CombatPrepPlanner.PlanUncutGemEngraving(
-                profile, stage, charLevel, _ctx.Snap().ProgressionUi?.SkillsPanel, bagGems);
+                profile, stage, charLevel, cutProg?.SkillsPanel, bagGems, cutProg?.SkillBar);
             var bagByIdx = bagGems.ToDictionary(b => b.BagIndex);
 
             foreach (var step in cutPlan)
@@ -2552,20 +2553,65 @@ public sealed class MissionApi
                     }
                 }
 
-                // Use search box to bring off-screen or hidden cards to the top of viewport
+                // Use search box to bring off-screen or hidden cards to the top of viewport.
+                // Prefer CJK aliases when PoE2 UI displays CJK cards (e.g. TW client won't match English "Contagion").
                 if (gc is { IsOpen: true, SearchBoxRect: { IsValid: true } searchRect }
                     && (card is null || card.Rect.AbsY < 205f || card.Rect.AbsY + card.Rect.Height > 1330f))
                 {
-                    var query = card?.Name ?? step.MatchAliases.FirstOrDefault() ?? step.TargetNameEn;
+                    static bool HasCjk(string? text)
+                    {
+                        if (string.IsNullOrEmpty(text)) return false;
+                        for (int ci = 0; ci < text.Length; ci++)
+                        {
+                            var ch = text[ci];
+                            if (ch >= 0x4E00 && ch <= 0x9FFF) return true;
+                        }
+                        return false;
+                    }
+
+                    var preferCjk = gc.Cards.Any(c => HasCjk(c.Name));
+                    var queries = new List<string>();
+                    if (card is not null && !string.IsNullOrWhiteSpace(card.Name))
+                    {
+                        queries.Add(card.Name);
+                    }
+                    else
+                    {
+                        var orderedAliases = preferCjk
+                            ? step.MatchAliases.Where(HasCjk).Concat(step.MatchAliases.Where(a => !HasCjk(a)))
+                            : step.MatchAliases.AsEnumerable();
+                        foreach (var a in orderedAliases)
+                        {
+                            var trimmed = a?.Trim() ?? "";
+                            if (trimmed.Length > 0 && !queries.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                            {
+                                queries.Add(trimmed);
+                                if (queries.Count >= 3) break;
+                            }
+                        }
+                        if (queries.Count == 0 && !string.IsNullOrWhiteSpace(step.TargetNameEn))
+                            queries.Add(step.TargetNameEn);
+                    }
+
                     var (qx, qy) = CanvasRectToScreenPixel(gcSnap, searchRect, gc.CanvasHeight);
-                    _ctx.EffectiveInput.MouseClick(qx, qy, MouseButton.Left, 35, _ctx.CancellationToken);
-                    _ctx.Sleep(60);
-                    PasteTextIntoFocusedInput(query);
-                    _ctx.Sleep(240);
-                    gcSnap = _ctx.Snap();
-                    gc = gcSnap.ProgressionUi?.GemCutting;
-                    if (gc is { IsOpen: true })
+                    foreach (var query in queries)
+                    {
+                        _ctx.EffectiveInput.MouseClick(qx, qy, MouseButton.Left, 35, _ctx.CancellationToken);
+                        _ctx.Sleep(60);
+                        PasteTextIntoFocusedInput(query);
+                        _ctx.Sleep(260);
+                        gcSnap = _ctx.Snap();
+                        gc = gcSnap.ProgressionUi?.GemCutting;
+                        if (gc is not { IsOpen: true }) break;
                         card = CombatPrepPlanner.MatchGemCutCard(gc.Cards, step);
+                        if (card is not null) break;
+                    }
+
+                    if (card is null && gc is { IsOpen: true })
+                    {
+                        var sampleCards = string.Join(", ", gc.Cards.Take(6).Select(c => c.Name));
+                        _ctx.Log($"[MISSION][GEM-CUT] 未匹配到卡片 target={step.TargetNameEn} tried=[{string.Join("/", queries)}] cards={gc.Cards.Count} sample=[{sampleCards}]");
+                    }
                 }
 
                 if (gc is { IsOpen: true } && card is not null)
@@ -3950,6 +3996,10 @@ public sealed class MissionApi
         if (_player.isDead() || _ui.isResurrectOpen())
         {
             _ctx.Log($"[MISSION] 检测到角色死亡，尝试自动复活 ({caller})");
+            // PoE2 resets summon-triggered Boss objects (e.g. G1_5 Obelisk QuestChestBase) back to targetable on player death
+            // within the same AreaHash; clear per-zone interacted caches so the character can re-trigger the Boss cleanly.
+            _enRouteInteractedIds.Clear();
+            _visitedBossCheckpoints.Clear();
             _ui.clickResurrect();
             if (!_ctx.DryRun) _ctx.Sleep(450);
             if (_player.isDead()) return false;
