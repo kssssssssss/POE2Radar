@@ -777,6 +777,11 @@ public sealed class NavApi
                 return new { ok = false, reason = "portal_untargetable", zoneChanged = false, portalUnavailable = true, entity };
             }
 
+            if (i > 0 && !isPortalOrTransition && (!entity.targetable || entity.opened || entity.iconComplete))
+            {
+                return new { ok = true, reason = "already_triggered", zoneChanged = _ctx.Snap().AreaHash != beforeHash, portalUnavailable = false, entity };
+            }
+
             var s = _ctx.Snap();
             if (expectZoneChange && s.AreaHash != beforeHash)
                 return new { ok = true, reason = "zone_changed", zoneChanged = true, portalUnavailable = false, entity };
@@ -838,8 +843,21 @@ public sealed class NavApi
             }
             else
             {
-                _ctx.Sleep(350);
+                var isSummonObj = (entity.metadata ?? "").Contains("QuestChest", StringComparison.OrdinalIgnoreCase)
+                    || (entity.metadata ?? "").Contains("Obelisk", StringComparison.OrdinalIgnoreCase)
+                    || (entity.metadata ?? "").Contains("Altar", StringComparison.OrdinalIgnoreCase)
+                    || (entity.metadata ?? "").Contains("Ritual", StringComparison.OrdinalIgnoreCase);
+                _ctx.Sleep(isSummonObj ? 620 : 350);
                 var afterClick = _world.findNearest(patternOrFilter);
+                var afterSnap = _ctx.Snap();
+                var triggeredSummonDaemon = isSummonObj && afterSnap.Entities.Any(e =>
+                    (e.Metadata ?? "").Contains("QuestChestDaemon", StringComparison.OrdinalIgnoreCase)
+                    || (e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && (e.Metadata ?? "").Contains("Quest", StringComparison.OrdinalIgnoreCase)
+                        && (e.Grid - afterSnap.PlayerGrid).Length() <= 120f));
+                if (triggeredSummonDaemon)
+                {
+                    return new { ok = true, reason = "summon_triggered", zoneChanged = afterSnap.AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
+                }
                 if (i + 1 < totalAttempts
                     && (entity.category is "Object" or "Chest")
                     && !_ui.isDialogOpen()
@@ -848,7 +866,7 @@ public sealed class NavApi
                 {
                     continue; // Retry elevated body offsets (entity_body_mid / entity_body_high) on tall 3D doors/caravans
                 }
-                return new { ok = true, reason = "clicked", zoneChanged = _ctx.Snap().AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
+                return new { ok = true, reason = "clicked", zoneChanged = afterSnap.AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
             }
         }
 

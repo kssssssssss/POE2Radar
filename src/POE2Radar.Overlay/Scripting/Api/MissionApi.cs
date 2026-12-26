@@ -1700,7 +1700,7 @@ public sealed class MissionApi
             // 3) Scroll of Wisdom identification: always identify gear BEFORE equip-evaluation & selling
             //    (higher vendor gold value + discovers hidden build upgrades!).
             var unidEntries = entries
-                .Where(e => e.Parsed is { IsUnidentified: true, Category: Poe2ItemCategory.Equipment })
+                .Where(e => e.Parsed is { IsUnidentified: true, Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask })
                 .ToList();
             if (unidEntries.Count > 0 && wisdomScrollPt is null)
             {
@@ -1857,7 +1857,7 @@ public sealed class MissionApi
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
                     var cand = entry.Parsed;
-                    if (cand is not { Category: Poe2ItemCategory.Equipment, IsUnidentified: false, Slot: not null })
+                    if (cand is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
                         continue;
 
                     var slot = cand.Slot.Value;
@@ -2336,11 +2336,14 @@ public sealed class MissionApi
         if (orbEntries.Count == 0)
             return 0;
 
+        // Strictly exclude MainHand & OffHand weapons from in-place orb crafting: in PoE2, if a right-click orb
+        // misses activation, LMB lifts MainHand and PoE2 immediately auto-slides an OffHand Sceptre into MainHand,
+        // causing rollback clicks to ping-pong Wand/Sceptre onto the cursor and park one in the backpack!
         ReadOnlySpan<EquipmentSlot> craftPriority =
         [
-            EquipmentSlot.MainHand, EquipmentSlot.Boots, EquipmentSlot.OffHand,
-            EquipmentSlot.BodyArmour, EquipmentSlot.Helm, EquipmentSlot.Ring1,
-            EquipmentSlot.Ring2, EquipmentSlot.Amulet, EquipmentSlot.Gloves, EquipmentSlot.Belt
+            EquipmentSlot.Boots, EquipmentSlot.BodyArmour, EquipmentSlot.Helm,
+            EquipmentSlot.Ring1, EquipmentSlot.Ring2, EquipmentSlot.Amulet,
+            EquipmentSlot.Gloves, EquipmentSlot.Belt
         ];
 
         int applied = 0;
@@ -2528,8 +2531,8 @@ public sealed class MissionApi
         var inv = snap.InventoryUi;
         if (inv is not { IsVendorWindowOpen: true, IsInventoryOpen: true }
             || inv.VendorShopItems is not { Count: > 0 } shopSlots
-            || inv.Gold < 60
-            || inv.FreeCells < 6
+            || inv.Gold < 40
+            || inv.FreeCells < 2
             || snap.WindowWidth <= 0
             || snap.WindowHeight <= 0)
         {
@@ -2584,7 +2587,7 @@ public sealed class MissionApi
             var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
             var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
             var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-            if (parsed is not { Category: Poe2ItemCategory.Equipment, IsUnidentified: false, Slot: not null })
+            if (parsed is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
                 continue;
 
             var slot = parsed.Slot.Value;
@@ -2612,7 +2615,7 @@ public sealed class MissionApi
             if (boughtSlots.Contains(cand.Decision.TargetSlot)) continue;
 
             var preInv = _ctx.Snap().InventoryUi;
-            if (preInv is not { IsVendorWindowOpen: true } || preInv.Gold < 60 || preInv.FreeCells < 4)
+            if (preInv is not { IsVendorWindowOpen: true } || preInv.Gold < 40 || preInv.FreeCells < 2)
                 break;
 
             var goldPre = preInv.Gold;

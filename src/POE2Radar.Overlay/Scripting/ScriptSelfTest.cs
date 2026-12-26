@@ -16043,6 +16043,47 @@ internal static class ScriptSelfTest
             Assert(g14PoiPick is { Id: 181 } && pauseModal.IsOpen && pauseModal.Kind == "PauseMenu",
                 $"Part 3i2: TreeOfSoulsRoots/Bodies must be excluded while TreeOfSoulsNailStake3 (#181) is picked (got #{g14PoiPick?.Id}), and PauseMenu must classify cleanly");
 
+            // Part 3i3: Flask tier parsing, upgrade decision, and Vendor flask purchase (EN + Traditional ZH)
+            const string lesserFlaskZh = """
+                物品種類: 生命藥劑
+                稀有度: 普通
+                小型生命藥劑
+                --------
+                在 3.00 秒內恢復 70 生命
+                --------
+                需求: 等級 1
+                """;
+            const string greaterFlaskZh = """
+                物品種類: 生命藥劑
+                稀有度: 魔法
+                良質生命藥劑
+                --------
+                在 3.00 秒內恢復 160 生命
+                --------
+                需求: 等級 8
+                --------
+                立即恢復 30% 回復量
+                """;
+            const string highLvFlaskZh = """
+                物品種類: 生命藥劑
+                稀有度: 普通
+                巨型生命藥劑
+                --------
+                在 3.00 秒內恢復 310 生命
+                --------
+                需求: 等級 16
+                """;
+            var pLesserFlask = Poe2ItemTextParser.Parse(lesserFlaskZh)!;
+            var pGreaterFlask = Poe2ItemTextParser.Parse(greaterFlaskZh)!;
+            var pHighLvFlask = Poe2ItemTextParser.Parse(highLvFlaskZh)!;
+            var lv8Char = new CharacterState { ClassName = "Witch", Level = 8, BaseAttributes = new AttributeSet(7, 7, 25) };
+            var flaskBuyOk = Poe2ItemTextParser.DecideVendorPurchase(witchProfile, lv8Char, pGreaterFlask, pLesserFlask, playerGold: 120);
+            var flaskBuyBlocked = Poe2ItemTextParser.DecideVendorPurchase(witchProfile, lv8Char, pHighLvFlask, pLesserFlask, playerGold: 120);
+            Assert(pLesserFlask.FlaskRecoveryAmount == 70 && pGreaterFlask.FlaskRecoveryAmount == 160 && pGreaterFlask.FlaskHasInstantRecovery
+                && flaskBuyOk.ShouldBuy && flaskBuyOk.TargetSlot == EquipmentSlot.LifeFlask
+                && !flaskBuyBlocked.ShouldBuy,
+                $"Part 3i3: Vendor flask upgrade failed (lesser={pLesserFlask.FlaskRecoveryAmount}, greater={pGreaterFlask.FlaskRecoveryAmount}, buyOk={flaskBuyOk.ShouldBuy}, blocked={flaskBuyBlocked.ShouldBuy})");
+
             // Part 3j: LootApi must catch PoE2 full-bag WorldItem ID churn (clicking ent:1588 drops/respawns ent:1589 at same tile)
             //          instead of looping indefinitely thinking every click was a successful pickup!
             uint churnId = 1588;

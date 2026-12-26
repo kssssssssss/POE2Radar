@@ -59,7 +59,10 @@ public sealed record ParsedPoe2Item(
     int GemLevel = 0,
     int GemRequiredStr = 0,
     int GemRequiredDex = 0,
-    int GemRequiredInt = 0)
+    int GemRequiredInt = 0,
+    int FlaskRecoveryAmount = 0,
+    int FlaskRequiredLevel = 1,
+    bool FlaskHasInstantRecovery = false)
 {
     public bool IsSellableGear =>
         !IsProtectedFromSale && !IsPermanentStatConsumable && Category is Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask;
@@ -181,6 +184,21 @@ public static partial class Poe2ItemTextParser
             || string.Equals(rarity, "Unique", StringComparison.OrdinalIgnoreCase)
             || string.Equals(rarity, "Currency", StringComparison.OrdinalIgnoreCase)
             || string.Equals(rarity, "Gem", StringComparison.OrdinalIgnoreCase);
+
+        if (category == Poe2ItemCategory.Flask && slot is EquipmentSlot.LifeFlask or EquipmentSlot.ManaFlask)
+        {
+            var (recAmt, fReqLv, fInstant, fModCount) = ParseFlaskDetails(sections, slot.Value, name, baseType);
+            return new ParsedPoe2Item(
+                normalized, name, baseType, itemClass, rarity, category, slot,
+                isUnidentified, isScrollOfWisdom, isProtected, Equipment: null,
+                IsPermanentStatConsumable: isPermanentStatConsumable,
+                CraftOrbKind: SafeCraftOrbKind.None,
+                IsHighValueProtectedCurrency: false,
+                ModLineCount: fModCount,
+                FlaskRecoveryAmount: recAmt,
+                FlaskRequiredLevel: fReqLv,
+                FlaskHasInstantRecovery: fInstant);
+        }
 
         if (category != Poe2ItemCategory.Equipment || slot is null)
         {
@@ -473,6 +491,123 @@ public static partial class Poe2ItemTextParser
             QualityPct: qualityPct);
     }
 
+    private static (int RecoveryAmount, int RequiredLevel, bool HasInstant, int ModCount) ParseFlaskDetails(
+        List<string[]> sections,
+        EquipmentSlot slot,
+        string name,
+        string baseType)
+    {
+        int recovery = 0;
+        int reqLevel = 1;
+        bool hasInstant = false;
+        int modCount = 0;
+        var targetKeywords = slot == EquipmentSlot.LifeFlask
+            ? new[] { "Life", "生命" }
+            : new[] { "Mana", "魔力" };
+
+        for (int sIdx = 1; sIdx < sections.Count; sIdx++)
+        {
+            var sec = sections[sIdx];
+            if (sec.Length == 0 || sec.Any(IsUnidentifiedLine)) continue;
+            var isReqSection = sec[0].StartsWith("Requirements", StringComparison.OrdinalIgnoreCase)
+                || sec[0].StartsWith("需求", StringComparison.Ordinal);
+
+            foreach (var rawLine in sec)
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+
+                if (isReqSection || line.StartsWith("Requires ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("需求", StringComparison.Ordinal))
+                {
+                    if (ContainsAny(line, ["Level", "等級", "等级"]) && TryReadNumberAfter(line, ["Level", "等級", "等级"], out var rlv))
+                        reqLevel = Math.Max(reqLevel, (int)Math.Round(rlv));
+                    continue;
+                }
+
+                // EN: "Recovers 130 Life over 3 Seconds" | ZH: "在 3 秒內恢復 130 生命" / "恢復 130 (augmented) 生命" / "回復 75 魔力"
+                if (ContainsAny(line, ["Recovers", "恢復", "恢复", "回復", "回复"]) && ContainsAny(line, targetKeywords))
+                {
+                    if (TryReadNumberAfter(line, ["Recovers", "恢復", "恢复", "回復", "回复"], out var rAmt) && rAmt >= 15)
+                        recovery = Math.Max(recovery, (int)Math.Round(rAmt));
+                    continue;
+                }
+
+                if (ContainsAny(line, ["Instant Recovery", "Instant", "立即恢復", "立即恢复", "立即回復", "即時恢復"]))
+                    hasInstant = true;
+
+                if (line.StartsWith("{", StringComparison.Ordinal) || line.Contains('%') || line.StartsWith("+", StringComparison.Ordinal))
+                    modCount++;
+            }
+        }
+
+        // Base-type tier fallback when recovery text format varies across locales
+        if (recovery <= 0)
+        {
+            var combined = $"{name} {baseType}";
+            recovery = ContainsAny(combined, ["Ultimate", "終極", "终极"]) ? 920
+                : ContainsAny(combined, ["Transcendent", "超凡"]) ? 700
+                : ContainsAny(combined, ["Gargantuan", "龐大", "庞大"]) ? 550
+                : ContainsAny(combined, ["Colossal", "巨像", "超巨"]) ? 430
+                : ContainsAny(combined, ["Giant", "巨型"]) ? 310
+                : ContainsAny(combined, ["Grand", "宏偉", "宏伟", "大型"]) ? 230
+                : ContainsAny(combined, ["Greater", "良質", "良质", "優質", "优质", "高階", "高阶"]) ? 160
+                : ContainsAny(combined, ["Medium", "中型"]) ? 110
+                : ContainsAny(combined, ["Lesser", "小型", "次級", "次级"]) ? 70
+                : 50;
+        }
+
+        return (recovery, reqLevel, hasInstant, modCount);
+    }
+
+    private static TownGearUpgradeDecision EvaluateFlaskUpgrade(
+        CharacterState baseCharacter,
+        ParsedPoe2Item candidate,
+        ParsedPoe2Item? equipped)
+    {
+        var slot = candidate.Slot!.Value;
+        var charLevel = Math.Max(1, baseCharacter.Level);
+        if (candidate.FlaskRequiredLevel > charLevel)
+        {
+            return new TownGearUpgradeDecision(false, slot, SwapVerdict.BlockedByRequirements,
+                $"药剂需求等级 {candidate.FlaskRequiredLevel} 高于当前角色等级 {charLevel}",
+                $"Flask requires Lv {candidate.FlaskRequiredLevel} > current Lv {charLevel}");
+        }
+
+        double ScoreFlask(ParsedPoe2Item? f)
+        {
+            if (f is null) return 0.0;
+            var s = (double)f.FlaskRecoveryAmount;
+            if (f.FlaskHasInstantRecovery) s += Math.Max(25.0, f.FlaskRecoveryAmount * 0.25);
+            if (string.Equals(f.Rarity, "Unique", StringComparison.OrdinalIgnoreCase)) s += 60.0;
+            else if (string.Equals(f.Rarity, "Magic", StringComparison.OrdinalIgnoreCase)) s += 14.0 + Math.Min(20.0, f.ModLineCount * 6.0);
+            return s;
+        }
+
+        var candScore = ScoreFlask(candidate);
+        var curScore = ScoreFlask(equipped);
+        var delta = candScore - curScore;
+        var recGain = candidate.FlaskRecoveryAmount - (equipped?.FlaskRecoveryAmount ?? 0);
+
+        // Require a real recovery tier jump (+25 or +18%) OR empty slot OR Magic/Instant upgrade on equal/better recovery
+        var isClearUpgrade = equipped is null
+            || (recGain >= 25 && delta >= 20.0)
+            || (equipped.FlaskRecoveryAmount > 0 && recGain >= equipped.FlaskRecoveryAmount * 0.18 && delta >= 18.0)
+            || (recGain >= 0 && delta >= 18.0);
+
+        if (isClearUpgrade)
+        {
+            return new TownGearUpgradeDecision(true, slot, SwapVerdict.Upgrade,
+                $"恢复量 {equipped?.FlaskRecoveryAmount ?? 0}->{candidate.FlaskRecoveryAmount} (综合 +{delta:F0})",
+                $"Recovery {equipped?.FlaskRecoveryAmount ?? 0}->{candidate.FlaskRecoveryAmount} (+{delta:F0})",
+                delta);
+        }
+
+        return new TownGearUpgradeDecision(false, slot, SwapVerdict.Downgrade,
+            $"药剂恢复量未显著高于当前 ({candidate.FlaskRecoveryAmount} vs {equipped?.FlaskRecoveryAmount ?? 0})",
+            $"Flask not an upgrade ({candidate.FlaskRecoveryAmount} vs {equipped?.FlaskRecoveryAmount ?? 0})",
+            delta);
+    }
+
     private static (Poe2GemKind Kind, int GemLevel, int ReqStr, int ReqDex, int ReqInt) ClassifyGem(
         Poe2ItemCategory category,
         string itemClass,
@@ -666,6 +801,23 @@ public static partial class Poe2ItemTextParser
         int playerGold = 0,
         int? shopPriceGold = null)
     {
+        if (shopItem.Category == Poe2ItemCategory.Flask && !shopItem.IsUnidentified
+            && shopItem.Slot is EquipmentSlot.LifeFlask or EquipmentSlot.ManaFlask)
+        {
+            if (playerGold < 40 || (shopPriceGold.HasValue && shopPriceGold.Value > playerGold))
+                return new VendorPurchaseDecision(false, shopItem.Slot.Value, 0, "金币不足", "Insufficient gold");
+            var flaskDec = DecideUpgrade(profile, baseCharacter, shopItem, equippedPrimary);
+            if (flaskDec.ShouldEquip)
+            {
+                var pScore = 45.0 + flaskDec.ScoreDelta + (shopItem.Slot == EquipmentSlot.LifeFlask ? 25.0 : 10.0);
+                return new VendorPurchaseDecision(true, shopItem.Slot.Value, pScore,
+                    $"商店药剂升级 [{shopItem.Slot.Value}] ({flaskDec.ReasonZh}): {shopItem.Name}",
+                    $"Vendor flask upgrade [{shopItem.Slot.Value}] ({flaskDec.ReasonEn}): {shopItem.Name}",
+                    HasPremiumAffix: shopItem.Slot == EquipmentSlot.LifeFlask && flaskDec.ScoreDelta >= 40.0);
+            }
+            return new VendorPurchaseDecision(false, shopItem.Slot.Value, 0, flaskDec.ReasonZh, flaskDec.ReasonEn);
+        }
+
         if (shopItem.Category != Poe2ItemCategory.Equipment || shopItem.IsUnidentified || shopItem.Equipment is null || shopItem.Slot is null)
             return new VendorPurchaseDecision(false, shopItem.Slot ?? EquipmentSlot.MainHand, 0, "非可购买装备", "Not equippable shop gear");
 
@@ -911,6 +1063,12 @@ public static partial class Poe2ItemTextParser
         ParsedPoe2Item? equippedMainHandContext = null,
         ParsedPoe2Item? equippedOffHandContext = null)
     {
+        if (candidate.Category == Poe2ItemCategory.Flask && !candidate.IsUnidentified
+            && candidate.Slot is EquipmentSlot.LifeFlask or EquipmentSlot.ManaFlask)
+        {
+            return EvaluateFlaskUpgrade(baseCharacter, candidate, equippedPrimary);
+        }
+
         if (candidate.Category != Poe2ItemCategory.Equipment || candidate.IsUnidentified || candidate.Equipment is null || candidate.Slot is null)
         {
             return new TownGearUpgradeDecision(false, candidate.Slot ?? EquipmentSlot.MainHand, SwapVerdict.Downgrade,
