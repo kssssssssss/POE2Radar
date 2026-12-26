@@ -1702,14 +1702,17 @@ public sealed class MissionApi
                         && (string.Equals(afterEquip.Name, cand.Name, StringComparison.OrdinalIgnoreCase)
                             || string.Equals(afterEquip.BaseType, cand.BaseType, StringComparison.OrdinalIgnoreCase));
 
-                    // If swapped-out old gear (or rejected candidate) had a larger footprint than entry's original cell,
-                    // Click #3 could fail to drop it -> detect missing bag item count and park cursor item safely!
+                    // Move off the bag grid before checking postSwapInv (eliminates PoE2 hover-preview ghost cells!)
+                    // and ALWAYS run TryParkStuckCursorItemInBag when bag item count dropped (clicking an empty cell
+                    // with an empty cursor is a 100% no-op, while a secretly swapped 2x4 old item gets parked instantly!).
+                    _ctx.EffectiveInput.MouseMove(snap.WindowX + 40, snap.WindowY + 40);
+                    _ctx.Sleep(160);
                     var postSwapInv = _ctx.Snap().InventoryUi;
                     if (preEquipItems > 0 && postSwapInv is { IsInventoryOpen: true }
-                        && postSwapInv.Items.Count < preEquipItems
-                        && (oldName != "空" || !swapConfirmed))
+                        && postSwapInv.Items.Count < preEquipItems)
                     {
-                        _ctx.TryParkStuckCursorItemInBag($"mission.equip.park({oldName})", keepInventoryOpen: true);
+                        var confirmedCursorItem = oldName != "空" || !swapConfirmed;
+                        _ctx.TryParkStuckCursorItemInBag($"mission.equip.park({oldName})", keepInventoryOpen: true, allowSwapPark: confirmedCursorItem);
                     }
 
                     if (swapConfirmed)

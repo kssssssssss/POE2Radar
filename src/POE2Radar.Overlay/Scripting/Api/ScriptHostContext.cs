@@ -292,7 +292,7 @@ internal sealed class ScriptHostContext
         // cursor; immediately park it safely into a free backpack rectangle so it is never lost or re-triggered.
         if (closed && string.Equals(modal.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase))
         {
-            TryParkStuckCursorItemInBag($"modal:{caller}", keepInventoryOpen: false);
+            TryParkStuckCursorItemInBag($"modal:{caller}", keepInventoryOpen: false, allowSwapPark: true);
         }
 
         return true;
@@ -301,8 +301,10 @@ internal sealed class ScriptHostContext
     /// <summary>
     /// Safely parks an item accidentally held on the mouse cursor back into the largest fitting free rectangle
     /// of the 12x5 backpack grid, verified closed-loop via OccupiedCells / Items.Count growth. Never destroys items.
+    /// Set <paramref name="allowSwapPark"/> ONLY when an item is confirmed held on the cursor (e.g. ConfirmDialog
+    /// or a swap into an occupied equipment slot) so Phase 2 never picks up a bag item when the cursor is empty.
     /// </summary>
-    public bool TryParkStuckCursorItemInBag(string caller, bool keepInventoryOpen = false)
+    public bool TryParkStuckCursorItemInBag(string caller, bool keepInventoryOpen = false, bool allowSwapPark = false)
     {
         if (DryRun || _inCursorParkRecovery)
             return false;
@@ -355,42 +357,101 @@ internal sealed class ScriptHostContext
                 || s.WindowWidth <= 0 || s.WindowHeight <= 0)
                 return false;
 
+            // Move mouse completely OFF the 12x5 bag grid BEFORE reading beforeOcc and AFTER every click:
+            // PoE2 renders a temporary placement-preview child inside bagGridEl whenever a cursor-held item
+            // hovers over the grid, which otherwise tricks ReadInventoryUi into false occ growth (e.g. 48->54).
+            var neutralX = s.WindowX + 40;
+            var neutralY = s.WindowY + 40;
+            EffectiveInput.MouseMove(neutralX, neutralY);
+            Sleep(180);
+
+            s = Snap();
+            inv = s.InventoryUi;
+            if (inv is not { IsInventoryOpen: true } || inv.GridWidth < 24f || inv.GridHeight < 10f)
+                return false;
+
             var beforeOcc = inv.OccupiedCells;
             var beforeCount = inv.Items.Count;
             var scale = s.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
             var winW = Math.Max(800, s.WindowWidth);
             var winH = Math.Max(600, s.WindowHeight);
 
-            (int W, int H)[] sizes = [(2, 4), (2, 3), (2, 2), (1, 4), (1, 3), (1, 2), (1, 1)];
-            var triedPixels = new HashSet<(int Sx, int Sy)>();
-            foreach (var (w, h) in sizes)
+            bool TryDirectEmptyDrop(ref int curBeforeOcc, ref int curBeforeCount, string phaseTag)
             {
-                CancellationToken.ThrowIfCancellationRequested();
-                var curSnap = Snap();
-                var curInv = curSnap.InventoryUi;
-                if (curInv is not { IsInventoryOpen: true })
-                    break;
-
-                var slot = curInv.TryFindEmptySlotCenter(w, h);
-                if (slot is null)
-                    continue;
-
-                var sx = curSnap.WindowX + Math.Clamp((int)Math.Round(slot.Value.CenterAbsX * scale), 12, winW - 12);
-                var sy = curSnap.WindowY + Math.Clamp((int)Math.Round(slot.Value.CenterAbsY * scale), 12, winH - 12);
-                if (!triedPixels.Add((sx, sy)))
-                    continue;
-
-                EffectiveInput.MouseMove(sx, sy);
-                Sleep(30);
-                EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, CancellationToken);
-                Sleep(170);
-
-                var afterInv = Snap().InventoryUi;
-                if (afterInv is { IsInventoryOpen: true }
-                    && (afterInv.OccupiedCells > beforeOcc || afterInv.Items.Count > beforeCount))
+                (int W, int H)[] sizes = [(2, 4), (2, 3), (2, 2), (1, 4), (1, 3), (1, 2), (1, 1)];
+                var triedPixels = new HashSet<(int Sx, int Sy)>();
+                foreach (var (w, h) in sizes)
                 {
-                    Log($"[CURSOR-GUARD] 检测到鼠标吸附道具，已安全放回背包空格 ({slot.Value.Col},{slot.Value.Row}) [size={w}x{h}, occ={beforeOcc}->{afterInv.OccupiedCells}, caller={caller}]");
-                    return true;
+                    CancellationToken.ThrowIfCancellationRequested();
+                    var curSnap = Snap();
+                    var curInv = curSnap.InventoryUi;
+                    if (curInv is not { IsInventoryOpen: true })
+                        break;
+
+                    var slot = curInv.TryFindEmptySlotCenter(w, h);
+                    if (slot is null)
+                        continue;
+
+                    var sx = curSnap.WindowX + Math.Clamp((int)Math.Round(slot.Value.CenterAbsX * scale), 12, winW - 12);
+                    var sy = curSnap.WindowY + Math.Clamp((int)Math.Round(slot.Value.CenterAbsY * scale), 12, winH - 12);
+                    if (!triedPixels.Add((sx, sy)))
+                        continue;
+
+                    EffectiveInput.MouseMove(sx, sy);
+                    Sleep(35);
+                    EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, CancellationToken);
+                    Sleep(60);
+                    EffectiveInput.MouseMove(neutralX, neutralY);
+                    Sleep(190);
+
+                    var afterInv = Snap().InventoryUi;
+                    if (afterInv is { IsInventoryOpen: true }
+                        && (afterInv.OccupiedCells > curBeforeOcc || afterInv.Items.Count > curBeforeCount))
+                    {
+                        Log($"[CURSOR-GUARD] 检测到鼠标吸附道具，已安全放回背包空格 ({slot.Value.Col},{slot.Value.Row}) [size={w}x{h}, occ={curBeforeOcc}->{afterInv.OccupiedCells}, {phaseTag}caller={caller}]");
+                        curBeforeOcc = afterInv.OccupiedCells;
+                        curBeforeCount = afterInv.Items.Count;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (TryDirectEmptyDrop(ref beforeOcc, ref beforeCount, ""))
+                return true;
+
+            // Phase 2 (Fragmented Bag Swap-Park): ONLY run when an item is confirmed held on the cursor
+            // (never click an existing bag item when probing an empty cursor!).
+            var curInv2 = Snap().InventoryUi;
+            if (allowSwapPark && curInv2 is { IsInventoryOpen: true, FreeCells: >= 4 })
+            {
+                (int W, int H)[] swapSizes = [(2, 4), (2, 3), (2, 2)];
+                foreach (var (sw, sh) in swapSizes)
+                {
+                    var win = curInv2.TryFindSingleOverlapSwapWindow(sw, sh);
+                    if (win is null) continue;
+
+                    var curSnap = Snap();
+                    var sx = curSnap.WindowX + Math.Clamp((int)Math.Round(win.Value.CenterAbsX * scale), 12, winW - 12);
+                    var sy = curSnap.WindowY + Math.Clamp((int)Math.Round(win.Value.CenterAbsY * scale), 12, winH - 12);
+                    EffectiveInput.MouseMove(sx, sy);
+                    Sleep(35);
+                    EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, CancellationToken);
+                    Sleep(60);
+                    EffectiveInput.MouseMove(neutralX, neutralY);
+                    Sleep(190);
+
+                    var postSwap = Snap().InventoryUi;
+                    if (postSwap is { IsInventoryOpen: true } && postSwap.OccupiedCells > beforeOcc)
+                    {
+                        Log($"[CURSOR-GUARD] 背包碎片化置换归位 ({win.Value.Col},{win.Value.Row}) [size={sw}x{sh}, occ={beforeOcc}->{postSwap.OccupiedCells}]，继续放回被换出的小件道具");
+                        var midOcc = postSwap.OccupiedCells;
+                        var midCount = postSwap.Items.Count;
+                        TryDirectEmptyDrop(ref midOcc, ref midCount, "swap2:");
+                        return true;
+                    }
+                    curInv2 = postSwap;
+                    if (curInv2 is not { IsInventoryOpen: true }) break;
                 }
             }
 

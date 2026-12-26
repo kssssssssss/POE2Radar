@@ -458,6 +458,68 @@ public sealed class Poe2Live
             }
             return null;
         }
+
+        /// <summary>
+        /// Finds a <paramref name="rectW"/>x<paramref name="rectH"/> window on the 12x5 backpack grid that overlaps
+        /// EXACTLY ONE smaller existing item (area &lt; rectW*rectH), enabling a 2-step swap-park when a fragmented bag
+        /// has enough total free cells for a big stuck cursor item but no contiguous free rectangle.
+        /// </summary>
+        public (int Col, int Row, float CenterAbsX, float CenterAbsY, InventorySlotItem Victim)? TryFindSingleOverlapSwapWindow(int rectW, int rectH)
+        {
+            if (rectW <= 0 || rectH <= 0 || rectW > 12 || rectH > 5) return null;
+            if (!IsInventoryOpen || GridWidth < 24f || GridHeight < 10f || Items.Count == 0) return null;
+
+            var grid = new int[60];
+            Array.Fill(grid, -1);
+            for (int i = 0; i < Items.Count; i++)
+            {
+                var it = Items[i];
+                for (int r = it.Row; r < Math.Min(5, it.Row + Math.Max(1, it.CellsH)); r++)
+                {
+                    for (int c = it.Col; c < Math.Min(12, it.Col + Math.Max(1, it.CellsW)); c++)
+                    {
+                        if (r >= 0 && c >= 0) grid[r * 12 + c] = i;
+                    }
+                }
+            }
+
+            var targetArea = rectW * rectH;
+            var cellW = GridWidth / 12f;
+            var cellH = GridHeight / 5f;
+            (int Col, int Row, float CenterAbsX, float CenterAbsY, InventorySlotItem Victim, int VictimArea)? best = null;
+
+            for (int r = 0; r <= 5 - rectH; r++)
+            {
+                for (int c = 0; c <= 12 - rectW; c++)
+                {
+                    int overlapIdx = -1;
+                    var valid = true;
+                    for (int dr = 0; dr < rectH && valid; dr++)
+                    {
+                        for (int dc = 0; dc < rectW; dc++)
+                        {
+                            var idx = grid[(r + dr) * 12 + (c + dc)];
+                            if (idx < 0) continue;
+                            if (overlapIdx < 0) overlapIdx = idx;
+                            else if (overlapIdx != idx) { valid = false; break; }
+                        }
+                    }
+                    if (!valid || overlapIdx < 0) continue;
+
+                    var victim = Items[overlapIdx];
+                    var vArea = victim.CellArea;
+                    if (vArea >= targetArea) continue;
+                    if (best is null || vArea < best.Value.VictimArea)
+                    {
+                        var cx = GridAbsX + (c + rectW * 0.5f) * cellW;
+                        var cy = GridAbsY + (r + rectH * 0.5f) * cellH;
+                        best = (c, r, cx, cy, victim, vArea);
+                    }
+                }
+            }
+
+            return best is { } b ? (b.Col, b.Row, b.CenterAbsX, b.CenterAbsY, b.Victim) : null;
+        }
     }
 
     public sealed record LoginUiSnapshot(

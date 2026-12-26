@@ -14478,6 +14478,22 @@ internal static class ScriptSelfTest
                 && fragBag.TryFindEmptySlotCenter(3, 3) is null,
                 $"Part 4l7d4b: TryFindEmptySlotCenter must find exact (10,0) 2x3 hole and reject 3x3, got hole={hole2x3}");
 
+            // Fragmented bag with 2x2 hole at (10,0) + single 1x1 scroll at (10,2) + free cells at (11,2..4):
+            // no contiguous 2x3 free hole, so TryFindSingleOverlapSwapWindow(2,3) MUST locate the 1x1 victim at (10,2)!
+            var swapFragBag = new Poe2Live.InventoryUiInfo(
+                IsInventoryOpen: true, IsVendorWindowOpen: false, Gold: 500,
+                GridAbsX: 1600f, GridAbsY: 800f, GridWidth: 600f, GridHeight: 250f,
+                Items:
+                [
+                    new Poe2Live.InventorySlotItem(1, 0, 0, 10, 5, 1600f, 800f, 500f, 250f),
+                    new Poe2Live.InventorySlotItem(2, 10, 2, 1, 1, 2100f, 900f, 50f, 50f),
+                ],
+                OccupiedCells: 51, TotalCells: 60, CanvasHeight: 1600f);
+            var swapWin = swapFragBag.TryFindSingleOverlapSwapWindow(2, 3);
+            Assert(swapFragBag.TryFindEmptySlotCenter(2, 3) is null
+                && swapWin is { Col: 10, Row: 0, Victim.Col: 10, Victim.Row: 2 },
+                $"Part 4l7d4b2: Fragmented bag swap-park must find single 1x1 victim at (10,2) for 2x3 cursor item, got {swapWin}");
+
             var parkClock = new VirtualClock(t0);
             var parkModalOpen = true;
             var parkInvOpen = false;
