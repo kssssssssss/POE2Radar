@@ -328,7 +328,11 @@ Console.WriteLine(new string('=', myName.Length));
 Console.Out.Flush();
 
 if (!qaOptions.QaTestMode)
+{
     CleanupStaleHardlinks();
+    SendInputNative.ReleaseOrphanedMouseButtonsOnStartup();
+    AppDomain.CurrentDomain.ProcessExit += (_, _) => SendInputNative.ReleaseAll();
+}
 
 var exitRequested = false;
 RadarApp? activeApp = null;
@@ -474,7 +478,11 @@ while (!exitRequested)
 }
 
 if (!qaOptions.QaTestMode)
+{
     CleanupStaleHardlinks();
+    SendInputNative.ReleaseOrphanedMouseButtonsOnStartup();
+    AppDomain.CurrentDomain.ProcessExit += (_, _) => SendInputNative.ReleaseAll();
+}
 return 0;
 
 static ProcessHandle? TryAttachSilently()

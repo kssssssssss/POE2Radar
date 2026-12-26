@@ -15555,6 +15555,54 @@ internal static class ScriptSelfTest
             Assert(hubLogs.Any(m => m.Contains("GrimTangle|G1_6")) && !hubLogs.Any(m => m.Contains("RedVale|G1_5")),
                 $"Part 3g: MissionApi.run() must skip G1_5 (skipIf=a1_rust_king) and select G1_6 (require=a1_rust_king), logs={string.Join(" | ", hubLogs)}");
 
+            // Part 3h: sellInTown MUST fall back to native hotkey 'T' (0x54) on attempt 2 if create_portal_button click fails!
+            var tpHudClicks = 0;
+            var tpKeyTaps = 0;
+            var tpPortalSpawned = false;
+            var tpInTown = false;
+            var tpMockInput = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x54) { tpKeyTaps++; tpPortalSpawned = true; }
+                },
+                onMouseMove: (_, _) => { },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    if (!tpPortalSpawned) tpHudClicks++;
+                    else tpInTown = true;
+                });
+            ScriptGameSnapshot MakeTpSnap() => MakePrepSnap() with
+            {
+                AreaCode = tpInTown ? "G1_town" : "G1_5",
+                AreaHash = tpInTown ? 7899u : 7898u,
+                WindowWidth = 1920,
+                WindowHeight = 1080,
+                Entities = tpPortalSpawned && !tpInTown
+                    ? [new(9901, 0x9901, new NumVec2(42f, 40f),
+                        new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true)]
+                    : Array.Empty<Poe2Live.EntityDot>(),
+                CameraMatrix = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f],
+                InventoryUi = new Poe2Live.InventoryUiInfo(
+                    false, false, 100, 1884f, 886f, 936f, 390f,
+                    Array.Empty<Poe2Live.InventorySlotItem>(), 0, 60, 1600f,
+                    PortalHudButton: new Poe2Live.UiNode(0x9900, "create_portal_button", 2155f, 1429f, 73f, 43f, true, 3)),
+            };
+            var tpRt = new T73DynamicRuntime(MakeTpSnap, tpMockInput, vClock);
+            var tpApi = new ScriptHostApi(tpRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            _ = tpApi.Mission.sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["identifyAndEquip"] = false,
+                ["buyUpgrades"] = false,
+                ["returnToField"] = false,
+            });
+            Assert(tpHudClicks == 1 && tpKeyTaps >= 1 && tpPortalSpawned,
+                $"Part 3h: sellInTown must try create_portal_button once ({tpHudClicks}) and fall back to hotkey T ({tpKeyTaps}) when portal fails to spawn");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

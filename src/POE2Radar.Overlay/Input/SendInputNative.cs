@@ -541,6 +541,16 @@ internal static class SendInputNative
         foreach (var b in buttons) MouseUp(b);
     }
 
+    /// <summary>
+    /// Releases any orphaned OS-level virtual LMB/RMB down state left behind if a previous Overlay
+    /// process was force-killed mid-click/hold, preventing perpetual [YIELD] pause on startup.
+    /// </summary>
+    public static void ReleaseOrphanedMouseButtonsOnStartup()
+    {
+        if (IsKeyDown(0x01)) MouseUp(MouseButton.Left);
+        if (IsKeyDown(0x02)) MouseUp(MouseButton.Right);
+    }
+
     /// <summary>Parse a human-readable key name ("Q", "1", "Space", "F1", "0x51") to a VK code.</summary>
     public static bool TryParseKey(string key, out ushort vk, out MouseButton? mouseButton)
     {

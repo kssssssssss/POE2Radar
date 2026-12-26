@@ -112,7 +112,7 @@ public sealed class MissionApi
             return new { ok = true, defeated = true, skipped = true, reason = "milestone_already_done" };
 
         var landmarkPattern = ScriptHostContext.OptString(opts, "landmark", bossPattern);
-        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 150_000);
+        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 360_000);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 42.0);
         var autoLoot = ScriptHostContext.OptBool(opts, "autoLoot", true);
         var autoInteractPoi = ScriptHostContext.OptBool(opts, "autoInteractPoi", true);
@@ -190,7 +190,13 @@ public sealed class MissionApi
                                 ["combatRadius"] = combatRadius,
                                 ["returnToField"] = true,
                             });
-                            if (ReadIntProp(postBossSell, "sold") == 0
+                            var postSellReason = ReadStringProp(postBossSell, "reason");
+                            if (postSellReason is "portal_spawn_failed" or "portal_enter_failed")
+                            {
+                                _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(35);
+                            }
+                            else if (ReadIntProp(postBossSell, "sold") == 0
+                                && ReadIntProp(postBossSell, "stashed") == 0
                                 && ReadIntProp(postBossSell, "equipped") == 0
                                 && ReadIntProp(postBossSell, "consumed") == 0
                                 && _loot.isInventoryFull())
@@ -772,13 +778,13 @@ public sealed class MissionApi
             var portal = FindNearbyTargetablePortal(45.0);
             if (portal is null)
             {
-                for (int tpTry = 0; tpTry < 2 && portal is null; tpTry++)
+                for (int tpTry = 0; tpTry < 3 && portal is null; tpTry++)
                 {
-                    if (tpTry > 0 && combatRadius > 0 && _world.findMonsters(26.0).Length > 0)
+                    if (tpTry > 0 && combatRadius > 0 && _world.findMonsters(32.0).Length > 0)
                     {
                         _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                         {
-                            ["radius"] = Math.Max(combatRadius, 38.0),
+                            ["radius"] = Math.Max(combatRadius, 42.0),
                             ["timeoutMs"] = 12_000,
                             ["caller"] = "mission.sellInTown.retry_portal_clear",
                         });
@@ -786,9 +792,16 @@ public sealed class MissionApi
 
                     var curSnap = _ctx.Snap();
                     var curInv = curSnap.InventoryUi;
-                    if (curInv?.PortalHudButton is { Width: > 10f, Height: > 10f } portalBtn
-                        && curSnap.WindowWidth > 0 && curSnap.WindowHeight > 0)
+                    // Attempt 0 prefers clicking the HUD create_portal_button if visible;
+                    // if that failed to spawn a portal (or HUD button is unavailable), Attempts 1..2
+                    // ALWAYS fall back to native SendInput Town Portal hotkey ('T' by default).
+                    var useHudButton = tpTry == 0
+                        && curInv?.PortalHudButton is { Width: > 10f, Height: > 10f }
+                        && curSnap.WindowWidth > 0 && curSnap.WindowHeight > 0;
+
+                    if (useHudButton)
                     {
+                        var portalBtn = curInv!.PortalHudButton!.Value;
                         var (px, py) = Poe2Live.UiNodeToClientPixel(portalBtn, curSnap.WindowWidth, curSnap.WindowHeight, curInv.CanvasHeight);
                         var sx = curSnap.WindowX + px;
                         var sy = curSnap.WindowY + py;
@@ -799,7 +812,7 @@ public sealed class MissionApi
                         if (!_ctx.EnsureInputReady($"mission.sellInTown.click_portal_button({sx},{sy})", needsMouse: true))
                             return new { ok = false, sold = 0, returned = false, reason = "not_focused" };
 
-                        _ctx.Log($"[MISSION][SELL] 点击角色自带回城技能按钮 create_portal_button -> ({sx},{sy}) (attempt={tpTry + 1}/2)");
+                        _ctx.Log($"[MISSION][SELL] 点击角色自带回城技能按钮 create_portal_button -> ({sx},{sy}) (attempt={tpTry + 1}/3)");
                         _ctx.EffectiveInput.MouseMove(sx, sy);
                         _ctx.Sleep(45);
                         _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 65, _ctx.CancellationToken);
@@ -819,15 +832,14 @@ public sealed class MissionApi
                             keyLabel = portalKey;
                         }
 
-                        if (!_ctx.EnsureInputReady($"mission.sellInTown.cast_portal({keyLabel})", needsMouse: false))
+                        var why = tpTry == 0 ? "未检测到 HUD create_portal_button，使用按键" : "HUD 回城按钮未生成传送门，改用原生按键";
+                        _ctx.Log($"[MISSION][SELL] {why} {keyLabel} 开启回城传送门 (attempt={tpTry + 1}/3)");
+                        if (!TapUiKey(vkToTap, 65, $"mission.sellInTown.cast_portal({keyLabel})"))
                             return new { ok = false, sold = 0, returned = false, reason = "not_focused" };
-
-                        _ctx.Log($"[MISSION][SELL] 未检测到 HUD create_portal_button，回退按键 {keyLabel} 开启回城传送门 (attempt={tpTry + 1}/2)");
-                        _ctx.EffectiveInput.Tap(vkToTap, 50, _ctx.CancellationToken);
                     }
 
                     // PoE2 built-in Town Portal skill channels ~1.8s before MultiplexPortal spawns; do not move/interrupt.
-                    var waitPortalUntil = _ctx.Clock.UtcNow.AddMilliseconds(tpTry == 0 ? 4500 : 3500);
+                    var waitPortalUntil = _ctx.Clock.UtcNow.AddMilliseconds(tpTry == 0 ? 4500 : 4000);
                     while (_ctx.Clock.UtcNow < waitPortalUntil && _ctx.IsRunning())
                     {
                         _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -3088,6 +3100,10 @@ public sealed class MissionApi
                 }
                 var target = step.TryGetValue("target", out var tv) ? tv : null;
                 var targetStr = target?.ToString() ?? "";
+                var stepBeforeSnap = _ctx.Snap();
+                var stepBeforePos = stepBeforeSnap.PlayerGrid;
+                var stepBeforeExplored = stepBeforeSnap.ExploredCount;
+                var stepBeforeLevel = _player.level();
 
                 object stepRes = action.ToLowerInvariant() switch
                 {
@@ -3116,23 +3132,36 @@ public sealed class MissionApi
                 }
                 else if (!_ctx.DryRun)
                 {
-                    var failKey = $"{areaCode}:{i}:{action}:{targetStr}";
-                    consecutiveStepFails = string.Equals(lastFailedKey, failKey, StringComparison.Ordinal)
-                        ? consecutiveStepFails + 1
-                        : 1;
-                    lastFailedKey = failKey;
-                    if (consecutiveStepFails >= 3)
+                    var stepAfterSnap = _ctx.Snap();
+                    var movedDist = (stepAfterSnap.PlayerGrid - stepBeforePos).Length();
+                    var exploredDelta = stepAfterSnap.ExploredCount - stepBeforeExplored;
+                    var leveledUp = _player.level() > stepBeforeLevel;
+                    if (stepReason == "timeout" && (movedDist >= 40f || exploredDelta >= 80 || leveledUp))
                     {
-                        _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 连续失败 {consecutiveStepFails} 次 (reason={stepReason})，终止任务避免静默空转");
-                        return new
+                        consecutiveStepFails = 0;
+                        lastFailedKey = "";
+                        _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 本轮超时但仍有实质推进 (位移={movedDist:F0}格, 探索+{exploredDelta}, 升级={leveledUp})，继续执行");
+                    }
+                    else
+                    {
+                        var failKey = $"{areaCode}:{i}:{action}:{targetStr}";
+                        consecutiveStepFails = string.Equals(lastFailedKey, failKey, StringComparison.Ordinal)
+                            ? consecutiveStepFails + 1
+                            : 1;
+                        lastFailedKey = failKey;
+                        if (consecutiveStepFails >= 3)
                         {
-                            ok = false,
-                            executed,
-                            completed,
-                            reason = $"step_failed:{action}:{stepReason}",
-                            failedAction = action,
-                            failedTarget = targetStr,
-                        };
+                            _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 连续失败 {consecutiveStepFails} 次 (reason={stepReason})，终止任务避免静默空转");
+                            return new
+                            {
+                                ok = false,
+                                executed,
+                                completed,
+                                reason = $"step_failed:{action}:{stepReason}",
+                                failedAction = action,
+                                failedTarget = targetStr,
+                            };
+                        }
                     }
                 }
 
@@ -3268,7 +3297,13 @@ public sealed class MissionApi
                 var stashCnt = ReadIntProp(sellRes, "stashed");
                 var eqCnt = ReadIntProp(sellRes, "equipped");
                 var consCnt = ReadIntProp(sellRes, "consumed");
-                if (soldCnt == 0 && stashCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
+                var sellReason = ReadStringProp(sellRes, "reason");
+                if (sellReason is "portal_spawn_failed" or "portal_enter_failed")
+                {
+                    _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(35);
+                    _ctx.Log($"[MISSION][SELL] 回城传送门未成功开启/进入 ({sellReason})，35 秒后重试回城");
+                }
+                else if (soldCnt == 0 && stashCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
                 {
                     _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(300);
                     _ctx.Log("[MISSION][SELL] 本次回城未释放背包空间（可能均为受保护物品），5 分钟内暂停自动回城防止死循环");
@@ -3474,6 +3509,11 @@ public sealed class MissionApi
             var e = s.Entities[i];
             if (!e.IsTargetable || e.Opened || e.IconComplete) continue;
             if (_activatedWaypoints.Contains(e.Id)) continue;
+            if (s.AreaHash != 0 && _ctx.Storage.GetState($"a1:h:{s.AreaHash}:wp:{e.Id}", false) is true)
+            {
+                _activatedWaypoints.Add(e.Id);
+                continue;
+            }
             var meta = e.Metadata ?? "";
             if (!meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)) continue;
             if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player) continue;
@@ -3489,6 +3529,8 @@ public sealed class MissionApi
         if (nearestWp is { } wp)
         {
             _activatedWaypoints.Add(wp.Id);
+            if (!_ctx.DryRun && s.AreaHash != 0)
+                _ctx.Storage.SetState($"a1:h:{s.AreaHash}:wp:{wp.Id}", true);
             var shortName = ScriptHostContext.ShortName(wp.Metadata ?? "");
             _ctx.Log($"[MISSION][WAYPOINT] 自动激活沿途传送点 {shortName} (#{wp.Id}, d={nearestWpDist:F1}格)");
             _nav.interact(
