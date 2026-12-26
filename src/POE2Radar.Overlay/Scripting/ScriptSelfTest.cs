@@ -13416,6 +13416,20 @@ internal static class ScriptSelfTest
             Assert(realBossMatch is { id: 503 },
                 $"Part 4k4: FindMatchingBoss must match real Unique Boss UrchinHagBoss@2 (#503), got {realBossMatch?.id}");
 
+            // Part 4k5: Opaque internal Boss metadata (e.g. Draven = HusbandMonster@8) inside a BossForceFieldDoor arena
+            // must match both FindMatchingBoss (via Boss Arena fallback) and BossStrategy (a1_draven_asinia)!
+            hagSnapEntities.Clear();
+            hagSnapEntities.Add(new(141, 0x141, new NumVec2(65f, 45f), default,
+                Poe2Live.EntityCategory.Other, "Metadata/MiscellaneousObjects/BossForceFieldDoor",
+                0, 0, false, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+            hagSnapEntities.Add(new(623, 0x623, new NumVec2(60f, 40f), default,
+                Poe2Live.EntityCategory.Monster, "Metadata/Monsters/HusbandMonster/HusbandMonster@8",
+                2349, 2349, true, 0, Poe2Live.Rarity.Unique, false, IsBoss: true, IsTargetable: true));
+            var arenaFallbackBoss = hagApi.Mission.FindMatchingBoss("Draven|Praetor", 240.0);
+            var dravenProfile = BossStrategyRegistry.Match("Metadata/Monsters/HusbandMonster/HusbandMonster@8");
+            Assert(arenaFallbackBoss is { id: 623 } && dravenProfile?.Id == "a1_draven_asinia",
+                $"Part 4k5: Arena fallback must lock onto HusbandMonster@8 (#623, got #{arenaFallbackBoss?.id}) and match BossStrategy a1_draven_asinia (got {dravenProfile?.Id})");
+
             // G1_4 OldForestGlyph1 lore glyph must be excluded from en-route POI interaction
             var glyphSnap = new ScriptGameSnapshot(
                 InGame: true, IsFocused: true, AreaCode: "G1_4", AreaLevel: 4, AreaHash: 0x7DE9917Bu,

@@ -68,7 +68,8 @@ public sealed class MissionApi
         "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
         "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
         "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
-        "TreeOfSoulsRoots", "TreeOfSoulsBodies"
+        "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
+        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph"
     ];
 
     private static readonly string[] EnRouteQuestObjectKeywords =
@@ -1633,7 +1634,11 @@ public sealed class MissionApi
 
     private bool TryIdentifyAllWithHoodedOne()
     {
-        var hooded = _world.findNpcs(DefaultHoodedOnePattern).FirstOrDefault(n => n.targetable);
+        var hooded = _world.findNpcs(DefaultHoodedOnePattern)
+            .FirstOrDefault(n => n.targetable
+                && !n.shortName.StartsWith("Finn", StringComparison.OrdinalIgnoreCase)
+                && !n.shortName.StartsWith("Una", StringComparison.OrdinalIgnoreCase)
+                && !n.shortName.StartsWith("Renly", StringComparison.OrdinalIgnoreCase));
         if (hooded is null)
             return false;
 
@@ -4817,6 +4822,44 @@ public sealed class MissionApi
                 || ScriptHostContext.MatchesPattern(b.metadata, pattern)
                 || ScriptHostContext.MatchesPattern(b.shortName, pattern))
                 return b;
+        }
+
+        // General Boss Arena fallback: GGG often uses opaque internal monster metadata names
+        // (e.g. HusbandMonster for Draven, WifeMonster for Asinia) that do not contain the display name.
+        // When a BossForceFieldDoor or BossMedallion confirms we are at the zone's Boss Arena, lock onto
+        // the live Unique/Boss monster inside that arena instead of timing out in NavTo.
+        if (bosses.Length > 0)
+        {
+            var snap = _ctx.Snap();
+            var arenaMarkers = new List<System.Numerics.Vector2>(4);
+            for (int i = 0; i < snap.Entities.Count; i++)
+            {
+                var e = snap.Entities[i];
+                var meta = e.Metadata ?? "";
+                if (meta.Contains("BossForceFieldDoor", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("BossMedallion", StringComparison.OrdinalIgnoreCase))
+                {
+                    arenaMarkers.Add(e.Grid);
+                }
+            }
+            if (arenaMarkers.Count > 0)
+            {
+                for (int i = 0; i < bosses.Length; i++)
+                {
+                    var b = bosses[i];
+                    if (!b.alive || b.hpMax <= 0) continue;
+                    var meta = b.metadata ?? "";
+                    if (meta.Contains("Inert", StringComparison.OrdinalIgnoreCase)
+                        || meta.Contains("Daemon", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var bg = new System.Numerics.Vector2((float)b.x, (float)b.y);
+                    for (int m = 0; m < arenaMarkers.Count; m++)
+                    {
+                        if (System.Numerics.Vector2.Distance(bg, arenaMarkers[m]) <= 140f)
+                            return b;
+                    }
+                }
+            }
         }
         return null;
     }
