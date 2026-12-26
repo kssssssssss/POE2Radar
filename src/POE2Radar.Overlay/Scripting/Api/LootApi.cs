@@ -317,12 +317,16 @@ public sealed class LootApi
                             if (entityChurn || spotClicks >= 3)
                                 RecordFailedAttempt(target);
                             skipped++;
-                            _consecutiveFullBagRejects++;
-                            if (_consecutiveFullBagRejects >= 3)
+                            // Only treat verified pickup/re-drop churn (not missed 3D floor clicks) as a full-bag signal.
+                            if (entityChurn)
                             {
-                                _inventoryFullLatched = true;
-                                _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击掉落实体 \"{target.DisplayName}\" 仍在地面或原地回弹，判定背包已满，准备回城出售");
-                                break;
+                                _consecutiveFullBagRejects++;
+                                if (_consecutiveFullBagRejects >= 3)
+                                {
+                                    _inventoryFullLatched = true;
+                                    _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击掉落实体 \"{target.DisplayName}\" 出现原地回弹，判定背包已满，准备回城出售");
+                                    break;
+                                }
                             }
                         }
                         else
@@ -357,6 +361,12 @@ public sealed class LootApi
     {
         _failedAttempts.Clear();
         _spotClickCounts.Clear();
+    }
+
+    public void resetInventoryFullLatch()
+    {
+        _inventoryFullLatched = false;
+        _consecutiveFullBagRejects = 0;
     }
 
     private bool IsBlacklisted(LootCandidate c)

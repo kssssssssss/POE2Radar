@@ -72,7 +72,7 @@ public sealed class MissionApi
         "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
         "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
         "CorpseTree", "TreeOfSouls", "NailStake", "Shrine", "Altar", "Obelisk",
-        "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
+        "RustKingInert", "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
     ];
 
     private static readonly string[] SellProtectedItemKeywords =
@@ -183,7 +183,8 @@ public sealed class MissionApi
                     {
                         TryUsePermanentConsumablesAfterLoot();
                         TryAllocatePassivesIfSafe("KillBoss.Complete");
-                        if (autoLoot && _loot.isInventoryFull() && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc)
+                        if (autoLoot && _loot.isInventoryFull() && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc
+                            && VerifyBackpackActuallyFullBeforePortal("KillBoss.PostLoot"))
                         {
                             _lastAutoSellUtc = _ctx.Clock.UtcNow;
                             _ctx.Log("[MISSION][SELL] Boss 战利品装满背包，自动回城鉴定/换装/出售后传回继续");
@@ -3321,7 +3322,8 @@ public sealed class MissionApi
                 && _loot.isInventoryFull()
                 && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc
                 && (_ctx.Clock.UtcNow - _lastAutoSellUtc).TotalSeconds >= 45.0
-                && _world.findBosses(140.0).Length == 0)
+                && _world.findBosses(140.0).Length == 0
+                && VerifyBackpackActuallyFullBeforePortal(caller))
             {
                 _lastAutoSellUtc = _ctx.Clock.UtcNow;
                 _ctx.Log($"[MISSION][SELL] 沿途检测到背包已满 ({caller})，自动回城出售装备并继续任务");
@@ -3804,6 +3806,60 @@ public sealed class MissionApi
                 return true;
         }
         return false;
+    }
+
+    internal bool VerifyBackpackActuallyFullBeforePortal(string caller)
+    {
+        if (_ctx.DryRun) return true;
+        var s0 = _ctx.Snap();
+        if (!s0.InGame || _player.isDead() || _world.inHazard() || _world.findMonsters(26.0).Length > 0)
+            return false;
+
+        var inv0 = s0.InventoryUi;
+        if (inv0 is { IsInventoryOpen: true, HasItemScan: true })
+        {
+            if (inv0.OccupiedCells < 48)
+            {
+                _loot.resetInventoryFullLatch();
+                _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv0.OccupiedCells}/{inv0.TotalCells} 格（空余 {inv0.FreeCells} 格），取消误报回城 ({caller})");
+                return false;
+            }
+            return true;
+        }
+
+        // Briefly open Inventory ('I') while safe to confirm true OccupiedCells before spending a Town Portal trip.
+        var openedByUs = false;
+        try
+        {
+            if (!TapUiKey(InventoryKeyVk, 45, $"mission.verify_bag_full({caller})"))
+                return false;
+            openedByUs = true;
+            var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(650);
+            while (_ctx.Clock.UtcNow < waitUntil && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+                _ctx.Sleep(70);
+
+            var inv = _ctx.Snap().InventoryUi;
+            if (inv is { IsInventoryOpen: true, HasItemScan: true })
+            {
+                if (inv.OccupiedCells < 48)
+                {
+                    _loot.resetInventoryFullLatch();
+                    _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv.OccupiedCells}/{inv.TotalCells} 格（空余 {inv.FreeCells} 格），取消误报回城 ({caller})");
+                    return false;
+                }
+                _ctx.Log($"[MISSION][SELL] 实测背包已占 {inv.OccupiedCells}/{inv.TotalCells} 格，确认回城整理 ({caller})");
+                return true;
+            }
+            return true;
+        }
+        finally
+        {
+            if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            {
+                TapUiKey(EscapeVk, 35, "mission.verify_bag_full.close");
+                _ctx.Sleep(110);
+            }
+        }
     }
 
     private bool EnsureAliveAndCleanModal(string caller)

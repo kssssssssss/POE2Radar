@@ -15679,6 +15679,30 @@ internal static class ScriptSelfTest
             Assert(safeWp is not null && safeWpDist > 64.0,
                 $"Part 3k: findUnexploredPoint must keep >65 cells away from AreaTransition doorway (got {safeWp?.x},{safeWp?.y} d={safeWpDist:F1})");
 
+            // Part 3l: VerifyBackpackActuallyFullBeforePortal cancels false town trips when real OccupiedCells < 48 (e.g. 36/60)
+            //          and approves town trips when real OccupiedCells >= 48 (e.g. 52/60)!
+            var vBagOpen = false;
+            var vBagOccupied = 36;
+            var vBagInput = new T77PassiveCanvasMockInput(
+                onTap: vk => { if (vk == 0x49) vBagOpen = !vBagOpen; else if (vk == 0x1B) vBagOpen = false; },
+                onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { }, onMouseClick: (_, _, _) => { });
+            ScriptGameSnapshot MakeVBagSnap() => MakePrepSnap() with
+            {
+                AreaCode = "G1_5",
+                AreaHash = 7857u,
+                InventoryUi = new Poe2Live.InventoryUiInfo(
+                    vBagOpen, false, 900, 1884f, 886f, 936f, 390f,
+                    vBagOpen ? [new(0x1, 0, 0, 2, 3, 1884f, 886f, 156f, 234f, "")] : Array.Empty<Poe2Live.InventorySlotItem>(),
+                    vBagOpen ? vBagOccupied : 0, 60, 1600f),
+            };
+            var vBagRt = new T73DynamicRuntime(MakeVBagSnap, vBagInput, vClock);
+            var vBagApi = new ScriptHostApi(vBagRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var cancelFalseTrip = !vBagApi.Mission.VerifyBackpackActuallyFullBeforePortal("test_36_of_60");
+            vBagOccupied = 52;
+            var approveRealFull = vBagApi.Mission.VerifyBackpackActuallyFullBeforePortal("test_52_of_60");
+            Assert(cancelFalseTrip && approveRealFull && !vBagOpen,
+                $"Part 3l: Real bag verification must cancel 36/60 ({cancelFalseTrip}), approve 52/60 ({approveRealFull}), and close I (open={vBagOpen})");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);
