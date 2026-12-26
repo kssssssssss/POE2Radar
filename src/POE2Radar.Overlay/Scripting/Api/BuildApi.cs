@@ -3,6 +3,7 @@ using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.PassiveTree;
 using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
@@ -36,6 +37,8 @@ public sealed class BuildApi
 
     private static readonly Lazy<BuildProfileRegistry> SharedRegistry = new(() =>
         new BuildProfileRegistry(Path.Combine(ResolveSafeConfigRoot(), "builds"), loadEmbedded: true));
+    private static readonly Lazy<PassiveTreeRepository> SharedTreeRepository = new(() =>
+        new PassiveTreeRepository(Path.Combine(ResolveSafeConfigRoot(), "passive-tree"), loadEmbedded: true));
 
     private readonly ScriptHostContext _ctx;
     private readonly GameApi _game;
@@ -119,6 +122,13 @@ public sealed class BuildApi
             primaryWeapons = p.PrimaryWeaponTypes.ToArray(),
             archetypeTags = p.ArchetypeTags.ToArray(),
         };
+    }
+
+    internal (BuildProfile? Profile, CharacterState? Character) GetActiveBuildContext()
+    {
+        var profile = ResolveActiveProfile();
+        if (profile is null) return (null, null);
+        return (profile, BuildCurrentCharacterSnapshot(profile, null, null));
     }
 
     public bool setProfile(string profileId)
@@ -540,6 +550,7 @@ public sealed class BuildApi
     public object getProgressionUi()
     {
         var ui = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+        var vp = ui.PassiveViewport ?? Poe2Live.PassiveTreeViewportInfo.Empty;
         return new
         {
             hasUnspentPassives = ui.HasUnspentPassiveIndicator || ui.UnspentPassivePoints > 0,
@@ -549,6 +560,11 @@ public sealed class BuildApi
             isSkillsPanelOpen = ui.IsSkillsPanelOpen,
             isGemCutPanelOpen = ui.IsGemCutPanelOpen,
             hasApplyButton = ui.PassiveApplyButton.HasValue,
+            viewportAvailable = vp.Available,
+            viewportPosX = Math.Round(vp.CanvasPosX, 1),
+            viewportPosY = Math.Round(vp.CanvasPosY, 1),
+            viewportScale = Math.Round(vp.CanvasScale, 4),
+            hoveredTooltipTitle = vp.HoveredTooltipTitle,
         };
     }
 
@@ -633,7 +649,9 @@ public sealed class BuildApi
         if (!openTreeAndSearch)
             return new { ok = true, reason = "plan_logged", nextNodes = nextDtos };
 
-        if (!_ctx.EnsureInputReady("assistPassiveAllocation", needsMouse: false, allowModalOverlay: true))
+        var autoClickNodes = ScriptHostContext.OptBool(opts, "autoClickNodes", false);
+        var maxPointsPerPass = Math.Clamp(ScriptHostContext.OptInt(opts, "maxPointsPerPass", 5), 1, 20);
+        if (!_ctx.EnsureInputReady("assistPassiveAllocation", needsMouse: autoClickNodes, allowModalOverlay: true))
             return new { ok = false, reason = "not_focused", nextNodes = nextDtos };
 
         // Close any open NPC dialog first so 'P' reliably opens Passive Tree
@@ -674,12 +692,31 @@ public sealed class BuildApi
             var scale = s.WindowHeight / Math.Max(1.0, ui.CanvasHeight > 0 ? ui.CanvasHeight : 1600.0);
             var ax = s.WindowX + (int)Math.Round((applyBtn.X + applyBtn.Width * 0.5) * scale);
             var ay = s.WindowY + (int)Math.Round((applyBtn.Y + applyBtn.Height * 0.5) * scale);
-            _input.click(ax, ay, "LMB", 60);
-            _ctx.Sleep(250);
-            _ctx.Log($"[BUILD-PASSIVE] 已点击确认应用 {ui.UnconfirmedPassiveChanges} 点天赋更改");
-            _input.tap("Escape", 40);
+            _ctx.EffectiveInput.MouseClick(ax, ay, MouseButton.Left, 60, _ctx.CancellationToken);
+            var appliedExisting = WaitForUnconfirmedZero(timeoutMs: 900);
+            _ctx.Log($"[BUILD-PASSIVE] 已点击确认应用 {ui.UnconfirmedPassiveChanges} 点天赋更改 | applied={appliedExisting}");
+            _ctx.EffectiveInput.Tap(0x1B, 40, _ctx.CancellationToken);
             _ctx.Sleep(200);
-            return new { ok = true, reason = "applied_unconfirmed", unconfirmedApplied = ui.UnconfirmedPassiveChanges, nextNodes = nextDtos };
+            return new { ok = appliedExisting, reason = appliedExisting ? "applied_unconfirmed" : "apply_not_confirmed", unconfirmedApplied = ui.UnconfirmedPassiveChanges, nextNodes = nextDtos };
+        }
+
+        // Closed-loop BFS Frontier allocation via live 2D Viewport Transform + Pan-to-Center + Tooltip/Unconfirmed verify
+        if (autoClickNodes && ui.UnspentPassivePoints > 0 && ui.PassiveViewport is { Available: true })
+        {
+            var closedLoopRes = TryAllocateFrontierClosedLoop(profile, stage, allocated, nextNodes, maxPointsPerPass, clickApplyIfUnconfirmed);
+            if (closedLoopRes is not null)
+                return closedLoopRes;
+            ui = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            if (!ui.IsPassiveTreeOpen)
+            {
+                return new
+                {
+                    ok = false,
+                    reason = "closed_loop_rolled_back",
+                    unspentPoints = ui.UnspentPassivePoints,
+                    nextNodes = nextDtos,
+                };
+            }
         }
 
         // Focus PoE2 Passive Tree search box (Ctrl+F) and highlight the target passive node
@@ -752,9 +789,226 @@ public sealed class BuildApi
             ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         if (!merged.ContainsKey("openTreeAndSearch")) merged["openTreeAndSearch"] = true;
+        if (!merged.ContainsKey("autoClickNodes")) merged["autoClickNodes"] = true;
         if (!merged.ContainsKey("clickApplyIfUnconfirmed")) merged["clickApplyIfUnconfirmed"] = true;
         if (!merged.ContainsKey("autoCloseAfterHighlight")) merged["autoCloseAfterHighlight"] = true;
         return assistPassiveAllocation(merged);
+    }
+
+    private object? TryAllocateFrontierClosedLoop(
+        BuildProfile profile,
+        BuildStage stage,
+        HashSet<string> allocated,
+        List<PassiveNode> nextNodes,
+        int maxPointsPerPass,
+        bool clickApplyIfUnconfirmed)
+    {
+        PassiveTreeData tree;
+        try { tree = SharedTreeRepository.Value.GetTree(); }
+        catch { return null; }
+
+        var desiredTargets = new List<string>(nextNodes.Count * 2);
+        for (int i = 0; i < nextNodes.Count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(nextNodes[i].Name)) desiredTargets.Add(nextNodes[i].Name);
+            if (!string.IsNullOrWhiteSpace(nextNodes[i].NameZh)) desiredTargets.Add(nextNodes[i].NameZh);
+            if (!string.IsNullOrWhiteSpace(nextNodes[i].Id)) desiredTargets.Add(nextNodes[i].Id);
+        }
+
+        var allocatedNames = new List<string>();
+        var rolledBack = false;
+        var defaultAttr = nextNodes.FirstOrDefault(n => n.DefaultAttributeChoice.HasValue)?.DefaultAttributeChoice?.ToString()
+            ?? "Intelligence";
+        var initialUi = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+        var initialAvailable = Math.Max(0, initialUi.UnspentPassivePoints);
+
+        for (int step = 0; step < maxPointsPerPass; step++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var snap = _ctx.Snap();
+            var ui = snap.ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            // Live PoE2 immediately decrements UnspentPassivePoints as each draft node is clicked
+            // (e.g. 2->1->0 while Unconfirmed goes 0->1->2). Bounding by (initialAvailable - allocatedNames.Count)
+            // prevents double-subtraction on live PoE2 while also capping mocks that do not decrement Unspent.
+            var remainingPoints = Math.Min(ui.UnspentPassivePoints, initialAvailable - allocatedNames.Count);
+            if (!ui.IsPassiveTreeOpen || remainingPoints <= 0)
+                break;
+            if (ui.PassiveViewport is not { Available: true } vp)
+                break;
+
+            var frontierPlan = PassiveTreeViewportController.PlanNextFrontierNode(tree, profile.ClassName, allocated, desiredTargets);
+            if (frontierPlan is null)
+                break;
+
+            var hopNode = frontierPlan.NextNode;
+            var proj = PassiveTreeViewportController.ProjectNodeToClient(
+                hopNode, tree.Constants, vp, snap.WindowWidth, snap.WindowHeight, ui.CanvasHeight);
+
+            // Pan-to-Center loop (up to 4 bounded drags) if node is outside safe clickable viewport
+            for (int panAttempt = 0; panAttempt < 4 && !proj.InSafeZone; panAttempt++)
+            {
+                var drag = PassiveTreeViewportController.ComputePanDragStep(proj, snap.WindowWidth, snap.WindowHeight);
+                if (!drag.NeedsPan) break;
+                if (!_ctx.EnsureInputReady("passive:pan", needsMouse: true, allowModalOverlay: true))
+                    return null;
+
+                var sx0 = snap.WindowX + drag.StartClientX;
+                var sy0 = snap.WindowY + drag.StartClientY;
+                var sx1 = snap.WindowX + drag.EndClientX;
+                var sy1 = snap.WindowY + drag.EndClientY;
+                _ctx.EffectiveInput.MouseMove(sx0, sy0);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseDown(MouseButton.Left);
+                try
+                {
+                    const int dragSteps = 5;
+                    for (int di = 1; di <= dragSteps; di++)
+                    {
+                        var t = di / (double)dragSteps;
+                        var ix = (int)Math.Round(sx0 + (sx1 - sx0) * t);
+                        var iy = (int)Math.Round(sy0 + (sy1 - sy0) * t);
+                        _ctx.Sleep(22);
+                        _ctx.EffectiveInput.MouseMove(ix, iy);
+                    }
+                    _ctx.Sleep(30);
+                }
+                finally
+                {
+                    _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+                }
+                _ctx.Sleep(120);
+
+                snap = _ctx.Snap();
+                ui = snap.ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+                if (!ui.IsPassiveTreeOpen || ui.PassiveViewport is not { Available: true } nextVp)
+                    return null;
+                vp = nextVp;
+                proj = PassiveTreeViewportController.ProjectNodeToClient(
+                    hopNode, tree.Constants, vp, snap.WindowWidth, snap.WindowHeight, ui.CanvasHeight);
+            }
+
+            if (!proj.InSafeZone)
+                break;
+
+            if (!_ctx.EnsureInputReady($"passive:hover:{hopNode.Name}", needsMouse: true, allowModalOverlay: true))
+                return null;
+
+            var clickSx = snap.WindowX + proj.ClientX;
+            var clickSy = snap.WindowY + proj.ClientY;
+            _ctx.EffectiveInput.MouseMove(clickSx, clickSy);
+            _ctx.Sleep(95);
+
+            // Pre-click closed-loop hover Tooltip verification
+            var hoverSnap = _ctx.Snap();
+            var hoverUi = hoverSnap.ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            var tooltip = hoverUi.PassiveViewport?.HoveredTooltipTitle ?? "";
+            _ctx.Log($"[BUILD-PASSIVE] 节点投影 {hopNode.NameZh}({hopNode.Name},id={hopNode.Id}) world=({hopNode.X:F0},{hopNode.Y:F0}) pan=({vp.CanvasPosX:F0},{vp.CanvasPosY:F0}) pivot=({vp.PivotX:F0},{vp.PivotY:F0}) zoom={vp.CanvasScale:F3} eff={vp.EffectiveScale:F4} -> screen=({clickSx},{clickSy}) tip=\"{tooltip}\"");
+            if (!string.IsNullOrWhiteSpace(tooltip)
+                && !PassiveTreeViewportController.DoesTooltipMatchNode(tooltip, hopNode))
+            {
+                _ctx.Log($"[BUILD-PASSIVE] 悬停校验不匹配: 期望={hopNode.NameZh}/{hopNode.Name} 实际Tooltip=\"{tooltip}\"，放弃盲点");
+                rolledBack = true;
+                break;
+            }
+
+            var beforeUnconfirmed = hoverUi.UnconfirmedPassiveChanges;
+            _ctx.EffectiveInput.MouseClick(clickSx, clickSy, MouseButton.Left, 55, _ctx.CancellationToken);
+
+            // PoE2 AttributeChoice (+5 Str/Dex/Int) secondary radial click
+            if (frontierPlan.IsAttributeChoice)
+            {
+                _ctx.Sleep(130);
+                var (ox, oy) = PassiveTreeViewportController.ComputeAttributeChoiceOffset(
+                    defaultAttr, vp.CanvasScale, hoverSnap.WindowHeight, hoverUi.CanvasHeight);
+                _ctx.EffectiveInput.MouseClick(clickSx + ox, clickSy + oy, MouseButton.Left, 55, _ctx.CancellationToken);
+            }
+
+            _ctx.Sleep(180);
+            var afterUi = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            if (afterUi.UnconfirmedPassiveChanges != beforeUnconfirmed + 1)
+            {
+                _ctx.Log($"[BUILD-PASSIVE] 事务校验未通过 ({hopNode.Name}: unconfirmed {beforeUnconfirmed}->{afterUi.UnconfirmedPassiveChanges})，立即撤销草稿");
+                rolledBack = true;
+                break;
+            }
+
+            allocated.Add(hopNode.Id);
+            allocatedNames.Add(string.IsNullOrWhiteSpace(hopNode.NameZh) ? hopNode.Name : hopNode.NameZh);
+            _ctx.Log($"[BUILD-PASSIVE] 闭环确认加点草稿 +1: {hopNode.NameZh} ({hopNode.Name}, id={hopNode.Id})");
+        }
+
+        if (rolledBack)
+        {
+            // Discard any unconfirmed draft cleanly via Escape so no misallocated passive is ever committed
+            var cur = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+            if (cur.IsPassiveTreeOpen)
+            {
+                _input.tap("Escape", 45);
+                _ctx.Sleep(220);
+                if ((_ctx.Snap().ProgressionUi?.IsPassiveTreeOpen ?? false))
+                {
+                    _input.tap("Escape", 45);
+                    _ctx.Sleep(200);
+                }
+            }
+            return null;
+        }
+
+        if (allocatedNames.Count == 0)
+            return null;
+
+        // Commit verified draft via Retained-Mode Apply button, then verify Unconfirmed == 0 and close tree
+        var finalSnap = _ctx.Snap();
+        var finalUi = finalSnap.ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+        var applied = false;
+        if (clickApplyIfUnconfirmed && finalUi.UnconfirmedPassiveChanges > 0 && finalUi.PassiveApplyButton is { } applyBtn)
+        {
+            if (_ctx.EnsureInputReady("passive:apply", needsMouse: true, allowModalOverlay: true))
+            {
+                var scale = finalSnap.WindowHeight / Math.Max(1.0, finalUi.CanvasHeight > 0 ? finalUi.CanvasHeight : 1600.0);
+                var ax = finalSnap.WindowX + (int)Math.Round((applyBtn.X + applyBtn.Width * 0.5) * scale);
+                var ay = finalSnap.WindowY + (int)Math.Round((applyBtn.Y + applyBtn.Height * 0.5) * scale);
+                _ctx.EffectiveInput.MouseClick(ax, ay, MouseButton.Left, 60, _ctx.CancellationToken);
+                applied = WaitForUnconfirmedZero(timeoutMs: 900);
+                if (applied)
+                    SaveAllocatedPassives(allocated);
+                _ctx.Log($"[BUILD-PASSIVE] 已提交 {allocatedNames.Count} 点天赋 ({string.Join(" -> ", allocatedNames)}) | apply=({ax},{ay}) applied={applied}");
+            }
+        }
+
+        if (_ctx.Snap().ProgressionUi?.IsPassiveTreeOpen == true)
+        {
+            _ctx.EffectiveInput.Tap(0x1B, 45, _ctx.CancellationToken);
+            _ctx.Sleep(200);
+            if (_ctx.Snap().ProgressionUi?.IsPassiveTreeOpen == true)
+            {
+                _ctx.EffectiveInput.Tap(0x1B, 45, _ctx.CancellationToken);
+                _ctx.Sleep(180);
+            }
+        }
+
+        return new
+        {
+            ok = applied || !clickApplyIfUnconfirmed,
+            reason = applied ? "allocated_and_applied" : "allocated_unconfirmed",
+            allocatedCount = allocatedNames.Count,
+            allocatedNodes = allocatedNames.ToArray(),
+            applied,
+        };
+    }
+
+    private bool WaitForUnconfirmedZero(int timeoutMs)
+    {
+        var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(150, timeoutMs));
+        while (true)
+        {
+            _ctx.Sleep(90);
+            var ui = _ctx.Snap().ProgressionUi;
+            if (ui is null || ui.UnconfirmedPassiveChanges == 0)
+                return true;
+            if (_ctx.Clock.UtcNow >= deadline)
+                return false;
+        }
     }
 
     /// <summary>

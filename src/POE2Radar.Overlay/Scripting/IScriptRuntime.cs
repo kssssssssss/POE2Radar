@@ -56,7 +56,8 @@ public sealed record ScriptGameSnapshot(
     IReadOnlyList<POE2Radar.Core.Domain.GroundHazard>? ExternalHazards = null,
     Poe2Live.ModalOverlayInfo? ModalOverlay = null,
     nint HoveredEntityAddress = 0,
-    IReadOnlyList<Poe2Live.TilePathEntry>? TilePaths = null);
+    IReadOnlyList<Poe2Live.TilePathEntry>? TilePaths = null,
+    Poe2Live.InventoryUiInfo? InventoryUi = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production
@@ -100,4 +101,8 @@ public interface IScriptRuntime
     IClock Clock => SystemClock.Instance;
     bool AutoRulesEnabled { get; set; }
     void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label);
+    void SetScriptLookahead((int X, int Y)? lookahead) { }
+    void RequestTerrainRefresh() { }
+    void ClearClipboard() { }
+    string? ReadClipboardText() => null;
 }

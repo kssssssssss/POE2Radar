@@ -162,6 +162,7 @@ internal static class ScriptSelfTest
         RunTest("74. Cone Shockwave 2D Sector SDF, Swept-Segment CCD, BossEffect IFF & Minimum-Intervention DPS Uptime", Test74_ConeShockwaveSdfSweptCcdAndMinimumInterventionDps);
         RunTest("75. LOS Visibility Footprint, Frontier Commitment Hysteresis, Blacklisting & Anti-Backtracking Corridor Sweep", Test75_LosVisibilityFootprintFrontierCommitmentAndAntiOscillation);
         RunTest("76. Known-Map AOI Coverage/Rare-Tile Prior, Global Modal Guard, Pack-Safe Dodge & Declarative Mission DSL", Test76_KnownMapCoverageGlobalModalPackSafeRollAndDeclarativeMissionDsl);
+        RunTest("77. Passive Tree 2D Viewport Projection, Pan-to-Center, BFS Frontier & Closed-Loop Draft/Apply Transaction", Test77_PassiveTreeViewportPanBfsAndClosedLoopTransaction);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -11374,7 +11375,20 @@ internal static class ScriptSelfTest
         public IScriptInput Input { get; }
         public IClock Clock { get; }
         public bool AutoRulesEnabled { get; set; }
-        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+        public List<(int X, int Y)>? LastHighlightPath { get; private set; }
+        public (int X, int Y)? LastLookahead { get; private set; }
+        public int TerrainRefreshRequests { get; private set; }
+        public Action? OnTerrainRefreshRequested { get; set; }
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) => LastHighlightPath = path;
+        public void SetScriptLookahead((int X, int Y)? lookahead) => LastLookahead = lookahead;
+        public string? ClipboardText { get; set; }
+        public void ClearClipboard() => ClipboardText = null;
+        public string? ReadClipboardText() => ClipboardText;
+        public void RequestTerrainRefresh()
+        {
+            TerrainRefreshRequests++;
+            OnTerrainRefreshRequested?.Invoke();
+        }
     }
 
     /// <summary>
@@ -11562,7 +11576,8 @@ internal static class ScriptSelfTest
                 Id: 0xC0000088u, Address: 0x8888, Grid: new NumVec2(92f, 60f), World: default,
                 Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
                 HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
-            var hazSnap = modalClosedSnap with { Entities = [boss, bossEff], CapturedAtUtc = vClock.UtcNow };
+            var closeBossForEff = boss with { Grid = new NumVec2(108f, 60f), World = new Vector3 { X = 108f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f } };
+            var hazSnap = modalClosedSnap with { Entities = [closeBossForEff, bossEff], CapturedAtUtc = vClock.UtcNow };
             var hazRuntime = new T73DynamicRuntime(() => hazSnap, mockInput, vClock);
             world.Update(new WorldFrameInput(true, new AreaIdentity("G1_1", 0x7301), 2, hazSnap.PlayerGrid, hazSnap.Vitals, hazSnap.Entities, hazSnap.Landmarks, hazSnap.Terrain, null, null, null));
             var tRoll = svc.EvaluateSingleTick(hazSnap, world, arbiter, spec, dedupSession, hazRuntime, dryRun: false, disableAutoFlask: true, CancellationToken.None);
@@ -11859,11 +11874,602 @@ internal static class ScriptSelfTest
             var tick4b = svc.EvaluateSingleTick(snap4b, world, arbiter, spec, session4b, rt4b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
             Assert(tick4b.Trace.MovementInitiator != "corner_breakout_roll",
                 $"Part 4b: Corner-trapped at safe dist=46.7 must NEVER fire corner_breakout_roll, got kind={tick4b.Trace.ChosenKind} init={tick4b.Trace.MovementInitiator}");
+
+            // =========================================================================
+            // Part 5: Live Beira Blackbox Regressions (inc_20261225_152555_173_playerdeath.json)
+            // 5a: Player self-effect Metadata/Effects/Effect at dp=2.7 while Boss is idle at db=48 -> 0 hazards & Attack (no Space roll!)
+            // 5b: Static circle hazard (MDCarrionCroneWave / ServerEffect) 3.2 cells outside radius -> no exit=0ms walk_escape!
+            // 5c: Zero-effect RMB (role=clear) masks after 4 casts -> falls back to T (role=basic); working WandProjectileChaosbolt resets streak!
+            // 5d: approach_to_range A* obstacle detour around solid Clearfell wall (no 18-tick straight-line freeze)!
+            // 5e: Hostile Boss-summoned wolves (RottenWolfHagSummonedDead) remain combat-visible while PlayerSummoned stays excluded!
+            // 5f: BackgroundMessage live mode keeps 3D torso aiming & single-step minimal-weave (no double stutter-strafe)!
+            // =========================================================================
+            var beiraIdle = new Poe2Live.EntityDot(
+                Id: 184, Address: 0xB800, Grid: new NumVec2(142f, 60f),
+                World: new Vector3 { X = 142f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/Hags/UrchinHagBoss@2",
+                HpCur: 180, HpMax: 464, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, ModelHeightWorld: 100f);
+            var selfParticleAtFeet = new Poe2Live.EntityDot(
+                Id: 0xC00002A3u, Address: 0, Grid: new NumVec2(102.7f, 60f), World: default, // dp=2.7, db=39.3, Boss idle
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var selfEffSynth = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [beiraIdle, selfParticleAtFeet], playerAt100, velocityTracker: null);
+            Assert(selfEffSynth.Count == 0,
+                $"Part 5a1: Player/ambient Effect at dp=2.7 while Boss is idle 42 cells away must NOT synthesize BossEffect, got {selfEffSynth.Count}");
+
+            var beiraCasting = beiraIdle with { Action = shockwaveAct };
+            var castEffSynth = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [beiraCasting, selfParticleAtFeet], playerAt100, velocityTracker: null);
+            Assert(castEffSynth.Any(h => h.ShortName == "BossEffect"),
+                "Part 5a2: Same Effect at dp=2.7 while Boss IS casting must still synthesize BossEffect");
+
+            // 5b: Static MDCarrionCroneWave at d=12.0 (r=8.5, clearance=+3.5 > 2.2 static cap, inside old 4.9 margin) -> must Attack, NOT walk_escape(exit=0ms)!
+            var staticWave = new Poe2Live.EntityDot(
+                Id: 446, Address: 0, Grid: new NumVec2(112.0f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Monsters/InvisibleFire/MDCarrionCroneWave@2",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var farServerEff = new Poe2Live.EntityDot(
+                Id: 453, Address: 0, Grid: new NumVec2(109.0f, 60f), World: default, // ServerEffect r=6.0 -> clearance=+3.0 > 2.2
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/ServerEffect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var closeServerEff = farServerEff with { Id = 456, Grid = new NumVec2(102.1f, 60f) }; // d=2.1 -> inside r=6.0!
+            Assert(WorldModel.TryClassifyGroundHazard(farServerEff, out var srvRad, out _) && MathF.Abs(srvRad - 6.0f) < 0.1f,
+                $"Part 5b0: ServerEffect radius must be tightened to 6.0, got {srvRad:F1}");
+
+            var session5b = new POE2Radar.Overlay.Combat.CombatSessionState(7405, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var snap5b = snap4a with
+            {
+                Vitals = new Poe2Live.Vitals(78, 78, 86, 86, 0, 0),
+                Entities = [beiraIdle, selfParticleAtFeet, staticWave, farServerEff],
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5b = new T73DynamicRuntime(() => snap5b, mockInput, vClock);
+            var specBeiraMargin = spec with { OverrideHazardMargin = 4.9f };
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7405), 2, snap5b.PlayerGrid, snap5b.Vitals, snap5b.Entities, snap5b.Landmarks, snap5b.Terrain, null, null, null));
+            var tick5b = svc.EvaluateSingleTick(snap5b, world, arbiter, specBeiraMargin, session5b, rt5b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5b.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack,
+                $"Part 5b1: Self particle + static wave(clear=+3.5) + ServerEffect(clear=+3.0) must NOT fire exit=0ms dodge, must Attack; got {tick5b.Trace.ChosenKind} ({tick5b.Trace.ChosenReason})");
+
+            var snap5bClose = snap5b with { Entities = [beiraIdle, closeServerEff], CapturedAtUtc = vClock.UtcNow };
+            var rt5bClose = new T73DynamicRuntime(() => snap5bClose, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7405), 2, snap5bClose.PlayerGrid, snap5bClose.Vitals, snap5bClose.Entities, snap5bClose.Landmarks, snap5bClose.Terrain, null, null, null));
+            var tick5bClose = svc.EvaluateSingleTick(snap5bClose, world, arbiter, specBeiraMargin, session5b, rt5bClose, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5bClose.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape,
+                $"Part 5b2: Close ServerEffect at d=2.1 must still trigger HazardEscape, got {tick5bClose.Trace.ChosenKind}");
+
+            // 5c: Dead/unbound RMB (role=clear, priority=66) masks after 4 zero-effect casts and falls back to T (role=basic, priority=15),
+            // while a working 0-mana WandProjectileChaosbolt on RMB resets streak and stays unmasked!
+            var rotProfile = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
+            rotProfile.Id = "t74_rot_mask";
+            rotProfile.Rotation =
+            [
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Minion Command / Dot", Key = "RMB", Role = "clear", CooldownMs = 0, MinManaPct = 0f, MaxRange = 54f, HoldMs = 40, Priority = 66 },
+                new POE2Radar.Core.Combat.CombatSkillRule { Name = "Wand Basic", Key = "T", Role = "basic", CooldownMs = 0, MinManaPct = 0f, MaxRange = 54f, HoldMs = 40, Priority = 15 },
+            ];
+            var rotHub = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(rootDir, "hub_rot"));
+            rotHub.Profiles.Save(rotProfile);
+            rotHub.SetManualProfile(rotProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+            var rotSvc = new POE2Radar.Overlay.Combat.UnifiedCombatService(rotHub, vClock);
+            var session5c = new POE2Radar.Overlay.Combat.CombatSessionState(7406, vClock);
+            var snap5c = snap4a with
+            {
+                Vitals = new Poe2Live.Vitals(78, 78, 86, 86, 0, 0),
+                Entities = [beiraIdle],
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5c = new T73DynamicRuntime(() => snap5c, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7406), 2, snap5c.PlayerGrid, snap5c.Vitals, snap5c.Entities, snap5c.Landmarks, snap5c.Terrain, null, null, null));
+            vClock.Advance(TimeSpan.FromMilliseconds(500));
+            string? keyAfterDeadRmb = null;
+            for (int iter = 0; iter < 10; iter++)
+            {
+                snap5c = snap5c with { CapturedAtUtc = vClock.UtcNow };
+                var tk = rotSvc.EvaluateSingleTick(snap5c, world, arbiter, spec, session5c, rt5c, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+                if (tk.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tk.Trace.ChosenKey == "T")
+                {
+                    keyAfterDeadRmb = "T";
+                    break;
+                }
+                vClock.Advance(TimeSpan.FromMilliseconds(350));
+            }
+            Assert(keyAfterDeadRmb == "T" && session5c.CurrentlyMaskedSkillKeys.Contains("RMB"),
+                $"Part 5c1: Dead RMB (0 HP drop, 0 mana, 0 projectiles for 4 casts) must mask RMB and rotate to T, got key={keyAfterDeadRmb ?? "none"} streak={session5c.SkillZeroEffectStreak.GetValueOrDefault("RMB")} masked=[{string.Join(",", session5c.CurrentlyMaskedSkillKeys)}]");
+
+            // Working 0-mana WandProjectileChaosbolt on RMB must NEVER be masked!
+            var session5c2 = new POE2Radar.Overlay.Combat.CombatSessionState(7407, vClock);
+            uint boltId = 50000;
+            for (int iter = 0; iter < 6; iter++)
+            {
+                var bolt = new Poe2Live.EntityDot(
+                    Id: ++boltId, Address: 0, Grid: new NumVec2(115f, 60f), World: default,
+                    Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Projectiles/WandProjectileChaosbolt",
+                    HpCur: 0, HpMax: 0, Poi: false, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+                var snapBolt = snap5c with { Entities = [beiraIdle, bolt], CapturedAtUtc = vClock.UtcNow };
+                var rtBolt = new T73DynamicRuntime(() => snapBolt, mockInput, vClock);
+                world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7407), 2, snapBolt.PlayerGrid, snapBolt.Vitals, snapBolt.Entities, snapBolt.Landmarks, snapBolt.Terrain, null, null, null));
+                rotSvc.EvaluateSingleTick(snapBolt, world, arbiter, spec, session5c2, rtBolt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+                vClock.Advance(TimeSpan.FromMilliseconds(350));
+            }
+            Assert(!session5c2.CurrentlyMaskedSkillKeys.Contains("RMB"),
+                $"Part 5c2: Working 0-mana WandProjectileChaosbolt on RMB must NOT be masked, masked=[{string.Join(",", session5c2.CurrentlyMaskedSkillKeys)}]");
+
+            // 5c3: Non-monotonic random visual projectile IDs (e.g. 2999157219 -> 2589850849 -> 2512817133) MUST still register as new spawns,
+            // AND once RMB is proven working it must NEVER be falsely masked during subsequent misses/in-flight frames!
+            var session5c3 = new POE2Radar.Overlay.Combat.CombatSessionState(7412, vClock);
+            uint[] nonMonotonicIds = [2999157219u, 2589850849u, 2512817133u];
+            for (int iter = 0; iter < nonMonotonicIds.Length; iter++)
+            {
+                var bolt = new Poe2Live.EntityDot(
+                    Id: nonMonotonicIds[iter], Address: 0, Grid: new NumVec2(115f, 60f), World: default,
+                    Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Projectiles/WandProjectileChaosbolt",
+                    HpCur: 0, HpMax: 0, Poi: false, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+                var snapBolt = snap5c with { Entities = [beiraIdle, bolt], CapturedAtUtc = vClock.UtcNow };
+                var rtBolt = new T73DynamicRuntime(() => snapBolt, mockInput, vClock);
+                world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7412), 2, snapBolt.PlayerGrid, snapBolt.Vitals, snapBolt.Entities, snapBolt.Landmarks, snapBolt.Terrain, null, null, null));
+                rotSvc.EvaluateSingleTick(snapBolt, world, arbiter, spec, session5c3, rtBolt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+                vClock.Advance(TimeSpan.FromMilliseconds(350));
+            }
+            Assert(session5c3.ConfirmedWorkingSkillKeys.Contains("RMB")
+                && session5c3.SkillZeroEffectStreak.GetValueOrDefault("RMB") == 0
+                && !session5c3.CurrentlyMaskedSkillKeys.Contains("RMB"),
+                $"Part 5c3a: Non-monotonic WandProjectileChaosbolt IDs must be detected as new spawns and confirm RMB, confirmed=[{string.Join(",", session5c3.ConfirmedWorkingSkillKeys)}] streak={session5c3.SkillZeroEffectStreak.GetValueOrDefault("RMB")}");
+
+            // Follow with 6 consecutive missed/no-impact ticks (0 HP drop, 0 mana, 0 new projectiles): proven RMB must stay unmasked!
+            for (int iter = 0; iter < 6; iter++)
+            {
+                var snapMiss = snap5c with { Entities = [beiraIdle], CapturedAtUtc = vClock.UtcNow };
+                var rtMiss = new T73DynamicRuntime(() => snapMiss, mockInput, vClock);
+                world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7412), 2, snapMiss.PlayerGrid, snapMiss.Vitals, snapMiss.Entities, snapMiss.Landmarks, snapMiss.Terrain, null, null, null));
+                var tkMiss = rotSvc.EvaluateSingleTick(snapMiss, world, arbiter, spec, session5c3, rtMiss, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+                Assert(!(tkMiss.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tkMiss.Trace.ChosenKey == "T"),
+                    $"Part 5c3b: Proven-working RMB must never mask and fall back to empty T (iter={iter})");
+                vClock.Advance(TimeSpan.FromMilliseconds(350));
+            }
+            Assert(!session5c3.CurrentlyMaskedSkillKeys.Contains("RMB"),
+                $"Part 5c3b: Proven-working RMB must remain unmasked after misses, masked=[{string.Join(",", session5c3.CurrentlyMaskedSkillKeys)}]");
+
+            // 5d: approach_to_range A* obstacle detour around solid wall at x=112..116, y=48..72
+            var wallCells = Act1CombatBenchmark.CreateOpenArena(180, 140);
+            for (int y = 48; y <= 72; y++)
+                for (int x = 110; x <= 116; x++)
+                    wallCells[y * 180 + x] = 0;
+            var wallTerrain = new Poe2Live.TerrainData(wallCells, 180, 140);
+            var wallSnap = snap5c with
+            {
+                PlayerGrid = new NumVec2(100f, 60f),
+                Terrain = wallTerrain,
+            };
+            var approachWp = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeApproachWaypoint(
+                wallSnap, new NumVec2(160f, 60f), stopDist: 44f, maxStep: 16f, Array.Empty<GroundHazard>(), 3f, session5c2);
+            var wpGx = (int)MathF.Round(approachWp.X);
+            var wpGy = (int)MathF.Round(approachWp.Y);
+            Assert(wallTerrain.IsWalkable(wpGx, wpGy) && MathF.Abs(approachWp.Y - 60f) >= 2.0f,
+                $"Part 5d: approach_to_range must route around blocking wall via A* instead of straight into unwalkable wall, got wp={approachWp}");
+
+            // 5e: Hostile Boss-summoned wolves visible, player minions still non-combat
+            Assert(!Poe2Live.IsNonCombatMonsterMetadata("Metadata/Monsters/Wolves/RottenWolfHagSummonedDead@2")
+                && Poe2Live.IsNonCombatMonsterMetadata("Metadata/Monsters/Skeletons/PlayerSummoned/SkeletonWarriorPlayerSummoned@2"),
+                "Part 5e: Hostile Boss-summoned wolves must NOT be classified non-combat while PlayerSummoned stays excluded");
+
+            // 5f: BackgroundMessage live mode keeps minimal-weave (no double stutter-strafe after 2 attacks)
+            var bgInput = new T74BgMessageMockInput();
+            var bgArbiter = new InputArbiter(bgInput, vClock);
+            var session5f = new POE2Radar.Overlay.Combat.CombatSessionState(7408, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            var bgBoss = beiraIdle with { Grid = new NumVec2(134f, 60f), World = new Vector3 { X = 134f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f } };
+            var bgSnap = snap5c with { Entities = [bgBoss], CapturedAtUtc = vClock.UtcNow };
+            var bgRt = new T73DynamicRuntime(() => bgSnap, bgInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7408), 2, bgSnap.PlayerGrid, bgSnap.Vitals, bgSnap.Entities, bgSnap.Landmarks, bgSnap.Terrain, null, null, null));
+            session5f.AttacksSinceLastStrafe = 2; // Under old bug (minAttacksBeforeStrafe=2), this fired double stutter_strafe!
+            session5f.LastStutterStrafeUtc = vClock.UtcNow.AddSeconds(-2);
+            var tick5f = svc.EvaluateSingleTick(bgSnap, world, bgArbiter, spec, session5f, bgRt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5f.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && session5f.PendingStutterSubSteps == 0,
+                $"Part 5f: BackgroundMessage live mode must use minimal-weave (4 attacks before strafe, 0 pending substeps), got kind={tick5f.Trace.ChosenKind} pending={session5f.PendingStutterSubSteps}");
+
+            // 5g: Far Boss (dist=110 > effMaxRange) behind a wide forest wall -> MUST dispatch A* approach_to_range, NEVER freeze in los_blocked_no_reposition!
+            var wideWall = Act1CombatBenchmark.CreateOpenArena(240, 160);
+            for (int y = 20; y <= 140; y++)
+                for (int x = 135; x <= 142; x++)
+                    wideWall[y * 240 + x] = 0; // wide wall with open bypasses at y < 20 and y > 140
+            var wideTerrain = new Poe2Live.TerrainData(wideWall, 240, 160);
+            var farWallBoss = beiraIdle with
+            {
+                Grid = new NumVec2(210f, 80f),
+                World = new Vector3 { X = 210f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var snap5g = snap5c with
+            {
+                PlayerGrid = new NumVec2(100f, 80f),
+                PlayerWorld = new Vector3 { X = 100f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+                Entities = [farWallBoss],
+                Terrain = wideTerrain,
+                CameraMatrix = BuildT74Cam(100f, 80f),
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var session5g = new POE2Radar.Overlay.Combat.CombatSessionState(7409, vClock);
+            var rt5g = new T73DynamicRuntime(() => snap5g, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7409), 2, snap5g.PlayerGrid, snap5g.Vitals, snap5g.Entities, snap5g.Landmarks, snap5g.Terrain, null, null, null));
+            vClock.Advance(TimeSpan.FromMilliseconds(500));
+            var tick5g = svc.EvaluateSingleTick(snap5g, world, arbiter, spec with { SearchRadius = 220f }, session5g, rt5g, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5g.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach
+                && tick5g.Trace.MovementInitiator == "approach_to_range",
+                $"Part 5g: Far Boss (d=110) behind wide wall must use A* approach_to_range instead of freezing in los_blocked_no_reposition, got kind={tick5g.Trace.ChosenKind} reason={tick5g.Trace.ChosenReason}");
+
+            // 5h1: PoE2 PauseMenu containing "在記錄點重生" ("Respawn at Checkpoint") must classify as PauseMenu (not blinded by death exclusions),
+            // while actual DeathScreen containing "你已死亡" still returns Closed.
+            var pauseMenuZh = Poe2Live.ClassifyModalOverlayCandidate("", ["繼續遊戲", "選項", "在記錄點重生", "返回角色選擇", "返回登入畫面"], 44);
+            var deathOnlyZh = Poe2Live.ClassifyModalOverlayCandidate("", ["你已死亡", "在記錄點重生"], 94);
+            Assert(pauseMenuZh.IsOpen && pauseMenuZh.Kind == "PauseMenu" && !deathOnlyZh.IsOpen,
+                $"Part 5h1: PauseMenu with '在記錄點重生' must classify Open/PauseMenu while death screen stays Closed, got pause={pauseMenuZh} death={deathOnlyZh}");
+
+            // 5h2: No double-Esc when outer focus/modal guard already dismissed the modal!
+            var escTaps5h = 0;
+            var modalStillOpen5h = true;
+            var escInput5h = new T77PassiveCanvasMockInput(
+                onTap: vk => { if (vk == 0x1B) { escTaps5h++; modalStillOpen5h = false; } },
+                onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { }, onMouseClick: (_, _, _) => { });
+            var escArbiter5h = new InputArbiter(escInput5h, vClock);
+            ScriptGameSnapshot Make5h2Snap() => snap5c with
+            {
+                ModalOverlay = modalStillOpen5h ? new Poe2Live.ModalOverlayInfo(true, "記錄點", "Checkpoint", 31) : Poe2Live.ModalOverlayInfo.Closed,
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5h2 = new T73DynamicRuntime(Make5h2Snap, escInput5h, vClock);
+            var session5h2 = new POE2Radar.Overlay.Combat.CombatSessionState(7410, vClock);
+            // Simulate an outer guard inside ensureFocused that already pressed Esc #1 and closed the modal:
+            bool OuterFocusClosesModal(string desc) { escTaps5h++; modalStillOpen5h = false; return true; }
+            var tick5h2 = svc.EvaluateSingleTick(Make5h2Snap(), world, escArbiter5h, spec, session5h2, rt5h2,
+                dryRun: false, disableAutoFlask: true, CancellationToken.None, ensureFocused: OuterFocusClosesModal);
+            Assert(escTaps5h == 1 && tick5h2.Trace.ChosenReason.Contains("modal_dismiss_already_closed", StringComparison.Ordinal),
+                $"Part 5h2: Bucket 0 must re-check snapshot after ensureFocused and NEVER double-tap Esc into PauseMenu (taps={escTaps5h}, reason={tick5h2.Trace.ChosenReason})");
+
+            // 5h3: Anti-16-cell oscillation + Checkpoint keepout avoidance in ComputeApproachWaypoint:
+            // Wall sits 24 cells ahead (> maxStep=16), so 16-cell directGoal has clear LOS, while full target at x=170 is wall-blocked -> MUST still route around wall via A*!
+            var midWallCells = Act1CombatBenchmark.CreateOpenArena(200, 140);
+            for (int y = 42; y <= 78; y++)
+                for (int x = 124; x <= 128; x++)
+                    midWallCells[y * 200 + x] = 0;
+            var midWallTerrain = new Poe2Live.TerrainData(midWallCells, 200, 140);
+            var midWallSnap = snap5c with { PlayerGrid = new NumVec2(100f, 60f), Terrain = midWallTerrain };
+            var wpNoOsc = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeApproachWaypoint(
+                midWallSnap, new NumVec2(170f, 60f), stopDist: 44f, maxStep: 16f, Array.Empty<GroundHazard>(), 3f, session5h2);
+            Assert(MathF.Abs(wpNoOsc.Y - 60f) >= 2.0f,
+                $"Part 5h3a: Wall 24 cells ahead (>16 step) must still trigger A* detour (not greedy 16-cell walk into wall), got wp={wpNoOsc}");
+            var openSnap5h = snap5c with { PlayerGrid = new NumVec2(100f, 60f), Terrain = new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(180, 140), 180, 140) };
+            var cpKeepout = new NumVec2(110f, 60f);
+            var wpAvoidCp = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeApproachWaypoint(
+                openSnap5h, new NumVec2(160f, 60f), stopDist: 44f, maxStep: 16f, Array.Empty<GroundHazard>(), 3f, session5h2, keepoutPoints: [cpKeepout]);
+            Assert(NumVec2.Distance(wpAvoidCp, cpKeepout) >= 8.0f,
+                $"Part 5h3b: Approach waypoint must steer around Checkpoint keepout (>=8 cells clearance), got wp={wpAvoidCp} dist={NumVec2.Distance(wpAvoidCp, cpKeepout):F1}");
+
+            // 5h4: Incoming Boss projectile (CarrionCroneIceSpear) must have ThreatWeight >= 2.5 so frame-1 spawn retains full effHazardMargin!
+            var iceSpearDot = new Poe2Live.EntityDot(
+                Id: 9090, Address: 0, Grid: new NumVec2(110f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Projectiles/CarrionCroneIceSpear",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var isHaz = WorldModel.TryClassifyGroundHazard(iceSpearDot, out var spearRad, out var spearWeight);
+            Assert(isHaz && spearWeight >= 2.5f,
+                $"Part 5h4: CarrionCroneIceSpear must classify with ThreatWeight >= 2.5 for full frame-1 hazard margin, got ok={isHaz} rad={spearRad:F1} weight={spearWeight:F2}");
+
+            // 5i: Non-Boss summoned wolf add at dist=18.5 during Boss fight must be attacked (effMinRange capped at 15, NOT kited endlessly at 28 -> AOI drift!)
+            var closeWolf = new Poe2Live.EntityDot(
+                Id: 359, Address: 0x3590, Grid: new NumVec2(118.5f, 60f),
+                World: new Vector3 { X = 118.5f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/Wolves/RottenWolfHagSummonedDead@2",
+                HpCur: 20, HpMax: 20, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, ModelHeightWorld: 50f);
+            var farBeira5i = beiraIdle with
+            {
+                Grid = new NumVec2(142f, 60f),
+                World = new Vector3 { X = 142f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var snap5i = snap5c with { PlayerGrid = new NumVec2(100f, 60f), Entities = [farBeira5i, closeWolf], CapturedAtUtc = vClock.UtcNow };
+            var rt5i = new T73DynamicRuntime(() => snap5i, mockInput, vClock);
+            var session5i = new POE2Radar.Overlay.Combat.CombatSessionState(7411, vClock)
+            {
+                SessionOverrideProfile = profile,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7411), 2, snap5i.PlayerGrid, snap5i.Vitals, snap5i.Entities, snap5i.Landmarks, snap5i.Terrain, null, null, null));
+            var tick5i = svc.EvaluateSingleTick(snap5i, world, arbiter, spec, session5i, rt5i, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5i.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack
+                && tick5i.Trace.PrimaryTargetId == closeWolf.Id,
+                $"Part 5i: Summoned wolf at dist=18.5 during Boss fight must be attacked (not kited endlessly at minRange=28), got kind={tick5i.Trace.ChosenKind} target={tick5i.Trace.PrimaryTargetId} reason={tick5i.Trace.ChosenReason}");
+
+            // 5j: Beira's shotgun ice shard volley (HagBossIceShard) must classify as ProjectileHazard (weight=2.5 > 2.2 for full margin, radius=7.5 <= 8.5 so 13-shard volleys don't paint the whole arena no_safe_hazard_exit!)
+            var iceShardDot = new Poe2Live.EntityDot(
+                Id: 9091, Address: 0, Grid: new NumVec2(110f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Projectiles/HagBossIceShard",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var isShardHaz = WorldModel.TryClassifyGroundHazard(iceShardDot, out var shardRad, out var shardWeight);
+            Assert(isShardHaz && shardWeight >= 2.5f && shardRad <= 8.5f,
+                $"Part 5j: HagBossIceShard must keep full margin (weight>=2.5) with tight projectile radius (<=8.5) to prevent no_safe_hazard_exit, got ok={isShardHaz} rad={shardRad:F1} weight={shardWeight:F2}");
+
+            // 5k1: Live regression from inc_20261226_005240_205_playerdeath.json (out_of_range / Approach Dead Zone):
+            //      Target at dist=58.2 (with wolf at d=23.2 like F[30]) AND dist=145 (like F[180]) when R is masked
+            //      and Q/RMB have MaxRange=56 MUST dispatch Approach (approach_to_range), NEVER freeze in WaitCooldownOrMana!
+            var arena5k = new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(300, 160), 300, 160);
+            var profile5k = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
+            var session5k1 = new POE2Radar.Overlay.Combat.CombatSessionState(7412, vClock)
+            {
+                SessionOverrideProfile = profile5k,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+            };
+            session5k1.SkillMaskedUntilUtc["R"] = vClock.UtcNow.AddSeconds(30);
+            var beira5k1a = beiraIdle with
+            {
+                Grid = new NumVec2(158.2f, 60f),
+                World = new Vector3 { X = 158.2f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var sideWolf5k1 = closeWolf with
+            {
+                Id = 400,
+                Grid = new NumVec2(118f, 74.5f), // ~23.1 cells SE of player (100,60), close enough to block naive straight approach
+                World = new Vector3 { X = 118f * Poe2.WorldToGridRatio, Y = 74.5f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var snap5k1a = snap5c with
+            {
+                PlayerGrid = new NumVec2(100f, 60f),
+                PlayerWorld = new Vector3 { X = 100f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Entities = [beira5k1a, sideWolf5k1],
+                Terrain = arena5k,
+                CameraMatrix = BuildT74Cam(100f, 60f),
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5k1a = new T73DynamicRuntime(() => snap5k1a, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7412), 2, snap5k1a.PlayerGrid, snap5k1a.Vitals, snap5k1a.Entities, snap5k1a.Landmarks, snap5k1a.Terrain, null, null, null));
+            var tick5k1a = svc.EvaluateSingleTick(snap5k1a, world, arbiter, spec with { SearchRadius = 220f }, session5k1, rt5k1a, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k1a.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach
+                && tick5k1a.Trace.MovementInitiator == "approach_to_range",
+                $"Part 5k1a: Target at dist=58.2 with masked R & side wolf must dispatch Approach (approach_to_range), NEVER WaitCooldownOrMana, got kind={tick5k1a.Trace.ChosenKind} init={tick5k1a.Trace.MovementInitiator} reason={tick5k1a.Trace.ChosenReason}");
+
+            // 5k1b: Far target at dist=145 with masked R -> MUST dispatch Approach (approach_to_range)!
+            var beira5k1b = beiraIdle with
+            {
+                Grid = new NumVec2(245f, 60f),
+                World = new Vector3 { X = 245f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var snap5k1b = snap5k1a with { Entities = [beira5k1b, sideWolf5k1], CapturedAtUtc = vClock.UtcNow };
+            var rt5k1b = new T73DynamicRuntime(() => snap5k1b, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7412), 2, snap5k1b.PlayerGrid, snap5k1b.Vitals, snap5k1b.Entities, snap5k1b.Landmarks, snap5k1b.Terrain, null, null, null));
+            var tick5k1b = svc.EvaluateSingleTick(snap5k1b, world, arbiter, spec with { SearchRadius = 220f }, session5k1, rt5k1b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k1b.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach
+                && tick5k1b.Trace.MovementInitiator == "approach_to_range",
+                $"Part 5k1b: Target at dist=145 with masked R must dispatch Approach (approach_to_range), got kind={tick5k1b.Trace.ChosenKind} init={tick5k1b.Trace.MovementInitiator} reason={tick5k1b.Trace.ChosenReason}");
+
+            // 5k1c: Even with OverrideMaxRange=65 > usable skill MaxRange=56, dist=58.2 MUST still dispatch Approach (never WaitCooldownOrMana)!
+            var tick5k1c = svc.EvaluateSingleTick(snap5k1a, world, arbiter, spec with { SearchRadius = 220f, OverrideMaxRange = 65f }, session5k1, rt5k1a, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k1c.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach
+                && tick5k1c.Trace.MovementInitiator == "approach_to_range",
+                $"Part 5k1c: Target at dist=58.2 with OverrideMaxRange=65 > skill MaxRange=56 must dispatch Approach, got kind={tick5k1c.Trace.ChosenKind} reason={tick5k1c.Trace.ChosenReason}");
+
+            // 5k2: Boss Arena Tether / Tangential-Inward Bias:
+            //      5k2a: Hazard escape during Boss fight when player is already at dist=65 from Boss MUST pick a safe
+            //            tangential/inward exit rather than retreating radially outward to dist=80+!
+            var bossPos5k2 = new NumVec2(100f, 60f);
+            var player5k2 = new NumVec2(165f, 60f);
+            var spike5k2 = new GroundHazard(
+                EntityId: 9501, Metadata: "Metadata/Effects/Spells/monsters_effects/Act1_FOUR/CarrionCrone/IceSpike",
+                ShortName: "IceSpike", Grid: new NumVec2(163f, 60f), Radius: 10f, DistanceFromPlayer: 2f, ThreatWeight: 3.2f,
+                Shape: HazardShapeKind.Circle, TimeToImpactMs: 180f);
+            var esc5k2 = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                player5k2, arena5k, [spike5k2], spike5k2, [bossPos5k2],
+                profile5k.Range, profile5k.Evasion, canDodgeRoll: true, bossAnchorPos: bossPos5k2);
+            var escBossDist5k2 = NumVec2.Distance(esc5k2.TargetGrid, bossPos5k2);
+            Assert(esc5k2.Kind is POE2Radar.Core.Combat.PositioningMoveKind.WalkKite or POE2Radar.Core.Combat.PositioningMoveKind.RollEscape
+                && esc5k2.IsHazardSafe
+                && escBossDist5k2 <= 65.5f,
+                $"Part 5k2a: Hazard escape at dist=65 from Boss must pick safe tangential/inward exit (<=65.5), NOT retreat radially outward to 80+, got kind={esc5k2.Kind} target={esc5k2.TargetGrid} bossDist={escBossDist5k2:F1}");
+
+            //      5k2b: Emergency kite/roll vs wild add while far (>70 cells) from Boss arena must NEVER roll radially away from Boss!
+            var farPlayer5k2 = new NumVec2(238f, 60f); // dist=138 from bossPos5k2=(100,60)
+            var closeWild5k2 = new NumVec2(233f, 62f); // dist=5.4 SW of player
+            var kite5k2 = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                farPlayer5k2, arena5k, Array.Empty<GroundHazard>(), [closeWild5k2], closeWild5k2,
+                profile5k.Range, profile5k.Evasion, emergencyLowHp: true, canDodgeRoll: true, bossAnchorPos: bossPos5k2);
+            var kiteBossDist5k2 = NumVec2.Distance(kite5k2.TargetGrid, bossPos5k2);
+            Assert(kite5k2.Kind is POE2Radar.Core.Combat.PositioningMoveKind.WalkKite or POE2Radar.Core.Combat.PositioningMoveKind.RollEscape
+                && kiteBossDist5k2 <= NumVec2.Distance(farPlayer5k2, bossPos5k2) + 2.0f,
+                $"Part 5k2b: Emergency kite vs wild add at dist=138 from Boss must move tangentially/inward (not roll outward away from Boss), got kind={kite5k2.Kind} target={kite5k2.TargetGrid} bossDist={kiteBossDist5k2:F1}");
+
+            // 5k3: boss_temp_missing_wait Motionless Freeze Under Fire:
+            //      When tracked Boss temporarily disappears from AOI (<1200ms) while a hostile mob is at dist=6,
+            //      OR drifted >70 cells from LastKnownBossGrid, OR standing in hazard, EvaluateSingleTick MUST NOT freeze in WaitMissing!
+            var session5k3 = new POE2Radar.Overlay.Combat.CombatSessionState(7413, vClock)
+            {
+                SessionOverrideProfile = profile5k,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+                TrackedTargetId = beiraIdle.Id,
+                TrackedTargetName = "UrchinHagBoss",
+                TrackedTargetMissingSinceUtc = vClock.UtcNow.AddMilliseconds(-150),
+                LastKnownBossGrid = new NumVec2(100f, 60f),
+            };
+            session5k3.SeenAliveEnemyIds.Add(beiraIdle.Id);
+            session5k3.LastSeenEnemyHp[beiraIdle.Id] = 388;
+
+            var wildUrchin5k3 = new Poe2Live.EntityDot(
+                Id: 321, Address: 0x3210, Grid: new NumVec2(126f, 60f),
+                World: new Vector3 { X = 126f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/Urchins/MeleeUrchin1@2",
+                HpCur: 13, HpMax: 13, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, ModelHeightWorld: 50f);
+            var snap5k3a = snap5k1a with
+            {
+                PlayerGrid = new NumVec2(120f, 60f),
+                PlayerWorld = new Vector3 { X = 120f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Entities = [wildUrchin5k3], // Tracked Boss absent (TemporarilyMissing), hostile mob at dist=6!
+                CameraMatrix = BuildT74Cam(120f, 60f),
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5k3a = new T73DynamicRuntime(() => snap5k3a, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7413), 2, snap5k3a.PlayerGrid, snap5k3a.Vitals, snap5k3a.Entities, snap5k3a.Landmarks, snap5k3a.Terrain, null, null, null));
+            var tick5k3a = svc.EvaluateSingleTick(snap5k3a, world, arbiter, spec with { SearchRadius = 220f }, session5k3, rt5k3a, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k3a.Trace.ChosenKind != POE2Radar.Core.Combat.CombatDecisionKind.WaitMissing
+                && tick5k3a.Trace.ChosenKind is POE2Radar.Core.Combat.CombatDecisionKind.Kite or POE2Radar.Core.Combat.CombatDecisionKind.Attack or POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape,
+                $"Part 5k3a: TemporarilyMissing Boss with hostile mob at dist=6 must NOT freeze in WaitMissing (must kite/attack), got kind={tick5k3a.Trace.ChosenKind} reason={tick5k3a.Trace.ChosenReason}");
+
+            // 5k3b: TemporarilyMissing Boss after drifting >70 cells (dist=120) with no close adds -> MUST approach LastKnownBossGrid!
+            var snap5k3b = snap5k3a with
+            {
+                PlayerGrid = new NumVec2(220f, 60f),
+                PlayerWorld = new Vector3 { X = 220f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio, Z = 0f },
+                Entities = Array.Empty<Poe2Live.EntityDot>(),
+                CameraMatrix = BuildT74Cam(220f, 60f),
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5k3b = new T73DynamicRuntime(() => snap5k3b, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7413), 2, snap5k3b.PlayerGrid, snap5k3b.Vitals, snap5k3b.Entities, snap5k3b.Landmarks, snap5k3b.Terrain, null, null, null));
+            var tick5k3b = svc.EvaluateSingleTick(snap5k3b, world, arbiter, spec with { SearchRadius = 220f }, session5k3, rt5k3b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k3b.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach
+                && tick5k3b.Trace.MovementInitiator == "reengage_missing_boss",
+                $"Part 5k3b: TemporarilyMissing Boss after >70-cell drift must move back to LastKnownBossGrid (not WaitMissing), got kind={tick5k3b.Trace.ChosenKind} init={tick5k3b.Trace.MovementInitiator} reason={tick5k3b.Trace.ChosenReason}");
+
+            // 5k3c: TemporarilyMissing Boss while standing inside a ground hazard -> MUST dodge (HazardEscape), NEVER WaitMissing!
+            var hazEnt5k3c = new Poe2Live.EntityDot(
+                Id: 9601, Address: 0, Grid: new NumVec2(120f, 60f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Spells/monsters_effects/Act1_FOUR/CarrionCrone/IceSpike",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var snap5k3c = snap5k3a with { Entities = [hazEnt5k3c], CapturedAtUtc = vClock.UtcNow };
+            var rt5k3c = new T73DynamicRuntime(() => snap5k3c, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7413), 2, snap5k3c.PlayerGrid, snap5k3c.Vitals, snap5k3c.Entities, snap5k3c.Landmarks, snap5k3c.Terrain, null, null, null));
+            var tick5k3c = svc.EvaluateSingleTick(snap5k3c, world, arbiter, spec with { SearchRadius = 220f }, session5k3, rt5k3c, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5k3c.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape,
+                $"Part 5k3c: TemporarilyMissing Boss while standing in IceSpike hazard must dispatch HazardEscape (not WaitMissing), got kind={tick5k3c.Trace.ChosenKind} reason={tick5k3c.Trace.ChosenReason}");
+
+            // 5l1: Live R8 regression from inc_20261226_013518_810_playerdeath.json (traces[105..118]):
+            //      5l1a: Surrounded by 3 non-Boss wolves at dist 3.5..6.8 inside MDCarrionCroneWave (exit > ttc)
+            //            with open safe ground outside -> MUST escalate to RollEscape (Space), NOT stuck walk_escape!
+            var p5l1 = new NumVec2(125.5f, 100.1f);
+            var boss5l1 = new NumVec2(107.5f, 86.1f); // dist=22.8 (exact R8 Beira geometry)
+            var wolves5l1 = new[]
+            {
+                new NumVec2(126.2f, 103.5f), // d=3.5 S
+                new NumVec2(122.0f, 95.8f),  // d=5.5 NW
+                new NumVec2(130.0f, 98.8f),  // d=4.7 ENE
+            };
+            var mobs5l1 = new[] { boss5l1, wolves5l1[0], wolves5l1[1], wolves5l1[2] };
+            var wave5l1 = new GroundHazard(
+                EntityId: 441, Metadata: "Metadata/Monsters/InvisibleFire/MDCarrionCroneWave@2",
+                ShortName: "MDCarrionCroneWave", Grid: new NumVec2(125.5f, 100.1f), Radius: 8.5f, DistanceFromPlayer: 0f,
+                ThreatWeight: 2.0f, Shape: HazardShapeKind.Circle, TimeToImpactMs: 180f);
+            var esc5l1a = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                p5l1, arena5k, [wave5l1], wave5l1, mobs5l1,
+                profile5k.Range, profile5k.Evasion, canDodgeRoll: true, bossAnchorPos: boss5l1);
+            Assert(esc5l1a.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape
+                && esc5l1a.IsHazardSafe
+                && esc5l1a.LandingMinMonsterDist >= 8f,
+                $"Part 5l1a: Surrounded by 3 non-Boss wolves inside MDCarrionCroneWave (exit>ttc) must choose RollEscape (Space) into open ground, got kind={esc5l1a.Kind} minMob={esc5l1a.LandingMinMonsterDist:F1} reason={esc5l1a.Reason}");
+
+            //      5l1b: Stalled walk_escape inside BossEffect while surrounded by 3 wolves MUST escalate to Space roll via EvaluateSingleTick!
+            var session5l1b = new POE2Radar.Overlay.Combat.CombatSessionState(7414, vClock)
+            {
+                SessionOverrideProfile = profile5k,
+                SessionOverrideSource = POE2Radar.Core.Combat.CombatConfigSource.ManualOverride,
+                LastWalkEscapeOriginGrid = p5l1,
+                LastWalkEscapeUtc = vClock.UtcNow.AddMilliseconds(-180),
+            };
+            var beira5l1b = beiraIdle with
+            {
+                Grid = boss5l1,
+                World = new Vector3 { X = boss5l1.X * Poe2.WorldToGridRatio, Y = boss5l1.Y * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var wolfEnts5l1 = wolves5l1.Select((wp, idx) => closeWolf with
+            {
+                Id = (uint)(429 + idx),
+                Grid = wp,
+                World = new Vector3 { X = wp.X * Poe2.WorldToGridRatio, Y = wp.Y * Poe2.WorldToGridRatio, Z = 0f },
+            }).ToArray();
+            var waveEnt5l1 = new Poe2Live.EntityDot(
+                Id: 441, Address: 0, Grid: p5l1, World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Monsters/InvisibleFire/MDCarrionCroneWave@2",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var snap5l1b = snap5k1a with
+            {
+                PlayerGrid = p5l1,
+                PlayerWorld = new Vector3 { X = p5l1.X * Poe2.WorldToGridRatio, Y = p5l1.Y * Poe2.WorldToGridRatio, Z = 0f },
+                Entities = [beira5l1b, wolfEnts5l1[0], wolfEnts5l1[1], wolfEnts5l1[2], waveEnt5l1],
+                CameraMatrix = BuildT74Cam(p5l1.X, p5l1.Y),
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var rt5l1b = new T73DynamicRuntime(() => snap5l1b, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_2", 0x7414), 2, snap5l1b.PlayerGrid, snap5l1b.Vitals, snap5l1b.Entities, snap5l1b.Landmarks, snap5l1b.Terrain, null, null, null));
+            var tick5l1b = svc.EvaluateSingleTick(snap5l1b, world, arbiter, spec with { SearchRadius = 220f }, session5l1b, rt5l1b, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tick5l1b.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.HazardEscape
+                && tick5l1b.Trace.ChosenKey == "Space",
+                $"Part 5l1b: Stalled walk_escape while surrounded by 3 wolves inside wave hazard must escalate to Space roll, got kind={tick5l1b.Trace.ChosenKind} key={tick5l1b.Trace.ChosenKey} reason={tick5l1b.Trace.ChosenReason}");
+
+            //      5l1c: Swept CCD invariant preserved — must NEVER roll through a Boss positioned directly in the escape corridor!
+            var corrCells5l1 = new byte[160 * 120];
+            for (int y = 55; y <= 65; y++)
+                for (int x = 98; x <= 140; x++)
+                    corrCells5l1[y * 160 + x] = 1; // horizontal corridor dead-ended at x=98 (only exit is East past Boss!)
+            var corrTerr5l1 = new Poe2Live.TerrainData(corrCells5l1, 160, 120);
+            var bossBlocking5l1 = new NumVec2(107f, 60f); // Boss 7 cells East of player at (100,60)
+            var slam5l1c = new GroundHazard(
+                EntityId: 9511, Metadata: "Metadata/Effects/Spells/ground_effects/IceExplosion",
+                ShortName: "IceExplosion", Grid: new NumVec2(100f, 60f), Radius: 8f, DistanceFromPlayer: 0f,
+                ThreatWeight: 3.5f, Shape: HazardShapeKind.Circle, TimeToImpactMs: 180f);
+            var esc5l1c = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                new NumVec2(100f, 60f), corrTerr5l1, [slam5l1c], slam5l1c, [bossBlocking5l1],
+                profile5k.Range, profile5k.Evasion, canDodgeRoll: true, bossAnchorPos: bossBlocking5l1,
+                forceRollEscalation: true);
+            Assert(esc5l1c.Kind != POE2Radar.Core.Combat.PositioningMoveKind.RollEscape,
+                $"Part 5l1c: Must NEVER Space-roll through Boss personal body (CCD invariant, even with forceRollEscalation), got kind={esc5l1c.Kind} target={esc5l1c.TargetGrid}");
+
+            // 5l2: Live R8 regression (traces[73..84] approach_to_range widening 57.4->105.9):
+            //      When stalled on a tree/rock snag directly ahead of Boss (dist=80), ComputeApproachWaypoint must pick
+            //      an open flanking detour that strictly REDUCES distance to Boss (never retreating outward > 80)!
+            var snagCells5l2 = Act1CombatBenchmark.CreateOpenArena(220, 140);
+            for (int y = 56; y <= 64; y++)
+                for (int x = 104; x <= 108; x++)
+                    snagCells5l2[y * 220 + x] = 0; // tree/rock snag 4 cells East of player (100,60)
+            var snagTerr5l2 = new Poe2Live.TerrainData(snagCells5l2, 220, 140);
+            var snagSnap5l2 = snap5k1a with { PlayerGrid = new NumVec2(100f, 60f), Terrain = snagTerr5l2 };
+            var boss5l2 = new NumVec2(180f, 60f); // dist=80 East
+            var session5l2 = new POE2Radar.Overlay.Combat.CombatSessionState(7415, vClock)
+            {
+                LastApproachOriginGrid = new NumVec2(100f, 60f),
+                LastApproachTargetDist = 80f,
+                ConsecutiveStalledApproaches = 1,
+            };
+            var wp5l2 = POE2Radar.Overlay.Combat.UnifiedCombatService.ComputeApproachWaypoint(
+                snagSnap5l2, boss5l2, stopDist: 46f, maxStep: 16f, Array.Empty<GroundHazard>(), 3f, session5l2);
+            var wpDist5l2 = NumVec2.Distance(wp5l2, boss5l2);
+            var wpOpen5l2 = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeOpenSpaceScore(snagTerr5l2, wp5l2);
+            Assert(snagTerr5l2.IsWalkable((int)MathF.Round(wp5l2.X), (int)MathF.Round(wp5l2.Y))
+                && wpDist5l2 < 78f
+                && wpOpen5l2 >= 0.45f,
+                $"Part 5l2: Stalled approach_to_range on a snag must pick an open forward detour reducing Boss distance (<78, open>=0.45), NEVER retreat outward, got wp={wp5l2} dist={wpDist5l2:F1} open={wpOpen5l2:F2}");
         }
         finally
         {
             try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
         }
+    }
+
+    private sealed class T74BgMessageMockInput : IScriptInput
+    {
+        public InputCapabilities Capabilities => InputCapabilities.BackgroundMsg;
+        public void KeyDown(ushort vk) { }
+        public void KeyUp(ushort vk) { }
+        public void Tap(ushort vk, int holdMs, CancellationToken ct) { }
+        public void MouseMove(int screenX, int screenY) { }
+        public void MouseDown(MouseButton button) { }
+        public void MouseUp(MouseButton button) { }
+        public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct) { }
+        public void ReleaseAll() { }
     }
 
     /// <summary>
@@ -12170,10 +12776,2063 @@ internal static class ScriptSelfTest
             var status = engine.GetStatus();
             Assert(status.LastError == null, $"Part 4e: Mission DSL script threw error: {status.LastError}");
             Assert(storage.GetState("t76_ok", false) is true, "Part 4f: All Mission DSL top-level verbs (NavTo/LootNearby/AllocatePassives/RunMission) must execute cleanly");
+
+            // Part 4g: Every standalone per-action live test script (test_01..test_09) must pass Jint syntax & Dry-Run E2E
+            Assert(ActionTestScripts.All.Length == 9, $"Part 4g: Expected 9 standalone action test scripts, got {ActionTestScripts.All.Length}");
+            foreach (var (sName, _) in ActionTestScripts.All)
+            {
+                var sCode = storage.Read(sName);
+                Assert(!string.IsNullOrWhiteSpace(sCode), $"Part 4g: Built-in action test script '{sName}' was not seeded");
+                Assert(!sCode!.Contains("Array.isArray(", StringComparison.Ordinal), $"Part 4g: '{sName}' must not call Array.isArray()");
+                var sSyn = ScriptEngine.ValidateSyntax(sCode);
+                Assert(sSyn.Ok, $"Part 4g: Syntax error in '{sName}' at {sSyn.Line}:{sSyn.Column}: {sSyn.Error}");
+                Assert(engine.RunFile(sName, dryRun: true), $"Part 4g: Failed to start '{sName}'");
+                Assert(engine.WaitForExit(8000), $"Part 4g: '{sName}' timed out in dry-run");
+                var sSt = engine.GetStatus();
+                Assert(sSt.LastError == null, $"Part 4g: '{sName}' threw JS error: {sSt.LastError}");
+            }
+
+            // Part 4h: Regression test for live G1_town EnterZone bug:
+            // Nearby NPC "ClearfellPosting1" must NOT hijack EnterZone("Clearfell|G1_2|皆伐荒野|皆伐"),
+            // Transition entity enriched with "@G1_2|皆伐" must be selected, and repeated step failures must fail fast (ok=false).
+            var townWalk = new byte[100 * 100];
+            Array.Fill(townWalk, (byte)1);
+            var townTerrain = new Poe2Live.TerrainData(townWalk, 100, 100);
+            var curAreaCode = "G1_town";
+            uint curAreaHash = 0x7601;
+            var townLogs = new List<string>();
+            var t76Input = new T77PassiveCanvasMockInput(
+                onTap: _ => { },
+                onMouseMove: (_, _) => { },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (_, _, _) => { curAreaCode = "G1_2"; curAreaHash = 0x7602; });
+            var t76Clock = new VirtualClock(t0);
+            var t76Rt = new T73DynamicRuntime(() => new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: curAreaCode, AreaLevel: 2, AreaHash: curAreaHash, MapVisible: false,
+                PlayerGrid: new NumVec2(50f, 50f), PlayerWorld: new Vector3 { X = 50f * Poe2.WorldToGridRatio, Y = 50f * Poe2.WorldToGridRatio },
+                PlayerName: "WitchT76", PlayerLevel: 2,
+                Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                Entities:
+                [
+                    // Decoy town NPC closer to player whose name contains "Clearfell" (exact live G1_town entity #103!)
+                    new Poe2Live.EntityDot(103, 0x103, new NumVec2(52f, 50f), new Vector3 { X = 52f * Poe2.WorldToGridRatio, Y = 50f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/ClearfellPosting1", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    // Decoy CLOSED/untargetable gate closer to player (exact live G1_town entity #16, Targetable+0x69==0!)
+                    new Poe2Live.EntityDot(16, 0x16, new NumVec2(56f, 50f), new Vector3 { X = 56f * Poe2.WorldToGridRatio, Y = 50f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_2|皆伐", 0, 0, true, 0, Poe2Live.Rarity.NonMonster, false, IsTargetable: false),
+                    // Real OPEN AreaTransition enriched via AreaTransition+0x48 -> WorldAreaRow ("G1_2|皆伐") (exact live G1_town #18!)
+                    new Poe2Live.EntityDot(18, 0x18, new NumVec2(64f, 50f), new Vector3 { X = 64f * Poe2.WorldToGridRatio, Y = 50f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_2|皆伐", 0, 0, true, 0, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: townTerrain,
+                ExploredCount: 100,
+                IsCellExplored: static (_, _) => true,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080), t76Input, t76Clock);
+            var t76Api = new ScriptHostApi(t76Rt, storage, msg => townLogs.Add(msg), _ => { }, dryRun: false, CancellationToken.None);
+            Assert(ScriptHostContext.ShortName("Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_2|皆伐") == "AreaTransition_Animate",
+                "Part 4h1: ShortName must keep stripping @destination suffix so nameplate matching stays intact");
+            var matchedTrans = t76Api.World.findTransitions("Clearfell|G1_2|皆伐荒野|皆伐");
+            Assert(matchedTrans.Length == 1 && matchedTrans[0].id == 18,
+                $"Part 4h2: findTransitions must skip closed #16 and match open targetable Transition #18 (@G1_2|皆伐), got count={matchedTrans.Length} firstId={(matchedTrans.Length > 0 ? matchedTrans[0].id : 0)}");
+            var ezRes = t76Api.Mission.enterZone("Clearfell|G1_2|皆伐荒野|皆伐");
+            Assert(ezRes?.GetType().GetProperty("ok")?.GetValue(ezRes) is true && curAreaCode == "G1_2",
+                $"Part 4h3: EnterZone must bypass ClearfellPosting1 NPC and closed #16, entering open Transition #18 into G1_2 (area={curAreaCode}, logs={string.Join(" | ", townLogs)})");
+
+            // Failing step in RunMission must stop fast (<=3 attempts) with ok=false instead of silently spinning 40 passes
+            curAreaCode = "G1_2";
+            var failRun = t76Api.Mission.run(new object[]
+            {
+                new Dictionary<string, object?> { ["zone"] = "G1_2", ["action"] = "UnknownBrokenVerb", ["target"] = "X" },
+            }, new Dictionary<string, object?> { ["maxPasses"] = 40 });
+            var failOk = failRun?.GetType().GetProperty("ok")?.GetValue(failRun) is true;
+            var failExec = Convert.ToInt32(failRun?.GetType().GetProperty("executed")?.GetValue(failRun) ?? 99);
+            var failReason = failRun?.GetType().GetProperty("reason")?.GetValue(failRun)?.ToString() ?? "";
+            Assert(!failOk && failExec == 3 && failReason.StartsWith("step_failed:", StringComparison.Ordinal),
+                $"Part 4h4: RunMission must fail fast on 3 identical failures (ok={failOk}, exec={failExec}, reason={failReason})");
+
+            // Part 4i: En-route Loot ("變形魔符"), Quest POI Interaction ("PrisonerCartDoor" caravan door),
+            // and Pre-Planned Global Landmark Route persistence (never abandoning Landmark to roam randomly).
+            var charmLoot = LootClassifier.Classify("Metadata/MiscellaneousObjects/WorldItem", "變形魔符");
+            Assert(charmLoot.ShouldPickup && charmLoot.Kind == LootKind.Flask,
+                $"Part 4i1: Traditional Chinese charm/talisman '變形魔符' must be pickupable, got kind={charmLoot.Kind} pickup={charmLoot.ShouldPickup}");
+
+            var g12Walk = new byte[220 * 120];
+            Array.Fill(g12Walk, (byte)1);
+            var g12Terrain = new Poe2Live.TerrainData(g12Walk, 220, 120);
+            var g12Player = new NumVec2(30f, 60f);
+            var caravanOpened = false;
+            var varekTargetable = false;
+            var lootPicked = false;
+            var g12Logs = new List<string>();
+            var g12Snap = () =>
+            {
+                var ents = new List<Poe2Live.EntityDot>
+                {
+                    // Exact live G1_2 non-interactive decoys that must be ignored
+                    new(45, 0x45, new NumVec2(26f, 60f), new Vector3 { X = 26f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_2/Objects/ConquerorsBlocker", 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    new(39, 0x39, new NumVec2(36f, 60f), new Vector3 { X = 36f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_2/Objects/ConquerorZombieCorpse", 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    new(25, 0x25, new NumVec2(38f, 60f), new Vector3 { X = 38f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Other, "Metadata/MiscellaneousObjects/CheckpointRadius60", 0, 0, true, 0, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    // Exact live G1_2 Caravan Door (篷车门) + VarekTutorial NPC
+                    new(42, 0x42, new NumVec2(46f, 60f), new Vector3 { X = 46f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Object, "Metadata/Terrain/Leagues/Conquerors/Encounters/PrisonerCartDoor", 0, 0, true, 0, Poe2Live.Rarity.NonMonster, Opened: caravanOpened, IsTargetable: !caravanOpened),
+                    new(26, 0x26, new NumVec2(47f, 60f), new Vector3 { X = 47f * Poe2.WorldToGridRatio, Y = 60f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/League/Conquerors/VarekTutorial", 0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: varekTargetable),
+                };
+                var labels = lootPicked
+                    ? Array.Empty<Poe2Live.GroundLabelInfo>()
+                    : new[] { new Poe2Live.GroundLabelInfo(0x8001, "Metadata/MiscellaneousObjects/WorldItem", "變形魔符", 1200f, 600f, 125f, 52f, 1600f) };
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_2", AreaLevel: 2, AreaHash: 0x7612, MapVisible: false,
+                    PlayerGrid: g12Player, PlayerWorld: new Vector3 { X = g12Player.X * Poe2.WorldToGridRatio, Y = g12Player.Y * Poe2.WorldToGridRatio },
+                    PlayerName: "WitchG12", PlayerLevel: 2,
+                    Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents,
+                    Landmarks: [new Poe2Live.Landmark("Beira of the Rotten (10% Cold Res)", "Boss", new NumVec2(170f, 60f), 108)],
+                    Terrain: g12Terrain,
+                    ExploredCount: 100,
+                    IsCellExplored: static (_, _) => true,
+                    CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    GroundLabels: labels);
+            };
+            var attemptedSet = new HashSet<uint>();
+            var pickedPoi1 = MissionApi.FindNearbyQuestInteractable(g12Snap(), attemptedSet, maxDist: 48.0);
+            Assert(pickedPoi1 is { Id: 42 },
+                $"Part 4i2: FindNearbyQuestInteractable must select PrisonerCartDoor #42 over Blockers/Corpses/Checkpoints, got {pickedPoi1?.Id} ({pickedPoi1?.Metadata})");
+
+            // Simulate opening caravan door #42 -> VarekTutorial #26 becomes targetable -> must select #26 next, then null
+            attemptedSet.Add(42);
+            caravanOpened = true;
+            varekTargetable = true;
+            var pickedPoi2 = MissionApi.FindNearbyQuestInteractable(g12Snap(), attemptedSet, maxDist: 48.0);
+            Assert(pickedPoi2 is { Id: 26 },
+                $"Part 4i3: After opening PrisonerCartDoor, FindNearbyQuestInteractable must detect newly targetable VarekTutorial #26, got {pickedPoi2?.Id}");
+            attemptedSet.Add(26);
+            var pickedPoi3 = MissionApi.FindNearbyQuestInteractable(g12Snap(), attemptedSet, maxDist: 48.0);
+            Assert(pickedPoi3 is null,
+                $"Part 4i4: After interacting #42 and #26, no decoy object may trigger en-route loop, got {pickedPoi3?.Id} ({pickedPoi3?.Metadata})");
+
+            // Reset & run TryEnRouteLootAndInteract end-to-end: must pick up "變形魔符" AND interact with PrisonerCartDoor #42!
+            caravanOpened = false;
+            varekTargetable = false;
+            var g12Clock = new VirtualClock(t0);
+            var g12Clicks = 0;
+            var g12Input = new T77PassiveCanvasMockInput(
+                onTap: _ => { },
+                onMouseMove: (_, _) => { },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (sx, sy, _) =>
+                {
+                    g12Clicks++;
+                    // Label "變形魔符" at 1600p (1200+62.5, 600+26)*0.675 = (852, 423)
+                    if (Math.Abs(sx - 852) <= 45 && Math.Abs(sy - 423) <= 35)
+                        lootPicked = true;
+                    else
+                    {
+                        g12Player = new NumVec2(44f, 60f);
+                        caravanOpened = true;
+                    }
+                });
+            var g12Rt = new T73DynamicRuntime(g12Snap, g12Input, g12Clock);
+            var g12Api = new ScriptHostApi(g12Rt, storage, msg => g12Logs.Add(msg), _ => { }, dryRun: false, CancellationToken.None);
+            var enRouteActed = g12Api.Mission.TryEnRouteLootAndInteract("T76", autoLoot: true, autoInteractPoi: true, combatRadius: 36.0, forceLoot: true);
+            Assert(enRouteActed && lootPicked && caravanOpened && g12Clicks >= 2,
+                $"Part 4i5: TryEnRouteLootAndInteract must pick up '變形魔符' AND open PrisonerCartDoor #42 (acted={enRouteActed}, loot={lootPicked}, caravan={caravanOpened}, clicks={g12Clicks}, logs={string.Join(" | ", g12Logs)})");
+
+            // Part 4j: Dynamic Terrain Revision Hot-Refresh + Event-Driven Replan + Pure Pursuit Lookahead
+            // + Independent ProgressChecker (idle 900ms onEnRouteTick must NEVER mask stuck detection)
+            // + CampsiteChest ("廢棄儲物箱") POI recognition.
+            var dynW = 160;
+            var dynH = 80;
+            var closedWalk = new byte[dynW * dynH];
+            Array.Fill(closedWalk, (byte)5);
+            // Vertical gate wall at x=80..83 sealing off the east half (like G1_2 unopened caravan gate)
+            for (int y = 0; y < dynH; y++)
+                for (int x = 80; x <= 83; x++)
+                    closedWalk[y * dynW + x] = 0;
+            var openWalk = (byte[])closedWalk.Clone();
+            for (int y = 34; y <= 46; y++)
+                for (int x = 80; x <= 83; x++)
+                    openWalk[y * dynW + x] = 5;
+
+            var activeDynTerrain = new Poe2Live.TerrainData(closedWalk, dynW, dynH, Revision: 1);
+            var dynAreaHash = 0x4C14B377u;
+            var dynPlayer = new NumVec2(30f, 40f);
+            var dynClock = new VirtualClock(t0);
+            var dynSnap = () => new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_2", AreaLevel: 2, AreaHash: dynAreaHash,
+                MapVisible: false, PlayerGrid: dynPlayer,
+                PlayerWorld: new Vector3 { X = dynPlayer.X * Poe2.WorldToGridRatio, Y = dynPlayer.Y * Poe2.WorldToGridRatio },
+                PlayerName: "Hero", PlayerLevel: 2,
+                Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                Entities: new List<Poe2Live.EntityDot>
+                {
+                    new(150, 0x150, new NumVec2(48f, 40f), new Vector3 { X = 48f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio },
+                        Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_2/Objects/CampsiteChest",
+                        0, 0, true, 0, Poe2Live.Rarity.NonMonster, Opened: false, IsTargetable: true),
+                },
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: (_, _) => false,
+                CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+            var campsitePoi = MissionApi.FindNearbyQuestInteractable(dynSnap(), new HashSet<uint>(), maxDist: 48.0);
+            Assert(campsitePoi is { Id: 150 },
+                $"Part 4j1: FindNearbyQuestInteractable must match G1_2 CampsiteChest (#150), got {campsitePoi?.Id}");
+
+            var dynRt = new T73DynamicRuntime(dynSnap, new T77PassiveCanvasMockInput(_ => { }, (_, _) => { }, _ => { }, _ => { }, (_, _, _) => { }), dynClock);
+            var dynApi = new ScriptHostApi(dynRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+
+            // 1) Sealed gate (rev=1): destination (135, 40) cannot reach goal
+            var sealedPath = dynApi.Nav.findPath(135, 40);
+            var sealedReached = sealedPath.GetType().GetProperty("reachedGoal")?.GetValue(sealedPath) is true;
+            Assert(!sealedReached, "Part 4j2: Sealed gate (rev=1) must not report reachedGoal=true across wall");
+
+            // 2) KnownMapCoveragePlanner on rev=1 stays trapped west of x=80, then expands east on rev=2!
+            var dynCov = new KnownMapCoveragePlanner();
+            _ = dynCov.SelectNextWaypoint(0x4C14B377, activeDynTerrain, dynPlayer.X, dynPlayer.Y, dynClock.UtcNow);
+            var westOnly = dynCov.SnapshotRemainingWaypoints(dynPlayer.X, dynPlayer.Y);
+            Assert(westOnly.All(w => w.X < 80), "Part 4j3: Before gate opens (rev=1), coverage waypoints must stay west of gate");
+
+            // 3) Simulate dynamic gate opening in memory (rev=2) triggered by RequestTerrainRefresh
+            dynRt.OnTerrainRefreshRequested = () => activeDynTerrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 2);
+            activeDynTerrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 2);
+            var openPath = dynApi.Nav.findPath(135, 40);
+            var openFound = openPath.GetType().GetProperty("found")?.GetValue(openPath) is true;
+            var openReached = openPath.GetType().GetProperty("reachedGoal")?.GetValue(openPath) is true;
+            Assert(openFound && openReached,
+                $"Part 4j4: After TerrainData.Revision bumps (1->2) on gate open, NavApi must invalidate caches and find full path (found={openFound}, reached={openReached})");
+
+            _ = dynCov.SelectNextWaypoint(0x4C14B377, activeDynTerrain, dynPlayer.X, dynPlayer.Y, dynClock.UtcNow);
+            var expandedWps = dynCov.SnapshotRemainingWaypoints(dynPlayer.X, dynPlayer.Y);
+            Assert(expandedWps.Any(w => w.X > 85),
+                "Part 4j5: KnownMapCoveragePlanner must rebuild on TerrainData.Revision bump and include newly opened east zone");
+
+            // 4) Pure Pursuit Lookahead + Single-Source Overlay Telemetry (never clicks player's own feet)
+            var stepRes = dynApi.Nav.stepToward(135, 40);
+            var stepMoved = stepRes.GetType().GetProperty("moved")?.GetValue(stepRes) is true;
+            Assert(stepMoved && dynRt.LastHighlightPath is { Count: >= 2 } && dynRt.LastLookahead is { } la,
+                "Part 4j6: stepToward must publish single-source remaining navigation line and Pure Pursuit lookahead carrot");
+            var laDist = MathF.Sqrt((dynRt.LastLookahead!.Value.X - dynPlayer.X) * (dynRt.LastLookahead!.Value.X - dynPlayer.X)
+                + (dynRt.LastLookahead!.Value.Y - dynPlayer.Y) * (dynRt.LastLookahead!.Value.Y - dynPlayer.Y));
+            Assert(laDist >= 6.0f && laDist <= 30.0f,
+                $"Part 4j7: Pure Pursuit lookahead carrot must stay in [6..30] cells ahead (never click own feet), got {laDist:F1}");
+
+            // 5) Independent ProgressChecker: idle onEnRouteTick returning false every 900ms must NOT mask stuck detection!
+            var idleTickCalls = 0;
+            var stuckRes = dynApi.Nav.MoveToAlongPlannedRoute(
+                135, 40,
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["timeoutMs"] = 12000,
+                    ["stuckTimeoutMs"] = 1800,
+                    ["maxStuckRecoveries"] = 2,
+                    ["stepDelayMs"] = 120,
+                },
+                shouldAbortEarly: null,
+                onAfterCombat: null,
+                onEnRouteTick: () => { idleTickCalls++; return false; });
+            var stuckReason = stuckRes.GetType().GetProperty("reason")?.GetValue(stuckRes)?.ToString() ?? "";
+            Assert(stuckReason == "stuck_aborted" && idleTickCalls >= 2,
+                $"Part 4j8: Idle 900ms onEnRouteTick returning false must NOT mask stuck detection (expected stuck_aborted, got reason='{stuckReason}', idleTicks={idleTickCalls})");
+
+            // 6) Cross-zone cache isolation: calling findPath on a new zone (Revision=1) must NEVER poison
+            // _cachedAreaHash and cause stepToward to reuse a stale route from the previous zone.
+            activeDynTerrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 1);
+            dynAreaHash = 0x4C14B377u;
+            _ = dynApi.Nav.stepToward(135, 40);
+            Assert(dynRt.LastHighlightPath is { Count: >= 2 } openHp && openHp[^1].X >= 130,
+                "Part 4j9a: Setup expected open route to (135,40) to be cached in Zone A");
+
+            dynAreaHash = 0x4C14B999u; // New zone with sealed wall at x=80..83 and Revision=1
+            activeDynTerrain = new Poe2Live.TerrainData(closedWalk, dynW, dynH, Revision: 1);
+            _ = dynApi.Nav.findPath(35, 40); // Triggers GetOrBuildWallClearance on new zone
+            _ = dynApi.Nav.stepToward(135, 40);
+            Assert(dynRt.LastHighlightPath is { Count: >= 2 } sealedHp && sealedHp[^1].X < 80,
+                $"Part 4j9b: Zone change + findPath must invalidate route cache (expected sealed endpoint X<80, got X={dynRt.LastHighlightPath?[^1].X})");
+
+            // 7) NavigatorService _blockedCells must clear on TerrainData.Revision bump (e.g. dynamic gate opens)
+            var nsW = 60;
+            var nsH = 40;
+            var nsWalk1 = new byte[nsW * nsH];
+            Array.Fill(nsWalk1, (byte)5);
+            for (int y = 0; y < nsH; y++)
+                nsWalk1[y * nsW + 30] = 0;
+            nsWalk1[20 * nsW + 30] = 5; // Single-cell doorway at (30, 20)
+            var nsClock = new VirtualClock(t0);
+            var nsInput = new RecordingScriptInput();
+            using var nsArbiter = new InputArbiter(nsInput, nsClock);
+            var nsWorld = new WorldModel(nsClock);
+            List<(int X, int Y)>? nsLastPath = null;
+            var nsNav = new NavigatorService(nsClock, setPathHighlight: (pts, _) => nsLastPath = pts, stuckThresholdMs: 500.0);
+            ScriptGameSnapshot MakeNsSnap(Poe2Live.TerrainData td, NumVec2 pos) => new(
+                InGame: true, IsFocused: true, AreaCode: "G1_gate", AreaLevel: 2, AreaHash: 0x55AA1122u,
+                MapVisible: false, PlayerGrid: pos, PlayerWorld: default,
+                PlayerName: "GateHero", PlayerLevel: 2, Vitals: null,
+                Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: td, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+            var nsT1 = new Poe2Live.TerrainData(nsWalk1, nsW, nsH, Revision: 1);
+            var nsPos = new NumVec2(28f, 20f);
+            _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // baseline sample
+            nsClock.Advance(TimeSpan.FromMilliseconds(600));
+            _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 1 sidestep
+            nsClock.Advance(TimeSpan.FromMilliseconds(600));
+            var tier2Res = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 2 marks (30,20) blocked!
+            Assert(tier2Res.Note == "stuck_tier2_no_alt_path",
+                $"Part 4j10a: Tier 2 at sole doorway (30,20) must block cell and report stuck_tier2_no_alt_path, got '{tier2Res.Note}'");
+
+            // Now gate refreshes in memory (Revision 1 -> 2): _blockedCells must clear so global path reaches (45,20) across x=30!
+            nsLastPath = null;
+            var nsT2 = new Poe2Live.TerrainData(nsWalk1, nsW, nsH, Revision: 2);
+            var afterRevRes = nsNav.StepToward(MakeNsSnap(nsT2, new NumVec2(25f, 20f)), nsWorld, nsArbiter, 45f, 20f);
+            Assert(afterRevRes.Status == NavStepStatus.Moving && nsLastPath is { Count: >= 2 } && nsLastPath[^1].X >= 44,
+                $"Part 4j10b: After TerrainData.Revision bumps (1->2), NavigatorService must clear _blockedCells and route through doorway to (45,20) (status={afterRevRes.Status}, endX={nsLastPath?[^1].X}, next=({afterRevRes.NextX},{afterRevRes.NextY}), note={afterRevRes.Note})");
+
+            // 8) MoveToInternal must refresh snapshot 's' after onEnRouteTick() == true so lastPos is not overwritten by stale pre-tick pos
+            dynAreaHash = 0x4C14B377u;
+            activeDynTerrain = new Poe2Live.TerrainData(openWalk, dynW, dynH, Revision: 3);
+            dynPlayer = new NumVec2(30f, 40f);
+            var enRouteMovedOnce = false;
+            var stalePosRes = dynApi.Nav.MoveToAlongPlannedRoute(
+                135, 40,
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["timeoutMs"] = 650,
+                    ["stuckTimeoutMs"] = 550,
+                    ["maxStuckRecoveries"] = 0,
+                    ["stepDelayMs"] = 200,
+                },
+                shouldAbortEarly: null,
+                onAfterCombat: null,
+                onEnRouteTick: () =>
+                {
+                    if (!enRouteMovedOnce)
+                    {
+                        enRouteMovedOnce = true;
+                        dynPlayer = new NumVec2(42f, 40f);
+                        return true;
+                    }
+                    return false;
+                });
+            var stalePosReason = stalePosRes.GetType().GetProperty("reason")?.GetValue(stalePosRes)?.ToString() ?? "";
+            Assert(stalePosReason == "stuck_aborted",
+                $"Part 4j11: MoveToInternal must refresh snapshot after onEnRouteTick()==true instead of overwriting lastPos with stale pos (expected stuck_aborted, got '{stalePosReason}')");
+
+            // 9) Gate-Bridge Discovery (exact G1_2 ConquerorsBlocker AOI ping-pong repro):
+            // Player is inside Comp 1 (x=120..240, y=40..160) at (180,100). Goal is east at (350,100) across a wide
+            // 60-cell cliff (x=241..300), connected ONLY via a thin 12-cell gate on the WEST (x=109..120, y=94..106)
+            // looping north around to (350,100). Both gate-CLOSED (IsGateBridge=true) and gate-OPEN (ReachedGoal=true)
+            // MUST route WEST toward the gate (never 180-deg flipping EAST into the dead-end cliff at x=240!).
+            const int gbW = 400, gbH = 200;
+            var gbClosed = new byte[gbW * gbH];
+            // Comp 1: player pocket (x=120..240, y=74..160), separated from north highway by 44-cell cliff and east arena by 65-cell cliff
+            for (int y = 74; y <= 160; y++)
+                for (int x = 120; x <= 240; x++)
+                    gbClosed[y * gbW + x] = 5;
+            // Comp 2: outer west corridor (x=40..107, y=16..160) + north highway (x=40..380, y=16..30) + east arena (x=305..380, y=16..160)
+            for (int y = 16; y <= 160; y++)
+                for (int x = 40; x <= 107; x++)
+                    gbClosed[y * gbW + x] = 5;
+            for (int y = 16; y <= 30; y++)
+                for (int x = 40; x <= 380; x++)
+                    gbClosed[y * gbW + x] = 5;
+            for (int y = 16; y <= 160; y++)
+                for (int x = 305; x <= 380; x++)
+                    gbClosed[y * gbW + x] = 5;
+
+            var gbClosedRes = AStarPathfinder.FindGlobalPath(gbClosed, gbW, gbH, 180, 100, 350, 100);
+            Assert(gbClosedRes is { IsGateBridge: true, ReachedGoal: false }
+                && gbClosedRes.Value.Path.Points[^1].X <= 128,
+                $"Part 4j12: Closed thin west gate must trigger Gate-Bridge WEST to x<=128 (never dead-end cliff x=240), got has={gbClosedRes.HasValue} bridge={gbClosedRes?.IsGateBridge} reached={gbClosedRes?.ReachedGoal} end={gbClosedRes?.Path.Points[^1]}");
+
+            // Even when standing right against the Euclidean-closest dead-end cliff (238,100) where coarse partial A* returns null:
+            var gbCliffRes = AStarPathfinder.FindGlobalPath(gbClosed, gbW, gbH, 238, 100, 350, 100);
+            Assert(gbCliffRes is { IsGateBridge: true, ReachedGoal: false }
+                && gbCliffRes.Value.Path.Points[^1].X <= 128,
+                $"Part 4j12b: Standing at Euclidean-closest cliff (238,100) must still trigger Gate-Bridge WEST to x<=128, got has={gbCliffRes.HasValue} bridge={gbCliffRes?.IsGateBridge} end={gbCliffRes?.Path.Points[^1]}");
+
+            var gbOpen = (byte[])gbClosed.Clone();
+            for (int y = 94; y <= 106; y++)
+                for (int x = 108; x <= 119; x++)
+                    gbOpen[y * gbW + x] = 5;
+            var gbOpenRes = AStarPathfinder.FindGlobalPath(gbOpen, gbW, gbH, 180, 100, 350, 100);
+            Assert(gbOpenRes is { ReachedGoal: true, IsGateBridge: false }
+                && gbOpenRes.Value.Path.Points.Take(20).Any(pt => pt.X < 165),
+                $"Part 4j13: Open west gate must also head WEST in the same direction (zero AOI ping-pong), got reached={gbOpenRes?.ReachedGoal} bridge={gbOpenRes?.IsGateBridge}");
+
+            // 10) Lore signboards like ClearfellPosting3 ("犯罪通知") must NEVER trigger en-route POI detour
+            var loreSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_2", AreaLevel: 2, AreaHash: 0x4C14B377u,
+                MapVisible: false, PlayerGrid: new NumVec2(780f, 1030f), PlayerWorld: default,
+                PlayerName: "Hero", PlayerLevel: 2, Vitals: null,
+                Entities: new List<Poe2Live.EntityDot>
+                {
+                    new(85, 0x85, new NumVec2(783.5f, 1048.5f), default,
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/ClearfellPosting3",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true, HasQuestMarker: true),
+                },
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            var lorePoi = MissionApi.FindNearbyQuestInteractable(loreSnap, new HashSet<uint>(), maxDist: 48.0);
+            Assert(lorePoi is null,
+                $"Part 4j14: Lore noticeboard ClearfellPosting3 must be excluded from en-route POI interaction, got {lorePoi?.Metadata}");
+
+            // Part 4k: Boss-only matching (prevent G1_2 trash mob UrchinHag1 from hijacking Beira KillBoss),
+            // BossStrategyRegistry tight UrchinHagBoss match, G1_4 OldForestGlyph1 exclusion, and TalkTo landmark routing.
+            var trashStrat = POE2Radar.Core.Domain.BossStrategyRegistry.Match("Metadata/Monsters/Hags/UrchinHag1@2", "G1_2");
+            Assert(trashStrat.Id != "a1_beira",
+                $"Part 4k1: Normal trash mob UrchinHag1 must NOT match a1_beira strategy, got {trashStrat.Id}");
+            var realBeiraStrat = POE2Radar.Core.Domain.BossStrategyRegistry.Match("Metadata/Monsters/Hags/UrchinHagBoss@2", "G1_2");
+            Assert(realBeiraStrat.Id == "a1_beira",
+                $"Part 4k2: Real Beira metadata UrchinHagBoss@2 must match a1_beira strategy, got {realBeiraStrat.Id}");
+
+            var hagSnapEntities = new List<Poe2Live.EntityDot>
+            {
+                new(501, 0x501, new NumVec2(40f, 40f), default,
+                    Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Hags/UrchinHag1@2",
+                    100, 100, false, 0, Poe2Live.Rarity.Normal, false, IsBoss: false, IsTargetable: true),
+                new(502, 0x502, new NumVec2(45f, 40f), default,
+                    Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Hags/UrchinHag1@2",
+                    150, 150, false, 0, Poe2Live.Rarity.Rare, false, IsBoss: false, IsTargetable: true),
+            };
+            var hagSnap = () => new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_2", AreaLevel: 2, AreaHash: 0x4C14B377u,
+                MapVisible: false, PlayerGrid: new NumVec2(30f, 40f), PlayerWorld: default,
+                PlayerName: "Hero", PlayerLevel: 3, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                Entities: hagSnapEntities,
+                Landmarks: [new Poe2Live.Landmark("The Corpse Tree (waypoint)", "CorpseTree", new NumVec2(90f, 40f), 12)],
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            var hagRt = new T73DynamicRuntime(hagSnap, new T77PassiveCanvasMockInput(_ => { }, (_, _) => { }, _ => { }, _ => { }, (_, _, _) => { }), dynClock);
+            var hagApi = new ScriptHostApi(hagRt, storage, _ => { }, _ => { }, dryRun: true, CancellationToken.None);
+
+            // Even with legacy broad pattern "Beira|UrchinHag", FindMatchingBoss MUST ignore Normal/Rare trash mobs
+            var trashBossMatch = hagApi.Mission.FindMatchingBoss("Beira|UrchinHag|UrchinHagBoss", 240.0);
+            Assert(trashBossMatch is null,
+                $"Part 4k3: FindMatchingBoss must reject Normal/Rare trash UrchinHag1 even under broad pattern, got id={trashBossMatch?.id} ({trashBossMatch?.metadata})");
+
+            // Adding real Unique Boss UrchinHagBoss@2 must match cleanly
+            hagSnapEntities.Add(new(503, 0x503, new NumVec2(60f, 40f), default,
+                Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Hags/UrchinHagBoss@2",
+                450, 450, true, 0, Poe2Live.Rarity.Unique, false, IsBoss: true, IsTargetable: true));
+            var realBossMatch = hagApi.Mission.FindMatchingBoss("Beira|UrchinHagBoss|HagWitch", 240.0);
+            Assert(realBossMatch is { id: 503 },
+                $"Part 4k4: FindMatchingBoss must match real Unique Boss UrchinHagBoss@2 (#503), got {realBossMatch?.id}");
+
+            // G1_4 OldForestGlyph1 lore glyph must be excluded from en-route POI interaction
+            var glyphSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_4", AreaLevel: 4, AreaHash: 0x7DE9917Bu,
+                MapVisible: false, PlayerGrid: new NumVec2(615f, 1160f), PlayerWorld: default,
+                PlayerName: "Hero", PlayerLevel: 3, Vitals: null,
+                Entities: new List<Poe2Live.EntityDot>
+                {
+                    new(204, 0x204, new NumVec2(622.5f, 1173.5f), default,
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/OldForestGlyph1",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true, HasQuestMarker: true),
+                },
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            Assert(MissionApi.FindNearbyQuestInteractable(glyphSnap, new HashSet<uint>(), maxDist: 48.0) is null,
+                "Part 4k5: G1_4 lore glyph OldForestGlyph1 must be excluded from en-route POI interaction");
+
+            // TalkTo with separate landmark ("Corpse Tree") must navigate via landmark in dry-run even when NPC is not yet in AOI
+            var talkLmRes = hagApi.Mission.talkTo(
+                "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon",
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["landmark"] = "Corpse Tree" });
+            Assert(talkLmRes.GetType().GetProperty("ok")?.GetValue(talkLmRes) is true,
+                $"Part 4k6: TalkTo with landmark='Corpse Tree' must route via landmark in dry-run, got {talkLmRes}");
+
+            // =========================================================================
+            // Part 4l: Full-Bag Honest Detection + Closed-Loop SellInTown + Auto Checkpoint/Waypoint
+            //          Activation + Complete Monster Clearing + Strict Prerequisite Mission Guard
+            // =========================================================================
+
+            // Part 4l1: Full-bag ground loot click where label stays & reallocates address/jiggles must NEVER
+            // inflate 'picked', must blacklist, and must latch isInventoryFull() after 3 rejects (stopping spam!).
+            var l1Clock = new VirtualClock(t0);
+            var l1Clicks = 0;
+            var l1Labels = new List<Poe2Live.GroundLabelInfo>();
+            var l1Input = new T77PassiveCanvasMockInput(
+                onTap: _ => { },
+                onMouseMove: (_, _) => { },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (_, _, _) => l1Clicks++);
+            ScriptGameSnapshot MakeL1Snap()
+            {
+                // Simulate PoE2 reallocating ground label address & jiggling 6px on every full-bag reject
+                var jitter = (l1Clicks % 2) * 6f;
+                var addr = (nint)(0x5000 + l1Clicks * 0x10);
+                var labels = new List<Poe2Live.GroundLabelInfo>
+                {
+                    new(addr, "Metadata/Items/Quivers/QuiverNew1", "寬頭箭袋", 900f + jitter, 520f + jitter, 140f, 32f, 1600f),
+                    new(addr + 0x100, "Metadata/Items/Weapons/Bow1", "短弓", 1120f + jitter, 520f + jitter, 110f, 32f, 1600f),
+                };
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_5", AreaLevel: 5, AreaHash: 0xB93C8223u,
+                    MapVisible: false, PlayerGrid: new NumVec2(50f, 40f), PlayerWorld: default,
+                    PlayerName: "Hero", PlayerLevel: 5, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    GroundLabels: labels);
+            }
+            var l1Rt = new T73DynamicRuntime(MakeL1Snap, l1Input, l1Clock);
+            var l1Api = new ScriptHostApi(l1Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var l1Res = l1Api.Loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["maxDist"] = 50.0,
+                ["maxItems"] = 12,
+                ["timeoutMs"] = 6000,
+            });
+            var l1Picked = Convert.ToInt32(l1Res.GetType().GetProperty("picked")?.GetValue(l1Res) ?? -1);
+            var l1Full = l1Res.GetType().GetProperty("inventoryFull")?.GetValue(l1Res) is true;
+            Assert(l1Picked == 0 && l1Full && l1Api.Loot.isInventoryFull() && l1Clicks <= 4,
+                $"Part 4l1a: Full-bag clicks where labels stay/reallocate must report picked=0, latch isInventoryFull=true, and stop within <=4 clicks (picked={l1Picked}, full={l1Full}, clicks={l1Clicks})");
+
+            var l1ClicksBeforeSecond = l1Clicks;
+            var l1Res2 = l1Api.Loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["maxItems"] = 6 });
+            var l1Reason2 = l1Res2.GetType().GetProperty("reason")?.GetValue(l1Res2)?.ToString() ?? "";
+            Assert(l1Clicks == l1ClicksBeforeSecond && l1Reason2 == "inventory_full",
+                $"Part 4l1b: Subsequent pickupNearby while full must suppress equipment clicks completely (clicksDelta={l1Clicks - l1ClicksBeforeSecond}, reason={l1Reason2})");
+
+            // Part 4l2: Closed-loop SellInTown using PoE2's built-in HUD create_portal_button
+            // (click HUD portal button -> Portal -> Town -> Vendor -> Ctrl+Click bulky gear only -> Esc -> Return Portal)
+            var l2Clock = new VirtualClock(t0);
+            var l2Area = "G1_5";
+            var l2Hash = 0x2020u;
+            var l2Player = new NumVec2(40f, 40f);
+            var l2PortalSpawned = false;
+            var l2TappedFallbackT = false;
+            var l2ClickedPortalBtn = false;
+            var l2DlgOpen = false;
+            var l2VendorOpen = false;
+            var l2InvOpen = false;
+            var l2Gold = 155;
+            var l2CtrlHeld = false;
+            var l2ProtectedClicked = false;
+            var l2CursorX = 0;
+            var l2CursorY = 0;
+            var l2PortalHudBtn = new Poe2Live.UiNode(0xF01, "create_portal_button", 2155f, 1429f, 73f, 43f, true, 2);
+            const string l2ScrollRaw = """
+                Item Class: Stackable Currency
+                Rarity: Currency
+                Scroll of Wisdom
+                --------
+                Stack Size: 14/40
+                """;
+            const string l2OrbRaw = """
+                Item Class: Stackable Currency
+                Rarity: Currency
+                Orb of Transmutation
+                --------
+                Stack Size: 3/40
+                """;
+            const string l2QuiverRaw = """
+                Item Class: Quivers
+                Rarity: Normal
+                Broadhead Quiver
+                --------
+                Adds 1 to 3 Physical Damage to Attacks
+                """;
+            const string l2HelmRaw = """
+                Item Class: Helmets
+                Rarity: Normal
+                Twig Circlet
+                --------
+                Energy Shield: 12
+                """;
+            var l2InvItems = new List<(Poe2Live.InventorySlotItem Slot, string Raw)>
+            {
+                // Protected 1x1 stackables in cols 0..1 (scale at 1920x1080 = 0.675 -> abs (1884, 886) = screen (1272, 598))
+                (new(0xA1, Col: 0, Row: 0, CellsW: 1, CellsH: 1, AbsX: 1884f, AbsY: 886f, Width: 78f, Height: 78f, Text: "14"), l2ScrollRaw),
+                (new(0xA2, Col: 1, Row: 0, CellsW: 1, CellsH: 1, AbsX: 1962f, AbsY: 886f, Width: 78f, Height: 78f, Text: "3"), l2OrbRaw),
+                // Sellable bulky gear (2x3 quiver + 2x2 helm)
+                (new(0xB1, Col: 2, Row: 0, CellsW: 2, CellsH: 3, AbsX: 2040f, AbsY: 886f, Width: 156f, Height: 234f, Text: ""), l2QuiverRaw),
+                (new(0xB2, Col: 4, Row: 0, CellsW: 2, CellsH: 2, AbsX: 2196f, AbsY: 886f, Width: 156f, Height: 156f, Text: ""), l2HelmRaw),
+            };
+            var l2Cam = new float[16];
+            l2Cam[0] = 0.0005f;
+            l2Cam[5] = 0.0005f;
+            l2Cam[15] = 1f;
+            T73DynamicRuntime? l2Rt = null;
+            var l2Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x54 && l2Area == "G1_5")
+                        l2TappedFallbackT = true; // Must NOT tap unbound 'T' when HUD create_portal_button is visible!
+                    else if (vk == 0x49 && l2Area == "G1_town") // 'I' toggles Inventory for Ctrl+C scan
+                        l2InvOpen = !l2InvOpen;
+                    else if (vk == 0x43 && l2CtrlHeld && l2InvOpen && l2Rt is not null) // Ctrl+C copies hovered item text
+                    {
+                        var invScale = 1080.0 / 1600.0;
+                        foreach (var (it, raw) in l2InvItems)
+                        {
+                            if (l2CursorX >= it.AbsX * invScale - 2 && l2CursorX <= (it.AbsX + it.Width) * invScale + 2
+                                && l2CursorY >= it.AbsY * invScale - 2 && l2CursorY <= (it.AbsY + it.Height) * invScale + 2)
+                            {
+                                l2Rt.ClipboardText = raw;
+                                break;
+                            }
+                        }
+                    }
+                    else if (vk == 0x1B) // 'Esc' closes vendor/inventory/dialog
+                    {
+                        l2VendorOpen = false;
+                        l2InvOpen = false;
+                        l2DlgOpen = false;
+                    }
+                },
+                onMouseMove: (sx, sy) => { l2CursorX = sx; l2CursorY = sy; },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (sx, sy, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    // Check click on HUD create_portal_button ((2155..2228, 1429..1472) * 0.675 = (1454..1504, 964..994))
+                    if (l2Area == "G1_5" && !l2PortalSpawned && sx >= 1454 && sx <= 1504 && sy >= 964 && sy <= 994)
+                    {
+                        l2ClickedPortalBtn = true;
+                        l2PortalSpawned = true;
+                        return;
+                    }
+                    if (l2CtrlHeld && l2VendorOpen)
+                    {
+                        var invScale = 1080.0 / 1600.0;
+                        for (int idx = l2InvItems.Count - 1; idx >= 0; idx--)
+                        {
+                            var it = l2InvItems[idx].Slot;
+                            var x0 = it.AbsX * invScale;
+                            var y0 = it.AbsY * invScale;
+                            var x1 = (it.AbsX + it.Width) * invScale;
+                            var y1 = (it.AbsY + it.Height) * invScale;
+                            if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1)
+                            {
+                                if (it.CellsW == 1 && it.CellsH == 1)
+                                    l2ProtectedClicked = true;
+                                l2InvItems.RemoveAt(idx);
+                                l2Gold += 80;
+                                break;
+                            }
+                        }
+                        return;
+                    }
+                    if (l2DlgOpen)
+                    {
+                        l2DlgOpen = false;
+                        l2VendorOpen = true;
+                        l2InvOpen = true;
+                        return;
+                    }
+                    if (l2Area == "G1_5" && l2PortalSpawned)
+                    {
+                        l2Area = "G1_town";
+                        l2Hash = 0x1010u;
+                        l2Player = new NumVec2(40f, 40f);
+                        return;
+                    }
+                    if (l2Area == "G1_town" && !l2VendorOpen && l2InvItems.Count == 4)
+                    {
+                        l2DlgOpen = true; // Clicked Renly vendor
+                        return;
+                    }
+                    if (l2Area == "G1_town" && !l2VendorOpen && l2InvItems.Count < 4)
+                    {
+                        l2Area = "G1_5";
+                        l2Hash = 0x2020u;
+                        l2Player = new NumVec2(40f, 40f);
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) l2CtrlHeld = true; },
+                onKeyUp: vk => { if (vk == 0xA2) l2CtrlHeld = false; });
+
+            ScriptGameSnapshot MakeL2Snap()
+            {
+                var ents = new List<Poe2Live.EntityDot>();
+                if (l2Area == "G1_5" && l2PortalSpawned)
+                {
+                    ents.Add(new(701, 0x701, new NumVec2(42f, 40f),
+                        new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+                else if (l2Area == "G1_town")
+                {
+                    ents.Add(new(702, 0x702, new NumVec2(44f, 40f),
+                        new Vector3 { X = 44f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Renly",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                    ents.Add(new(703, 0x703, new NumVec2(38f, 40f),
+                        new Vector3 { X = 38f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+
+                var dlg = l2DlgOpen
+                    ? new Poe2Live.NpcDialogInfo(true, "倫利", [new Poe2Live.UiNode(0xD1, "購買或出售", 400f, 500f, 240f, 42f, true, 2)], 2844f, 1600f)
+                    : Poe2Live.NpcDialogInfo.Closed;
+                var occ = l2InvItems.Sum(x => x.Slot.CellArea);
+                var invUi = new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: l2InvOpen, IsVendorWindowOpen: l2VendorOpen, Gold: l2Gold,
+                    GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                    Items: l2InvItems.Select(x => x.Slot).ToArray(), OccupiedCells: occ, TotalCells: 60, CanvasHeight: 1600f,
+                    PortalHudButton: l2PortalHudBtn);
+
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: l2Area, AreaLevel: 5, AreaHash: l2Hash,
+                    MapVisible: false, PlayerGrid: l2Player,
+                    PlayerWorld: new Vector3 { X = l2Player.X * Poe2.WorldToGridRatio, Y = l2Player.Y * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "Hero", PlayerLevel: 5, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    NpcDialog: dlg, InventoryUi: invUi);
+            }
+
+            l2Rt = new T73DynamicRuntime(MakeL2Snap, l2Input, l2Clock);
+            var l2Api = new ScriptHostApi(l2Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            l2Api.Loot.markInventoryFull();
+            var sellRes = l2Api.Mission.sellInTown();
+            var sellOk = sellRes.GetType().GetProperty("ok")?.GetValue(sellRes) is true;
+            var soldCnt = Convert.ToInt32(sellRes.GetType().GetProperty("sold")?.GetValue(sellRes) ?? 0);
+            var sellReturned = sellRes.GetType().GetProperty("returned")?.GetValue(sellRes) is true;
+            Assert(sellOk && l2ClickedPortalBtn && !l2TappedFallbackT && soldCnt == 2 && sellReturned && l2Area == "G1_5" && !l2CtrlHeld
+                && !l2ProtectedClicked && l2InvItems.Count == 2 && l2Gold == 315 && !l2Api.Loot.isInventoryFull(),
+                $"Part 4l2: SellInTown must click built-in HUD create_portal_button (NOT unbound T) -> sell 2 bulky items (protecting 1x1) -> release Ctrl -> return to G1_5 -> reset full-bag (ok={sellOk}, clickedBtn={l2ClickedPortalBtn}, tapT={l2TappedFallbackT}, sold={soldCnt}, ret={sellReturned}, area={l2Area}, ctrl={l2CtrlHeld}, protClick={l2ProtectedClicked}, rem={l2InvItems.Count}, gold={l2Gold}, full={l2Api.Loot.isInventoryFull()})");
+
+            // Part 4l3: En-route Checkpoint activation (walk within <=13 cells, NEVER click) & Waypoint click + modal dismiss
+            var l3Clock = new VirtualClock(t0);
+            var l3Player = new NumVec2(30f, 40f);
+            var l3WpOpened = false;
+            var l3ModalOpen = false;
+            var l3EscCount = 0;
+            var l3WpActive = false;
+            var l3Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x1B) { l3EscCount++; l3ModalOpen = false; }
+                },
+                onMouseMove: (_, _) => { },
+                onMouseDown: btn =>
+                {
+                    if (btn == MouseButton.Left && !l3WpActive)
+                        l3Player = new NumVec2(MathF.Min(65f, l3Player.X + 10f), 40f);
+                },
+                onMouseUp: _ => { },
+                onMouseClick: (_, _, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    if (!l3WpActive)
+                        l3Player = new NumVec2(MathF.Min(65f, l3Player.X + 10f), 40f);
+                    else
+                    {
+                        l3WpOpened = true;
+                        l3ModalOpen = true;
+                    }
+                });
+            ScriptGameSnapshot MakeL3Snap()
+            {
+                var ents = new List<Poe2Live.EntityDot>();
+                if (!l3WpActive)
+                {
+                    ents.Add(new(801, 0x801, new NumVec2(65f, 40f),
+                        new Vector3 { X = 65f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Other, "Metadata/MiscellaneousObjects/CheckpointBoss_Rustking",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+                else
+                {
+                    ents.Add(new(802, 0x802, new NumVec2(42f, 40f),
+                        new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/Waypoint_LongActivationRadius",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, l3WpOpened, IsTargetable: true));
+                }
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_5", AreaLevel: 5, AreaHash: 0x3030u,
+                    MapVisible: false, PlayerGrid: l3Player,
+                    PlayerWorld: new Vector3 { X = l3Player.X * Poe2.WorldToGridRatio, Y = l3Player.Y * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "Hero", PlayerLevel: 5, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    ModalOverlay: l3ModalOpen ? new Poe2Live.ModalOverlayInfo(true, "world_map", "Waypoint", 30) : Poe2Live.ModalOverlayInfo.Closed);
+            }
+            var l3Rt = new T73DynamicRuntime(MakeL3Snap, l3Input, l3Clock);
+            var l3Api = new ScriptHostApi(l3Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var cpDid = l3Api.Mission.TryActivateNearbyCheckpointsAndWaypoints(MakeL3Snap(), 36.0);
+            var cpDistAfter = (new NumVec2(65f, 40f) - l3Player).Length();
+            var cpRepeat = l3Api.Mission.TryActivateNearbyCheckpointsAndWaypoints(MakeL3Snap(), 36.0);
+            Assert(cpDid && cpDistAfter <= 15f && !cpRepeat,
+                $"Part 4l3a: Passed Checkpoint must be activated by walking within <=15 cells and never looped (did={cpDid}, distAfter={cpDistAfter:F1}, repeat={cpRepeat})");
+
+            l3WpActive = true;
+            l3Player = new NumVec2(40f, 40f);
+            var wpDid = l3Api.Mission.TryActivateNearbyCheckpointsAndWaypoints(MakeL3Snap(), 36.0);
+            var wpRepeat = l3Api.Mission.TryActivateNearbyCheckpointsAndWaypoints(MakeL3Snap(), 36.0);
+            Assert(wpDid && l3WpOpened && !l3ModalOpen && l3EscCount >= 1 && !wpRepeat,
+                $"Part 4l3b: Passed Waypoint must be clicked once, dismiss WorldMap modal via Esc, and never repeat (did={wpDid}, opened={l3WpOpened}, modal={l3ModalOpen}, esc={l3EscCount}, repeat={wpRepeat})");
+
+            // Part 4l4: Complete monster clearing (MoveToInternal re-loops until monsters dead + UnifiedCombatService widens kiting scan)
+            var l4Clock = new VirtualClock(t0);
+            var l4MobHp = 100;
+            var l4ClearCalls = 0;
+            var l4StepClicks = 0;
+            var l4Input = new T77PassiveCanvasMockInput(
+                onTap: _ => { }, onMouseMove: (_, _) => { },
+                onMouseDown: _ => { l4StepClicks++; }, onMouseUp: _ => { },
+                onMouseClick: (_, _, _) => { l4StepClicks++; });
+            ScriptGameSnapshot MakeL4Snap()
+            {
+                var ents = l4MobHp > 0
+                    ? new List<Poe2Live.EntityDot>
+                    {
+                        new(901, 0x901, new NumVec2(45f, 40f), default,
+                            Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Zombie/Zombie1",
+                            l4MobHp, 100, false, 0, Poe2Live.Rarity.Normal, false, IsTargetable: true),
+                    }
+                    : new List<Poe2Live.EntityDot>();
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_4", AreaLevel: 4, AreaHash: 0x4040u,
+                    MapVisible: false, PlayerGrid: new NumVec2(30f, 40f), PlayerWorld: default,
+                    PlayerName: "Hero", PlayerLevel: 4, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            }
+            var l4Rt = new T73DynamicRuntime(MakeL4Snap, l4Input, l4Clock);
+            var l4Ctx = new ScriptHostContext(l4Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var l4Game = new GameApi(l4Ctx);
+            var l4PlayerApi = new PlayerApi(l4Ctx);
+            var l4WorldApi = new WorldApi(l4Ctx);
+            var l4InputApi = new InputApi(l4Ctx);
+            var l4UiApi = new UiApi(l4Ctx, l4InputApi);
+            var l4StepClicksBeforeKill = 0;
+            var l4Nav = new NavApi(l4Ctx, l4Game, l4PlayerApi, l4WorldApi, l4InputApi, l4UiApi,
+                clearNearby: _ =>
+                {
+                    l4ClearCalls++;
+                    if (l4ClearCalls == 1) l4MobHp = 40; // Still alive after pass 1!
+                    else { l4StepClicksBeforeKill = l4StepClicks; l4MobHp = 0; }
+                    return new { cleared = l4MobHp == 0 };
+                },
+                dodgeHazard: () => new { dodged = false });
+            _ = l4Nav.MoveToAlongPlannedRoute(100, 40, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["combatRadius"] = 42.0,
+                ["timeoutMs"] = 600,
+                ["stepDelayMs"] = 120,
+            }, shouldAbortEarly: () => l4MobHp == 0, onAfterCombat: null, onEnRouteTick: null);
+            Assert(l4ClearCalls >= 2 && l4MobHp == 0 && l4StepClicksBeforeKill == 0,
+                $"Part 4l4a: MoveToInternal must re-engage clearNearby when monsters survive pass 1 instead of rushing past (clearCalls={l4ClearCalls}, hp={l4MobHp}, clicksBeforeKill={l4StepClicksBeforeKill})");
+
+            // Part 4l4b: UnifiedCombatService must keep tracking a kited non-boss monster at EngageRadius + 16 (58 cells)
+            var l4bClock = new VirtualClock(t0);
+            var l4bSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_4", AreaLevel: 4, AreaHash: 0x4041u,
+                MapVisible: false, PlayerGrid: new NumVec2(30f, 40f), PlayerWorld: default,
+                PlayerName: "Hero", PlayerLevel: 4, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                Entities: new List<Poe2Live.EntityDot>
+                {
+                    new(902, 0x902, new NumVec2(88f, 40f), default, // dist=58 (kited 16 cells beyond EngageRadius=42!)
+                        Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Zombie/Zombie1",
+                        80, 100, false, 0, Poe2Live.Rarity.Normal, false, IsTargetable: true),
+                },
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            var l4bRt = new T73DynamicRuntime(() => l4bSnap, l4Input, l4bClock);
+            var l4bApi = new ScriptHostApi(l4bRt, storage, _ => { }, _ => { }, dryRun: true, CancellationToken.None);
+            var l4bRes = l4bApi.Combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["radius"] = 42.0,
+                ["timeoutMs"] = 400,
+            });
+            var l4bOutcome = l4bRes.GetType().GetProperty("outcome")?.GetValue(l4bRes)?.ToString() ?? "";
+            Assert(l4bOutcome != "AreaCleared",
+                $"Part 4l4b: Kited monster at dist=58 (EngageRadius=42 + 16) must NOT trigger premature AreaCleared (outcome={l4bOutcome})");
+
+            // Part 4l5: Strict Prerequisite Mission Guard (never skip unfinished G1_2 a1_beira when starting in G1_4/G1_5!)
+            var l5Storage = new ScriptStorage(Path.Combine(storage.ScriptsDirectory, "prereq_test"));
+            l5Storage.SetState("mission:a1_talk_una", true);
+            l5Storage.SetState("mission:a1_talk_renly", true);
+            l5Storage.SetState("mission:a1_beira", false);
+            l5Storage.SetState("mission:a1_corpse_tree", true);
+
+            var l5Steps = new object[]
+            {
+                new Dictionary<string, object?> { ["zone"] = "G1_1", ["action"] = "KillBoss", ["target"] = "Miller", ["milestone"] = "a1_miller", ["oneWay"] = true },
+                new Dictionary<string, object?> { ["zone"] = "G1_1", ["action"] = "EnterZone", ["target"] = "G1_town|Encampment" },
+                new Dictionary<string, object?> { ["zone"] = "G1_town", ["action"] = "TalkTo", ["target"] = "Una", ["milestone"] = "a1_talk_una" },
+                new Dictionary<string, object?> { ["zone"] = "G1_town", ["action"] = "EnterZone", ["target"] = "Clearfell|G1_2" },
+                new Dictionary<string, object?> { ["zone"] = "G1_2", ["action"] = "KillBoss", ["target"] = "UrchinHagBoss", ["milestone"] = "a1_beira" },
+                new Dictionary<string, object?> { ["zone"] = "G1_2", ["action"] = "EnterZone", ["target"] = "Grelwood|G1_4" },
+                new Dictionary<string, object?> { ["zone"] = "G1_4", ["action"] = "TalkTo", ["target"] = "HoodedMentor", ["milestone"] = "a1_corpse_tree" },
+                new Dictionary<string, object?> { ["zone"] = "G1_4", ["action"] = "EnterZone", ["target"] = "RedVale|G1_5" },
+                new Dictionary<string, object?> { ["zone"] = "G1_5", ["action"] = "KillBoss", ["target"] = "RustKing", ["milestone"] = "a1_rust_king" },
+                new Dictionary<string, object?> { ["zone"] = "G1_5", ["action"] = "EnterZone", ["target"] = "Grelwood|G1_4" },
+            };
+
+            // 4l5a: In G1_4 with no Clearfell exit visible -> must halt with missing_prerequisite:G1_2:a1_beira (NOT skip to G1_5!)
+            var l5Area = "G1_4";
+            var l5Hash = 0x5040u;
+            var l5HasBackTransitions = false;
+            var l5Input = new T77PassiveCanvasMockInput(
+                onTap: _ => { }, onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (_, _, btn) =>
+                {
+                    if (btn != MouseButton.Left || !l5HasBackTransitions) return;
+                    if (l5Area == "G1_5") { l5Area = "G1_4"; l5Hash = 0x5040u; }
+                    else if (l5Area == "G1_4") { l5Area = "G1_2"; l5Hash = 0x5020u; }
+                });
+            ScriptGameSnapshot MakeL5Snap()
+            {
+                var ents = new List<Poe2Live.EntityDot>();
+                if (l5HasBackTransitions)
+                {
+                    if (l5Area == "G1_5")
+                    {
+                        ents.Add(new(951, 0x951, new NumVec2(42f, 40f),
+                            new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                            Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition/G1_4|Grelwood",
+                            0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                    }
+                    else if (l5Area == "G1_4")
+                    {
+                        ents.Add(new(952, 0x952, new NumVec2(42f, 40f),
+                            new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                            Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition/G1_2|Clearfell",
+                            0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                    }
+                }
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: l5Area, AreaLevel: 4, AreaHash: l5Hash,
+                    MapVisible: false, PlayerGrid: new NumVec2(40f, 40f),
+                    PlayerWorld: new Vector3 { X = 40f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "Hero", PlayerLevel: 4, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            }
+            var l5Rt = new T73DynamicRuntime(MakeL5Snap, l5Input, new VirtualClock(t0));
+            var l5Api = new ScriptHostApi(l5Rt, l5Storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var l5HaltRes = l5Api.Mission.run(l5Steps, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["maxPasses"] = 4 });
+            var l5HaltOk = l5HaltRes.GetType().GetProperty("ok")?.GetValue(l5HaltRes) is true;
+            var l5HaltReason = l5HaltRes.GetType().GetProperty("reason")?.GetValue(l5HaltRes)?.ToString() ?? "";
+            Assert(!l5HaltOk && l5HaltReason == "missing_prerequisite:G1_2:a1_beira",
+                $"Part 4l5a: Starting in G1_4 with unfinished G1_2 a1_beira must halt (not skip to G1_5), got ok={l5HaltOk}, reason='{l5HaltReason}'");
+
+            // 4l5b: Starting in G1_5 with return transitions present -> RunMission automatically backtracks G1_5 -> G1_4 -> G1_2!
+            l5Area = "G1_5";
+            l5Hash = 0x5050u;
+            l5HasBackTransitions = true;
+            _ = l5Api.Mission.run(l5Steps, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["maxPasses"] = 2 });
+            Assert(l5Area == "G1_2",
+                $"Part 4l5b: Starting in G1_5 with unfinished G1_2 a1_beira must auto-backtrack G1_5 -> G1_4 -> G1_2, ended in '{l5Area}'");
+
+            // 4l5c: Live G1_4 entrance_tile2.tdt maps to "Clearfell" in CustomLandmarkData AND unmapped entrance_tile*
+            // landmarks still support automatic prerequisite backtracking via EnterZone landmark override.
+            var g14Mapped = CustomLandmarkData.TryMatch("G1_4", "Metadata/Terrain/Gallows/Act1/1_4/Rooms/entrance_tile2.tdt");
+            Assert(string.Equals(g14Mapped, "Clearfell", StringComparison.Ordinal),
+                $"Part 4l5c1: CustomLandmarkData must map G1_4 entrance_tile2.tdt to 'Clearfell', got '{g14Mapped}'");
+
+            var l5cArea = "G1_4";
+            var l5cHash = 0x5041u;
+            var l5cPlayer = new NumVec2(30f, 40f);
+            var l5cInput = new T77PassiveCanvasMockInput(
+                onTap: _ => { }, onMouseMove: (_, _) => { },
+                onMouseDown: btn =>
+                {
+                    if (btn == MouseButton.Left && l5cArea == "G1_4")
+                        l5cPlayer = new NumVec2(MathF.Min(75f, l5cPlayer.X + 18f), 40f);
+                },
+                onMouseUp: _ => { },
+                onMouseClick: (_, _, btn) =>
+                {
+                    if (btn != MouseButton.Left || l5cArea != "G1_4") return;
+                    if (l5cPlayer.X >= 60f) { l5cArea = "G1_2"; l5cHash = 0x5021u; }
+                    else l5cPlayer = new NumVec2(MathF.Min(75f, l5cPlayer.X + 18f), 40f);
+                });
+            ScriptGameSnapshot MakeL5cSnap()
+            {
+                var ents = new List<Poe2Live.EntityDot>();
+                if (l5cArea == "G1_4" && l5cPlayer.X >= 60f)
+                {
+                    ents.Add(new(953, 0x953, new NumVec2(75f, 40f),
+                        new Vector3 { X = 75f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_2|皆伐",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: l5cArea, AreaLevel: 4, AreaHash: l5cHash,
+                    MapVisible: false, PlayerGrid: l5cPlayer,
+                    PlayerWorld: new Vector3 { X = l5cPlayer.X * Poe2.WorldToGridRatio, Y = l5cPlayer.Y * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "Hero", PlayerLevel: 4, Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: ents,
+                    Landmarks: l5cArea == "G1_4"
+                        ? [new Poe2Live.Landmark("entrance_tile9", "Metadata/Terrain/Gallows/Act1/1_4/Rooms/entrance_tile9.tdt", new NumVec2(75f, 40f), 4)]
+                        : Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            }
+            var l5cRt = new T73DynamicRuntime(MakeL5cSnap, l5cInput, new VirtualClock(t0));
+            var l5cApi = new ScriptHostApi(l5cRt, l5Storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            _ = l5cApi.Mission.run(l5Steps, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["maxPasses"] = 1 });
+            Assert(l5cArea == "G1_2",
+                $"Part 4l5c2: Unmapped entrance_tile* landmark must still backtrack G1_4 -> G1_2 via EnterZone landmark override, ended in '{l5cArea}' (playerX={l5cPlayer.X:F1})");
+
+            // Part 4l6: InventoryPanel (UiRoot[36]) and NPCBuyWindow (UiRoot[86]) must NEVER be classified as blocking modals
+            Assert(!Poe2Live.ClassifyModalOverlayCandidate("InventoryPanel", ["背包"], 36).IsOpen
+                && !Poe2Live.ClassifyModalOverlayCandidate("NPCBuyWindow", ["購買或出售"], 86).IsOpen,
+                "Part 4l6: InventoryPanel and NPCBuyWindow must never be treated as blocking modals");
+
+            // =========================================================================
+            // Part 4l7: Full Town Identify -> Build-Aware Equip Upgrade -> Sell Trash -> Return Portal
+            // =========================================================================
+
+            // 4l7a: Pure bilingual PoE2 Ctrl+C parser & build upgrade comparator
+            const string starterBowRaw = """
+                物品種類: 弓
+                稀有度: 普通
+                粗製弓
+                --------
+                物理傷害: 6-12
+                暴擊率: 5.00%
+                每秒攻擊次數: 1.20
+                --------
+                需求:
+                等級: 1
+                敏捷: 8
+                --------
+                物品等級: 1
+                """;
+            const string unidRareBowRaw = """
+                物品種類: 弓
+                稀有度: 稀有
+                短弓
+                --------
+                物理傷害: 12-24
+                暴擊率: 5.00%
+                每秒攻擊次數: 1.25
+                --------
+                需求:
+                等級: 4
+                敏捷: 12
+                --------
+                未鑑定
+                """;
+            const string idRareBowRaw = """
+                物品種類: 弓
+                稀有度: 稀有
+                痛楚 弓弦
+                短弓
+                --------
+                物理傷害: 28-54
+                暴擊率: 5.50%
+                每秒攻擊次數: 1.35
+                --------
+                需求:
+                等級: 4
+                敏捷: 12
+                --------
+                物品等級: 5
+                --------
+                增加 45% 物理傷害
+                附加 5 至 10 閃電傷害
+                +32 最大生命
+                +16% 冰冷抗性
+                """;
+            const string offClassMaceRaw = """
+                物品種類: 雙手錘
+                稀有度: 稀有
+                毀滅 巨錘
+                橡木巨錘
+                --------
+                物理傷害: 45-80
+                每秒攻擊次數: 1.05
+                --------
+                需求:
+                等級: 4
+                力量: 16
+                --------
+                +25 最大生命
+                """;
+            const string highLevelBowRaw = """
+                物品種類: 弓
+                稀有度: 稀有
+                天雷 獵弓
+                長弓
+                --------
+                物理傷害: 60-110
+                每秒攻擊次數: 1.40
+                --------
+                需求:
+                等級: 18
+                敏捷: 48
+                """;
+            const string scrollOfWisdomRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                知識卷軸
+                --------
+                堆疊數量: 14/40
+                --------
+                鑑定一件物品
+                """;
+            const string exaltedOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                崇高石
+                --------
+                堆疊數量: 2/20
+                """;
+            const string unidRareRingRaw = """
+                物品種類: 戒指
+                稀有度: 稀有
+                鐵戒
+                --------
+                未鑑定
+                """;
+            const string idRareRingRaw = """
+                物品種類: 戒指
+                稀有度: 稀有
+                火焰 戒環
+                鐵戒
+                --------
+                需求:
+                等級: 3
+                --------
+                +25 最大生命
+                +15% 火焰抗性
+                """;
+            const string strongRing2Raw = """
+                物品種類: 戒指
+                稀有度: 稀有
+                寒霜 戒環
+                藍寶石戒指
+                --------
+                需求:
+                等級: 3
+                --------
+                +35 最大生命
+                +22% 冰冷抗性
+                +18% 閃電抗性
+                """;
+            const string trash1x1RingRaw = """
+                物品種類: 戒指
+                稀有度: 魔法
+                敏捷之鐵戒
+                --------
+                需求:
+                等級: 1
+                --------
+                +2 力量
+                """;
+            const string rattlingSceptreRaw = """
+                物品種類: 權杖
+                稀有度: 稀有
+                亡靈 權杖
+                震顫權杖
+                --------
+                精魂: 100
+                賦予技能: 等級 2 骷髏戰士
+                --------
+                需求:
+                等級: 2
+                --------
+                召喚物造成 22% 增加傷害
+                """;
+            const string spellWandRaw = """
+                物品種類: 法杖
+                稀有度: 稀有
+                秘術 法杖
+                枯木法杖
+                --------
+                需求:
+                等級: 2
+                --------
+                增加 35% 法術傷害
+                """;
+
+            var pUnidBow = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(unidRareBowRaw);
+            var pIdBow = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(idRareBowRaw);
+            var pStarterBow = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(starterBowRaw);
+            var pMace = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(offClassMaceRaw);
+            var pHighBow = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(highLevelBowRaw);
+            var pScroll = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(scrollOfWisdomRaw);
+            var pExalt = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(exaltedOrbRaw);
+            var pSceptre = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(rattlingSceptreRaw);
+            var pWand = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.Parse(spellWandRaw);
+
+            Assert(pUnidBow is { IsUnidentified: true, Category: POE2Radar.Core.BuildEngine.Poe2ItemCategory.Equipment, Slot: POE2Radar.Core.BuildEngine.EquipmentSlot.MainHand },
+                "Part 4l7a1: Unidentified ZH-TW Rare Bow must parse as Unidentified MainHand Equipment");
+            Assert(pScroll is { IsScrollOfWisdom: true, IsProtectedFromSale: true, IsSellableGear: false }
+                && pExalt is { IsProtectedFromSale: true, IsSellableGear: false },
+                "Part 4l7a2: Scroll of Wisdom and Exalted Orb must be protected from auto-sale");
+
+            var deadeyeProfile = new POE2Radar.Core.BuildEngine.BuildProfileRegistry(Path.Combine(storage.ScriptsDirectory, "builds_4l7"), loadEmbedded: true).GetProfile("deadeye_leveling")!;
+            var witchProfile = new POE2Radar.Core.BuildEngine.BuildProfileRegistry(Path.Combine(storage.ScriptsDirectory, "builds_4l7"), loadEmbedded: true).GetProfile("witch_minion_leveling")!;
+            var lv5Char = new POE2Radar.Core.BuildEngine.CharacterState
+            {
+                Level = 5,
+                ProfileId = deadeyeProfile.Id,
+                ClassName = deadeyeProfile.ClassName,
+                BaseAttributes = deadeyeProfile.BaseAttributes with { },
+                KnownMissingFields = new HashSet<string>(["EquippedItems"], StringComparer.OrdinalIgnoreCase),
+            };
+
+            var bowUpgradeDec = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.DecideUpgrade(deadeyeProfile, lv5Char, pIdBow!, pStarterBow);
+            var maceRejectDec = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.DecideUpgrade(deadeyeProfile, lv5Char, pMace!, pStarterBow);
+            var highLvRejectDec = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.DecideUpgrade(deadeyeProfile, lv5Char, pHighBow!, pStarterBow);
+            var minionProtectDec = POE2Radar.Core.BuildEngine.Poe2ItemTextParser.DecideUpgrade(
+                witchProfile,
+                new POE2Radar.Core.BuildEngine.CharacterState
+                {
+                    Level = 5,
+                    ProfileId = witchProfile.Id,
+                    ClassName = witchProfile.ClassName,
+                    BaseAttributes = witchProfile.BaseAttributes with { },
+                    KnownMissingFields = new HashSet<string>(["EquippedItems"], StringComparer.OrdinalIgnoreCase),
+                },
+                pWand!, pSceptre);
+
+            Assert(bowUpgradeDec.ShouldEquip && bowUpgradeDec.TargetSlot == POE2Radar.Core.BuildEngine.EquipmentSlot.MainHand,
+                $"Part 4l7a3: Stronger Rare Bow must be Upgrade over Starter Bow ({bowUpgradeDec.ReasonZh})");
+            Assert(!maceRejectDec.ShouldEquip && !highLvRejectDec.ShouldEquip && !minionProtectDec.ShouldEquip,
+                $"Part 4l7a4: Off-class Mace, over-level Bow, and spell Wand replacing Rattling Sceptre must all be rejected (mace={maceRejectDec.ShouldEquip}, hiLv={highLvRejectDec.ShouldEquip}, wand={minionProtectDec.ShouldEquip})");
+
+            // 4l7b: Full E2E Town Trip: built-in HUD create_portal_button -> Town -> Open Bag -> Scroll of Wisdom ID ->
+            //       Equip Bow Upgrade + Empty Ring1 Upgrade -> Sell Old Bow + Trash Mace + Trash 1x1 Ring (protect Scroll & Exalt) -> Return Portal!
+            var l7Clock = new VirtualClock(t0);
+            var l7Area = "G1_2";
+            var l7Hash = 0x7020u;
+            var l7PortalSpawned = false;
+            var l7InvOpen = false;
+            var l7VendorOpen = false;
+            var l7DlgOpen = false;
+            var l7Gold = 200;
+            var l7CtrlHeld = false;
+            var l7ShiftHeld = false;
+            var l7ScrollArmed = false;
+            var l7CursorX = 0;
+            var l7CursorY = 0;
+            string? l7CursorItemRaw = null;
+            var l7ProtectedSold = false;
+            var l7SoldRaws = new List<string>();
+
+            var l7EquipSlots = new Dictionary<string, Poe2Live.EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MainHand"] = new("MainHand", 1968f, 182f, 156f, 312f),
+                ["OffHand"]  = new("OffHand",  2580f, 182f, 156f, 312f),
+                ["Ring1"]    = new("Ring1",    2155f, 464f, 88f,  88f),
+                ["Ring2"]    = new("Ring2",    2457f, 464f, 88f,  88f),
+            };
+            var l7EquippedRaw = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MainHand"] = starterBowRaw,
+                ["OffHand"]  = null,
+                ["Ring1"]    = null,
+                ["Ring2"]    = strongRing2Raw,
+            };
+            var l7BagEntries = new List<(Poe2Live.InventorySlotItem Slot, string? Raw)>
+            {
+                (new(0x101, 0, 0, 1, 1, 1884f, 886f, 78f,  78f,  "14"), scrollOfWisdomRaw),
+                (new(0x102, 1, 0, 1, 1, 1962f, 886f, 78f,  78f,  "2"),  exaltedOrbRaw),
+                (new(0x103, 2, 0, 2, 3, 2040f, 886f, 156f, 234f, ""),   unidRareBowRaw),
+                (new(0x104, 4, 0, 1, 1, 2196f, 886f, 78f,  78f,  ""),   unidRareRingRaw),
+                (new(0x105, 5, 0, 2, 3, 2274f, 886f, 156f, 234f, ""),   offClassMaceRaw),
+                (new(0x106, 7, 0, 1, 1, 2430f, 886f, 78f,  78f,  ""),   trash1x1RingRaw),
+            };
+
+            T73DynamicRuntime? l7Rt = null;
+            bool HitRect(int sx, int sy, float ax, float ay, float aw, float ah)
+            {
+                var sc = 1080.0 / 1600.0;
+                return sx >= ax * sc - 2 && sx <= (ax + aw) * sc + 2 && sy >= ay * sc - 2 && sy <= (ay + ah) * sc + 2;
+            }
+            string? FindHoveredItemRaw(int sx, int sy)
+            {
+                foreach (var (sl, raw) in l7BagEntries)
+                    if (raw is not null && HitRect(sx, sy, sl.AbsX, sl.AbsY, sl.Width, sl.Height))
+                        return raw;
+                foreach (var (slotName, rect) in l7EquipSlots)
+                    if (HitRect(sx, sy, rect.AbsX, rect.AbsY, rect.Width, rect.Height))
+                        return l7EquippedRaw.TryGetValue(slotName, out var er) ? er : null;
+                return null;
+            }
+
+            var l7Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x49 && l7Area == "G1_town") // 'I' toggles Inventory
+                        l7InvOpen = !l7InvOpen;
+                    else if (vk == 0x43 && l7CtrlHeld && l7InvOpen && l7Rt is not null) // Ctrl+C copies hovered item text
+                        l7Rt.ClipboardText = FindHoveredItemRaw(l7CursorX, l7CursorY);
+                    else if (vk == 0x1B) // Esc closes panels
+                    {
+                        l7InvOpen = false;
+                        l7VendorOpen = false;
+                        l7DlgOpen = false;
+                        l7ScrollArmed = false;
+                    }
+                },
+                onMouseMove: (sx, sy) => { l7CursorX = sx; l7CursorY = sy; },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (sx, sy, btn) =>
+                {
+                    l7CursorX = sx; l7CursorY = sy;
+                    if (btn == MouseButton.Right && l7InvOpen)
+                    {
+                        // Right-click Scroll of Wisdom arms identify mode; right-click elsewhere disarms
+                        if (HitRect(sx, sy, 1884f, 886f, 78f, 78f))
+                            l7ScrollArmed = true;
+                        else
+                            l7ScrollArmed = false;
+                        return;
+                    }
+                    if (btn != MouseButton.Left) return;
+
+                    // HUD create_portal_button in field
+                    if (l7Area == "G1_2" && !l7PortalSpawned && sx >= 1454 && sx <= 1504 && sy >= 964 && sy <= 994)
+                    {
+                        l7PortalSpawned = true;
+                        return;
+                    }
+                    // Click portal in G1_2 -> enter G1_town
+                    if (l7Area == "G1_2" && l7PortalSpawned)
+                    {
+                        l7Area = "G1_town";
+                        l7Hash = 0x7010u;
+                        return;
+                    }
+                    // Vendor sell Ctrl+Click
+                    if (l7CtrlHeld && l7VendorOpen)
+                    {
+                        for (int idx = 0; idx < l7BagEntries.Count; idx++)
+                        {
+                            var (sl, raw) = l7BagEntries[idx];
+                            if (raw is not null && HitRect(sx, sy, sl.AbsX, sl.AbsY, sl.Width, sl.Height))
+                            {
+                                if (raw == scrollOfWisdomRaw || raw == exaltedOrbRaw)
+                                    l7ProtectedSold = true;
+                                l7SoldRaws.Add(raw);
+                                l7BagEntries[idx] = (sl, null);
+                                l7Gold += 65;
+                                break;
+                            }
+                        }
+                        return;
+                    }
+                    // Scroll of Wisdom identify click while armed
+                    if (l7InvOpen && !l7VendorOpen && l7ScrollArmed)
+                    {
+                        for (int idx = 0; idx < l7BagEntries.Count; idx++)
+                        {
+                            var (sl, raw) = l7BagEntries[idx];
+                            if (raw is not null && HitRect(sx, sy, sl.AbsX, sl.AbsY, sl.Width, sl.Height))
+                            {
+                                if (raw == unidRareBowRaw) l7BagEntries[idx] = (sl, idRareBowRaw);
+                                else if (raw == unidRareRingRaw) l7BagEntries[idx] = (sl, idRareRingRaw);
+                                if (!l7ShiftHeld) l7ScrollArmed = false;
+                                break;
+                            }
+                        }
+                        return;
+                    }
+                    // 3-click equip swap in Inventory
+                    if (l7InvOpen && !l7VendorOpen)
+                    {
+                        for (int idx = 0; idx < l7BagEntries.Count; idx++)
+                        {
+                            var (sl, raw) = l7BagEntries[idx];
+                            if (HitRect(sx, sy, sl.AbsX, sl.AbsY, sl.Width, sl.Height))
+                            {
+                                (l7BagEntries[idx], l7CursorItemRaw) = ((sl, l7CursorItemRaw), raw);
+                                return;
+                            }
+                        }
+                        foreach (var (slotName, rect) in l7EquipSlots)
+                        {
+                            if (HitRect(sx, sy, rect.AbsX, rect.AbsY, rect.Width, rect.Height))
+                            {
+                                var prev = l7EquippedRaw[slotName];
+                                l7EquippedRaw[slotName] = l7CursorItemRaw;
+                                l7CursorItemRaw = prev;
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                    // Vendor dialog option click
+                    if (l7DlgOpen)
+                    {
+                        l7DlgOpen = false;
+                        l7VendorOpen = true;
+                        l7InvOpen = true;
+                        return;
+                    }
+                    // Click Renly in town before selling, then click return Portal after selling
+                    if (l7Area == "G1_town" && l7SoldRaws.Count == 0)
+                    {
+                        l7DlgOpen = true;
+                        return;
+                    }
+                    if (l7Area == "G1_town" && l7SoldRaws.Count > 0)
+                    {
+                        l7Area = "G1_2";
+                        l7Hash = 0x7020u;
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) l7CtrlHeld = true; if (vk == 0xA0) l7ShiftHeld = true; },
+                onKeyUp: vk => { if (vk == 0xA2) l7CtrlHeld = false; if (vk == 0xA0) l7ShiftHeld = false; });
+
+            ScriptGameSnapshot MakeL7Snap()
+            {
+                var ents = new List<Poe2Live.EntityDot>();
+                if (l7Area == "G1_2" && l7PortalSpawned)
+                {
+                    ents.Add(new(7701, 0x7701, new NumVec2(42f, 40f),
+                        new Vector3 { X = 42f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+                else if (l7Area == "G1_town")
+                {
+                    ents.Add(new(7702, 0x7702, new NumVec2(44f, 40f),
+                        new Vector3 { X = 44f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Renly",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                    ents.Add(new(7703, 0x7703, new NumVec2(38f, 40f),
+                        new Vector3 { X = 38f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/MultiplexPortal",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true));
+                }
+                var liveItems = l7BagEntries.Where(x => x.Raw is not null).Select(x => x.Slot).ToArray();
+                var dlg = l7DlgOpen
+                    ? new Poe2Live.NpcDialogInfo(true, "倫利", [new Poe2Live.UiNode(0xD7, "購買或出售", 400f, 500f, 240f, 42f, true, 2)], 2844f, 1600f)
+                    : Poe2Live.NpcDialogInfo.Closed;
+                var invUi = new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: l7InvOpen, IsVendorWindowOpen: l7VendorOpen, Gold: l7Gold,
+                    GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                    Items: liveItems, OccupiedCells: liveItems.Sum(x => x.CellArea), TotalCells: 60, CanvasHeight: 1600f,
+                    PortalHudButton: l2PortalHudBtn, EquipmentSlots: l7EquipSlots);
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: l7Area, AreaLevel: 5, AreaHash: l7Hash,
+                    MapVisible: false, PlayerGrid: new NumVec2(40f, 40f),
+                    PlayerWorld: new Vector3 { X = 40f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "RangerHero", PlayerLevel: 5, Vitals: new Poe2Live.Vitals(120, 120, 60, 60, 0, 0),
+                    Entities: ents, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    NpcDialog: dlg, InventoryUi: invUi);
+            }
+
+            l7Rt = new T73DynamicRuntime(MakeL7Snap, l7Input, l7Clock);
+            var l7Api = new ScriptHostApi(l7Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            l7Api.Build.setProfile("deadeye_leveling");
+            l7Api.Loot.markInventoryFull();
+
+            var l7Res = l7Api.Mission.sellInTown();
+            var l7Ok = l7Res.GetType().GetProperty("ok")?.GetValue(l7Res) is true;
+            var l7Identified = Convert.ToInt32(l7Res.GetType().GetProperty("identified")?.GetValue(l7Res) ?? 0);
+            var l7Equipped = Convert.ToInt32(l7Res.GetType().GetProperty("equipped")?.GetValue(l7Res) ?? 0);
+            var l7Sold = Convert.ToInt32(l7Res.GetType().GetProperty("sold")?.GetValue(l7Res) ?? 0);
+            var l7Returned = l7Res.GetType().GetProperty("returned")?.GetValue(l7Res) is true;
+
+            Assert(l7Ok && l7Identified == 2 && l7Equipped == 2 && l7Sold == 3 && l7Returned && l7Area == "G1_2"
+                && !l7ProtectedSold && l7CursorItemRaw is null && !l7CtrlHeld && !l7ShiftHeld
+                && l7EquippedRaw["MainHand"] == idRareBowRaw
+                && l7EquippedRaw["Ring1"] == idRareRingRaw
+                && l7SoldRaws.Contains(starterBowRaw)
+                && l7SoldRaws.Contains(offClassMaceRaw)
+                && l7SoldRaws.Contains(trash1x1RingRaw)
+                && !l7Api.Loot.isInventoryFull(),
+                $"Part 4l7b: Full town loop must ID 2 items via Scroll -> equip Rare Bow & Ring1 -> sell old Starter Bow + Mace + 1x1 Trash Ring (protecting Scroll & Exalt) -> return to G1_2 (ok={l7Ok}, id={l7Identified}, eq={l7Equipped}, sold={l7Sold}, ret={l7Returned}, area={l7Area}, protSold={l7ProtectedSold}, cursor={l7CursorItemRaw != null}, mhOk={l7EquippedRaw["MainHand"] == idRareBowRaw}, r1Ok={l7EquippedRaw["Ring1"] == idRareRingRaw})");
+
+            // 4l7d: Permanent stat quest consumables (Head of the Winter Wolf / Book of Specialisation),
+            //       strictly protected high-tier currencies vs safe low-tier crafting orbs, vendor auto-buy scoring,
+            //       and UiRoot[135] Destroy-Item ConfirmDialog modal guard!
+            const string winterWolfHeadRaw = """
+                物品種類: 任務物品
+                稀有度: 普通
+                凜冬狼的頭顱
+                --------
+                右鍵點擊以永久獲得 +10% 冰冷抗性。
+                """;
+            const string bookOfSpecRaw = """
+                物品種類: 任務物品
+                稀有度: 普通
+                專精之書
+                --------
+                右鍵點擊以獲得 2 點武器組天賦點。
+                """;
+            const string divineOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                神聖石
+                --------
+                堆疊數量: 1/20
+                """;
+            const string chaosOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                混沌石
+                """;
+            const string mirrorRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                卡蘭德的魔鏡
+                """;
+            const string transmuteOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                蛻變石
+                """;
+            const string augmentOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                增幅石
+                """;
+            const string regalOrbRaw = """
+                物品種類: 堆疊通貨
+                稀有度: 通貨
+                富豪石
+                """;
+            const string shopPlusSkillWandRaw = """
+                物品種類: 法杖
+                稀有度: 魔法
+                召喚之枯木法杖
+                枯木法杖
+                --------
+                需求:
+                等級: 3
+                智慧: 12
+                --------
+                所有召喚物技能等級 +1
+                增加 18% 法術傷害
+                """;
+            const string shopMsBootsRaw = """
+                物品種類: 鞋子
+                稀有度: 魔法
+                迅捷之乾草便鞋
+                乾草便鞋
+                --------
+                能量護盾: 14
+                --------
+                需求:
+                等級: 2
+                --------
+                增加 15% 移動速度
+                +14 最大生命
+                """;
+            const string starterBootsRaw = """
+                物品種類: 鞋子
+                稀有度: 普通
+                乾草便鞋
+                --------
+                能量護盾: 8
+                """;
+
+            var pWolfHead = Poe2ItemTextParser.Parse(winterWolfHeadRaw);
+            var pBook = Poe2ItemTextParser.Parse(bookOfSpecRaw);
+            Assert(pWolfHead is { IsPermanentStatConsumable: true, IsProtectedFromSale: true, IsSellableGear: false }
+                && pBook is { IsPermanentStatConsumable: true, IsProtectedFromSale: true, IsSellableGear: false },
+                "Part 4l7d1: Permanent stat quest items (凜冬狼的頭顱 / 專精之書) must parse as IsPermanentStatConsumable & protected from sale");
+
+            var pDiv = Poe2ItemTextParser.Parse(divineOrbRaw);
+            var pChaos = Poe2ItemTextParser.Parse(chaosOrbRaw);
+            var pMir = Poe2ItemTextParser.Parse(mirrorRaw);
+            var pEx = Poe2ItemTextParser.Parse(exaltedOrbRaw);
+            var pTrans = Poe2ItemTextParser.Parse(transmuteOrbRaw);
+            var pAug = Poe2ItemTextParser.Parse(augmentOrbRaw);
+            var pReg = Poe2ItemTextParser.Parse(regalOrbRaw);
+            Assert(pDiv is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pChaos is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pMir is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pEx is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pTrans is { IsHighValueProtectedCurrency: false, CraftOrbKind: SafeCraftOrbKind.Transmutation }
+                && pAug is { IsHighValueProtectedCurrency: false, CraftOrbKind: SafeCraftOrbKind.Augmentation }
+                && pReg is { IsHighValueProtectedCurrency: false, CraftOrbKind: SafeCraftOrbKind.Regal },
+                "Part 4l7d2: Divine/Chaos/Mirror/Exalted must be strictly protected while Transmutation/Augmentation/Regal classify as safe low-tier crafting orbs");
+
+            var witchBuild = witchProfile;
+            var witchChar = new CharacterState { ProfileId = witchBuild.Id, ClassName = "Witch", Level = 4, BaseAttributes = new AttributeSet(12, 12, 24) };
+            witchChar.KnownMissingFields.Add("EquippedItems");
+            var pShopWand = Poe2ItemTextParser.Parse(shopPlusSkillWandRaw)!;
+            var pShopBoots = Poe2ItemTextParser.Parse(shopMsBootsRaw)!;
+            var pCurBoots = Poe2ItemTextParser.Parse(starterBootsRaw)!;
+            var pOffMace = Poe2ItemTextParser.Parse(offClassMaceRaw)!;
+            var buyWandDec = Poe2ItemTextParser.DecideVendorPurchase(witchBuild, witchChar, pShopWand, null, null, null, null, playerGold: 280);
+            var buyBootsDec = Poe2ItemTextParser.DecideVendorPurchase(witchBuild, witchChar, pShopBoots, pCurBoots, null, null, null, playerGold: 280);
+            var buyMaceDec = Poe2ItemTextParser.DecideVendorPurchase(witchBuild, witchChar, pOffMace, null, null, null, null, playerGold: 280);
+            Assert(buyWandDec.ShouldBuy && buyWandDec.HasPremiumAffix
+                && buyBootsDec.ShouldBuy && buyBootsDec.HasPremiumAffix
+                && !buyMaceDec.ShouldBuy,
+                $"Part 4l7d3: Vendor buyer must approve +1 Minion Skills Wand & +15% MS Boots and reject off-class 2H Mace (wand={buyWandDec.ShouldBuy}, boots={buyBootsDec.ShouldBuy}, mace={buyMaceDec.ShouldBuy})");
+
+            var destroyModal = Poe2Live.ClassifyModalOverlayCandidate("", ["你無法將此道具丟置於此。請問要摧毀它嗎？", "摧毀"], 135);
+            Assert(destroyModal.IsOpen && destroyModal.Kind == "ConfirmDialog",
+                $"Part 4l7d4: UiRoot[135] destroy-item confirmation popup must classify as Open/ConfirmDialog, got {destroyModal}");
+
+            // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
+            const string glacialRuneRaw = """
+                Item Class: Socketable
+                Rarity: Currency
+                Glacial Rune
+                --------
+                Armour: +12% to Cold Resistance
+                --------
+                Right click this item then left click a socketed item to apply it.
+                """;
+            const string essenceBodyRaw = """
+                Item Class: Stackable Currency
+                Rarity: Currency
+                Essence of the Body
+                --------
+                Upgrades a normal item to magic with one guaranteed Life modifier (+15 to maximum Life)
+                --------
+                Right click this item then left click a normal item to apply it.
+                """;
+            var pRune = Poe2ItemTextParser.Parse(glacialRuneRaw);
+            var pEssence = Poe2ItemTextParser.Parse(essenceBodyRaw);
+            Assert(pRune is { IsPermanentStatConsumable: false } && pEssence is { IsPermanentStatConsumable: false },
+                $"Part 4l7d5: Runes & Essences must NEVER flag as IsPermanentStatConsumable (rune={pRune?.IsPermanentStatConsumable}, essence={pEssence?.IsPermanentStatConsumable})");
+
+            // 4l7d6 (Audit Finding #2): Never blind-sweep cols 2..11 or 4..11 when Ctrl+C scan fails!
+            var blindEmptyInv = new Poe2Live.InventoryUiInfo(
+                IsInventoryOpen: true, IsVendorWindowOpen: true, Gold: 500,
+                GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                Items: Array.Empty<Poe2Live.InventorySlotItem>(), OccupiedCells: 0, TotalCells: 60, CanvasHeight: 1600f);
+            var blindFull1x1Inv = blindEmptyInv with
+            {
+                Items = [new(0xD1, Col: 6, Row: 0, CellsW: 1, CellsH: 1, AbsX: 2352f, AbsY: 886f, Width: 78f, Height: 78f, Text: "")],
+                OccupiedCells = 58,
+            };
+            var blindSnap = MakeL2Snap() with { InventoryUi = blindEmptyInv };
+            Assert(MissionApi.BuildSellClickTargets(blindSnap, blindEmptyInv).Count == 0
+                && MissionApi.BuildSellClickTargets(blindSnap, blindFull1x1Inv).Count == 0,
+                "Part 4l7d6: BuildSellClickTargets must return 0 targets (never blind-sweep cols 2..11 or 4..11) when Ctrl+C scan fails");
+
+            // 4l7d7 (Audit Finding #4): Greater/Perfect PoE2 orbs excluded from crafting & ZH Annulment (無效石/无效石) protected!
+            const string greaterTransRaw = """
+                Item Class: Stackable Currency
+                Rarity: Currency
+                Greater Orb of Transmutation
+                --------
+                Stack Size: 1/40
+                """;
+            const string perfectRegalZhRaw = """
+                物品種類: 可堆疊通貨
+                稀有度: 通貨
+                完美富豪石
+                --------
+                堆疊數量: 1/20
+                """;
+            const string annulZhRaw = """
+                物品種類: 可堆疊通貨
+                稀有度: 通貨
+                無效石
+                --------
+                堆疊數量: 1/20
+                """;
+            var pGreaterTrans = Poe2ItemTextParser.Parse(greaterTransRaw);
+            var pPerfectRegal = Poe2ItemTextParser.Parse(perfectRegalZhRaw);
+            var pAnnulZh = Poe2ItemTextParser.Parse(annulZhRaw);
+            Assert(pGreaterTrans is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pPerfectRegal is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None }
+                && pAnnulZh is { IsHighValueProtectedCurrency: true, CraftOrbKind: SafeCraftOrbKind.None },
+                $"Part 4l7d7: Greater/Perfect crafting orbs and ZH Orb of Annulment (無效石) must be high-value protected with CraftOrbKind=None");
+
+            // 4l7d8 (Audit Finding #6 & #27): Loading-frame AreaHash=0 must preserve LastObservedAreaHash for zone-change clearing,
+            //       IceSpike must classify tight (<=7.5f / weight>=3.0f), and BossMoveCatalog.Find must strip @level suffixes!
+            var sess4l7d8 = new POE2Radar.Overlay.Combat.CombatSessionState(7488, new VirtualClock(t0)) { LastObservedAreaHash = 0x1111u };
+            sess4l7d8.ConfirmedWorkingSkillKeys.Add("RMB");
+            sess4l7d8.OnZoneChangedOrDeath(0u); // loading frame
+            Assert(sess4l7d8.LastObservedAreaHash == 0x1111u && sess4l7d8.ConfirmedWorkingSkillKeys.Contains("RMB"),
+                "Part 4l7d8a: Loading frame AreaHash=0 must preserve LastObservedAreaHash");
+            sess4l7d8.OnZoneChangedOrDeath(0x2222u); // new zone
+            Assert(sess4l7d8.LastObservedAreaHash == 0x2222u && !sess4l7d8.ConfirmedWorkingSkillKeys.Contains("RMB"),
+                "Part 4l7d8b: Zone change after loading frame must clear ConfirmedWorkingSkillKeys");
+            var iceSpikeDot8 = new Poe2Live.EntityDot(
+                Id: 9910, Address: 0, Grid: new NumVec2(10f, 10f), World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Spells/monsters_effects/Act1_FOUR/CarrionCrone/IceSpike",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false);
+            var spikeOk8 = WorldModel.TryClassifyGroundHazard(iceSpikeDot8, out var spikeR8, out var spikeW8);
+            var beiraCat8 = POE2Radar.Overlay.Combat.BossMoveCatalog.Find("G1_2", "Metadata/Monsters/Hags/UrchinHagBoss@2");
+            Assert(spikeOk8 && spikeR8 <= 7.5f && spikeW8 >= 3.0f && beiraCat8 is not null,
+                $"Part 4l7d8c: IceSpike must classify tight (r={spikeR8:F1}<=7.5, w={spikeW8:F1}>=3.0) and BossMoveCatalog.Find must strip @2 (found={beiraCat8 != null})");
+
+            // 4l7c: Hooded One free mass-identification path in town (identifies everything in 1 click without Scroll of Wisdom!)
+            var l7cDlgOpen = false;
+            var l7cHoodedClicked = false;
+            var l7cInput = new T77PassiveCanvasMockInput(
+                onTap: vk => { if (vk == 0x1B) l7cDlgOpen = false; },
+                onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (_, _, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    if (!l7cDlgOpen) l7cDlgOpen = true;
+                    else { l7cHoodedClicked = true; l7cDlgOpen = false; }
+                });
+            ScriptGameSnapshot MakeL7cSnap() => new(
+                InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 5, AreaHash: 0x7011u,
+                MapVisible: false, PlayerGrid: new NumVec2(40f, 40f),
+                PlayerWorld: new Vector3 { X = 40f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                PlayerName: "RangerHero", PlayerLevel: 5, Vitals: new Poe2Live.Vitals(120, 120, 60, 60, 0, 0),
+                Entities:
+                [
+                    new(7710, 0x7710, new NumVec2(43f, 40f),
+                        new Vector3 { X = 43f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/HoodedMentor",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: activeDynTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: l2Cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                NpcDialog: l7cDlgOpen
+                    ? new Poe2Live.NpcDialogInfo(true, "兜帽人", [new Poe2Live.UiNode(0xD8, "鑑定物品", 400f, 500f, 220f, 42f, true, 2)], 2844f, 1600f)
+                    : Poe2Live.NpcDialogInfo.Closed,
+                InventoryUi: Poe2Live.InventoryUiInfo.Empty);
+            var l7cRt = new T73DynamicRuntime(MakeL7cSnap, l7cInput, new VirtualClock(t0));
+            var l7cApi = new ScriptHostApi(l7cRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            _ = l7cApi.Mission.sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["returnToField"] = false });
+            Assert(l7cHoodedClicked,
+                "Part 4l7c: When Hooded One (HoodedMentor) is present in town, sellInTown must select '鑑定物品' for free mass identification");
+
+            // 4l7d9: GameApi.ensureLoggedIn() & EnsureLoggedIn() auto-triggers AutoLogin when !InGame and recovers seamlessly!
+            var loggedIn4l7d9 = false;
+            var autoLoginCalls4l7d9 = 0;
+            var rt4l7d9 = new T73DynamicRuntime(
+                () => MakeL7cSnap() with { InGame = loggedIn4l7d9 },
+                l7cInput,
+                new VirtualClock(t0));
+            var api4l7d9 = new ScriptHostApi(
+                rt4l7d9, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None,
+                triggerAutoLogin: _ => { autoLoginCalls4l7d9++; loggedIn4l7d9 = true; return (true, null); },
+                isAutoLoginRunning: () => false);
+            var alRes1 = api4l7d9.Game.ensureLoggedIn(10_000);
+            var alOk1 = (bool)(alRes1.GetType().GetProperty("ok")?.GetValue(alRes1) ?? false);
+            var alTrig1 = (bool)(alRes1.GetType().GetProperty("triggered")?.GetValue(alRes1) ?? false);
+            var alRes2 = api4l7d9.Game.ensureLoggedIn(10_000);
+            var alAlready2 = (bool)(alRes2.GetType().GetProperty("alreadyInGame")?.GetValue(alRes2) ?? false);
+            Assert(alOk1 && alTrig1 && autoLoginCalls4l7d9 == 1 && alAlready2,
+                $"Part 4l7d9: game.ensureLoggedIn must trigger AutoLogin once when disconnected and skip when already InGame (ok={alOk1}, trig={alTrig1}, calls={autoLoginCalls4l7d9}, already={alAlready2})");
         }
         finally
         {
             try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// Test 77: Verifies the live-grounded Passive Tree 2D Viewport &amp; Closed-Loop Allocator:
+    /// 1) 2D Viewport affine projection + Pan-to-Center bounded drag + 2-point Fiducial registration + AttributeChoice offsets.
+    /// 2) Graph-native BFS Frontier planning over official embedded PoE2 PassiveTreeData (strictly adjacent hop from ClassStart).
+    /// 3) Closed-loop happy path: pan off-screen node to safe center -> hover tooltip verify -> click -> unconfirmed +1 -> Apply -> commit.
+    /// 4) Safety rollback path: tooltip mismatch aborts without clicking Apply and discards draft via Esc; MissionApi never loops infinitely.
+    /// </summary>
+    private static void Test77_PassiveTreeViewportPanBfsAndClosedLoopTransaction()
+    {
+        var treeRepo = new POE2Radar.Core.PassiveTree.PassiveTreeRepository(loadEmbedded: true);
+        var tree = treeRepo.GetTree();
+        var witch = tree.Classes.First(c => c.Name.Equals("Witch", StringComparison.OrdinalIgnoreCase));
+        Assert(!string.IsNullOrWhiteSpace(witch.StartNodeId), "Part 1a: Official tree must have Witch start node");
+
+        // =========================================================================
+        // Part 1: BFS Frontier Planning + 2D Viewport Projection + Pan-to-Center + Fiducial
+        // =========================================================================
+        var plan = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.PlanNextFrontierNode(
+            tree, "Witch", Array.Empty<string>(), ["Deadly Swarm", "致命蜂群"]);
+        Assert(plan is not null && plan.HopsRemaining >= 2,
+            $"Part 1b: BFS Frontier from Witch start to Deadly Swarm must plan a multi-hop connected path, got {plan}");
+        var startNode = tree.Nodes[witch.StartNodeId!];
+        Assert(startNode.NeighborIds.Contains(plan!.NextNode.Id),
+            $"Part 1c: First planned frontier node ({plan.NextNode.Id} {plan.NextNode.Name}) must be strictly adjacent to Witch ClassStart ({startNode.Id})");
+
+        // Live-measured PoE2 1920x1080 ground-truth calibration regression check (2026-12-21):
+        // UiRoot[25].2 Pos=(-10073.617,-13541.457), Pivot=(18557.875,18575.045), Zoom=0.160, EffScale=0.108
+        // -> Spell Damage (id=4739, world=(-138.1,-1694.0)) landed dead-center at client (901, 361) on live client!
+        var liveCalVp = new Poe2Live.PassiveTreeViewportInfo(
+            true, -10073.617f, -13541.457f, 0.160f, 37115.75f, 37150.09f, "",
+            PivotX: 18557.875f, PivotY: 18575.045f, EffectiveScale: 0.108f);
+        var spellDmgNode = tree.Nodes["4739"];
+        var liveProj = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ProjectNodeToClient(
+            spellDmgNode, tree.Constants, liveCalVp, 1920, 1080);
+        Assert(Math.Abs(liveProj.ClientX - 901) <= 1 && Math.Abs(liveProj.ClientY - 361) <= 1 && liveProj.InSafeZone,
+            $"Part 1c2: Live-measured Pivot projection for Spell Damage must hit (901,361) +/-1px, got ({liveProj.ClientX},{liveProj.ClientY}) safe={liveProj.InSafeZone}");
+
+        // Live-measured UiRoot[25].2 viewport state: off-center pan so hop node starts outside safe zone
+        var offCenterVp = new Poe2Live.PassiveTreeViewportInfo(
+            true, -14712.506f, -18171.086f, 0.160f, 37115.75f, 37150.09f, "",
+            PivotX: 18557.875f, PivotY: 18575.045f, EffectiveScale: 0.108f);
+        var projOff = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ProjectNodeToClient(
+            plan.NextNode, tree.Constants, offCenterVp, 1920, 1080);
+        Assert(!projOff.InSafeZone, $"Part 1d: Heavily panned node must be outside safe zone, got ({projOff.ClientX},{projOff.ClientY})");
+        var drag = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ComputePanDragStep(projOff, 1920, 1080);
+        Assert(drag.NeedsPan && drag.EndClientX > drag.StartClientX && drag.EndClientY > drag.StartClientY,
+            $"Part 1e: Off-top-left node must pan canvas down-right (start=({drag.StartClientX},{drag.StartClientY}), end=({drag.EndClientX},{drag.EndClientY}))");
+
+        // Two-point Fiducial Registration exact affine recovery
+        var cal = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.SolveTwoPointFiducial(
+            0.0, -1490.6, 1422.0, 800.0,
+            -3114.6, -2353.2, 923.664, 661.984);
+        Assert(cal.HasOverride && Math.Abs(cal.ScaleX - 0.16) < 0.002 && Math.Abs(cal.ScaleY - 0.16) < 0.002,
+            $"Part 1f: Two-point Fiducial registration must recover exact zoom scale 0.16, got ({cal.ScaleX:F4},{cal.ScaleY:F4})");
+
+        var (strOx, strOy) = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ComputeAttributeChoiceOffset("Strength", 0.16f, 1080);
+        var (dexOx, dexOy) = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ComputeAttributeChoiceOffset("Dexterity", 0.16f, 1080);
+        var (intOx, intOy) = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ComputeAttributeChoiceOffset("Intelligence", 0.16f, 1080);
+        Assert(strOx < 0 && dexOx > 0 && intOy < 0,
+            $"Part 1g: AttributeChoice radial offsets must separate Str({strOx},{strOy}), Dex({dexOx},{dexOy}), Int({intOx},{intOy})");
+
+        // =========================================================================
+        // Part 2: Closed-Loop Happy Path (Pan -> Tooltip Match -> Click -> Unconfirmed +1 -> Apply -> Close)
+        // =========================================================================
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(tmpDir);
+            var vClock = new VirtualClock(new DateTime(2026, 12, 21, 22, 30, 0, DateTimeKind.Utc));
+            var treeOpen = false;
+            var unspent = 2; // Test 2-point live-PoE2-faithful decrement (2->1->0 as unconfirmed 0->1->2)
+            var unconfirmed = 0;
+            var panX = -14712.506f; // intentionally off-top-left (actual live PoE2 pan!) so Pan-to-Center runs!
+            var panY = -18171.086f;
+            var mouseDownAt = (-1, -1);
+            var lastMouse = (0, 0);
+            var applyClicked = false;
+            var tooltipOverride = (string?)null;
+            var simAllocated = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { startNode.Id };
+
+            var pendingAttrNode = (POE2Radar.Core.PassiveTree.TreeNode?)null;
+            var pendingAttrClickPos = (0, 0);
+
+            POE2Radar.Core.PassiveTree.TreeNode? FindAllocatableNodeAtClientPos(int x, int y)
+            {
+                var vpNow = new Poe2Live.PassiveTreeViewportInfo(
+                    true, panX, panY, 0.16f, 37115.75f, 37150.09f, "",
+                    PivotX: 18557.875f, PivotY: 18575.045f, EffectiveScale: 0.108f);
+                POE2Radar.Core.PassiveTree.TreeNode? best = null;
+                double bestDistSq = 18.0 * 18.0;
+                foreach (var aid in simAllocated)
+                {
+                    if (!tree.Nodes.TryGetValue(aid, out var an)) continue;
+                    foreach (var nid in an.NeighborIds)
+                    {
+                        if (simAllocated.Contains(nid) || !tree.Nodes.TryGetValue(nid, out var fn)) continue;
+                        if (fn.IsAscendancyNode || fn.IsClassStart) continue;
+                        var p = POE2Radar.Core.PassiveTree.PassiveTreeViewportController.ProjectNodeToClient(
+                            fn, tree.Constants, vpNow, 1920, 1080);
+                        var dx = x - p.ClientX;
+                        var dy = y - p.ClientY;
+                        var dSq = dx * dx + dy * dy;
+                        if (dSq <= bestDistSq)
+                        {
+                            bestDistSq = dSq;
+                            best = fn;
+                        }
+                    }
+                }
+                return best;
+            }
+
+            var applyBtnNode = new Poe2Live.UiNode(0x9999, "確認", 1235f, 1373f, 57f, 40f, true, 3);
+            var mockInput = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x50) treeOpen = !treeOpen; // 'P'
+                    else if (vk == 0x1B)
+                    {
+                        treeOpen = false;
+                        pendingAttrNode = null;
+                        unspent += unconfirmed;
+                        unconfirmed = 0;
+                    }
+                },
+                onMouseMove: (x, y) => lastMouse = (x, y),
+                onMouseDown: btn => { if (btn == MouseButton.Left) mouseDownAt = lastMouse; },
+                onMouseUp: btn =>
+                {
+                    if (btn == MouseButton.Left && mouseDownAt.Item1 >= 0)
+                    {
+                        var dxPx = lastMouse.Item1 - mouseDownAt.Item1;
+                        var dyPx = lastMouse.Item2 - mouseDownAt.Item2;
+                        if (Math.Abs(dxPx) + Math.Abs(dyPx) > 10)
+                        {
+                            // Convert client pixel drag delta back into unscaled tree pan units (effScale = 0.108)
+                            panX += dxPx / 0.108f;
+                            panY += dyPx / 0.108f;
+                        }
+                        mouseDownAt = (-1, -1);
+                    }
+                },
+                onMouseClick: (x, y, btn) =>
+                {
+                    lastMouse = (x, y);
+                    if (!treeOpen || btn != MouseButton.Left) return;
+                    // Handle PoE2 radial AttributeChoice secondary click when popup is open
+                    if (pendingAttrNode is not null)
+                    {
+                        var adx = x - pendingAttrClickPos.Item1;
+                        var ady = y - pendingAttrClickPos.Item2;
+                        var dAttr = Math.Sqrt(adx * adx + ady * ady);
+                        if (dAttr >= 14.0 && dAttr <= 64.0 && unspent > 0)
+                        {
+                            simAllocated.Add(pendingAttrNode.Id);
+                            unspent--;
+                            unconfirmed++;
+                        }
+                        pendingAttrNode = null;
+                        return;
+                    }
+                    // Check Retained-Mode Apply button rect ("確認" @ 1235,1373 -> client 853,940)
+                    var applyX = (int)Math.Round((applyBtnNode.X + applyBtnNode.Width * 0.5) * 0.675);
+                    var applyY = (int)Math.Round((applyBtnNode.Y + applyBtnNode.Height * 0.5) * 0.675);
+                    if (Math.Abs(x - applyX) <= 80 && Math.Abs(y - applyY) <= 30 && unconfirmed > 0)
+                    {
+                        applyClicked = true;
+                        unconfirmed = 0;
+                        return;
+                    }
+                    // Live PoE2 immediately decrements UnspentPassivePoints as each draft node is clicked!
+                    if (unspent > 0 && FindAllocatableNodeAtClientPos(x, y) is { } hitNode)
+                    {
+                        if (hitNode.IsGenericAttribute || hitNode.Kind == POE2Radar.Core.PassiveTree.TreeNodeKind.AttributeChoice)
+                        {
+                            pendingAttrNode = hitNode;
+                            pendingAttrClickPos = (x, y);
+                        }
+                        else
+                        {
+                            simAllocated.Add(hitNode.Id);
+                            unspent--;
+                            unconfirmed++;
+                        }
+                    }
+                });
+
+            ScriptGameSnapshot MakeSnap()
+            {
+                var vpRaw = new Poe2Live.PassiveTreeViewportInfo(
+                    true, panX, panY, 0.16f, 37115.75f, 37150.09f, "",
+                    PivotX: 18557.875f, PivotY: 18575.045f, EffectiveScale: 0.108f);
+                var hoveredNode = treeOpen ? FindAllocatableNodeAtClientPos(lastMouse.Item1, lastMouse.Item2) : null;
+                var hoverTitle = tooltipOverride ?? (hoveredNode is not null
+                    ? (string.IsNullOrWhiteSpace(hoveredNode.NameZh) ? hoveredNode.Name : hoveredNode.NameZh)
+                    : "");
+                var vp = vpRaw with { HoveredTooltipTitle = hoverTitle };
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 2, AreaHash: 0x7701, MapVisible: false,
+                    PlayerGrid: new NumVec2(50f, 50f), PlayerWorld: default, PlayerName: "WitchT77", PlayerLevel: 2,
+                    Vitals: new Poe2Live.Vitals(100, 100, 60, 60, 0, 0),
+                    Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: null, ExploredCount: 10, IsCellExplored: static (_, _) => true,
+                    CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    ProgressionUi: new Poe2Live.ProgressionUiInfo(
+                        HasUnspentPassiveIndicator: unspent > 0 || unconfirmed > 0,
+                        IsPassiveTreeOpen: treeOpen,
+                        UnspentPassivePoints: unspent,
+                        UnconfirmedPassiveChanges: unconfirmed,
+                        IsSkillsPanelOpen: false,
+                        IsGemCutPanelOpen: false,
+                        PassiveApplyButton: treeOpen && unconfirmed > 0 ? applyBtnNode : null,
+                        PassiveHudButton: null,
+                        CanvasHeight: 1600f,
+                        PassiveViewport: vp));
+            }
+
+            var t77Logs = new List<string>();
+            var rt = new T73DynamicRuntime(MakeSnap, mockInput, vClock);
+            var api = new ScriptHostApi(rt, storage, msg => t77Logs.Add(msg), _ => { }, dryRun: false, CancellationToken.None);
+            api.Build.setProfile("witch_minion_leveling");
+
+            var allocRes = api.Mission.checkAndAllocatePassives();
+            var reason = allocRes?.GetType().GetProperty("reason")?.GetValue(allocRes)?.ToString();
+            var hadUnspent = allocRes?.GetType().GetProperty("hadUnspent")?.GetValue(allocRes) is true;
+            var allocCnt = Convert.ToInt32(allocRes?.GetType().GetProperty("allocatedCount")?.GetValue(allocRes) ?? 0);
+            Assert(reason == "allocated_and_applied" && hadUnspent && allocCnt == 2 && applyClicked && unspent == 0 && unconfirmed == 0 && !treeOpen,
+                $"Part 2: CheckAndAllocatePassives must allocate ALL 2 points with live Unspent decrement, Apply, and close tree (reason={reason}, hadUnspent={hadUnspent}, cnt={allocCnt}, apply={applyClicked}, unspent={unspent}, unconf={unconfirmed}, open={treeOpen}, logs={string.Join(" | ", t77Logs)})");
+
+            // Part 2b: When 0 unspent points exist, CheckAndAllocatePassives must succeed cleanly without opening tree
+            var zeroRes = api.Mission.checkAndAllocatePassives();
+            var zeroOk = zeroRes?.GetType().GetProperty("ok")?.GetValue(zeroRes) is true;
+            var zeroHad = zeroRes?.GetType().GetProperty("hadUnspent")?.GetValue(zeroRes) is true;
+            var zeroReason = zeroRes?.GetType().GetProperty("reason")?.GetValue(zeroRes)?.ToString();
+            Assert(zeroOk && !zeroHad && zeroReason == "no_unspent_points" && !treeOpen,
+                $"Part 2b: CheckAndAllocatePassives with 0 points must return ok=true, hadUnspent=false without opening tree (ok={zeroOk}, had={zeroHad}, reason={zeroReason}, open={treeOpen})");
+
+            // =========================================================================
+            // Part 3: Safety Rollback Path (wrong hovered tooltip must NEVER click Apply; MissionApi must not infinite-loop)
+            // =========================================================================
+            unspent = 1;
+            unconfirmed = 0;
+            applyClicked = false;
+            tooltipOverride = "Wrong Unrelated Keystone";
+            var rollbackRes = api.Build.autoAllocatePassives();
+            var rbReason = rollbackRes?.GetType().GetProperty("reason")?.GetValue(rollbackRes)?.ToString();
+            Assert(!applyClicked && unspent == 1 && !treeOpen && rbReason == "closed_loop_rolled_back",
+                $"Part 3a: Tooltip mismatch must abort & close without clicking Apply (reason={rbReason}, apply={applyClicked}, unspent={unspent}, open={treeOpen})");
+
+            // MissionApi.run with Passives step must NOT infinite-loop when unspent points remain unresolved
+            var mRes = api.Mission.run(new object[]
+            {
+                new Dictionary<string, object?> { ["zone"] = "G1_town", ["action"] = "Passives" },
+            }, new Dictionary<string, object?> { ["maxPasses"] = 10, ["autoPassivesInTown"] = true });
+            var executed = Convert.ToInt32(mRes?.GetType().GetProperty("executed")?.GetValue(mRes) ?? 99);
+            Assert(executed <= 1,
+                $"Part 3b: MissionApi Passives step must run at most once per (zone,level,unspent) state, executed={executed}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class T77PassiveCanvasMockInput : IScriptInput
+    {
+        private readonly Action<ushort> _onTap;
+        private readonly Action<int, int> _onMove;
+        private readonly Action<MouseButton> _onDown;
+        private readonly Action<MouseButton> _onUp;
+        private readonly Action<int, int, MouseButton> _onClick;
+        private readonly Action<ushort>? _onKeyDown;
+        private readonly Action<ushort>? _onKeyUp;
+
+        public T77PassiveCanvasMockInput(
+            Action<ushort> onTap,
+            Action<int, int> onMouseMove,
+            Action<MouseButton> onMouseDown,
+            Action<MouseButton> onMouseUp,
+            Action<int, int, MouseButton> onMouseClick,
+            Action<ushort>? onKeyDown = null,
+            Action<ushort>? onKeyUp = null)
+        {
+            _onTap = onTap;
+            _onMove = onMouseMove;
+            _onDown = onMouseDown;
+            _onUp = onMouseUp;
+            _onClick = onMouseClick;
+            _onKeyDown = onKeyDown;
+            _onKeyUp = onKeyUp;
+        }
+
+        public InputCapabilities Capabilities => InputCapabilities.Foreground(restoreCursor: false);
+        public void KeyDown(ushort vk) => _onKeyDown?.Invoke(vk);
+        public void KeyUp(ushort vk) => _onKeyUp?.Invoke(vk);
+        public void Tap(ushort vk, int holdMs, CancellationToken ct) => _onTap(vk);
+        public void MouseMove(int screenX, int screenY) => _onMove(screenX, screenY);
+        public void MouseDown(MouseButton button) => _onDown(button);
+        public void MouseUp(MouseButton button) => _onUp(button);
+        public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct) => _onClick(screenX, screenY, button);
+        public void ReleaseAll() { }
     }
 }

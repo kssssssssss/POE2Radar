@@ -754,15 +754,16 @@ public sealed class WorldModel
                             && ContainsAnyIgnoreCase(hazard.Metadata, ProjectileHazardKeywords);
                         if (speed >= 18f)
                         {
+                            var maxLineLen = speed >= 80f ? 48f : 36f;
                             if (shape == HazardShapeKind.Circle && (looksLikeProjectile || speed >= 22f))
                             {
                                 shape = HazardShapeKind.Line;
-                                length = Math.Clamp(speed * 0.65f, 14f, 36f);
+                                length = Math.Clamp(speed * 0.65f, 14f, maxLineLen);
                                 radius = MathF.Max(hazard.Radius, 4.5f);
                             }
                             else if (shape == HazardShapeKind.Line)
                             {
-                                length = length > 0.5f ? length : Math.Clamp(speed * 0.65f, 14f, 36f);
+                                length = length > 0.5f ? length : Math.Clamp(speed * 0.65f, 14f, maxLineLen);
                                 radius = MathF.Max(hazard.Radius, 4.5f);
                             }
                         }
@@ -978,8 +979,11 @@ public sealed class WorldModel
                     && Vector2.Dot(effectVel / effectSpeed, Vector2.Normalize(toPlayerFromEff)) >= 0.45f;
 
                 // IFF threat attribution gate (reduces FAR on friendly/minion/ambient Metadata/Effects/Effect):
-                // Do not promote static effects spawning far from an idle Boss (e.g. dp=10, db=38) into lethal hazards.
-                var directImpactZone = distToPlayer <= 6.5f;
+                // Require causal Boss attribution (Boss casting, within 22 cells of Boss, or fast incoming projectile)
+                // so player cast flashes, minion sparks, and footstep particles at dp<=6.5 while Boss is far & idle
+                // NEVER trigger self-dodge Space roll loops.
+                var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
+                var directImpactZone = distToPlayer <= 6.5f && bossCausalLink;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
@@ -1160,7 +1164,12 @@ public sealed class WorldModel
             && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
 
         float baseRadius;
-        if ((isOther || isUntargetableObject || isUntargetableMonster || isVolatileMonster)
+        if (isOther && meta.Contains("IceSpike", StringComparison.OrdinalIgnoreCase))
+        {
+            baseRadius = 7.2f;
+            threatWeight = 3.2f;
+        }
+        else if ((isOther || isUntargetableObject || isUntargetableMonster || isVolatileMonster)
             && ContainsAnyIgnoreCase(meta, HighThreatHazardKeywords))
         {
             baseRadius = 11f;
@@ -1169,7 +1178,12 @@ public sealed class WorldModel
         else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
         {
             baseRadius = 7.5f;
-            threatWeight = 2.0f;
+            threatWeight = 2.5f;
+        }
+        else if (isOther && meta.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase))
+        {
+            baseRadius = 6.0f;
+            threatWeight = 1.6f;
         }
         else if ((isOther || (isUntargetableMonster && !IsBossLike(e)))
             && ContainsAnyIgnoreCase(meta, GroundEffectHazardKeywords))

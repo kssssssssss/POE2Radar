@@ -29,6 +29,8 @@ internal sealed class ScriptHostContext
 
     private readonly Action<string> _log;
     private readonly Action<string> _setStep;
+    private readonly Func<bool, (bool Ok, string? Error)>? _triggerAutoLogin;
+    private readonly Func<bool>? _isAutoLoginRunning;
 
     public IScriptRuntime Runtime { get; }
     public IScriptInput EffectiveInput { get; }
@@ -56,6 +58,11 @@ internal sealed class ScriptHostContext
     private DateTime _lastModalEscUtc = DateTime.MinValue;
     private const ushort EscapeVk = 0x1B;
 
+    public bool HasAutoLogin => _triggerAutoLogin is not null;
+    public bool IsAutoLoginRunning => _isAutoLoginRunning?.Invoke() ?? false;
+    public (bool Ok, string? Error) TriggerAutoLogin(bool dryRun)
+        => _triggerAutoLogin is not null ? _triggerAutoLogin(dryRun) : (false, "autologin_unavailable");
+
     public ScriptHostContext(
         IScriptRuntime runtime,
         ScriptStorage storage,
@@ -68,12 +75,16 @@ internal sealed class ScriptHostContext
         CancellationTokenSource? sessionCts = null,
         CombatConfigHub? combatHub = null,
         InputArbiter? sharedArbiter = null,
-        long sessionId = 0)
+        long sessionId = 0,
+        Func<bool, (bool Ok, string? Error)>? triggerAutoLogin = null,
+        Func<bool>? isAutoLoginRunning = null)
     {
         Runtime = runtime;
         Storage = storage;
         _log = log;
         _setStep = setStep;
+        _triggerAutoLogin = triggerAutoLogin;
+        _isAutoLoginRunning = isAutoLoginRunning;
         DryRun = dryRun;
         CancellationToken = ct;
         Clock = runtime.Clock;
@@ -137,12 +148,18 @@ internal sealed class ScriptHostContext
         if (DryRun)
             return true;
 
+        // Skip Global Supervisory Modal Guard when the caller is itself Bucket 0 modal_dismiss/modal_watchdog
+        // (across both focus-required and background/non-focus paths) to prevent double-Esc into PauseMenu!
+        var callerIsModalDismiss = !string.IsNullOrEmpty(actionDesc)
+            && (actionDesc.StartsWith("modal_dismiss", StringComparison.OrdinalIgnoreCase)
+                || actionDesc.StartsWith("modal_watchdog", StringComparison.OrdinalIgnoreCase));
+
         var caps = EffectiveInput.Capabilities;
         var requiresFocus = caps.RequiresFocusFor(needsMouse)
             || ReferenceEquals(caps, InputCapabilities.Virtual);
         if (!requiresFocus)
         {
-            if (!allowModalOverlay)
+            if (!allowModalOverlay && !callerIsModalDismiss)
                 DismissBlockingModalIfOpen(actionDesc);
             return true;
         }
@@ -204,7 +221,7 @@ internal sealed class ScriptHostContext
 
         // Global Supervisory Modal Guard: dismiss accidental non-combat blocking panels
         // (Checkpoint travel, Waypoint, WorldMap, PauseMenu) before dispatching navigation/loot/combat input.
-        if (!allowModalOverlay)
+        if (!allowModalOverlay && !callerIsModalDismiss)
             DismissBlockingModalIfOpen(actionDesc);
 
         return true;

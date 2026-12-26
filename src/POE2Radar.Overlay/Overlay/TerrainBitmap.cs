@@ -19,6 +19,7 @@ public sealed class TerrainBitmap : IDisposable
     private int _builtForWidth;
     private int _builtForHeight;
     private uint _builtForAreaHash;
+    private int _builtForRevision = -1;
     private (byte EdgeR, byte EdgeG, byte EdgeB, byte EdgeA, byte IntR, byte IntG, byte IntB, byte IntA) _builtColors;
 
     public TerrainBitmap(ID2D1RenderTarget renderTarget)
@@ -39,16 +40,18 @@ public sealed class TerrainBitmap : IDisposable
     public void EnsureBuiltRaw(
         byte[] walkable, int width, int height, uint areaHash, bool inTransition,
         byte edgeR = 60, byte edgeG = 220, byte edgeB = 255, byte edgeAlpha = 180,
-        byte interiorR = 80, byte interiorG = 100, byte interiorB = 130, byte interiorAlpha = 30)
+        byte interiorR = 80, byte interiorG = 100, byte interiorB = 130, byte interiorAlpha = 30,
+        int terrainRevision = 0)
     {
         var colors = (edgeR, edgeG, edgeB, edgeAlpha, interiorR, interiorG, interiorB, interiorAlpha);
-        if (_bitmap is not null && (inTransition || areaHash != _builtForAreaHash))
+        if (_bitmap is not null && (inTransition || areaHash != _builtForAreaHash || terrainRevision != _builtForRevision))
         {
-            _bitmap.Dispose(); _bitmap = null; _builtForAreaHash = 0;
+            _bitmap.Dispose(); _bitmap = null; _builtForAreaHash = 0; _builtForRevision = -1;
         }
         if (inTransition || width <= 0 || height <= 0) return;
-        if (_bitmap is not null && width == _builtForWidth && height == _builtForHeight && areaHash == _builtForAreaHash && colors == _builtColors) return;
+        if (_bitmap is not null && width == _builtForWidth && height == _builtForHeight && areaHash == _builtForAreaHash && terrainRevision == _builtForRevision && colors == _builtColors) return;
         BuildFrom(walkable, width, height, areaHash, edgeR, edgeG, edgeB, edgeAlpha, interiorR, interiorG, interiorB, interiorAlpha);
+        _builtForRevision = terrainRevision;
     }
 
     private void BuildFrom(

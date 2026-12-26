@@ -9,9 +9,9 @@ namespace POE2Radar.Overlay.Scripting;
 
 public sealed class NavApi
 {
-    private const float CacheDestTolerance = 8f;
-    private const float CachePlayerDeviationTolerance = 18f;
-    private const double CacheMaxAgeMs = 3500.0;
+    private const float CacheDestTolerance = 12f;
+    private const float CrossTrackReplanThreshold = 36f;
+    private const double CacheMaxAgeMs = 120_000.0;
     private const int DynamicBlockedTtlSec = 25;
 
     private readonly ScriptHostContext _ctx;
@@ -24,15 +24,21 @@ public sealed class NavApi
     private readonly Func<object> _dodgeHazard;
 
     private uint _cachedAreaHash;
+    private uint _wallClearanceAreaHash;
     private byte[]? _wallClearanceCost;
     private int _wallClearanceW;
     private int _wallClearanceH;
+    private int _wallClearanceRev = -1;
+    private uint _dynamicBlockedAreaHash;
+    private int _dynamicBlockedTerrainRev = -1;
     private readonly Dictionary<int, DateTime> _dynamicBlocked = new();
     private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
     private readonly FrontierCommitmentController _frontier = new();
     private NumVec2 _lastStepTarget;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
+    private int _cachedTerrainRev = -1;
+    private bool _cachedPathIsGateBridge;
     private List<(int X, int Y)>? _cachedPoints;
     private int _cachedPathIdx;
 
@@ -70,13 +76,14 @@ public sealed class NavApi
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: maxNodes);
 
         if (res is not { Path: var pr })
-            return new { found = false, reachedGoal = false, distance = 0.0, points = Array.Empty<object>() };
+            return new { found = false, reachedGoal = false, isGateBridge = false, distance = 0.0, points = Array.Empty<object>() };
 
         var simple = SimplifyPath(t, pr.Points);
         return new
         {
             found = true,
             reachedGoal = res.Value.ReachedGoal,
+            isGateBridge = res.Value.IsGateBridge,
             distance = Math.Round(pr.GridDistance, 1),
             points = simple.Select(p => new { x = p.X, y = p.Y }).ToArray(),
         };
@@ -96,7 +103,11 @@ public sealed class NavApi
             label);
     }
 
-    public void clearHighlight() => _ctx.Runtime.SetScriptPathHighlight(null, null);
+    public void clearHighlight()
+    {
+        _ctx.Runtime.SetScriptPathHighlight(null, null);
+        _ctx.Runtime.SetScriptLookahead(null);
+    }
 
     public object stepToward(double destX, double destY, IDictionary<string, object?>? opts = null)
     {
@@ -115,20 +126,21 @@ public sealed class NavApi
         double nextX = destX, nextY = destY;
         if (s.Terrain is { } t)
         {
-            var points = GetOrComputePath(s, t, destVec, out var startIdx);
+            var points = GetOrComputePath(s, t, destVec, out var startIdx, out var projPos);
             if (points != null && points.Count > 1)
             {
-                var remaining = startIdx > 0 && startIdx < points.Count - 1
-                    ? points.GetRange(startIdx, points.Count - startIdx)
-                    : points;
-                _ctx.Runtime.SetScriptPathHighlight(SimplifyPath(t, remaining), label);
+                // Single-source Route Telemetry: render remaining global route from player position to destination
+                var remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
+                _ctx.Runtime.SetScriptPathHighlight(remaining, label);
 
-                var chosen = SelectCornerSafeWaypoint(t, points, startIdx, s.PlayerGrid, (float)stepGrid);
+                var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid);
                 nextX = chosen.X;
                 nextY = chosen.Y;
+                _ctx.Runtime.SetScriptLookahead(chosen);
             }
             else
             {
+                _ctx.Runtime.SetScriptLookahead(null);
                 // Never blindly click straight through a solid wall when A* finds no path.
                 var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
                 var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
@@ -163,6 +175,29 @@ public sealed class NavApi
     }
 
     public object moveTo(double destX, double destY, IDictionary<string, object?>? opts = null)
+        => MoveToInternal(destX, destY, opts, onAfterCombat: null, shouldAbortEarly: null, onEnRouteTick: null);
+
+    /// <summary>
+    /// Pre-plans one complete global A* path on the known memory map to (<paramref name="destX"/>, <paramref name="destY"/>)
+    /// and follows it monotonically while invoking mission hooks (target-found early exit, post-combat loot,
+    /// and en-route quest/POI object interaction such as PrisonerCartDoor).
+    /// </summary>
+    internal object MoveToAlongPlannedRoute(
+        double destX,
+        double destY,
+        IDictionary<string, object?>? opts,
+        Func<bool>? shouldAbortEarly,
+        Action? onAfterCombat,
+        Func<bool>? onEnRouteTick)
+        => MoveToInternal(destX, destY, opts, onAfterCombat, shouldAbortEarly, onEnRouteTick);
+
+    private object MoveToInternal(
+        double destX,
+        double destY,
+        IDictionary<string, object?>? opts,
+        Action? onAfterCombat,
+        Func<bool>? shouldAbortEarly,
+        Func<bool>? onEnRouteTick)
     {
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 12);
         var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 45000);
@@ -172,13 +207,28 @@ public sealed class NavApi
         var stepDelayMs = ScriptHostContext.OptInt(opts, "stepDelayMs", 110);
         var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
         var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
+        var label = ScriptHostContext.OptString(opts, "label", $"Route ({destX:F0},{destY:F0})");
 
-        var startAreaHash = _ctx.Snap().AreaHash;
+        var startSnap = _ctx.Snap();
+        var startAreaHash = startSnap.AreaHash;
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var lastProgressAt = _ctx.Clock.UtcNow;
-        var lastPos = _ctx.Snap().PlayerGrid;
+        var lastEnRouteTickAt = DateTime.MinValue;
+        var lastPos = startSnap.PlayerGrid;
         int steps = 0;
         int stuckRecoveries = 0;
+        int terrainRefreshRetries = 0;
+        int consecutiveClearLoops = 0;
+
+        // Pre-plan the full global route upfront on the known memory map so the user sees the entire
+        // planned navigation line immediately and Regulated Pure Pursuit tracks it monotonically.
+        if (startSnap.Terrain is { } initTerrain)
+        {
+            var destVec = new NumVec2((float)destX, (float)destY);
+            var planned = GetOrComputePath(startSnap, initTerrain, destVec, out var initIdx, out _);
+            if (planned is { Count: > 1 })
+                _ctx.Runtime.SetScriptPathHighlight(BuildRemainingRouteForOverlay(startSnap.PlayerGrid, planned, initIdx), label);
+        }
 
         while (_ctx.Clock.UtcNow <= deadline)
         {
@@ -197,6 +247,12 @@ public sealed class NavApi
                 return new { arrived = false, reason = "player_died", dist = Math.Round((new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length(), 1), steps };
             }
 
+            if (shouldAbortEarly is not null && shouldAbortEarly())
+            {
+                clearHighlight();
+                return new { arrived = false, reason = "target_spotted", dist = Math.Round((new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length(), 1), steps };
+            }
+
             if (dodgeHazards && _world.inHazard())
             {
                 _dodgeHazard();
@@ -211,6 +267,24 @@ public sealed class NavApi
                 return new { arrived = true, reason = "arrived", dist = Math.Round(dist, 1), steps };
             }
 
+            // If following a Gate-Bridge route toward a closed dynamic barricade/door, stop cleanly
+            // at the gate approach so the caller can clear ambush mobs, interact with nearby switches/doors,
+            // and trigger a live TerrainData refresh before crossing through.
+            if (_cachedPathIsGateBridge && _cachedPoints is { Count: > 0 })
+            {
+                var gatePt = _cachedPoints[^1];
+                var distGate = (new NumVec2(gatePt.X, gatePt.Y) - s.PlayerGrid).Length();
+                if (distGate <= Math.Max(arriveDist, 18.0))
+                {
+                    _ctx.Log($"[NAV] 已抵达动态门/路障前 ({gatePt.X},{gatePt.Y})，尝试交互与刷新地形");
+                    onEnRouteTick?.Invoke();
+                    _ctx.Runtime.RequestTerrainRefresh();
+                    InvalidateCache();
+                    _ctx.Sleep(240);
+                    return new { arrived = false, reason = "gate_approach_reached", dist = Math.Round(dist, 1), steps };
+                }
+            }
+
             if (combatRadius > 0)
             {
                 var nearby = _world.findMonsters(combatRadius);
@@ -221,7 +295,40 @@ public sealed class NavApi
                         : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
                     if (!encOpts.ContainsKey("caller"))
                         encOpts["caller"] = "nav.moveTo.encounter";
+                    encOpts["radius"] = Math.Max(combatRadius, 48.0);
+                    encOpts["combatTimeoutMs"] = Math.Min(22_000, Math.Max(6000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds));
                     _clearNearby(encOpts);
+                    // Reset stuck timer after legitimate combat and immediately run post-combat loot/POI sweep
+                    onAfterCombat?.Invoke();
+                    s = _ctx.Snap();
+                    lastProgressAt = _ctx.Clock.UtcNow;
+                    lastPos = s.PlayerGrid;
+                    lastEnRouteTickAt = _ctx.Clock.UtcNow;
+
+                    // Never rush forward past surviving monsters: re-engage up to 3 consecutive clear passes.
+                    if (!_ctx.DryRun && _world.findMonsters(combatRadius).Length > 0 && ++consecutiveClearLoops < 3)
+                    {
+                        _ctx.Sleep(80);
+                        continue;
+                    }
+                }
+                else
+                {
+                    consecutiveClearLoops = 0;
+                }
+            }
+
+            // Independent ProgressChecker invariant: only reset lastProgressAt when onEnRouteTick actually
+            // performed a real loot or POI interaction (never on idle 900ms polls, which would mask stuck detection!).
+            if (onEnRouteTick is not null && (_ctx.Clock.UtcNow - lastEnRouteTickAt).TotalMilliseconds >= 900.0)
+            {
+                lastEnRouteTickAt = _ctx.Clock.UtcNow;
+                if (onEnRouteTick())
+                {
+                    _ctx.Runtime.RequestTerrainRefresh();
+                    s = _ctx.Snap();
+                    lastProgressAt = _ctx.Clock.UtcNow;
+                    lastPos = s.PlayerGrid;
                 }
             }
 
@@ -267,6 +374,16 @@ public sealed class NavApi
                 if (_ctx.DryRun)
                     return new { arrived = false, reason = "unreachable", dist = Math.Round(dist, 1), steps };
 
+                // Event-driven Costmap refresh: dynamic doors/caravan gates can open in GridWalkableData after zone load.
+                if (terrainRefreshRetries < 2)
+                {
+                    terrainRefreshRetries++;
+                    _ctx.Runtime.RequestTerrainRefresh();
+                    InvalidateCache();
+                    _ctx.Sleep(160);
+                    continue;
+                }
+
                 stuckRecoveries++;
                 if (stuckRecoveries > maxStuckRecoveries)
                 {
@@ -278,6 +395,8 @@ public sealed class NavApi
                 _ctx.Sleep(180);
                 continue;
             }
+            terrainRefreshRetries = 0;
+            consecutiveClearLoops = 0;
             steps++;
 
             if (_ctx.DryRun && steps >= 3)
@@ -305,6 +424,7 @@ public sealed class NavApi
         var lastProgressUtc = _ctx.Clock.UtcNow;
         int stuckRecoveries = 0;
         int steps = 0;
+        int entityClearLoops = 0;
 
         while (_ctx.Clock.UtcNow <= deadline)
         {
@@ -361,8 +481,29 @@ public sealed class NavApi
                 continue;
             }
 
-            if (combatRadius > 0 && _world.findMonsters(combatRadius).Length > 0)
-                _clearNearby(opts);
+            if (combatRadius > 0)
+            {
+                if (_world.findMonsters(combatRadius).Length > 0)
+                {
+                    var encOpts = opts is not null
+                        ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                    encOpts["radius"] = Math.Max(combatRadius, 48.0);
+                    encOpts["combatTimeoutMs"] = Math.Min(22_000, Math.Max(6000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds));
+                    _clearNearby(encOpts);
+                    lastProgressUtc = _ctx.Clock.UtcNow;
+                    lastProgressPos = _ctx.Snap().PlayerGrid;
+                    if (!_ctx.DryRun && _world.findMonsters(combatRadius).Length > 0 && ++entityClearLoops < 3)
+                    {
+                        _ctx.Sleep(80);
+                        continue;
+                    }
+                }
+                else
+                {
+                    entityClearLoops = 0;
+                }
+            }
 
             var stepRes = stepToward(target.x, target.y, opts);
             if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
@@ -437,6 +578,7 @@ public sealed class NavApi
         if (s.Terrain is not { } t) return null;
 
         var now = _ctx.Clock.UtcNow;
+        EnsureDynamicBlockedFresh(s.AreaHash, t.Revision);
         Func<int, int, bool>? blockedFn = null;
         if (_dynamicBlocked.Count > 0)
         {
@@ -501,6 +643,20 @@ public sealed class NavApi
 
     public object exploreNext(IDictionary<string, object?>? opts = null)
     {
+        var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 0);
+        if (combatRadius > 0 && _world.findMonsters(combatRadius).Length > 0)
+        {
+            var encOpts = opts is not null
+                ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            encOpts["radius"] = Math.Max(combatRadius, 48.0);
+            encOpts["combatTimeoutMs"] = 22_000;
+            if (!encOpts.ContainsKey("caller"))
+                encOpts["caller"] = "nav.exploreNext.clear";
+            _clearNearby(encOpts);
+            return new { moved = true, arrived = false, reason = "cleared_monsters", target = (object?)null };
+        }
+
         var minDist = ScriptHostContext.OptDouble(opts, "minDist", 25);
         var maxDist = ScriptHostContext.OptDouble(opts, "maxDist", 280);
         var target = findUnexploredPoint(minDist, maxDist);
@@ -653,7 +809,16 @@ public sealed class NavApi
             else
             {
                 _ctx.Sleep(350);
-                return new { ok = true, reason = "clicked", zoneChanged = _ctx.Snap().AreaHash != beforeHash, portalUnavailable = false, entity };
+                var afterClick = _world.findNearest(patternOrFilter);
+                if (i + 1 < totalAttempts
+                    && (entity.category is "Object" or "Chest")
+                    && !_ui.isDialogOpen()
+                    && afterClick is not null
+                    && afterClick.targetable && !afterClick.opened && !afterClick.iconComplete)
+                {
+                    continue; // Retry elevated body offsets (entity_body_mid / entity_body_high) on tall 3D doors/caravans
+                }
+                return new { ok = true, reason = "clicked", zoneChanged = _ctx.Snap().AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
             }
         }
 
@@ -797,36 +962,44 @@ public sealed class NavApi
         ScriptGameSnapshot s,
         Poe2Live.TerrainData t,
         NumVec2 destVec,
-        out int startIdx)
+        out int startIdx,
+        out NumVec2 projectedPos)
     {
         var now = _ctx.Clock.UtcNow;
         var cacheValid = _cachedPoints is { Count: > 1 }
             && _cachedAreaHash == s.AreaHash
+            && _cachedTerrainRev == t.Revision
             && (destVec - _cachedDest).Length() <= CacheDestTolerance
             && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs;
 
         if (cacheValid && _cachedPoints != null)
         {
-            // Monotonic Pure Pursuit progress tracking: advance index monotonically along the cached path
-            var searchStart = Math.Clamp(_cachedPathIdx, 0, _cachedPoints.Count - 1);
-            var searchEnd = Math.Min(_cachedPoints.Count - 1, searchStart + 40);
-            var nearestIdx = searchStart;
-            var nearestDist = float.MaxValue;
+            // Monotonic arc-length projection + Cross-Track Error evaluation over the simplified global route.
+            var searchStart = Math.Clamp(_cachedPathIdx, 0, Math.Max(0, _cachedPoints.Count - 2));
+            var searchEnd = Math.Min(_cachedPoints.Count - 2, searchStart + 36);
+            var bestSeg = searchStart;
+            var bestCte = float.MaxValue;
+            var bestProj = new NumVec2(_cachedPoints[searchStart].X, _cachedPoints[searchStart].Y);
+
             for (int i = searchStart; i <= searchEnd; i++)
             {
-                var pt = _cachedPoints[i];
-                var d = (new NumVec2(pt.X, pt.Y) - s.PlayerGrid).Length();
-                if (d < nearestDist)
+                var a = new NumVec2(_cachedPoints[i].X, _cachedPoints[i].Y);
+                var b = new NumVec2(_cachedPoints[i + 1].X, _cachedPoints[i + 1].Y);
+                var proj = ProjectPointOnSegment(s.PlayerGrid, a, b);
+                var cte = (proj - s.PlayerGrid).Length();
+                if (cte < bestCte)
                 {
-                    nearestDist = d;
-                    nearestIdx = i;
+                    bestCte = cte;
+                    bestSeg = i;
+                    bestProj = proj;
                 }
             }
 
-            if (nearestDist <= CachePlayerDeviationTolerance)
+            if (bestCte <= CrossTrackReplanThreshold)
             {
-                _cachedPathIdx = Math.Max(_cachedPathIdx, nearestIdx);
+                _cachedPathIdx = Math.Max(_cachedPathIdx, bestSeg);
                 startIdx = _cachedPathIdx;
+                projectedPos = bestProj;
                 return _cachedPoints;
             }
         }
@@ -839,14 +1012,20 @@ public sealed class NavApi
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: 400_000);
 
         startIdx = 0;
+        projectedPos = s.PlayerGrid;
         if (partial is { Path.Points.Count: > 1 } pr)
         {
-            _cachedPoints = pr.Path.Points;
+            var simplified = SimplifyPath(t, pr.Path.Points);
+            if (simplified.Count < 2) simplified = pr.Path.Points;
+            _cachedPoints = simplified;
             _cachedPathIdx = 0;
             _cachedAreaHash = s.AreaHash;
+            _cachedTerrainRev = t.Revision;
+            _cachedPathIsGateBridge = pr.IsGateBridge;
             _cachedDest = destVec;
             _cachedAtUtc = now;
-            return pr.Path.Points;
+            projectedPos = new NumVec2(simplified[0].X, simplified[0].Y);
+            return simplified;
         }
 
         InvalidateCache();
@@ -856,15 +1035,52 @@ public sealed class NavApi
     private static List<(int X, int Y)> SimplifyPath(Poe2Live.TerrainData t, List<(int X, int Y)> points)
         => points.Count <= 2
             ? points
-            : AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 24);
+            : AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 20, clearanceRadius: 1);
+
+    private static List<(int X, int Y)> BuildRemainingRouteForOverlay(
+        NumVec2 playerGrid,
+        List<(int X, int Y)> points,
+        int startIdx)
+    {
+        var idx = Math.Clamp(startIdx, 0, points.Count - 1);
+        var rem = new List<(int X, int Y)>(points.Count - idx + 1)
+        {
+            ((int)MathF.Round(playerGrid.X), (int)MathF.Round(playerGrid.Y)),
+        };
+        for (int i = idx + 1; i < points.Count; i++)
+            rem.Add(points[i]);
+        if (rem.Count < 2 && points.Count >= 1)
+            rem.Add(points[^1]);
+        return rem;
+    }
+
+    private static NumVec2 ProjectPointOnSegment(NumVec2 p, NumVec2 a, NumVec2 b)
+    {
+        var ab = b - a;
+        var lenSq = ab.LengthSquared();
+        if (lenSq < 1e-4f) return a;
+        var t = Math.Clamp(NumVec2.Dot(p - a, ab) / lenSq, 0f, 1f);
+        return a + ab * t;
+    }
+
+    private void EnsureDynamicBlockedFresh(uint areaHash, int terrainRev)
+    {
+        if (_dynamicBlockedAreaHash == areaHash && _dynamicBlockedTerrainRev == terrainRev)
+            return;
+        _dynamicBlocked.Clear();
+        _dynamicBlockedAreaHash = areaHash;
+        _dynamicBlockedTerrainRev = terrainRev;
+    }
 
     private byte[]? GetOrBuildWallClearance(uint areaHash, Poe2Live.TerrainData t)
     {
-        if (_cachedAreaHash != areaHash)
-            _dynamicBlocked.Clear();
+        EnsureDynamicBlockedFresh(areaHash, t.Revision);
+        if (_cachedPoints is not null && (_cachedAreaHash != areaHash || _cachedTerrainRev != t.Revision))
+            InvalidateCache();
 
         if (_wallClearanceCost is not null
-            && _cachedAreaHash == areaHash
+            && _wallClearanceAreaHash == areaHash
+            && _wallClearanceRev == t.Revision
             && _wallClearanceW == t.Width
             && _wallClearanceH == t.Height)
             return _wallClearanceCost;
@@ -872,7 +1088,8 @@ public sealed class NavApi
         _wallClearanceCost = AStarPathfinder.ComputeWallClearanceCost(t.Walkable, t.Width, t.Height);
         _wallClearanceW = t.Width;
         _wallClearanceH = t.Height;
-        _cachedAreaHash = areaHash;
+        _wallClearanceRev = t.Revision;
+        _wallClearanceAreaHash = areaHash;
         return _wallClearanceCost;
     }
 
@@ -910,6 +1127,7 @@ public sealed class NavApi
     private void MarkDynamicObstacleAhead(ScriptGameSnapshot s, double destX, double destY)
     {
         if (s.Terrain is not { } t) return;
+        EnsureDynamicBlockedFresh(s.AreaHash, t.Revision);
         var dir = _lastStepTarget != default && (_lastStepTarget - s.PlayerGrid).LengthSquared() > 1f
             ? _lastStepTarget - s.PlayerGrid
             : new NumVec2((float)(destX - s.PlayerGrid.X), (float)(destY - s.PlayerGrid.Y));
@@ -934,48 +1152,104 @@ public sealed class NavApi
         }
     }
 
-    private static (int X, int Y) SelectCornerSafeWaypoint(
+    /// <summary>
+    /// Regulated Pure Pursuit lookahead selector over the active simplified global navigation line.
+    /// Walks forward along the route polyline by arc-length lookahead (regulated down on sharp turns),
+    /// prefers 1-cell wall-clearance LOS, and refuses degenerate self-feet clicks (&lt; 6 cells) unless
+    /// at the final destination.
+    /// </summary>
+    private static (int X, int Y) SelectPurePursuitLookahead(
         Poe2Live.TerrainData t,
         List<(int X, int Y)> points,
         int startIdx,
+        NumVec2 projectedPos,
         NumVec2 playerGrid,
         float stepGrid)
     {
         var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
         var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
-        // Critical fix: players pressed against a wall often round onto a walkable==0 edge cell.
-        // Snap origin to nearest walkable cell so HasLineOfSight doesn't falsely reject every lookahead point.
         var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-        var start = Math.Clamp(startIdx, 0, points.Count - 1);
-        var chosen = points[Math.Min(start + 1, points.Count - 1)];
-        var foundClear = false;
-        var foundLos = false;
+        var start = Math.Clamp(startIdx, 0, Math.Max(0, points.Count - 2));
+        var goalPt = points[^1];
+        var distToGoal = (new NumVec2(goalPt.X, goalPt.Y) - playerGrid).Length();
+        var minLookahead = distToGoal <= 9f ? 2.0f : 6.0f;
 
+        // Curvature regulation: tighten lookahead slightly before sharp turns (> 45 deg) so we never clip corners
+        var desiredLookahead = Math.Clamp(stepGrid, 14f, 28f);
+        if (start + 2 < points.Count)
+        {
+            var v1 = new NumVec2(points[start + 1].X - points[start].X, points[start + 1].Y - points[start].Y);
+            var v2 = new NumVec2(points[start + 2].X - points[start + 1].X, points[start + 2].Y - points[start + 1].Y);
+            var l1 = v1.Length();
+            var l2 = v2.Length();
+            if (l1 > 1f && l2 > 1f)
+            {
+                var cos = Math.Clamp(NumVec2.Dot(v1, v2) / (l1 * l2), -1f, 1f);
+                if (cos < 0.7f) // sharper than ~45 degrees
+                    desiredLookahead = Math.Min(desiredLookahead, Math.Max(13f, stepGrid * 0.68f));
+            }
+        }
+
+        // Sample candidate lookahead points forward along the route polyline every ~3 cells up to desiredLookahead
+        var candidates = new List<(int X, int Y, float Dist)>(16);
+        var curPos = projectedPos;
+        var accumArc = 0f;
+        for (int i = start + 1; i < points.Count && accumArc <= desiredLookahead + 6f; i++)
+        {
+            var nextPos = new NumVec2(points[i].X, points[i].Y);
+            var seg = nextPos - curPos;
+            var segLen = seg.Length();
+            if (segLen < 0.5f) continue;
+
+            var subSteps = Math.Max(1, (int)MathF.Ceiling(segLen / 3.5f));
+            for (int s = 1; s <= subSteps; s++)
+            {
+                var frac = s / (float)subSteps;
+                var pt = curPos + seg * frac;
+                var stepArc = accumArc + segLen * frac;
+                var gx = Math.Clamp((int)MathF.Round(pt.X), 0, t.Width - 1);
+                var gy = Math.Clamp((int)MathF.Round(pt.Y), 0, t.Height - 1);
+                if (t.Walkable[gy * t.Width + gx] == 0)
+                    (gx, gy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, gx, gy, minValue: 2, maxRadius: 4);
+                var dPlayer = (new NumVec2(gx, gy) - playerGrid).Length();
+                if (dPlayer >= minLookahead || (i == points.Count - 1 && s == subSteps))
+                    candidates.Add((gx, gy, dPlayer));
+                if (stepArc >= desiredLookahead)
+                    break;
+            }
+
+            accumArc += segLen;
+            curPos = nextPos;
+        }
+
+        // 1) Prefer farthest candidate with 1-cell clearance LOS (regulated pure pursuit carrot)
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            var c = candidates[i];
+            if (c.Dist > stepGrid + 6f) continue;
+            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
+                return (c.X, c.Y);
+        }
+
+        // 2) Fallback: farthest candidate with standard walkable LOS (narrow doorways)
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            var c = candidates[i];
+            if (c.Dist > stepGrid + 6f) continue;
+            if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
+                return (c.X, c.Y);
+        }
+
+        // 3) Corner-pinched fallback: pick first forward route vertex at least minLookahead away (never click own feet!)
         for (int i = start + 1; i < points.Count; i++)
         {
             var pt = points[i];
             var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
-            if (d < 3.0f && i < points.Count - 1) continue;
-            if (d > stepGrid && (foundClear || foundLos)) break;
-
-            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y, clearanceRadius: 1))
-            {
-                chosen = pt;
-                if (d >= 3.0f) foundClear = true;
-                if (d >= stepGrid) break;
-            }
-            else if (!foundClear && AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, pt.X, pt.Y))
-            {
-                chosen = pt;
-                if (d >= 3.0f) foundLos = true;
-                if (d >= stepGrid * 0.7f) break;
-            }
-            else if (foundClear || foundLos)
-            {
-                break;
-            }
+            if (d >= minLookahead || i == points.Count - 1)
+                return pt;
         }
-        return chosen;
+
+        return points[^1];
     }
 
     private void PerformCornerUnstuck(ScriptGameSnapshot s, double destX, double destY, int attempt)
@@ -1082,6 +1356,8 @@ public sealed class NavApi
     {
         _cachedPoints = null;
         _cachedPathIdx = 0;
+        _cachedTerrainRev = -1;
+        _cachedPathIsGateBridge = false;
         _cachedAtUtc = DateTime.MinValue;
     }
 

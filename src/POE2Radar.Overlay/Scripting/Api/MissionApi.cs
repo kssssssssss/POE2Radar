@@ -1,5 +1,7 @@
 using System.Collections;
+using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Game;
+using POE2Radar.Overlay.Input;
 
 #pragma warning disable IDE1006 // camelCase method names are intentional for JavaScript API ergonomics
 
@@ -20,6 +22,20 @@ public sealed class MissionApi
         "Continue|Accept|Complete|Reward|Take|Help|Talk|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
+    private const string DefaultVendorPattern =
+        "Renly|Una|Finn|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|芬恩|扎卡";
+    private const string DefaultVendorSellOptionPattern =
+        "Buy or Sell|Sell Items|Purchase|Sell|Trade|購買或出售|购买或出售|出售物品|出售|販售|贩售|交易";
+    private const string DefaultHoodedOnePattern =
+        "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂|辛";
+    private const string DefaultIdentifyOptionPattern =
+        "Identify Items|Identify|鑑定物品|鉴定物品|鑑定|鉴定";
+    private const ushort TownPortalVk = 0x54; // 'T' (hotkey fallback when HUD button unavailable)
+    private const ushort InventoryKeyVk = 0x49; // 'I'
+    private const ushort CopyKeyVk = 0x43; // 'C'
+    private const ushort LeftShiftVk = 0xA0; // VK_LSHIFT
+    private const ushort LeftControlVk = 0xA2; // VK_LCONTROL
+    private const ushort EscapeVk = 0x1B; // VK_ESCAPE
 
     private readonly ScriptHostContext _ctx;
     private readonly GameApi _game;
@@ -30,6 +46,32 @@ public sealed class MissionApi
     private readonly UiApi _ui;
     private readonly LootApi _loot;
     private readonly BuildApi _build;
+    private string _lastPassivesAttemptKey = "";
+    private uint _enRouteAreaHash;
+    private readonly HashSet<uint> _enRouteInteractedIds = new();
+    private readonly HashSet<uint> _activatedCheckpoints = new();
+    private readonly HashSet<uint> _activatedWaypoints = new();
+    private DateTime _lastEnRouteLootUtc = DateTime.MinValue;
+    private DateTime _lastAutoSellUtc = DateTime.MinValue;
+
+    private static readonly string[] EnRouteExcludeKeywords =
+    [
+        "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
+        "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
+        "Posting", "Noticeboard", "Lore", "OldForestGlyph"
+    ];
+
+    private static readonly string[] EnRouteQuestObjectKeywords =
+    [
+        "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
+        "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
+        "CorpseTree", "Shrine", "Altar", "Obelisk", "Lever", "QuestObject"
+    ];
+
+    private static readonly string[] SellProtectedItemKeywords =
+    [
+        "Quest", "任務", "任务", "Lute", "魯特琴", "鲁特琴", "Tools", "工具", "Runic", "符文石"
+    ];
 
     internal MissionApi(
         ScriptHostContext ctx,
@@ -64,13 +106,37 @@ public sealed class MissionApi
             return new { ok = true, defeated = true, skipped = true, reason = "milestone_already_done" };
 
         var landmarkPattern = ScriptHostContext.OptString(opts, "landmark", bossPattern);
-        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 90_000);
+        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 150_000);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 42.0);
         var autoLoot = ScriptHostContext.OptBool(opts, "autoLoot", true);
+        var autoInteractPoi = ScriptHostContext.OptBool(opts, "autoInteractPoi", true);
         var searchRadius = ScriptHostContext.OptDouble(opts, "searchRadius", 240.0);
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(2000, timeoutMs));
         var startHash = _ctx.Snap().AreaHash;
-        var landmarkTried = false;
+        var landmarkArrived = false;
+        var landmarkLogged = false;
+        var landmarkUnreachableCount = 0;
+        var bossCheckpointVisited = false;
+        System.Numerics.Vector2? lastKnownBossGrid = null;
+        string lastKnownBossName = "";
+
+        bool IsBossReadyForEngage()
+        {
+            var liveBoss = FindMatchingBoss(bossPattern, searchRadius);
+            if (liveBoss is null || liveBoss.dist > 60.0)
+                return false;
+            var curSnap = _ctx.Snap();
+            if (curSnap.Terrain is not null)
+            {
+                var hasLosToBoss = POE2Radar.Core.Pathfinding.AStarPathfinder.HasProjectileLineOfSight(
+                    curSnap.Terrain.Walkable, curSnap.Terrain.Width, curSnap.Terrain.Height,
+                    (int)MathF.Round(curSnap.PlayerGrid.X), (int)MathF.Round(curSnap.PlayerGrid.Y),
+                    (int)MathF.Round((float)liveBoss.x), (int)MathF.Round((float)liveBoss.y));
+                if (!hasLosToBoss && liveBoss.dist > 36.0)
+                    return false;
+            }
+            return true;
+        }
 
         _ctx.SetStep($"[Mission] 击杀首领: {bossPattern}");
         _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 启动");
@@ -89,10 +155,12 @@ public sealed class MissionApi
             var boss = FindMatchingBoss(bossPattern, searchRadius);
             if (boss is not null)
             {
+                lastKnownBossGrid = new System.Numerics.Vector2((float)boss.x, (float)boss.y);
+                lastKnownBossName = string.IsNullOrWhiteSpace(boss.shortName) ? bossPattern : boss.shortName;
                 var fightOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["searchRadius"] = searchRadius,
-                    ["timeoutMs"] = Math.Min(60_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
+                    ["timeoutMs"] = Math.Min(120_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
                     ["autoLootAfterKill"] = autoLoot,
                     ["caller"] = $"mission.killBoss:{bossPattern}",
                 };
@@ -102,6 +170,11 @@ public sealed class MissionApi
                 {
                     MarkMilestoneDone(milestone);
                     _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 完成！");
+                    if (!_ctx.DryRun)
+                    {
+                        TryUsePermanentConsumablesAfterLoot();
+                        TryAllocatePassivesIfSafe("KillBoss.Complete");
+                    }
                     return new { ok = true, defeated = true, skipped = false, reason = "boss_defeated", fight = res };
                 }
 
@@ -116,45 +189,166 @@ public sealed class MissionApi
                 continue;
             }
 
-            // 2) Clear immediate blocking monsters before advancing
-            if (combatRadius > 0 && _world.findMonsters(Math.Min(combatRadius, 36.0)).Length > 0)
+            // 1.5) Arena Leash Recovery: if Boss temporarily left AOI during kiting (boss_missing_unconfirmed),
+            //      sprint straight back to lastKnownBossGrid with zero NPC/POI detours instead of re-exploring!
+            if (lastKnownBossGrid is { } savedBoss)
+            {
+                var distToSaved = (savedBoss - s.PlayerGrid).Length();
+                if (distToSaved > 26.0f)
+                {
+                    var remMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
+                    _ctx.Log($"[MISSION] 首领 {lastKnownBossName} 暂离视野，直接返回上次已知坐标 ({savedBoss.X:F0},{savedBoss.Y:F0}) dist={distToSaved:F0}格");
+                    var backRes = _nav.MoveToAlongPlannedRoute(
+                        savedBoss.X, savedBoss.Y,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 24.0,
+                            ["combatRadius"] = Math.Min(combatRadius, 24.0),
+                            ["timeoutMs"] = Math.Min(35_000, remMs),
+                            ["label"] = $"ReengageBoss:{lastKnownBossName}",
+                        },
+                        shouldAbortEarly: IsBossReadyForEngage,
+                        onAfterCombat: null,
+                        onEnRouteTick: null);
+                    if (_ctx.DryRun)
+                        return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
+                    var backReason = ReadStringProp(backRes, "reason");
+                    if (ReadBoolProp(backRes, "arrived") || backReason is "unreachable" or "stuck_aborted")
+                    {
+                        if (FindMatchingBoss(bossPattern, searchRadius) is null)
+                            lastKnownBossGrid = null;
+                    }
+                    continue;
+                }
+                else
+                {
+                    // Already at lastKnownBossGrid and Boss is still absent -> clear cache and fall back to Landmark/Explore
+                    lastKnownBossGrid = null;
+                }
+            }
+
+            // 2) Clear immediate blocking monsters (full combatRadius + generous timeout), then run en-route loot/POI
+            if (combatRadius > 0 && _world.findMonsters(combatRadius).Length > 0)
             {
                 _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["radius"] = combatRadius,
-                    ["timeoutMs"] = 10_000,
+                    ["radius"] = Math.Max(combatRadius, 48.0),
+                    ["timeoutMs"] = 22_000,
                     ["caller"] = "mission.killBoss.clear",
                 });
+                if (_ctx.DryRun)
+                    return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
+                TryEnRouteLootAndInteract("KillBoss", autoLoot, autoInteractPoi, combatRadius, forceLoot: true);
+                continue;
+            }
+
+            if (TryEnRouteLootAndInteract("KillBoss", autoLoot, autoInteractPoi, combatRadius, forceLoot: false))
+            {
                 if (_ctx.DryRun)
                     return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
                 continue;
             }
 
-            // 3) Direct known-map Landmark routing when Boss arena tile is known
-            if (!landmarkTried && !string.IsNullOrWhiteSpace(landmarkPattern))
+            // 3) Pre-planned global-map route directly to known Boss Landmark (never abandon on short timeout!)
+            if (!landmarkArrived && !string.IsNullOrWhiteSpace(landmarkPattern))
             {
                 var lm = _world.nearestLandmark(landmarkPattern);
                 if (lm is not null)
                 {
-                    landmarkTried = true;
-                    _ctx.Log($"[MISSION] 已知地图直达地标 {lm.name} ({lm.x},{lm.y}) 寻找首领");
-                    _nav.moveTo(lm.x, lm.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    var remMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
+                    if (!landmarkLogged)
                     {
-                        ["arriveDist"] = 22.0,
-                        ["combatRadius"] = combatRadius,
-                        ["timeoutMs"] = 25_000,
-                        ["label"] = $"BossLM:{lm.name}",
-                    });
+                        landmarkLogged = true;
+                        _ctx.Log($"[MISSION] 全局地图预规划路径 -> 地标 \"{lm.name}\" ({lm.x:F0},{lm.y:F0}) dist={lm.dist:F0}格");
+                    }
+                    var mr = _nav.MoveToAlongPlannedRoute(
+                        lm.x, lm.y,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 24.0,
+                            ["combatRadius"] = combatRadius,
+                            ["timeoutMs"] = Math.Min(65_000, remMs),
+                            ["label"] = $"BossRoute:{lm.name}",
+                        },
+                        shouldAbortEarly: IsBossReadyForEngage,
+                        onAfterCombat: () => TryEnRouteLootAndInteract("KillBoss.Route", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
+                        onEnRouteTick: () => TryEnRouteLootAndInteract("KillBoss.Route", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
                     if (_ctx.DryRun)
                         return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
+                    var moveReason = ReadStringProp(mr, "reason");
+                    if (ReadBoolProp(mr, "arrived"))
+                    {
+                        landmarkArrived = true;
+                    }
+                    else if (moveReason == "gate_approach_reached")
+                    {
+                        landmarkUnreachableCount = 0;
+                        if (combatRadius > 0 && _world.findMonsters(Math.Max(combatRadius, 48.0)).Length > 0)
+                        {
+                            _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["radius"] = Math.Max(combatRadius, 48.0),
+                                ["timeoutMs"] = 22_000,
+                                ["caller"] = "mission.killBoss.gate_clear",
+                            });
+                        }
+                        TryEnRouteLootAndInteract("KillBoss.Gate", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
+                        _ctx.Runtime.RequestTerrainRefresh();
+                        _ctx.Sleep(300);
+                    }
+                    else if (moveReason is "unreachable" or "stuck_aborted")
+                    {
+                        landmarkUnreachableCount++;
+                        _ctx.Runtime.RequestTerrainRefresh();
+                        TryEnRouteLootAndInteract("KillBoss.Unblock", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
+                        if (landmarkUnreachableCount >= 3)
+                            landmarkArrived = true;
+                    }
+                    else
+                    {
+                        landmarkUnreachableCount = 0;
+                    }
                     continue;
                 }
             }
 
-            // 4) Known-Map AOI Watchman Route sweep until Boss enters server AOI bubble
+            // 3.5) Boss Checkpoint / Quest Summon Trigger fallback (e.g. G1_5 Rust King has CheckpointBoss_Rustking
+            //      + QuestChestBase "鐵鏽方尖碑" in live AOI even when static Landmarks have no boss tile name).
+            if (!bossCheckpointVisited)
+            {
+                var bossCp = FindBossCheckpointEntity(s, bossPattern, searchRadius);
+                if (bossCp is { } cp)
+                {
+                    bossCheckpointVisited = true;
+                    var cpDist = (cp.Grid - s.PlayerGrid).Length();
+                    if (cpDist > 20.0f)
+                    {
+                        _ctx.Log($"[MISSION] 发现首领专属记忆点 {ScriptHostContext.ShortName(cp.Metadata)} ({cp.Grid.X:F0},{cp.Grid.Y:F0}) dist={cpDist:F0}格，直奔首领触发区");
+                        _nav.MoveToAlongPlannedRoute(
+                            cp.Grid.X, cp.Grid.Y,
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 16.0,
+                                ["combatRadius"] = combatRadius,
+                                ["timeoutMs"] = Math.Min(45_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
+                                ["label"] = $"BossCP:{ScriptHostContext.ShortName(cp.Metadata)}",
+                            },
+                            shouldAbortEarly: IsBossReadyForEngage,
+                            onAfterCombat: () => TryEnRouteLootAndInteract("KillBoss.BossCP", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
+                            onEnRouteTick: () => TryEnRouteLootAndInteract("KillBoss.BossCP", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
+                        if (_ctx.DryRun)
+                            return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
+                    }
+                    TryEnRouteLootAndInteract("KillBoss.BossCP", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 65.0);
+                    continue;
+                }
+            }
+
+            // 4) Fallback only when no Landmark matches or Landmark already reached: pre-planned AOI Watchman Route
             var exp = _nav.exploreNext(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["label"] = $"FindBoss:{bossPattern}",
+                ["combatRadius"] = combatRadius,
             });
             if (_ctx.DryRun)
                 return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
@@ -175,7 +369,9 @@ public sealed class MissionApi
     {
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", 16.0);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0);
-        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 45_000);
+        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 120_000);
+        var autoLoot = ScriptHostContext.OptBool(opts, "autoLoot", true);
+        var autoInteractPoi = ScriptHostContext.OptBool(opts, "autoInteractPoi", true);
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(1500, timeoutMs));
 
         if (!EnsureAliveAndCleanModal("NavTo"))
@@ -187,13 +383,16 @@ public sealed class MissionApi
             var gx = ScriptHostContext.OptDouble(coords, "x", 0);
             var gy = ScriptHostContext.OptDouble(coords, "y", 0);
             _ctx.SetStep($"[Mission] 前往坐标 ({gx:F0},{gy:F0})");
-            var mr = _nav.moveTo(gx, gy, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            var mr = _nav.MoveToAlongPlannedRoute(gx, gy, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["arriveDist"] = arriveDist,
                 ["combatRadius"] = combatRadius,
                 ["timeoutMs"] = timeoutMs,
                 ["label"] = $"NavTo({gx:F0},{gy:F0})",
-            });
+            },
+            shouldAbortEarly: null,
+            onAfterCombat: () => TryEnRouteLootAndInteract("NavTo.Coord", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
+            onEnRouteTick: () => TryEnRouteLootAndInteract("NavTo.Coord", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
             var arr = ReadBoolProp(mr, "arrived");
             return new { ok = arr || _ctx.DryRun, arrived = arr, reason = ReadStringProp(mr, "reason") };
         }
@@ -202,9 +401,19 @@ public sealed class MissionApi
         if (string.IsNullOrWhiteSpace(pattern))
             return new { ok = false, arrived = false, reason = "empty_target" };
 
+        var landmarkPattern = ScriptHostContext.OptString(opts, "landmark", pattern);
+        var category = ScriptHostContext.OptString(opts, "category", "");
+        var hasTargetableFilter = opts is not null && opts.ContainsKey("targetable");
+        var targetableFilter = ScriptHostContext.OptBool(opts, "targetable", true);
+        object entityFilter = string.IsNullOrEmpty(category) && !hasTargetableFilter
+            ? pattern
+            : BuildEntityFilter(pattern, category, hasTargetableFilter ? targetableFilter : null);
+
         _ctx.SetStep($"[Mission] 导航至: {pattern}");
         var startHash = _ctx.Snap().AreaHash;
-        var landmarkTried = false;
+        var landmarkArrived = false;
+        var landmarkLogged = false;
+        var landmarkUnreachableCount = 0;
 
         while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
         {
@@ -215,53 +424,114 @@ public sealed class MissionApi
             if (!s.InGame || (startHash != 0 && s.AreaHash != startHash))
                 return new { ok = false, arrived = false, reason = "zone_changed" };
 
-            var ent = _world.findNearest(pattern);
+            var ent = _world.findNearest(entityFilter);
             if (ent is not null)
             {
                 if (ent.dist <= arriveDist)
                     return new { ok = true, arrived = true, reason = "arrived", entity = ent };
 
-                var mr = _nav.moveToEntity(pattern, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                {
-                    ["arriveDist"] = arriveDist,
-                    ["combatRadius"] = combatRadius,
-                    ["timeoutMs"] = Math.Min(25_000, Math.Max(4000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
-                });
-                var arr = ReadBoolProp(mr, "arrived");
+                var mr = _nav.MoveToAlongPlannedRoute(
+                    ent.x, ent.y,
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = arriveDist,
+                        ["combatRadius"] = combatRadius,
+                        ["timeoutMs"] = Math.Min(45_000, Math.Max(6000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
+                        ["label"] = $"Entity:{ent.shortName}",
+                    },
+                    shouldAbortEarly: () =>
+                    {
+                        var cur = _world.findNearest(entityFilter);
+                        return cur is not null && cur.dist <= arriveDist;
+                    },
+                    onAfterCombat: () => TryEnRouteLootAndInteract("NavTo.Ent", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
+                    onEnRouteTick: () => TryEnRouteLootAndInteract("NavTo.Ent", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
+                var latest = _world.findNearest(entityFilter);
+                var arr = ReadBoolProp(mr, "arrived") || (latest is not null && latest.dist <= arriveDist);
                 if (arr || _ctx.DryRun)
-                    return new { ok = true, arrived = arr, reason = ReadStringProp(mr, "reason"), entity = ent };
+                    return new { ok = true, arrived = arr, reason = ReadStringProp(mr, "reason"), entity = latest ?? ent };
             }
 
-            if (!landmarkTried)
+            if (!landmarkArrived && !string.IsNullOrWhiteSpace(landmarkPattern))
             {
-                var lm = _world.nearestLandmark(pattern);
+                var lm = _world.nearestLandmark(landmarkPattern);
                 if (lm is not null)
                 {
-                    landmarkTried = true;
-                    var mr = _nav.moveTo(lm.x, lm.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    var remMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
+                    if (!landmarkLogged)
                     {
-                        ["arriveDist"] = Math.Max(arriveDist, 18.0),
-                        ["combatRadius"] = combatRadius,
-                        ["timeoutMs"] = 25_000,
-                        ["label"] = $"NavLM:{lm.name}",
-                    });
+                        landmarkLogged = true;
+                        _ctx.Log($"[MISSION] 全局地图预规划路径 -> 地标 \"{lm.name}\" ({lm.x:F0},{lm.y:F0}) dist={lm.dist:F0}格");
+                    }
+                    var mr = _nav.MoveToAlongPlannedRoute(
+                        lm.x, lm.y,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = Math.Max(arriveDist, 22.0),
+                            ["combatRadius"] = combatRadius,
+                            ["timeoutMs"] = Math.Min(65_000, remMs),
+                            ["label"] = $"NavLM:{lm.name}",
+                        },
+                        shouldAbortEarly: () => _world.findNearest(entityFilter) is not null,
+                        onAfterCombat: () => TryEnRouteLootAndInteract("NavTo.LM", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
+                        onEnRouteTick: () => TryEnRouteLootAndInteract("NavTo.LM", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
                     var arr = ReadBoolProp(mr, "arrived");
-                    if (arr && _world.findNearest(pattern) is null)
-                        return new { ok = true, arrived = true, reason = "arrived_landmark", landmark = lm };
                     if (_ctx.DryRun)
                         return new { ok = true, arrived = arr, reason = "dry_run_preview", landmark = lm };
+                    if (arr && _world.findNearest(entityFilter) is null)
+                        return new { ok = true, arrived = true, reason = "arrived_landmark", landmark = lm };
+                    var moveReason = ReadStringProp(mr, "reason");
+                    if (arr)
+                    {
+                        landmarkArrived = true;
+                    }
+                    else if (moveReason == "gate_approach_reached")
+                    {
+                        landmarkUnreachableCount = 0;
+                        if (combatRadius > 0 && _world.findMonsters(Math.Max(combatRadius, 48.0)).Length > 0)
+                        {
+                            _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["radius"] = Math.Max(combatRadius, 48.0),
+                                ["timeoutMs"] = 22_000,
+                                ["caller"] = "mission.navTo.gate_clear",
+                            });
+                        }
+                        TryEnRouteLootAndInteract("NavTo.Gate", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
+                        _ctx.Runtime.RequestTerrainRefresh();
+                        _ctx.Sleep(300);
+                    }
+                    else if (moveReason is "unreachable" or "stuck_aborted")
+                    {
+                        landmarkUnreachableCount++;
+                        _ctx.Runtime.RequestTerrainRefresh();
+                        TryEnRouteLootAndInteract("NavTo.Unblock", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
+                        if (landmarkUnreachableCount >= 3)
+                            landmarkArrived = true;
+                    }
+                    else
+                    {
+                        landmarkUnreachableCount = 0;
+                    }
                     continue;
                 }
             }
 
-            if (combatRadius > 0 && _world.findMonsters(Math.Min(combatRadius, 34.0)).Length > 0)
+            if (combatRadius > 0 && _world.findMonsters(combatRadius).Length > 0)
             {
                 _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["radius"] = combatRadius,
-                    ["timeoutMs"] = 10_000,
+                    ["radius"] = Math.Max(combatRadius, 48.0),
+                    ["timeoutMs"] = 22_000,
                     ["caller"] = "mission.navTo.clear",
                 });
+                if (_ctx.DryRun) return new { ok = true, arrived = false, reason = "dry_run_preview" };
+                TryEnRouteLootAndInteract("NavTo", autoLoot, autoInteractPoi, combatRadius, forceLoot: true);
+                continue;
+            }
+
+            if (TryEnRouteLootAndInteract("NavTo", autoLoot, autoInteractPoi, combatRadius, forceLoot: false))
+            {
                 if (_ctx.DryRun) return new { ok = true, arrived = false, reason = "dry_run_preview" };
                 continue;
             }
@@ -269,6 +539,7 @@ public sealed class MissionApi
             var exp = _nav.exploreNext(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["label"] = $"NavSearch:{pattern}",
+                ["combatRadius"] = combatRadius,
             });
             if (_ctx.DryRun) return new { ok = true, arrived = false, reason = "dry_run_preview" };
             if (!ReadBoolProp(exp, "moved"))
@@ -292,12 +563,18 @@ public sealed class MissionApi
         var maxClicks = ScriptHostContext.OptInt(opts, "maxDialogClicks", 6);
         _ctx.SetStep($"[Mission] 对话 NPC: {npcPattern}");
 
-        var navRes = navTo(npcPattern, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        var landmark = ScriptHostContext.OptString(opts, "landmark", "");
+        var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
+            ["category"] = "Npc",
+            ["targetable"] = true,
             ["arriveDist"] = 20.0,
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 28.0),
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 30_000),
-        });
+            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", string.IsNullOrWhiteSpace(landmark) ? 30_000 : 120_000),
+        };
+        if (!string.IsNullOrWhiteSpace(landmark))
+            navOpts["landmark"] = landmark;
+        var navRes = navTo(npcPattern, navOpts);
         if (!ReadBoolProp(navRes, "ok"))
             return new { ok = false, skipped = false, reason = "npc_not_found" };
         if (_ctx.DryRun)
@@ -379,20 +656,36 @@ public sealed class MissionApi
     {
         _ctx.SetStep($"[Mission] 切换区域: {transitionPattern}");
         var startHash = _ctx.Snap().AreaHash;
-        var navRes = navTo(transitionPattern, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
+            ["category"] = "Transition",
+            ["targetable"] = true,
             ["arriveDist"] = 22.0,
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0),
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 45_000),
-        });
+            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 240_000),
+            ["autoLoot"] = ScriptHostContext.OptBool(opts, "autoLoot", true),
+            ["autoInteractPoi"] = ScriptHostContext.OptBool(opts, "autoInteractPoi", true),
+        };
+        var landmarkOverride = ScriptHostContext.OptString(opts, "landmark", "");
+        if (!string.IsNullOrWhiteSpace(landmarkOverride))
+            navOpts["landmark"] = landmarkOverride;
+        var navRes = navTo(transitionPattern, navOpts);
         if (!ReadBoolProp(navRes, "ok"))
+        {
+            var available = _world.findTransitions();
+            var availDesc = available.Length == 0
+                ? "none"
+                : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
+            _ctx.Log($"[MISSION][ENTER-ZONE] 未找到匹配出口 \"{transitionPattern}\" | 当前区域可见出口({available.Length}): {availDesc}");
             return new { ok = false, zoneChanged = false, reason = "transition_not_found" };
+        }
         if (_ctx.DryRun)
             return new { ok = true, zoneChanged = false, reason = "dry_run_preview" };
 
         var ir = _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["category"] = "Transition",
+            ["targetable"] = true,
             ["pattern"] = transitionPattern,
         }, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
@@ -409,8 +702,1188 @@ public sealed class MissionApi
     public object lootNearby(IDictionary<string, object?>? opts = null)
         => _loot.pickupNearby(opts);
 
+    /// <summary>
+    /// Closed-loop town sell routine: clears immediate monsters, opens a native PoE2 Town Portal (<c>T</c>),
+    /// enters town, talks to the nearest town vendor, opens <c>NPCBuyWindow</c> (<c>UiRoot[86]</c>),
+    /// Ctrl+Clicks bulky sellable equipment while protecting 1x1 currency/scrolls/gems/quest items,
+    /// closes the vendor window, checks unspent passives, and returns through the player's Town Portal.
+    /// </summary>
+    public object sellInTown(IDictionary<string, object?>? opts = null)
+    {
+        if (!_ctx.AllowSideEffect("mission.sellInTown", "town portal + vendor sell"))
+            return new { ok = false, sold = 0, returned = false, reason = "blocked_by_qa_guard" };
+
+        var vendorPattern = ScriptHostContext.OptString(opts, "vendorPattern", DefaultVendorPattern);
+        var returnToField = ScriptHostContext.OptBool(opts, "returnToField", true);
+        var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 36.0);
+        var portalKey = ScriptHostContext.OptString(opts, "portalKey", "");
+        var identifyAndEquip = ScriptHostContext.OptBool(opts, "identifyAndEquip", true);
+
+        var startSnap = _ctx.Snap();
+        if (!startSnap.InGame || _player.isDead())
+            return new { ok = false, sold = 0, returned = false, reason = "not_alive" };
+
+        var startArea = startSnap.AreaCode ?? "";
+        var startedInTown = startArea.Contains("town", StringComparison.OrdinalIgnoreCase);
+
+        _ctx.SetStep("[Mission] 背包已满：回城出售多余装备");
+        _ctx.Log($"[MISSION][SELL] 启动回城清包流程 (area={startArea}, startedInTown={startedInTown})");
+
+        // ── Phase A: Clear immediate threat, press T to spawn Town Portal, and enter town ──
+        if (!startedInTown)
+        {
+            if (combatRadius > 0 && _world.findMonsters(Math.Min(combatRadius, 36.0)).Length > 0)
+            {
+                _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["radius"] = Math.Max(combatRadius, 44.0),
+                    ["timeoutMs"] = 18_000,
+                    ["caller"] = "mission.sellInTown.pre_tp_clear",
+                });
+            }
+
+            if (!EnsureAliveAndCleanModal("SellInTown"))
+                return new { ok = false, sold = 0, returned = false, reason = "player_died" };
+
+            var portal = FindNearbyTargetablePortal(45.0);
+            if (portal is null)
+            {
+                for (int tpTry = 0; tpTry < 2 && portal is null; tpTry++)
+                {
+                    if (tpTry > 0 && combatRadius > 0 && _world.findMonsters(26.0).Length > 0)
+                    {
+                        _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["radius"] = Math.Max(combatRadius, 38.0),
+                            ["timeoutMs"] = 12_000,
+                            ["caller"] = "mission.sellInTown.retry_portal_clear",
+                        });
+                    }
+
+                    var curSnap = _ctx.Snap();
+                    var curInv = curSnap.InventoryUi;
+                    if (curInv?.PortalHudButton is { Width: > 10f, Height: > 10f } portalBtn
+                        && curSnap.WindowWidth > 0 && curSnap.WindowHeight > 0)
+                    {
+                        var (px, py) = Poe2Live.UiNodeToClientPixel(portalBtn, curSnap.WindowWidth, curSnap.WindowHeight, curInv.CanvasHeight);
+                        var sx = curSnap.WindowX + px;
+                        var sy = curSnap.WindowY + py;
+
+                        if (_ctx.DryRun)
+                            return new { ok = true, sold = 0, returned = false, portalSource = "hud_create_portal_button", portalX = sx, portalY = sy, reason = "dry_run_preview" };
+
+                        if (!_ctx.EnsureInputReady($"mission.sellInTown.click_portal_button({sx},{sy})", needsMouse: true))
+                            return new { ok = false, sold = 0, returned = false, reason = "not_focused" };
+
+                        _ctx.Log($"[MISSION][SELL] 点击角色自带回城技能按钮 create_portal_button -> ({sx},{sy}) (attempt={tpTry + 1}/2)");
+                        _ctx.EffectiveInput.MouseMove(sx, sy);
+                        _ctx.Sleep(45);
+                        _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 65, _ctx.CancellationToken);
+                    }
+                    else
+                    {
+                        if (_ctx.DryRun)
+                            return new { ok = true, sold = 0, returned = false, portalSource = "hotkey_fallback", reason = "dry_run_preview" };
+
+                        var vkToTap = TownPortalVk;
+                        var keyLabel = "T";
+                        if (!string.IsNullOrWhiteSpace(portalKey)
+                            && SendInputNative.TryParseKey(portalKey, out var parsedVk, out var parsedMb)
+                            && parsedMb is null)
+                        {
+                            vkToTap = parsedVk;
+                            keyLabel = portalKey;
+                        }
+
+                        if (!_ctx.EnsureInputReady($"mission.sellInTown.cast_portal({keyLabel})", needsMouse: false))
+                            return new { ok = false, sold = 0, returned = false, reason = "not_focused" };
+
+                        _ctx.Log($"[MISSION][SELL] 未检测到 HUD create_portal_button，回退按键 {keyLabel} 开启回城传送门 (attempt={tpTry + 1}/2)");
+                        _ctx.EffectiveInput.Tap(vkToTap, 50, _ctx.CancellationToken);
+                    }
+
+                    // PoE2 built-in Town Portal skill channels ~1.8s before MultiplexPortal spawns; do not move/interrupt.
+                    var waitPortalUntil = _ctx.Clock.UtcNow.AddMilliseconds(tpTry == 0 ? 4500 : 3500);
+                    while (_ctx.Clock.UtcNow < waitPortalUntil && _ctx.IsRunning())
+                    {
+                        _ctx.CancellationToken.ThrowIfCancellationRequested();
+                        _ctx.Sleep(150);
+                        portal = FindNearbyTargetablePortal(45.0);
+                        if (portal is not null) break;
+                    }
+                }
+            }
+
+            if (portal is null)
+            {
+                _ctx.Log("[MISSION][SELL] 未检测到回城传送门生成，放弃本次回城");
+                return new { ok = false, sold = 0, returned = false, reason = "portal_spawn_failed" };
+            }
+
+            var enterRes = _nav.interact(
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)portal.id },
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 20.0,
+                    ["expectZoneChange"] = true,
+                    ["retries"] = 3,
+                    ["timeoutMs"] = 12_000,
+                    ["zoneChangeWaitMs"] = 3500,
+                });
+
+            if (_ctx.DryRun)
+                return new { ok = true, sold = 0, returned = false, reason = "dry_run_preview" };
+
+            var afterTpArea = _game.areaCode();
+            if (!afterTpArea.Contains("town", StringComparison.OrdinalIgnoreCase))
+            {
+                _ctx.Log($"[MISSION][SELL] 点击传送门未能进入城镇 (area={afterTpArea}, reason={ReadStringProp(enterRes, "reason")})");
+                return new { ok = false, sold = 0, returned = false, reason = "portal_enter_failed" };
+            }
+
+            _ctx.Sleep(350);
+        }
+
+        // ── Phase B: Identify all items, auto-consume permanent stat quest items, equip upgrades & low-tier craft ──
+        var identifiedCount = 0;
+        var equippedCount = 0;
+        var consumedCount = 0;
+        var craftedCount = 0;
+        var boughtCount = 0;
+        List<(int ScreenX, int ScreenY)>? scannedSellTargets = null;
+        if (identifyAndEquip && !_ctx.DryRun)
+        {
+            TryIdentifyAndEquipInTown(out identifiedCount, out equippedCount, out consumedCount, out craftedCount, out scannedSellTargets);
+        }
+
+        // ── Phase C: Find town vendor, sell unwanted gear, AND scan vendor shop for build upgrades (+Skills / MS Boots / Spirit) ──
+        var soldCount = 0;
+        var goldBefore = _ctx.Snap().InventoryUi?.Gold ?? 0;
+        int? goldAfterOpen = null;
+        var vendorOpened = false;
+        var scanVendorShop = ScriptHostContext.OptBool(opts, "buyUpgrades", true);
+        var needVendorVisit = (scannedSellTargets is { Count: > 0 }) || (scanVendorShop && goldBefore >= 60);
+
+        if (needVendorVisit)
+        {
+            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
+                ?? _world.findNpcs().FirstOrDefault(n => n.targetable);
+            if (vendor is not null)
+            {
+                _ctx.Log($"[MISSION][SELL] 前往城镇商人 {vendor.shortName} (#{vendor.id}, d={vendor.dist:F1}) 出售无用装备");
+                var vr = _nav.interact(
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)vendor.id },
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = 18.0,
+                        ["expectZoneChange"] = false,
+                        ["timeoutMs"] = 18_000,
+                    });
+
+                if (_ctx.DryRun)
+                    return new { ok = true, identified = 0, equipped = 0, sold = 0, returned = false, reason = "dry_run_preview" };
+
+                if (ReadBoolProp(vr, "ok"))
+                {
+                    var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1600);
+                    while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                        _ctx.Sleep(100);
+
+                    for (int click = 0; click < 3 && _ui.isDialogOpen() && !IsVendorOrInventoryOpen(); click++)
+                    {
+                        if (ReadBoolProp(_ui.selectDialog(DefaultVendorSellOptionPattern, 320), "ok"))
+                            break;
+                        if (!ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 260), "ok"))
+                            break;
+                    }
+
+                    var waitVendor = _ctx.Clock.UtcNow.AddMilliseconds(1500);
+                    while (_ctx.Clock.UtcNow < waitVendor && !IsVendorOrInventoryOpen())
+                        _ctx.Sleep(100);
+
+                    vendorOpened = IsVendorOrInventoryOpen();
+                }
+
+                // Safe Ctrl+Click sell loop: ONLY sell exact Ctrl+C classified unwanted gear (protects Currency/Gems/
+                // QuestItems/Charms/Waystones/Uniques). NEVER blind-sweep inventory columns when Ctrl+C scan fails!
+                if (vendorOpened)
+                {
+                    var snapNow = _ctx.Snap();
+                    var invUi = snapNow.InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
+                    goldBefore = invUi.Gold;
+                    List<(int ScreenX, int ScreenY)> targets;
+                    if (scannedSellTargets is not null)
+                    {
+                        targets = scannedSellTargets;
+                    }
+                    else
+                    {
+                        _ctx.Log("[MISSION][SELL] 背包 Ctrl+C 扫描未成功，为保护高价值通货/传奇/宝石已安全中止自动出售");
+                        targets = BuildSellClickTargets(snapNow, invUi);
+                    }
+
+                    if (targets.Count > 0 && _ctx.EnsureInputReady("mission.sellInTown.ctrl_click", needsMouse: true, allowModalOverlay: true))
+                    {
+                        const string modeDesc = "已鉴定筛选后的无用装备（自动保护通货/卷轴/宝石/任务物品/传奇）";
+                        _ctx.Log($"[MISSION][SELL] 商人界面已开启，准备 Ctrl+Click 出售 {targets.Count} 件{modeDesc}");
+                        var useNativeCtrl = UseNativeModifierKeys();
+                        if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+                        else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+                        try
+                        {
+                            _ctx.Sleep(45);
+                            for (int i = 0; i < targets.Count; i++)
+                            {
+                                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                                var curInv = _ctx.Snap().InventoryUi;
+                                if (curInv is { IsVendorWindowOpen: false, IsInventoryOpen: false })
+                                    break;
+                                var (sx, sy) = targets[i];
+                                _ctx.EffectiveInput.MouseMove(sx, sy);
+                                _ctx.Sleep(25);
+                                _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
+                                soldCount++;
+                                _ctx.Sleep(95);
+                            }
+                        }
+                        finally
+                        {
+                            if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+                            else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+                        }
+                        _ctx.Sleep(180);
+                    }
+
+                    // Capture post-sale gold & occupancy while Inventory/Vendor UI is still open
+                    var postSaleInv = _ctx.Snap().InventoryUi;
+                    if (postSaleInv is not null && postSaleInv.Gold > 0)
+                        goldAfterOpen = postSaleInv.Gold;
+
+                    // Phase C.2: Scan open vendor shop stock for high-value build upgrades (+Skill Levels, MoveSpeed Boots, +Spirit, etc.)
+                    if (scanVendorShop && !_ctx.DryRun && IsVendorOrInventoryOpen())
+                    {
+                        boughtCount = TryScanAndBuyVendorUpgrades(ref equippedCount);
+                        var postBuyInv = _ctx.Snap().InventoryUi;
+                        if (postBuyInv is not null && postBuyInv.Gold >= 0)
+                            goldAfterOpen = postBuyInv.Gold;
+                    }
+
+                    // Close vendor & inventory panels cleanly
+                    for (int c = 0; c < 2 && (IsVendorOrInventoryOpen() || _ui.isDialogOpen()); c++)
+                    {
+                        if (_ctx.EnsureInputReady("mission.sellInTown.close_vendor", needsMouse: false, allowModalOverlay: true))
+                        {
+                            _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                            _ctx.Sleep(200);
+                        }
+                    }
+                }
+                else if (_ui.isDialogOpen())
+                {
+                    _ui.closeDialog();
+                }
+            }
+            else
+            {
+                _ctx.Log("[MISSION][SELL] 城镇中未找到可用商人");
+            }
+        }
+        else
+        {
+            vendorOpened = true; // All backpack gear was equipped or protected; no vendor trip needed
+        }
+
+        var goldAfter = goldAfterOpen ?? (_ctx.Snap().InventoryUi?.Gold ?? goldBefore);
+        if (soldCount > 0 || equippedCount > 0 || goldAfter > goldBefore || (_ctx.Snap().InventoryUi is { HasItemScan: true, OccupiedCells: < 48 }))
+        {
+            _loot.resetFullBagFlag();
+            _loot.clearBlacklist();
+        }
+
+        // Opportunity check: allocate unspent passives while safely in town
+        if (ShouldAttemptPassivesNow())
+            TryRunPassivesOncePerState();
+
+        // ── Phase D: Return to the field zone via own Town Portal ──
+        var returned = startedInTown;
+        if (!startedInTown && returnToField)
+        {
+            var townPortal = _world.findPortals().FirstOrDefault(p => p.targetable)
+                ?? _world.findPortals().FirstOrDefault();
+            if (townPortal is not null)
+            {
+                if (townPortal.dist > 20.0)
+                {
+                    _ctx.Log($"[MISSION][SELL] 走近城镇传送门 ({townPortal.x:F0},{townPortal.y:F0}) dist={townPortal.dist:F1}格 后返回原图");
+                    _nav.MoveToAlongPlannedRoute(
+                        townPortal.x, townPortal.y,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 16.0,
+                            ["combatRadius"] = 0.0,
+                            ["timeoutMs"] = 12_000,
+                            ["label"] = "ReturnTownPortal",
+                        },
+                        shouldAbortEarly: null,
+                        onAfterCombat: null,
+                        onEnRouteTick: null);
+                }
+                var retRes = _nav.interact(
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)townPortal.id },
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = 18.0,
+                        ["expectZoneChange"] = true,
+                        ["retries"] = 3,
+                        ["timeoutMs"] = 15_000,
+                        ["zoneChangeWaitMs"] = 3500,
+                    });
+                returned = ReadBoolProp(retRes, "zoneChanged")
+                    || !_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        var ok = vendorOpened && (startedInTown || !returnToField || returned);
+        var reason = !vendorOpened
+            ? "vendor_open_failed"
+            : (!returned && returnToField && !startedInTown ? "return_portal_failed" : "sold_and_returned");
+        _ctx.Log($"[MISSION][SELL] 回城整理结束: ok={ok} identified={identifiedCount} consumed={consumedCount} equipped={equippedCount} crafted={craftedCount} bought={boughtCount} sold={soldCount} gold={goldBefore}->{goldAfter} returned={returned} reason={reason}");
+        return new { ok, identified = identifiedCount, consumed = consumedCount, equipped = equippedCount, crafted = craftedCount, bought = boughtCount, sold = soldCount, goldBefore, goldAfter, returned, reason };
+    }
+
+    private sealed class ScannedBagEntry
+    {
+        public Poe2Live.InventorySlotItem Slot { get; init; }
+        public int ScreenX { get; init; }
+        public int ScreenY { get; init; }
+        public ParsedPoe2Item? Parsed { get; set; }
+        public bool IsNowEmpty { get; set; }
+    }
+
+    private bool TryIdentifyAllWithHoodedOne()
+    {
+        var hooded = _world.findNpcs(DefaultHoodedOnePattern).FirstOrDefault(n => n.targetable);
+        if (hooded is null)
+            return false;
+
+        _ctx.Log($"[MISSION][IDENTIFY] 发现兜帽人 {hooded.shortName} (#{hooded.id}, d={hooded.dist:F1})，自动免费一键鉴定全部背包装备");
+        var ir = _nav.interact(
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)hooded.id },
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = 18.0,
+                ["expectZoneChange"] = false,
+                ["timeoutMs"] = 16_000,
+            });
+        if (!ReadBoolProp(ir, "ok"))
+            return false;
+
+        var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1500);
+        while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen())
+            _ctx.Sleep(100);
+
+        var clickedIdentify = false;
+        if (_ui.isDialogOpen())
+        {
+            clickedIdentify = ReadBoolProp(_ui.selectDialog(DefaultIdentifyOptionPattern, 320), "ok");
+            if (clickedIdentify)
+                _ctx.Log("[MISSION][IDENTIFY] 已通过兜帽人免费鉴定全部装备");
+            if (_ui.isDialogOpen())
+                _ui.closeDialog();
+        }
+        return clickedIdentify;
+    }
+
+    private bool UseNativeModifierKeys()
+        => _ctx.IsLiveNativeInput && _ctx.Arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
+
+    private string? TryCopyItemTextAt(int screenX, int screenY)
+    {
+        if (!_ctx.EnsureInputReady($"mission.inspect_item({screenX},{screenY})", needsMouse: true, allowModalOverlay: true))
+            return null;
+
+        _ctx.Runtime.ClearClipboard();
+        _ctx.EffectiveInput.MouseMove(screenX, screenY);
+        _ctx.Sleep(65);
+        var useNativeCtrl = UseNativeModifierKeys();
+        if (useNativeCtrl)
+            SendInputNative.KeyDown(LeftControlVk);
+        else
+            _ctx.EffectiveInput.KeyDown(LeftControlVk);
+        try
+        {
+            _ctx.Sleep(20);
+            if (useNativeCtrl)
+                SendInputNative.Tap(CopyKeyVk, 25, _ctx.CancellationToken);
+            else
+                _ctx.EffectiveInput.Tap(CopyKeyVk, 25, _ctx.CancellationToken);
+            _ctx.Sleep(20);
+        }
+        finally
+        {
+            if (useNativeCtrl)
+                SendInputNative.KeyUp(LeftControlVk);
+            else
+                _ctx.EffectiveInput.KeyUp(LeftControlVk);
+        }
+
+        _ctx.Sleep(55);
+        var text = _ctx.Runtime.ReadClipboardText();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _ctx.Sleep(55);
+            text = _ctx.Runtime.ReadClipboardText();
+        }
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    private void TryIdentifyAndEquipInTown(
+        out int identifiedCount,
+        out int equippedCount,
+        out int consumedCount,
+        out int craftedCount,
+        out List<(int ScreenX, int ScreenY)>? scannedSellTargets)
+    {
+        identifiedCount = 0;
+        equippedCount = 0;
+        consumedCount = 0;
+        craftedCount = 0;
+        scannedSellTargets = null;
+
+        // 1) Free mass-identification via The Hooded One when available in town
+        var usedHoodedOne = TryIdentifyAllWithHoodedOne();
+
+        // 2) Open Inventory panel ('I') so we can inspect items via Ctrl+C, fallback-ID with Scrolls of Wisdom, and equip upgrades
+        var openedByUs = false;
+        if (!(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+        {
+            if (!_ctx.EnsureInputReady("mission.sellInTown.open_inventory", needsMouse: false, allowModalOverlay: true))
+                return;
+            _ctx.EffectiveInput.Tap(InventoryKeyVk, 40, _ctx.CancellationToken);
+            openedByUs = true;
+            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(900);
+            while (_ctx.Clock.UtcNow < waitOpen && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+                _ctx.Sleep(90);
+        }
+
+        try
+        {
+            var snap = _ctx.Snap();
+            var inv = snap.InventoryUi;
+            if (inv is not { IsInventoryOpen: true } || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+                return;
+
+            var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+            var winW = Math.Max(800, snap.WindowWidth);
+            var winH = Math.Max(600, snap.WindowHeight);
+
+            var entries = new List<ScannedBagEntry>(inv.Items.Count);
+            int parsedCount = 0;
+            (int Sx, int Sy)? wisdomScrollPt = null;
+
+            for (int i = 0; i < inv.Items.Count; i++)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var it = inv.Items[i];
+                var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+                var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+                var raw = TryCopyItemTextAt(sx, sy);
+                var parsed = Poe2ItemTextParser.Parse(raw);
+                if (parsed is not null)
+                {
+                    parsedCount++;
+                    if (parsed.IsScrollOfWisdom && wisdomScrollPt is null)
+                        wisdomScrollPt = (sx, sy);
+                }
+                entries.Add(new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed });
+            }
+
+            // If clipboard copy returned nothing (e.g. headless/offline mock without clipboard), let Phase C fall back cleanly
+            if (parsedCount == 0)
+                return;
+
+            if (usedHoodedOne)
+                identifiedCount += entries.Count(e => e.Parsed is { Category: Poe2ItemCategory.Equipment, IsUnidentified: false });
+
+            // 2.5) Auto-consume permanent stat / passive quest items (e.g. Head of the Winter Wolf +10% Cold Res, Book of Specialisation +2 Passives)
+            foreach (var entry in entries)
+            {
+                if (entry.IsNowEmpty || entry.Parsed is not { IsPermanentStatConsumable: true } cons)
+                    continue;
+                if (!_ctx.EnsureInputReady($"mission.consume_quest({cons.Name})", needsMouse: true, allowModalOverlay: true))
+                    break;
+                _ctx.Log($"[MISSION][CONSUME] 自动右键使用永久属性任务物品 \"{cons.Name}\"");
+                _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
+                _ctx.Sleep(240);
+                var afterCons = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
+                if (afterCons is null || !string.Equals(afterCons.Name, cons.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    consumedCount++;
+                    entry.Parsed = afterCons;
+                    entry.IsNowEmpty = afterCons is null;
+                    _ctx.Log($"[MISSION][CONSUME] 已成功使用 \"{cons.Name}\"，永久属性已生效！");
+                }
+            }
+
+            // 3) Scroll of Wisdom fallback: identify any remaining Unidentified equipment items
+            var unidEntries = entries
+                .Where(e => e.Parsed is { IsUnidentified: true, Category: Poe2ItemCategory.Equipment })
+                .ToList();
+            if (unidEntries.Count > 0 && wisdomScrollPt is { } scrollPt)
+            {
+                _ctx.Log($"[MISSION][IDENTIFY] 使用背包内知识卷轴鉴定 {unidEntries.Count} 件未鉴定装备");
+                if (_ctx.EnsureInputReady("mission.sellInTown.scroll_id", needsMouse: true, allowModalOverlay: true))
+                {
+                    _ctx.EffectiveInput.MouseMove(scrollPt.Sx, scrollPt.Sy);
+                    _ctx.Sleep(35);
+                    _ctx.EffectiveInput.MouseClick(scrollPt.Sx, scrollPt.Sy, MouseButton.Right, 45, _ctx.CancellationToken);
+                    _ctx.Sleep(70);
+
+                    var useNativeShift = UseNativeModifierKeys();
+                    if (useNativeShift) SendInputNative.KeyDown(LeftShiftVk);
+                    else _ctx.EffectiveInput.KeyDown(LeftShiftVk);
+                    try
+                    {
+                        _ctx.Sleep(25);
+                        foreach (var ue in unidEntries)
+                        {
+                            _ctx.CancellationToken.ThrowIfCancellationRequested();
+                            _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
+                            _ctx.Sleep(25);
+                            _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                            _ctx.Sleep(85);
+                        }
+                    }
+                    finally
+                    {
+                        if (useNativeShift) SendInputNative.KeyUp(LeftShiftVk);
+                        else _ctx.EffectiveInput.KeyUp(LeftShiftVk);
+                    }
+
+                    // Cancel Scroll-of-Wisdom cursor mode safely by right-clicking the panel header area (never closes Inventory)
+                    var cancelX = snap.WindowX + Math.Clamp((int)Math.Round((inv.GridAbsX + inv.GridWidth * 0.5) * scale), 12, winW - 12);
+                    var cancelY = snap.WindowY + Math.Clamp((int)Math.Round(Math.Max(40.0, inv.GridAbsY - 30.0) * scale), 12, winH - 12);
+                    _ctx.EffectiveInput.MouseClick(cancelX, cancelY, MouseButton.Right, 35, _ctx.CancellationToken);
+                    _ctx.Sleep(60);
+
+                    foreach (var ue in unidEntries)
+                    {
+                        var reRaw = TryCopyItemTextAt(ue.ScreenX, ue.ScreenY);
+                        var reParsed = Poe2ItemTextParser.Parse(reRaw);
+                        if (reParsed is not null)
+                        {
+                            ue.Parsed = reParsed;
+                            if (!reParsed.IsUnidentified)
+                                identifiedCount++;
+                        }
+                    }
+                }
+            }
+
+            // 4) Build-aware upgrade evaluation & safe closed-loop 3-click equip
+            var (profile, baseChar) = _build.GetActiveBuildContext();
+            if (profile is not null && baseChar is not null && inv.EquipmentSlots is { Count: > 0 } equipSlots)
+            {
+                var equippedCache = new Dictionary<EquipmentSlot, ParsedPoe2Item?>();
+
+                (int Sx, int Sy)? GetEquipSlotScreenCenter(EquipmentSlot slot)
+                {
+                    if (!equipSlots.TryGetValue(slot.ToString(), out var r))
+                        return null;
+                    var ex = snap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
+                    var ey = snap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
+                    return (ex, ey);
+                }
+
+                ParsedPoe2Item? GetEquippedSlot(EquipmentSlot slot)
+                {
+                    if (equippedCache.TryGetValue(slot, out var cached))
+                        return cached;
+                    var pt = GetEquipSlotScreenCenter(slot);
+                    if (pt is null)
+                    {
+                        equippedCache[slot] = null;
+                        return null;
+                    }
+                    var raw = TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy);
+                    var parsed = Poe2ItemTextParser.Parse(raw);
+                    equippedCache[slot] = parsed;
+                    return parsed;
+                }
+
+                foreach (var entry in entries)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var cand = entry.Parsed;
+                    if (cand is not { Category: Poe2ItemCategory.Equipment, IsUnidentified: false, Slot: not null })
+                        continue;
+
+                    var slot = cand.Slot.Value;
+                    ParsedPoe2Item? eqPrimary;
+                    ParsedPoe2Item? eqSecondary = null;
+                    ParsedPoe2Item? mhCtx = null;
+                    ParsedPoe2Item? ohCtx = null;
+
+                    if (slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2)
+                    {
+                        eqPrimary = GetEquippedSlot(EquipmentSlot.Ring1);
+                        eqSecondary = GetEquippedSlot(EquipmentSlot.Ring2);
+                    }
+                    else
+                    {
+                        eqPrimary = GetEquippedSlot(slot);
+                    }
+
+                    if (slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
+                    {
+                        mhCtx = GetEquippedSlot(EquipmentSlot.MainHand);
+                        ohCtx = GetEquippedSlot(EquipmentSlot.OffHand);
+                    }
+
+                    var decision = Poe2ItemTextParser.DecideUpgrade(profile, baseChar, cand, eqPrimary, eqSecondary, mhCtx, ohCtx);
+                    if (!decision.ShouldEquip)
+                        continue;
+
+                    var targetPt = GetEquipSlotScreenCenter(decision.TargetSlot);
+                    if (targetPt is null)
+                        continue;
+
+                    if (!_ctx.EnsureInputReady($"mission.equip({cand.Name}->{decision.TargetSlot})", needsMouse: true, allowModalOverlay: true))
+                        break;
+
+                    var oldName = (decision.TargetSlot == EquipmentSlot.Ring2 ? eqSecondary : eqPrimary)?.Name ?? "空";
+
+                    // 3-click atomic safe swap: pick up bag item -> click equip slot -> click original bag cell
+                    // (drops replaced old item back into bag OR safely returns candidate if game rejected equip!)
+                    _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
+                    _ctx.Sleep(30);
+                    _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                    _ctx.Sleep(95);
+
+                    _ctx.EffectiveInput.MouseMove(targetPt.Value.Sx, targetPt.Value.Sy);
+                    _ctx.Sleep(30);
+                    _ctx.EffectiveInput.MouseClick(targetPt.Value.Sx, targetPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+                    _ctx.Sleep(115);
+
+                    _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
+                    _ctx.Sleep(30);
+                    _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                    _ctx.Sleep(115);
+
+                    // Closed-loop verification: confirm the target equipment slot now holds the new item
+                    var afterEquip = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetPt.Value.Sx, targetPt.Value.Sy));
+                    var swapConfirmed = afterEquip is not null
+                        && (string.Equals(afterEquip.Name, cand.Name, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(afterEquip.BaseType, cand.BaseType, StringComparison.OrdinalIgnoreCase));
+
+                    if (swapConfirmed)
+                    {
+                        equippedCount++;
+                        equippedCache[decision.TargetSlot] = afterEquip;
+                        _ctx.Log($"[MISSION][EQUIP] 升级换装 [{decision.TargetSlot}]: 换上 \"{cand.Name}\" (原 \"{oldName}\") | {decision.ReasonZh}");
+
+                        // Inspect what now sits in the original bag slot (replaced old gear -> sellable; empty -> skip)
+                        var bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
+                        if (bagAfter is not null)
+                        {
+                            entry.Parsed = bagAfter;
+                            entry.IsNowEmpty = false;
+                        }
+                        else
+                        {
+                            entry.Parsed = null;
+                            entry.IsNowEmpty = true;
+                        }
+                    }
+                    else
+                    {
+                        _ctx.Log($"[MISSION][EQUIP] 尝试穿戴 \"{cand.Name}\" 到 [{decision.TargetSlot}] 未生效（可能属性不满足），已放回背包");
+                    }
+                }
+
+                // 4.5) Low-tier safe crafting on equipped gear (Transmutation / Augmentation / Alchemy / Regal / Quality orbs ONLY;
+                //      strictly protects Mirror, Divine, Chaos, Exalted, Annul, Vaal, Chance!).
+                craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
+            }
+
+            // 5) Build exact unwanted-gear sell list (never sells Currency, Gems, QuestItems, Charms, Waystones, Scrolls, or Uniques)
+            scannedSellTargets = new List<(int ScreenX, int ScreenY)>();
+            foreach (var entry in entries)
+            {
+                if (entry.IsNowEmpty || entry.Parsed is null) continue;
+                if (entry.Parsed.IsSellableGear)
+                    scannedSellTargets.Add((entry.ScreenX, entry.ScreenY));
+            }
+        }
+        finally
+        {
+            if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            {
+                if (_ctx.EnsureInputReady("mission.sellInTown.close_inventory", needsMouse: false, allowModalOverlay: true))
+                {
+                    _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                    _ctx.Sleep(180);
+                }
+            }
+        }
+    }
+
+    private int TryCraftEquippedWithLowTierOrbs(
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        List<ScannedBagEntry> entries,
+        Dictionary<EquipmentSlot, ParsedPoe2Item?> equippedCache,
+        Func<EquipmentSlot, (int Sx, int Sy)?> getEquipCenter,
+        Func<EquipmentSlot, ParsedPoe2Item?> getEquipped,
+        double scale,
+        int winW,
+        int winH)
+    {
+        var orbEntries = entries
+            .Where(e => !e.IsNowEmpty && e.Parsed is { CraftOrbKind: not SafeCraftOrbKind.None, IsHighValueProtectedCurrency: false })
+            .ToList();
+        if (orbEntries.Count == 0)
+            return 0;
+
+        ReadOnlySpan<EquipmentSlot> craftPriority =
+        [
+            EquipmentSlot.MainHand, EquipmentSlot.Boots, EquipmentSlot.OffHand,
+            EquipmentSlot.BodyArmour, EquipmentSlot.Helm, EquipmentSlot.Ring1,
+            EquipmentSlot.Ring2, EquipmentSlot.Amulet, EquipmentSlot.Gloves, EquipmentSlot.Belt
+        ];
+
+        int applied = 0;
+        var cancelX = snap.WindowX + Math.Clamp((int)Math.Round((inv.GridAbsX + inv.GridWidth * 0.5) * scale), 12, winW - 12);
+        var cancelY = snap.WindowY + Math.Clamp((int)Math.Round(Math.Max(40.0, inv.GridAbsY - 30.0) * scale), 12, winH - 12);
+
+        bool TryApplyOrb(ScannedBagEntry orbEntry, EquipmentSlot targetSlot, (int Sx, int Sy) eqPt, string orbLabel, out ParsedPoe2Item? updated)
+        {
+            updated = null;
+            if (!_ctx.EnsureInputReady($"mission.craft({orbLabel}->{targetSlot})", needsMouse: true, allowModalOverlay: true))
+                return false;
+
+            _ctx.EffectiveInput.MouseMove(orbEntry.ScreenX, orbEntry.ScreenY);
+            _ctx.Sleep(30);
+            _ctx.EffectiveInput.MouseClick(orbEntry.ScreenX, orbEntry.ScreenY, MouseButton.Right, 40, _ctx.CancellationToken);
+            _ctx.Sleep(65);
+            _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
+            _ctx.Sleep(30);
+            _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+            _ctx.Sleep(120);
+            // Cancel orb cursor mode cleanly so no orb stays stuck on cursor
+            _ctx.EffectiveInput.MouseClick(cancelX, cancelY, MouseButton.Right, 35, _ctx.CancellationToken);
+            _ctx.Sleep(55);
+
+            updated = Poe2ItemTextParser.Parse(TryCopyItemTextAt(eqPt.Sx, eqPt.Sy));
+            var orbAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(orbEntry.ScreenX, orbEntry.ScreenY));
+            orbEntry.Parsed = orbAfter;
+            orbEntry.IsNowEmpty = orbAfter is null;
+            return updated is not null;
+        }
+
+        for (int sIdx = 0; sIdx < craftPriority.Length && applied < 4; sIdx++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var slot = craftPriority[sIdx];
+            var eqPt = getEquipCenter(slot);
+            if (eqPt is null) continue;
+            var cur = getEquipped(slot);
+            if (cur is not { Category: Poe2ItemCategory.Equipment, IsUnidentified: false, Equipment: not null })
+                continue;
+            if (string.Equals(cur.Rarity, "Unique", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // 1) Normal (white) gear -> Alchemy (on top-value slots) or Transmutation -> Magic/Rare
+            if (string.Equals(cur.Rarity, "Normal", StringComparison.OrdinalIgnoreCase))
+            {
+                var isHighPrioSlot = slot is EquipmentSlot.MainHand or EquipmentSlot.Boots or EquipmentSlot.OffHand or EquipmentSlot.Amulet or EquipmentSlot.Ring1;
+                var orb = (isHighPrioSlot ? orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Alchemy) : null)
+                    ?? orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Transmutation);
+                if (orb is not null && TryApplyOrb(orb, slot, eqPt.Value, orb.Parsed!.Name, out var after)
+                    && !string.Equals(after!.Rarity, "Normal", StringComparison.OrdinalIgnoreCase))
+                {
+                    equippedCache[slot] = after;
+                    cur = after;
+                    applied++;
+                    _ctx.Log($"[MISSION][CRAFT] 使用低级通货强化 [{slot}] -> {after.Rarity} \"{after.Name}\"");
+                }
+            }
+
+            // 2) 1-mod Magic (blue) gear -> Augmentation -> 2-mod Magic
+            if (string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase) && cur.ModLineCount <= 1)
+            {
+                var prevMods = cur.ModLineCount;
+                var aug = orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Augmentation);
+                if (aug is not null && TryApplyOrb(aug, slot, eqPt.Value, aug.Parsed!.Name, out var after)
+                    && after!.ModLineCount > prevMods)
+                {
+                    equippedCache[slot] = after;
+                    cur = after;
+                    applied++;
+                    _ctx.Log($"[MISSION][CRAFT] 使用增幅石强化 [{slot}] -> \"{after.Name}\" (词缀数 {prevMods}->{after.ModLineCount})");
+                }
+            }
+
+            // 3) Strong Magic MainHand/Boots/OffHand -> Regal -> Rare
+            if (string.Equals(cur.Rarity, "Magic", StringComparison.OrdinalIgnoreCase)
+                && cur.Equipment is { } curEq3
+                && slot is EquipmentSlot.MainHand or EquipmentSlot.Boots or EquipmentSlot.OffHand
+                && (curEq3.Stats.MovementSpeedPct >= 10.0
+                    || curEq3.Stats.MinionSkillLevels + curEq3.Stats.SpellSkillLevels + curEq3.Stats.ProjectileSkillLevels + curEq3.Stats.AllSkillLevels >= 1
+                    || curEq3.Stats.Spirit >= 60))
+            {
+                var reg = orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == SafeCraftOrbKind.Regal);
+                if (reg is not null && TryApplyOrb(reg, slot, eqPt.Value, reg.Parsed!.Name, out var after)
+                    && string.Equals(after!.Rarity, "Rare", StringComparison.OrdinalIgnoreCase))
+                {
+                    equippedCache[slot] = after;
+                    cur = after;
+                    applied++;
+                    _ctx.Log($"[MISSION][CRAFT] 使用富豪石提品 [{slot}] -> Rare \"{after.Name}\"");
+                }
+            }
+
+            // 4) Low-quality (< 15%) weapon / armour -> Whetstone / Armourer's Scrap / Arcanist's Etcher
+            if (cur.QualityPct < 15 && applied < 4 && cur.Equipment is { } curEq4)
+            {
+                var isCasterWeapon = curEq4.ItemType is "Wand" or "Staff" or "Sceptre"
+                    || cur.BaseType.Contains("Sceptre", StringComparison.OrdinalIgnoreCase)
+                    || cur.BaseType.Contains("權杖", StringComparison.Ordinal)
+                    || cur.BaseType.Contains("权杖", StringComparison.Ordinal);
+                SafeCraftOrbKind neededQual = slot == EquipmentSlot.MainHand
+                    ? (isCasterWeapon ? SafeCraftOrbKind.ArcanistEtcher : SafeCraftOrbKind.Whetstone)
+                    : (slot == EquipmentSlot.OffHand && isCasterWeapon
+                        ? SafeCraftOrbKind.ArcanistEtcher
+                        : (slot is EquipmentSlot.Helm or EquipmentSlot.BodyArmour or EquipmentSlot.Gloves or EquipmentSlot.Boots or EquipmentSlot.OffHand
+                            ? SafeCraftOrbKind.ArmourerScrap
+                            : SafeCraftOrbKind.None));
+                if (neededQual != SafeCraftOrbKind.None)
+                {
+                    var qOrb = orbEntries.FirstOrDefault(e => !e.IsNowEmpty && e.Parsed?.CraftOrbKind == neededQual);
+                    if (qOrb is not null && TryApplyOrb(qOrb, slot, eqPt.Value, qOrb.Parsed!.Name, out var after)
+                        && after!.QualityPct > cur.QualityPct)
+                    {
+                        equippedCache[slot] = after;
+                        applied++;
+                        _ctx.Log($"[MISSION][CRAFT] 提升装备品质 [{slot}] \"{after.Name}\" +{after.QualityPct}%");
+                    }
+                }
+            }
+        }
+
+        return applied;
+    }
+
+    private int TryScanAndBuyVendorUpgrades(ref int equippedCount)
+    {
+        var snap = _ctx.Snap();
+        var inv = snap.InventoryUi;
+        if (inv is not { IsVendorWindowOpen: true, IsInventoryOpen: true }
+            || inv.VendorShopItems is not { Count: > 0 } shopSlots
+            || inv.Gold < 60
+            || inv.FreeCells < 6
+            || snap.WindowWidth <= 0
+            || snap.WindowHeight <= 0)
+        {
+            return 0;
+        }
+
+        var (profile, baseChar) = _build.GetActiveBuildContext();
+        if (profile is null || baseChar is null)
+            return 0;
+
+        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+        var winW = Math.Max(800, snap.WindowWidth);
+        var winH = Math.Max(600, snap.WindowHeight);
+        var equipSlots = inv.EquipmentSlots;
+        var equippedCache = new Dictionary<EquipmentSlot, ParsedPoe2Item?>();
+
+        (int Sx, int Sy)? GetEquipCenter(EquipmentSlot slot)
+        {
+            if (equipSlots is null || !equipSlots.TryGetValue(slot.ToString(), out var r))
+                return null;
+            var ex = snap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
+            var ey = snap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
+            return (ex, ey);
+        }
+
+        ParsedPoe2Item? GetEquipped(EquipmentSlot slot)
+        {
+            if (equippedCache.TryGetValue(slot, out var cached))
+                return cached;
+            var pt = GetEquipCenter(slot);
+            if (pt is null) { equippedCache[slot] = null; return null; }
+            var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy));
+            equippedCache[slot] = parsed;
+            return parsed;
+        }
+
+        var candidates = new List<(Poe2Live.InventorySlotItem Slot, int Sx, int Sy, ParsedPoe2Item Item, VendorPurchaseDecision Decision)>();
+        var maxScan = Math.Min(shopSlots.Count, 24);
+        for (int i = 0; i < maxScan; i++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var sSlot = shopSlots[i];
+            var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
+            var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
+            var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+            if (parsed is not { Category: Poe2ItemCategory.Equipment, IsUnidentified: false, Slot: not null })
+                continue;
+
+            var slot = parsed.Slot.Value;
+            ParsedPoe2Item? eqPrimary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring1) : GetEquipped(slot);
+            ParsedPoe2Item? eqSecondary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring2) : null;
+            ParsedPoe2Item? mhCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.MainHand) : null;
+            ParsedPoe2Item? ohCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.OffHand) : null;
+
+            var buyDec = Poe2ItemTextParser.DecideVendorPurchase(
+                profile, baseChar, parsed, eqPrimary, eqSecondary, mhCtx, ohCtx, playerGold: inv.Gold);
+            if (buyDec.ShouldBuy)
+                candidates.Add((sSlot, sx, sy, parsed, buyDec));
+        }
+
+        if (candidates.Count == 0)
+            return 0;
+
+        candidates.Sort((a, b) => b.Decision.PriorityScore.CompareTo(a.Decision.PriorityScore));
+
+        int bought = 0;
+        var boughtSlots = new HashSet<EquipmentSlot>();
+        foreach (var cand in candidates)
+        {
+            if (bought >= 3) break;
+            if (boughtSlots.Contains(cand.Decision.TargetSlot)) continue;
+
+            var preInv = _ctx.Snap().InventoryUi;
+            if (preInv is not { IsVendorWindowOpen: true } || preInv.Gold < 60 || preInv.FreeCells < 4)
+                break;
+
+            var goldPre = preInv.Gold;
+            var countPre = preInv.Items.Count;
+            var prevBagKeys = new HashSet<int>(preInv.Items.Select(x => x.Row * 12 + x.Col));
+
+            if (!_ctx.EnsureInputReady($"mission.vendor_buy({cand.Item.Name})", needsMouse: true, allowModalOverlay: true))
+                break;
+
+            var useNativeCtrl = UseNativeModifierKeys();
+            if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+            else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+            try
+            {
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseMove(cand.Sx, cand.Sy);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(cand.Sx, cand.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(160);
+            }
+            finally
+            {
+                if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+                else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+            }
+
+            var postInv = _ctx.Snap().InventoryUi;
+            var purchased = postInv is not null && (postInv.Gold < goldPre || postInv.Items.Count > countPre);
+            if (!purchased)
+            {
+                _ctx.Log($"[MISSION][SHOP] 尝试购买 \"{cand.Item.Name}\" 未成交（可能金币不足 {goldPre}）");
+                continue;
+            }
+
+            boughtSlots.Add(cand.Decision.TargetSlot);
+            bought++;
+            _ctx.Log($"[MISSION][SHOP] 已购入商店好装 \"{cand.Item.Name}\" (花费 {Math.Max(0, goldPre - postInv!.Gold)} 金币) | {cand.Decision.ReasonZh}");
+
+            // Immediately equip the newly purchased item while Inventory is open!
+            var newBagSlot = postInv.Items.FirstOrDefault(x => !prevBagKeys.Contains(x.Row * 12 + x.Col));
+            var targetEqPt = GetEquipCenter(cand.Decision.TargetSlot);
+            if (newBagSlot.Width > 0 && targetEqPt is not null)
+            {
+                var bx = snap.WindowX + Math.Clamp((int)Math.Round((newBagSlot.AbsX + newBagSlot.Width * 0.5) * scale), 12, winW - 12);
+                var by = snap.WindowY + Math.Clamp((int)Math.Round((newBagSlot.AbsY + newBagSlot.Height * 0.5) * scale), 12, winH - 12);
+
+                _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(95);
+                _ctx.EffectiveInput.MouseMove(targetEqPt.Value.Sx, targetEqPt.Value.Sy); _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(targetEqPt.Value.Sx, targetEqPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+                _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+
+                var verifyEq = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetEqPt.Value.Sx, targetEqPt.Value.Sy));
+                if (verifyEq is not null && (string.Equals(verifyEq.Name, cand.Item.Name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(verifyEq.BaseType, cand.Item.BaseType, StringComparison.OrdinalIgnoreCase)))
+                {
+                    equippedCount++;
+                    equippedCache[cand.Decision.TargetSlot] = verifyEq;
+                    _ctx.Log($"[MISSION][SHOP-EQUIP] 购入即穿戴 [{cand.Decision.TargetSlot}]: \"{cand.Item.Name}\"");
+                }
+            }
+        }
+
+        return bought;
+    }
+
+    private void TryUsePermanentConsumablesAfterLoot()
+    {
+        if (_ctx.DryRun || _player.isDead() || _world.inHazard() || _world.findMonsters(32.0).Length > 0)
+            return;
+
+        var openedByUs = false;
+        if (!(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+        {
+            if (!_ctx.EnsureInputReady("mission.post_boss_consumable.open_inv", needsMouse: false, allowModalOverlay: true))
+                return;
+            _ctx.EffectiveInput.Tap(InventoryKeyVk, 40, _ctx.CancellationToken);
+            openedByUs = true;
+            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(800);
+            while (_ctx.Clock.UtcNow < waitOpen && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+                _ctx.Sleep(80);
+        }
+
+        try
+        {
+            var snap = _ctx.Snap();
+            var inv = snap.InventoryUi;
+            if (inv is not { IsInventoryOpen: true } || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+                return;
+
+            var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+            var winW = Math.Max(800, snap.WindowWidth);
+            var winH = Math.Max(600, snap.WindowHeight);
+            for (int i = 0; i < inv.Items.Count; i++)
+            {
+                var it = inv.Items[i];
+                if (it.CellsW > 2 || it.CellsH > 2) continue;
+                var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+                var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+                var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+                if (parsed is not { IsPermanentStatConsumable: true })
+                    continue;
+                _ctx.Log($"[MISSION][CONSUME] 战后自动右键使用永久属性任务物品 \"{parsed.Name}\"");
+                _ctx.EffectiveInput.MouseMove(sx, sy);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Right, 45, _ctx.CancellationToken);
+                _ctx.Sleep(240);
+            }
+        }
+        finally
+        {
+            if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            {
+                _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                _ctx.Sleep(160);
+            }
+        }
+    }
+
+    private void TryAllocatePassivesIfSafe(string caller)
+    {
+        if (_ctx.DryRun || _player.isDead() || _world.inHazard())
+            return;
+        if (!_build.hasUnspentPassives())
+            return;
+        var inTown = _game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+        if (!inTown && _world.findMonsters(38.0).Length > 0)
+            return;
+        _ctx.Log($"[MISSION][LEVEL-UP] 检测到未分配天赋点 ({caller})，安全自动加点");
+        TryRunPassivesOncePerState();
+    }
+
+    private ScriptEntity? FindNearbyTargetablePortal(double maxDist)
+        => _world.findPortals().FirstOrDefault(p => p.targetable && p.dist <= maxDist);
+
+    private bool IsVendorOrInventoryOpen()
+        => _ctx.Snap().InventoryUi is { IsVendorWindowOpen: true } or { IsInventoryOpen: true };
+
+    /// <summary>
+    /// Fallback sell-target builder when Ctrl+C item text scanning fails.
+    /// Intentionally returns an empty list: <see cref="Poe2Live.InventorySlotItem.Text"/> only carries stack
+    /// counts (empty for Uniques, single-stack Mirror/Divine/Chaos/Exalted orbs, and Gems), so blind column
+    /// sweeping (cols 2..11 or 4..11) is strictly forbidden to prevent ever selling high-value items.
+    /// </summary>
+    internal static List<(int ScreenX, int ScreenY)> BuildSellClickTargets(ScriptGameSnapshot snap, Poe2Live.InventoryUiInfo inv)
+    {
+        _ = snap;
+        _ = inv;
+        return new List<(int ScreenX, int ScreenY)>();
+    }
+
     public object allocatePassives(IDictionary<string, object?>? opts = null)
         => _build.autoAllocatePassives(opts);
+
+    /// <summary>
+    /// Dedicated declarative action: detects whether the character has any unspent passive skill
+    /// points (or pending unconfirmed changes) from live memory UI, logs the recommended passive
+    /// progression plan from the active BuildProfile, and allocates available points in closed-loop
+    /// fashion (2D viewport pan -> hover tooltip verify -> click -> unconfirmed +1 verify -> Apply).
+    /// Returns <c>ok = true</c> with <c>hadUnspent = false</c> when 0 points are available.
+    /// </summary>
+    public object checkAndAllocatePassives(IDictionary<string, object?>? opts = null)
+    {
+        _ctx.SetStep("[Mission] 检测可用天赋并按推荐加点");
+        var beforeSnap = _ctx.Snap();
+        var beforeUi = beforeSnap.ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+        var unspentBefore = beforeUi.UnspentPassivePoints;
+        var unconfirmedBefore = beforeUi.UnconfirmedPassiveChanges;
+        var hadUnspent = beforeUi.HasUnspentPassiveIndicator || unspentBefore > 0 || unconfirmedBefore > 0;
+        var recommendedNext = _build.getNextPassives(5);
+
+        if (!hadUnspent)
+        {
+            _ctx.Log("[MISSION][PASSIVES] 当前无可用天赋点，跳过加点");
+            return new
+            {
+                ok = true,
+                hadUnspent = false,
+                unspentBefore = 0,
+                unspentAfter = 0,
+                allocatedCount = 0,
+                allocatedNodes = Array.Empty<string>(),
+                applied = false,
+                recommendedNext,
+                reason = "no_unspent_points",
+            };
+        }
+
+        _ctx.Log($"[MISSION][PASSIVES] 检测到可用天赋点: unspent={unspentBefore}, unconfirmed={unconfirmedBefore}，按推荐路线自动加点");
+        var merged = opts is not null
+            ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (!merged.ContainsKey("maxPointsPerPass"))
+            merged["maxPointsPerPass"] = Math.Clamp(Math.Max(1, unspentBefore), 1, 20);
+        if (!merged.ContainsKey("autoClickNodes"))
+            merged["autoClickNodes"] = true;
+        if (!merged.ContainsKey("clickApplyIfUnconfirmed"))
+            merged["clickApplyIfUnconfirmed"] = true;
+        if (!merged.ContainsKey("autoCloseAfterHighlight"))
+            merged["autoCloseAfterHighlight"] = true;
+
+        var res = _build.autoAllocatePassives(merged);
+        var afterUi = _ctx.Snap().ProgressionUi ?? Poe2Live.ProgressionUiInfo.Empty;
+        var ok = ReadBoolProp(res, "ok");
+        var applied = ReadBoolProp(res, "applied") || (afterUi.UnspentPassivePoints < unspentBefore && afterUi.UnconfirmedPassiveChanges == 0);
+        var allocatedCount = ReadIntProp(res, "allocatedCount");
+        if (allocatedCount == 0 && unspentBefore > afterUi.UnspentPassivePoints)
+            allocatedCount = unspentBefore - afterUi.UnspentPassivePoints;
+        var allocatedNodes = res?.GetType().GetProperty("allocatedNodes")?.GetValue(res) as string[] ?? Array.Empty<string>();
+        var reason = ReadStringProp(res, "reason");
+
+        return new
+        {
+            ok,
+            hadUnspent = true,
+            unspentBefore,
+            unspentAfter = afterUi.UnspentPassivePoints,
+            allocatedCount,
+            allocatedNodes,
+            applied,
+            recommendedNext,
+            reason = string.IsNullOrEmpty(reason) ? (ok ? "allocated" : "failed") : reason,
+            detail = res,
+        };
+    }
 
     /// <summary>
     /// Declarative mission runner: reconciles a list of high-level step specs
@@ -425,20 +1898,36 @@ public sealed class MissionApi
 
         var maxPasses = ScriptHostContext.OptInt(opts, "maxPasses", _ctx.DryRun ? 1 : 40);
         var autoPassivesInTown = ScriptHostContext.OptBool(opts, "autoPassivesInTown", true);
+        var enforcePrereqs = ScriptHostContext.OptBool(opts, "enforcePrerequisites",
+            !ScriptHostContext.OptBool(opts, "allowSkipPrereqZones", false));
         var executed = 0;
         var completed = 0;
+        var lastFailedKey = "";
+        var consecutiveStepFails = 0;
+        var backtrackFailures = 0;
 
         for (int pass = 0; pass < maxPasses && _ctx.IsRunning(); pass++)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
+            if (!_ctx.Snap().InGame && !_ctx.DryRun)
+            {
+                if (!_game.waitInGame(2500) && _ctx.HasAutoLogin)
+                {
+                    _ctx.Log("[MISSION][AUTO-LOGIN] 检测到角色已离线/退回登录界面，自动执行登录...");
+                    _game.ensureLoggedIn(150_000);
+                }
+                if (!_ctx.Snap().InGame)
+                {
+                    _ctx.Sleep(1000);
+                    continue;
+                }
+            }
             EnsureAliveAndCleanModal("RunMission");
 
             var areaCode = _game.areaCode();
-            if (autoPassivesInTown
-                && areaCode.Contains("town", StringComparison.OrdinalIgnoreCase)
-                && _build.hasUnspentPassives())
+            if (autoPassivesInTown && _build.hasUnspentPassives())
             {
-                _build.autoAllocatePassives();
+                TryAllocatePassivesIfSafe($"RunMission:{areaCode}");
             }
 
             var didStep = false;
@@ -454,7 +1943,56 @@ public sealed class MissionApi
                     && !ScriptHostContext.MatchesPattern(areaCode, zoneFilter))
                     continue;
 
+                // Strict prerequisite guard: never silently skip an unfinished earlier-zone required milestone
+                // (e.g. G1_2 Beira when starting in G1_4/G1_5). Attempt hop-by-hop backtrack or halt cleanly.
+                if (enforcePrereqs && !string.IsNullOrWhiteSpace(zoneFilter)
+                    && TryFindMissingEarlierMilestone(steps, i, areaCode, out var prereqZone, out var prereqMilestone, out var prereqAction, out var prereqTarget))
+                {
+                    _ctx.Log($"[MISSION][PREREQ] 当前位于 [{areaCode}]，但前置区域 [{prereqZone}] 的必做里程碑 \"{prereqMilestone}\" ({prereqAction}:{prereqTarget}) 尚未完成，禁止跳过！");
+                    if (!_ctx.DryRun && backtrackFailures < 2 && TryResolveBacktrackPattern(steps, areaCode, prereqZone, out var backPat, out var backLandmark))
+                    {
+                        var lmDesc = string.IsNullOrWhiteSpace(backLandmark) ? "" : $", landmark=\"{backLandmark}\"";
+                        _ctx.Log($"[MISSION][PREREQ] 自动折返前置区域: [{areaCode}] -> EnterZone(\"{backPat}\"{lmDesc}) (目标前置: {prereqZone}:{prereqMilestone})");
+                        Dictionary<string, object?>? btOpts = string.IsNullOrWhiteSpace(backLandmark)
+                            ? null
+                            : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["landmark"] = backLandmark };
+                        var btRes = enterZone(backPat, btOpts);
+                        executed++;
+                        if (ReadBoolProp(btRes, "zoneChanged") || !string.Equals(_game.areaCode(), areaCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            backtrackFailures = 0;
+                            didStep = true;
+                            break;
+                        }
+                        backtrackFailures++;
+                        if (backtrackFailures < 2)
+                        {
+                            didStep = true;
+                            break;
+                        }
+                    }
+
+                    _ctx.Log($"[MISSION][PREREQ] 无法自动折返至 [{prereqZone}] 完成 \"{prereqMilestone}\"，终止任务防止漏掉任务/首领");
+                    return new
+                    {
+                        ok = false,
+                        executed,
+                        completed,
+                        reason = $"missing_prerequisite:{prereqZone}:{prereqMilestone}",
+                        missingZone = prereqZone,
+                        missingMilestone = prereqMilestone,
+                    };
+                }
+
                 var action = ScriptHostContext.OptString(step, "action", "");
+                if (action.Equals("passives", StringComparison.OrdinalIgnoreCase)
+                    || action.Equals("allocatepassives", StringComparison.OrdinalIgnoreCase)
+                    || action.Equals("checkandallocatepassives", StringComparison.OrdinalIgnoreCase)
+                    || action.Equals("autopassives", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!ShouldAttemptPassivesNow())
+                        continue;
+                }
                 var target = step.TryGetValue("target", out var tv) ? tv : null;
                 var targetStr = target?.ToString() ?? "";
 
@@ -466,14 +2004,43 @@ public sealed class MissionApi
                     "interact" => interact(targetStr, step),
                     "enterzone" => enterZone(targetStr, step),
                     "loot" or "lootnearby" => lootNearby(step),
-                    "passives" or "allocatepassives" => allocatePassives(step),
+                    "sell" or "sellintown" => sellInTown(step),
+                    "passives" or "allocatepassives" or "checkandallocatepassives" or "autopassives" => TryRunPassivesOncePerState(step),
                     _ => new { ok = false, reason = $"unknown_action:{action}" },
                 };
 
                 executed++;
                 didStep = true;
-                if (ReadBoolProp(stepRes, "ok"))
+                var stepOk = ReadBoolProp(stepRes, "ok");
+                var stepReason = ReadStringProp(stepRes, "reason");
+                _ctx.Log($"[MISSION] [{areaCode}] {action}({targetStr}) -> ok={stepOk} reason={stepReason}");
+                if (stepOk)
+                {
                     completed++;
+                    lastFailedKey = "";
+                    consecutiveStepFails = 0;
+                }
+                else if (!_ctx.DryRun)
+                {
+                    var failKey = $"{areaCode}:{i}:{action}:{targetStr}";
+                    consecutiveStepFails = string.Equals(lastFailedKey, failKey, StringComparison.Ordinal)
+                        ? consecutiveStepFails + 1
+                        : 1;
+                    lastFailedKey = failKey;
+                    if (consecutiveStepFails >= 3)
+                    {
+                        _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 连续失败 {consecutiveStepFails} 次 (reason={stepReason})，终止任务避免静默空转");
+                        return new
+                        {
+                            ok = false,
+                            executed,
+                            completed,
+                            reason = $"step_failed:{action}:{stepReason}",
+                            failedAction = action,
+                            failedTarget = targetStr,
+                        };
+                    }
+                }
 
                 if (_ctx.DryRun)
                     return new { ok = true, executed, completed, reason = "dry_run_preview" };
@@ -490,8 +2057,539 @@ public sealed class MissionApi
         return new { ok = true, executed, completed, reason = "mission_finished" };
     }
 
+    private static IDictionary<string, object?> BuildEntityFilter(string pattern, string category, bool? targetable)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["pattern"] = pattern,
+        };
+        if (!string.IsNullOrEmpty(category))
+            dict["category"] = category;
+        if (targetable.HasValue)
+            dict["targetable"] = targetable.Value;
+        return dict;
+    }
+
+    private string BuildPassivesAttemptKey()
+    {
+        var s = _ctx.Snap();
+        var unspent = s.ProgressionUi?.UnspentPassivePoints ?? 0;
+        return $"{s.AreaHash}:{_player.level()}:{unspent}";
+    }
+
+    private bool ShouldAttemptPassivesNow()
+    {
+        if (!_build.hasUnspentPassives())
+            return false;
+        return !string.Equals(_lastPassivesAttemptKey, BuildPassivesAttemptKey(), StringComparison.Ordinal);
+    }
+
+    private object TryRunPassivesOncePerState(IDictionary<string, object?>? opts = null)
+    {
+        var key = BuildPassivesAttemptKey();
+        if (string.Equals(_lastPassivesAttemptKey, key, StringComparison.Ordinal))
+            return new { ok = true, skipped = true, reason = "passives_already_attempted_for_state" };
+        _lastPassivesAttemptKey = key;
+        return checkAndAllocatePassives(opts);
+    }
+
+    /// <summary>
+    /// En-route mission opportunity handler: automatically picks up safe ground loot after combat/along
+    /// the path and interacts with nearby field quest/POI objects (e.g. PrisonerCartDoor caravan door,
+    /// quest chests, shrines, and spawned field quest NPCs) without blocking town steps or looping.
+    /// </summary>
+    internal bool TryEnRouteLootAndInteract(
+        string caller,
+        bool autoLoot,
+        bool autoInteractPoi,
+        double combatRadius,
+        bool forceLoot,
+        double poiMaxDist = 48.0)
+    {
+        var s = _ctx.Snap();
+        if (!s.InGame || _player.isDead() || _world.inHazard())
+            return false;
+
+        if (s.AreaHash != _enRouteAreaHash)
+        {
+            _enRouteAreaHash = s.AreaHash;
+            _enRouteInteractedIds.Clear();
+            _activatedCheckpoints.Clear();
+            _activatedWaypoints.Clear();
+            _lastEnRouteLootUtc = DateTime.MinValue;
+        }
+
+        var inTown = (s.AreaCode ?? "").Contains("town", StringComparison.OrdinalIgnoreCase);
+        if (inTown)
+            return false;
+
+        var didAction = false;
+
+        // 1) En-route Auto-Loot (pick up visible labels & nearby WorldItems whenever safe)
+        if (autoLoot)
+        {
+            var now = _ctx.Clock.UtcNow;
+            if (forceLoot || (now - _lastEnRouteLootUtc).TotalMilliseconds >= 1200.0)
+            {
+                _lastEnRouteLootUtc = now;
+                if (_world.findMonsters(20.0).Length == 0)
+                {
+                    var items = _loot.findGroundItems(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["maxDist"] = 48.0,
+                        ["onlyPickupable"] = true,
+                    });
+                    if (items.Length > 0)
+                    {
+                        var lr = _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["maxDist"] = 48.0,
+                            ["maxItems"] = 6,
+                            ["dangerRadius"] = 20.0,
+                            ["timeoutMs"] = 5500,
+                        });
+                        if (ReadIntProp(lr, "picked") > 0)
+                            didAction = true;
+                    }
+                }
+            }
+
+            // 1.5) Full-Bag Auto-Sell in Town: when backpack is full, TP to town, vendor bulky gear, and return!
+            if (!_ctx.DryRun
+                && _loot.isInventoryFull()
+                && (_ctx.Clock.UtcNow - _lastAutoSellUtc).TotalSeconds >= 45.0)
+            {
+                _lastAutoSellUtc = _ctx.Clock.UtcNow;
+                _ctx.Log($"[MISSION][SELL] 沿途检测到背包已满 ({caller})，自动回城出售装备并继续任务");
+                var sellRes = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["combatRadius"] = combatRadius,
+                    ["returnToField"] = true,
+                });
+                if (ReadBoolProp(sellRes, "ok"))
+                    didAction = true;
+            }
+        }
+
+        // 1.8) En-route Checkpoint (proximity-only, NEVER click) & Waypoint (one-shot click + modal dismiss) activation
+        if (autoInteractPoi && TryActivateNearbyCheckpointsAndWaypoints(_ctx.Snap(), combatRadius))
+            didAction = true;
+
+        // 2) En-route Quest/POI Interactables (e.g. PrisonerCartDoor caravan door, quest chests, spawned quest NPCs)
+        if (autoInteractPoi)
+        {
+            var poi = FindNearbyQuestInteractable(_ctx.Snap(), _enRouteInteractedIds, maxDist: poiMaxDist);
+            if (poi is { } target)
+            {
+                // Clear nearby hostiles before stopping to open a caravan / quest object
+                if (combatRadius > 0 && _world.findMonsters(26.0).Length > 0)
+                {
+                    _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["radius"] = Math.Min(combatRadius, 36.0),
+                        ["timeoutMs"] = 8000,
+                        ["caller"] = $"{caller}.poi_clear",
+                    });
+                }
+
+                _enRouteInteractedIds.Add(target.Id);
+                var shortName = ScriptHostContext.ShortName(target.Metadata);
+                _ctx.Log($"[MISSION][POI] 沿途发现任务/POI物件 {shortName} (#{target.Id}, cat={target.Category}, d={(target.Grid - _ctx.Snap().PlayerGrid).Length():F1})，自动交互");
+
+                var filter = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)target.Id };
+                _nav.interact(filter, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 14.0,
+                    ["expectZoneChange"] = false,
+                    ["combatRadius"] = Math.Min(combatRadius, 30.0),
+                    ["timeoutMs"] = 12_000,
+                });
+
+                if (!_ctx.DryRun)
+                {
+                    // If the object (like PrisonerCartDoor) is still targetable & unopened and no dialog popped, retry once closer on its body
+                    _ctx.Sleep(240);
+                    var afterEnt = _world.findNearest(filter);
+                    if (!_ui.isDialogOpen() && afterEnt is not null && afterEnt.targetable && !afterEnt.opened && !afterEnt.iconComplete)
+                    {
+                        _nav.interact(filter, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 10.0,
+                            ["expectZoneChange"] = false,
+                            ["retries"] = 2,
+                            ["timeoutMs"] = 8000,
+                        });
+                        _ctx.Sleep(240);
+                    }
+
+                    // Auto-advance & close any quest NPC dialog spawned by opening the object (e.g. VarekTutorial)
+                    for (int di = 0; di < 6 && _ui.isDialogOpen(); di++)
+                    {
+                        if (ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 220), "ok"))
+                            continue;
+                        if (ReadBoolProp(_ui.selectDialog(DefaultDialogClosePattern, 160), "ok"))
+                            break;
+                        _ui.closeDialog();
+                        break;
+                    }
+                    if (_ui.isDialogOpen())
+                        _ui.closeDialog();
+
+                    // Sweep any drops spilled by opening the caravan / quest chest
+                    if (autoLoot && _world.findMonsters(20.0).Length == 0)
+                    {
+                        _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["maxDist"] = 40.0,
+                            ["maxItems"] = 6,
+                            ["dangerRadius"] = 20.0,
+                            ["timeoutMs"] = 4500,
+                        });
+                    }
+                }
+                didAction = true;
+            }
+        }
+
+        return didAction;
+    }
+
+    internal static Poe2Live.EntityDot? FindNearbyQuestInteractable(
+        ScriptGameSnapshot s,
+        IReadOnlySet<uint> attemptedIds,
+        double maxDist = 48.0)
+    {
+        Poe2Live.EntityDot? best = null;
+        var bestScore = double.MaxValue;
+
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (!e.IsTargetable || e.Opened || e.IsLocked) continue;
+            if (attemptedIds.Contains(e.Id)) continue;
+            if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player
+                or Poe2Live.EntityCategory.Transition or Poe2Live.EntityCategory.Loot)
+                continue;
+
+            var meta = e.Metadata ?? "";
+            if (ContainsAnyKeyword(meta, EnRouteExcludeKeywords))
+                continue;
+
+            var isPoiObject = e.Category == Poe2Live.EntityCategory.Object && e.Poi && !e.IconComplete;
+            var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest
+                && ContainsAnyKeyword(meta, EnRouteQuestObjectKeywords);
+            var isValuableChest = e.Category == Poe2Live.EntityCategory.Chest
+                && (e.Poi || e.IsLarge || e.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique);
+            var isFieldQuestNpc = e.Category == Poe2Live.EntityCategory.Npc
+                && (e.HasQuestMarker || (e.Poi && !e.IconComplete));
+
+            if (!isPoiObject && !isNamedQuestObj && !isValuableChest && !isFieldQuestNpc)
+                continue;
+
+            var dist = (e.Grid - s.PlayerGrid).Length();
+            if (dist > maxDist) continue;
+
+            // Prioritize quest/POI doors & objects (PrisonerCartDoor) over generic chests
+            var prioBonus = (isNamedQuestObj || isPoiObject) ? -18.0 : (isFieldQuestNpc ? -10.0 : 0.0);
+            var score = dist + prioBonus;
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = e;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Automatically activates passed Checkpoints (by walking within proximity <= 13 cells, NEVER clicking
+    /// their hitbox) and unactivated Waypoints (single click + closed-loop World Map modal dismissal).
+    /// </summary>
+    internal bool TryActivateNearbyCheckpointsAndWaypoints(ScriptGameSnapshot s, double combatRadius)
+    {
+        if (!s.InGame || _player.isDead() || _world.inHazard())
+            return false;
+        if (_world.findMonsters(26.0).Length > 0)
+            return false;
+
+        // 1) Checkpoints: mark already-close ones immediately; approach nearby unvisited ones (<= 62 cells)
+        Poe2Live.EntityDot? nearestCp = null;
+        float nearestCpDist = float.MaxValue;
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (_activatedCheckpoints.Contains(e.Id) || e.IconComplete) continue;
+            var meta = e.Metadata ?? "";
+            if (!meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)) continue;
+            if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player) continue;
+
+            var d = (e.Grid - s.PlayerGrid).Length();
+            if (d <= 14.5f)
+            {
+                _activatedCheckpoints.Add(e.Id);
+                _ctx.Log($"[MISSION][CHECKPOINT] 已路过并激活记忆点 {ScriptHostContext.ShortName(meta)} (#{e.Id}, d={d:F1})");
+                continue;
+            }
+            if (d <= 62.0f && d < nearestCpDist)
+            {
+                nearestCpDist = d;
+                nearestCp = e;
+            }
+        }
+
+        if (nearestCp is { } cp)
+        {
+            _activatedCheckpoints.Add(cp.Id);
+            var shortName = ScriptHostContext.ShortName(cp.Metadata ?? "");
+            _ctx.Log($"[MISSION][CHECKPOINT] 贴近激活沿途记忆点 {shortName} (#{cp.Id}, d={nearestCpDist:F1}格)");
+            _nav.MoveToAlongPlannedRoute(
+                cp.Grid.X, cp.Grid.Y,
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 12.0,
+                    ["combatRadius"] = combatRadius,
+                    ["timeoutMs"] = 9000,
+                    ["label"] = $"ActivateCP:{shortName}",
+                },
+                shouldAbortEarly: () => (_ctx.Snap().PlayerGrid - cp.Grid).Length() <= 13.5f,
+                onAfterCombat: null,
+                onEnRouteTick: null);
+            _ctx.DismissBlockingModalIfOpen("checkpoint_activate");
+            return true;
+        }
+
+        // 2) Waypoints: click once if unopened & not IconComplete, then immediately dismiss World Map modal
+        Poe2Live.EntityDot? nearestWp = null;
+        float nearestWpDist = float.MaxValue;
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (!e.IsTargetable || e.Opened || e.IconComplete) continue;
+            if (_activatedWaypoints.Contains(e.Id)) continue;
+            var meta = e.Metadata ?? "";
+            if (!meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)) continue;
+            if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player) continue;
+
+            var d = (e.Grid - s.PlayerGrid).Length();
+            if (d <= 75.0f && d < nearestWpDist)
+            {
+                nearestWpDist = d;
+                nearestWp = e;
+            }
+        }
+
+        if (nearestWp is { } wp)
+        {
+            _activatedWaypoints.Add(wp.Id);
+            var shortName = ScriptHostContext.ShortName(wp.Metadata ?? "");
+            _ctx.Log($"[MISSION][WAYPOINT] 自动激活沿途传送点 {shortName} (#{wp.Id}, d={nearestWpDist:F1}格)");
+            _nav.interact(
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)wp.Id },
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 16.0,
+                    ["expectZoneChange"] = false,
+                    ["retries"] = 1,
+                    ["combatRadius"] = combatRadius,
+                    ["timeoutMs"] = 10_000,
+                });
+            if (!_ctx.DryRun)
+            {
+                _ctx.Sleep(260);
+                _ctx.DismissBlockingModalIfOpen("waypoint_activate");
+                if (_ctx.Snap().ModalOverlay is { IsOpen: true })
+                {
+                    _ctx.Sleep(220);
+                    _ctx.DismissBlockingModalIfOpen("waypoint_activate_verify");
+                }
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private static Poe2Live.EntityDot? FindBossCheckpointEntity(ScriptGameSnapshot s, string bossPattern, double maxDist)
+    {
+        Poe2Live.EntityDot? bestMatched = null;
+        float bestMatchedDist = float.MaxValue;
+        Poe2Live.EntityDot? bestAny = null;
+        float bestAnyDist = float.MaxValue;
+
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            var meta = e.Metadata ?? "";
+            if (!meta.Contains("CheckpointBoss", StringComparison.OrdinalIgnoreCase)) continue;
+            var d = (e.Grid - s.PlayerGrid).Length();
+            if (d > maxDist) continue;
+
+            if (!string.IsNullOrWhiteSpace(bossPattern) && ScriptHostContext.MatchesPattern(meta, bossPattern))
+            {
+                if (d < bestMatchedDist) { bestMatchedDist = d; bestMatched = e; }
+            }
+            else if (d < bestAnyDist)
+            {
+                bestAnyDist = d;
+                bestAny = e;
+            }
+        }
+        return bestMatched ?? bestAny;
+    }
+
+    private bool TryFindMissingEarlierMilestone(
+        List<IDictionary<string, object?>> steps,
+        int currentStepIndex,
+        string areaCode,
+        out string prereqZone,
+        out string prereqMilestone,
+        out string prereqAction,
+        out string prereqTarget)
+    {
+        prereqZone = "";
+        prereqMilestone = "";
+        prereqAction = "";
+        prereqTarget = "";
+
+        for (int p = 0; p < currentStepIndex; p++)
+        {
+            var prev = steps[p];
+            var ms = ScriptHostContext.OptString(prev, "milestone", "");
+            if (string.IsNullOrWhiteSpace(ms) || IsMilestoneDone(ms))
+                continue;
+            var pz = ScriptHostContext.OptString(prev, "zone", "");
+            if (string.IsNullOrWhiteSpace(pz) || ScriptHostContext.MatchesPattern(areaCode, pz))
+                continue;
+            if (ScriptHostContext.OptBool(prev, "oneWay", false))
+                continue;
+            // PoE2 permanently locks out The Riverbank (G1_1) once the player enters Clearfell Encampment (G1_town)
+            if (pz.Equals("G1_1", StringComparison.OrdinalIgnoreCase) && !areaCode.Equals("G1_1", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            prereqZone = pz;
+            prereqMilestone = ms;
+            prereqAction = ScriptHostContext.OptString(prev, "action", "");
+            prereqTarget = prev.TryGetValue("target", out var tv) ? tv?.ToString() ?? "" : "";
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryResolveBacktrackPattern(
+        List<IDictionary<string, object?>> steps,
+        string currentAreaCode,
+        string prereqZone,
+        out string pattern,
+        out string? landmarkOverride)
+    {
+        pattern = "";
+        landmarkOverride = null;
+        var orderedZones = new List<string>();
+        var zoneEntryPatterns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < steps.Count; i++)
+        {
+            var z = ScriptHostContext.OptString(steps[i], "zone", "");
+            if (!string.IsNullOrWhiteSpace(z)
+                && (orderedZones.Count == 0 || !string.Equals(orderedZones[^1], z, StringComparison.OrdinalIgnoreCase)))
+            {
+                orderedZones.Add(z);
+            }
+
+            var act = ScriptHostContext.OptString(steps[i], "action", "");
+            if (act.Equals("enterzone", StringComparison.OrdinalIgnoreCase) && i + 1 < steps.Count)
+            {
+                var nextZ = ScriptHostContext.OptString(steps[i + 1], "zone", "");
+                var tgt = steps[i].TryGetValue("target", out var tv) ? tv?.ToString() ?? "" : "";
+                if (!string.IsNullOrWhiteSpace(nextZ) && !string.IsNullOrWhiteSpace(tgt) && !zoneEntryPatterns.ContainsKey(nextZ))
+                    zoneEntryPatterns[nextZ] = tgt;
+            }
+        }
+
+        // Candidate hop order: direct prereqZone first, then 1 hop backward along the mission zone sequence
+        var candidatePatterns = new List<string>();
+        if (zoneEntryPatterns.TryGetValue(prereqZone, out var directPat))
+            candidatePatterns.Add(directPat);
+        candidatePatterns.Add(prereqZone);
+
+        string? hopPrimaryPattern = null;
+        var curIdx = orderedZones.FindIndex(z => ScriptHostContext.MatchesPattern(currentAreaCode, z));
+        var preIdx = orderedZones.FindIndex(z => string.Equals(z, prereqZone, StringComparison.OrdinalIgnoreCase));
+        if (curIdx > 0 && preIdx >= 0 && preIdx < curIdx)
+        {
+            var hopZone = orderedZones[curIdx - 1];
+            if (zoneEntryPatterns.TryGetValue(hopZone, out var hopPat))
+            {
+                candidatePatterns.Add(hopPat);
+                hopPrimaryPattern = hopPat;
+            }
+            candidatePatterns.Add(hopZone);
+            hopPrimaryPattern ??= hopZone;
+
+            // Also honor any EnterZone step declared for currentAreaCode that targets hopZone (e.g. G1_5 -> G1_4)
+            for (int i = 0; i < steps.Count; i++)
+            {
+                var z = ScriptHostContext.OptString(steps[i], "zone", "");
+                var act = ScriptHostContext.OptString(steps[i], "action", "");
+                if (!ScriptHostContext.MatchesPattern(currentAreaCode, z) || !act.Equals("enterzone", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var tgt = steps[i].TryGetValue("target", out var tv) ? tv?.ToString() ?? "" : "";
+                if (!string.IsNullOrWhiteSpace(tgt) && tgt.Contains(hopZone, StringComparison.OrdinalIgnoreCase))
+                {
+                    candidatePatterns.Add(tgt);
+                    hopPrimaryPattern = tgt;
+                }
+            }
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cand in candidatePatterns)
+        {
+            if (string.IsNullOrWhiteSpace(cand) || !seen.Add(cand)) continue;
+            if (_world.findTransitions(cand).Length > 0 || _world.nearestLandmark(cand) is not null)
+            {
+                pattern = cand;
+                return true;
+            }
+        }
+
+        // Generic fallback for any zone whose back-entrance .tdt tile is not yet mapped to the previous zone's
+        // name in CustomLandmarks.json (e.g. "entrance_tile2" or "Entrance"): navigate toward that entrance
+        // landmark while keeping the previous zone's real AreaTransition pattern so interact clicks the right exit.
+        var fallbackPat = hopPrimaryPattern ?? candidatePatterns.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+        if (!string.IsNullOrWhiteSpace(fallbackPat) && _world.nearestLandmark("entrance_tile|Entrance") is not null)
+        {
+            pattern = fallbackPat;
+            landmarkOverride = "entrance_tile|Entrance";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsAnyKeyword(string text, string[] keywords)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        for (int i = 0; i < keywords.Length; i++)
+        {
+            if (text.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private bool EnsureAliveAndCleanModal(string caller)
     {
+        if (!_ctx.Snap().InGame && !_ctx.DryRun && _ctx.HasAutoLogin)
+        {
+            if (!_game.waitInGame(2500))
+            {
+                _ctx.Log($"[MISSION][AUTO-LOGIN] 检测到掉线/退出登录界面 ({caller})，自动触发自动登录...");
+                _game.ensureLoggedIn(150_000);
+            }
+            if (!_ctx.Snap().InGame) return false;
+        }
         if (_player.isDead() || _ui.isResurrectOpen())
         {
             _ctx.Log($"[MISSION] 检测到角色死亡，尝试自动复活 ({caller})");
@@ -503,7 +2601,12 @@ public sealed class MissionApi
         return true;
     }
 
-    private ScriptEntity? FindMatchingBoss(string pattern, double searchRadius)
+    /// <summary>
+    /// Strictly matches real Boss or Unique monsters only (via <see cref="WorldApi.findBosses"/>).
+    /// Never falls back to Normal/Magic/Rare trash mobs (such as Clearfell's <c>UrchinHag1</c>),
+    /// preventing false <c>boss_defeated</c> milestones before reaching the real Boss.
+    /// </summary>
+    internal ScriptEntity? FindMatchingBoss(string pattern, double searchRadius)
     {
         var bosses = _world.findBosses(searchRadius);
         for (int i = 0; i < bosses.Length; i++)
@@ -514,18 +2617,6 @@ public sealed class MissionApi
                 || ScriptHostContext.MatchesPattern(b.metadata, pattern)
                 || ScriptHostContext.MatchesPattern(b.shortName, pattern))
                 return b;
-        }
-        if (!string.IsNullOrWhiteSpace(pattern))
-        {
-            var named = _world.findNearest(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["category"] = "Monster",
-                ["pattern"] = pattern,
-                ["alive"] = true,
-                ["maxDist"] = searchRadius,
-            });
-            if (named is not null)
-                return named;
         }
         return null;
     }
@@ -562,6 +2653,12 @@ public sealed class MissionApi
             }
         }
         return list;
+    }
+
+    private static int ReadIntProp(object? obj, string name)
+    {
+        var val = obj?.GetType().GetProperty(name)?.GetValue(obj);
+        return val is int i ? i : val is long l ? (int)l : int.TryParse(val?.ToString(), out var p) ? p : 0;
     }
 
     private static bool ReadBoolProp(object? obj, string name)

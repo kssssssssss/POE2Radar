@@ -37,7 +37,10 @@ internal static class BossMoveCatalog
 
     internal static BossForm? Find(string? area, string? metadata)
     {
-        if (string.IsNullOrEmpty(metadata) || !ByMetadata.TryGetValue(metadata, out var form)) return null;
+        if (string.IsNullOrEmpty(metadata)) return null;
+        var at = metadata.IndexOf('@');
+        var lookup = at >= 0 ? metadata[..at] : metadata;
+        if (lookup.Length == 0 || !ByMetadata.TryGetValue(lookup, out var form)) return null;
         return form.Areas.Contains(area, StringComparer.OrdinalIgnoreCase) ? form : null;
     }
 }

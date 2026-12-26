@@ -124,6 +124,7 @@ public sealed class WorldApi
         var s = _ctx.Snap();
         return s.Entities
             .Where(e => e.Category == Poe2Live.EntityCategory.Transition
+                && e.IsTargetable
                 && (string.IsNullOrEmpty(pattern) || ScriptHostContext.MatchesPattern(e.Metadata, pattern)))
             .OrderBy(e => (e.Grid - s.PlayerGrid).Length())
             .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))

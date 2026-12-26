@@ -81,7 +81,7 @@ public static class BossStrategyRegistry
             GearTipZh: "确保装备了开局主武器和生命药剂，优先提升移速方便拉扯。"),
 
         new("a1_beira", "Beira of the Rotten Pack", "腐烂贝伊拉", 1,
-            ["UrchinHagBoss", "UrchinHag", "Beira", "HagWitch", "Rotten", "貝伊拉", "贝伊拉", "貝拉"],
+            ["UrchinHagBoss", "Beira", "HagWitch", "Rotten", "貝伊拉", "贝伊拉", "貝拉"],
             PreferredMinRange: 20f, PreferredMaxRange: 52f, KiteHpPct: 50f, HazardMarginBonus: 6.0f,
             OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 2200, PrimaryElement: "Cold",
             TacticalNoteZh: "高危地面冰爆与尸爆！保持满射程远程距离，加大地面预警躲避余量并优先清狼群防包围。",

@@ -35,6 +35,71 @@ public sealed class GameApi
         return false;
     }
 
+    /// <summary>
+    /// Ensures the player is logged into the game world. If disconnected to LoginScreen/CharacterSelect
+    /// or if PoE2 exited, automatically invokes the configured AutoLogin reconciler and waits until InGame.
+    /// </summary>
+    public object ensureLoggedIn(int timeoutMs = 150_000)
+    {
+        if (_ctx.Snap().InGame)
+            return new { ok = true, alreadyInGame = true, triggered = false, reason = "already_in_game" };
+        if (_ctx.DryRun)
+            return new { ok = true, alreadyInGame = false, triggered = false, reason = "dry_run_preview" };
+        if (!_ctx.AllowSideEffect("game.ensureLoggedIn", "auto-login forbidden in QA test mode"))
+            return new { ok = false, alreadyInGame = false, triggered = false, reason = "blocked_by_qa_guard" };
+        if (!_ctx.HasAutoLogin)
+        {
+            var entered = waitInGame(Math.Min(Math.Max(1000, timeoutMs), 15_000));
+            return new { ok = entered, alreadyInGame = false, triggered = false, reason = entered ? "entered_game" : "autologin_unavailable" };
+        }
+
+        var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(5000, timeoutMs));
+        var triggeredAny = false;
+        var attempts = 0;
+        var lastTriggerUtc = DateTime.MinValue;
+        string? lastErr = null;
+
+        while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            if (_ctx.Snap().InGame)
+                return new { ok = true, alreadyInGame = false, triggered = triggeredAny, attempts, reason = "logged_in" };
+
+            var running = _ctx.IsAutoLoginRunning;
+            if (!running && attempts < 3 && (_ctx.Clock.UtcNow - lastTriggerUtc).TotalSeconds >= 5.0)
+            {
+                attempts++;
+                lastTriggerUtc = _ctx.Clock.UtcNow;
+                _ctx.SetStep($"[AutoLogin] 检测到未在游戏内，执行自动登录 (#{attempts})...");
+                var (ok, err) = _ctx.TriggerAutoLogin(false);
+                if (ok)
+                {
+                    triggeredAny = true;
+                    _ctx.Log($"[AUTO-LOGIN] 已自动触发登录流程 (attempt={attempts}/3)");
+                }
+                else
+                {
+                    lastErr = err;
+                    _ctx.Log($"[AUTO-LOGIN] 触发自动登录失败 (attempt={attempts}/3): {err ?? "unknown"}");
+                }
+            }
+
+            _ctx.Sleep(250);
+        }
+
+        var finalInGame = _ctx.Snap().InGame;
+        return new
+        {
+            ok = finalInGame,
+            alreadyInGame = false,
+            triggered = triggeredAny,
+            attempts,
+            reason = finalInGame ? "logged_in" : (lastErr ?? "autologin_timeout"),
+        };
+    }
+
+    public object autoLogin(int timeoutMs = 150_000) => ensureLoggedIn(timeoutMs);
+
     public bool waitForZoneChange(long fromAreaHash, int timeoutMs = 20000)
     {
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(0, timeoutMs));

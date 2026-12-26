@@ -60,6 +60,11 @@ public sealed class RadarApp : IDisposable
     private volatile ScriptGameSnapshot _scriptSnapshot = EmptySnapshot;
     private volatile List<(int X, int Y)>? _scriptPathPoints;
     private volatile string? _scriptPathLabel;
+    private readonly object _scriptLookaheadLock = new();
+    private (int X, int Y)? _scriptLookahead;
+    private byte[]? _lastTerrainRaw;
+    private DateTime _lastTerrainRefreshAt = DateTime.MinValue;
+    private volatile bool _terrainRefreshRequested;
 
     private static readonly ScriptGameSnapshot EmptySnapshot = new(
         false, false, "", 0, 0, false, NumVec2.Zero, default, "", 0, null,
@@ -76,6 +81,7 @@ public sealed class RadarApp : IDisposable
     private Poe2Live.ModalOverlayInfo _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
     private nint _hoveredEntityAddress;
     private Poe2Live.ProgressionUiInfo _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
+    private Poe2Live.InventoryUiInfo _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
     private IReadOnlyList<Poe2Live.GroundLabelInfo> _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
     private uint _areaHash;
@@ -83,6 +89,7 @@ public sealed class RadarApp : IDisposable
     private volatile nint _gameHwnd;
     private volatile bool _shutdown;
     public bool ProcessExited { get; private set; }
+    public string? ScriptNameBeforeProcessExit { get; private set; }
 
     private DateTime _nextKeyAt = DateTime.MinValue;
     private List<(int X, int Y)>? _pathPoints;
@@ -230,8 +237,38 @@ public sealed class RadarApp : IDisposable
         var scriptStorage = new ScriptStorage(scriptsDir);
         _inputRouter = new SwappableScriptInput(() => _gameHwnd, BuildInputOptionsFromSettings());
         _inputArbiter = new InputArbiter(_inputRouter);
+        if (sharedAutoLogin is not null)
+        {
+            _autoLogin = sharedAutoLogin;
+            _ownsAutoLogin = false;
+            _autoLogin.AttachLiveProviders(
+                isInGame: () => _state.InGame,
+                getGameHwnd: () => _gameHwnd,
+                readLoginUi: () => _live.ReadLoginUiSnapshot());
+        }
+        else
+        {
+            _autoLogin = new AutoLoginService(
+                AutoLoginConfig.Load(Path.Combine(configDir, "auto_login.json")),
+                new LiveAutoLoginHost(
+                    isInGame: () => _state.InGame,
+                    getGameHwnd: () => _gameHwnd,
+                    readLoginUi: () => _live.ReadLoginUiSnapshot()));
+            _ownsAutoLogin = true;
+        }
         var scriptRuntime = new RadarScriptRuntime(this);
-        _scripts = new ScriptEngine(scriptRuntime, scriptStorage, qaOptions, _combatHub, _inputArbiter);
+        _scripts = new ScriptEngine(
+            scriptRuntime,
+            scriptStorage,
+            qaOptions,
+            _combatHub,
+            _inputArbiter,
+            triggerAutoLogin: dry =>
+            {
+                var r = _autoLogin.Start(dry);
+                return (r.Ok, r.Error);
+            },
+            isAutoLoginRunning: () => _autoLogin.GetStatus().Running);
         _deathRecovery = new DeathRecoveryPlugin();
         _hazardDodge = new HazardDodgePlugin();
         _autoProgression = new AutoProgressionPlugin(_combatHub, log: msg => Console.WriteLine(msg));
@@ -255,25 +292,6 @@ public sealed class RadarApp : IDisposable
             _inputArbiter,
             combatHub: _combatHub);
         _postmortemRepair = new AgentDebugRepairService(_flightRecorder, _scripts, _combatHub, incidentsDir);
-        if (sharedAutoLogin is not null)
-        {
-            _autoLogin = sharedAutoLogin;
-            _ownsAutoLogin = false;
-            _autoLogin.AttachLiveProviders(
-                isInGame: () => _state.InGame,
-                getGameHwnd: () => _gameHwnd,
-                readLoginUi: () => _live.ReadLoginUiSnapshot());
-        }
-        else
-        {
-            _autoLogin = new AutoLoginService(
-                AutoLoginConfig.Load(Path.Combine(configDir, "auto_login.json")),
-                new LiveAutoLoginHost(
-                    isInGame: () => _state.InGame,
-                    getGameHwnd: () => _gameHwnd,
-                    readLoginUi: () => _live.ReadLoginUiSnapshot()));
-            _ownsAutoLogin = true;
-        }
         _api = new ApiServer(
             () => _state,
             _watched,
@@ -326,6 +344,7 @@ public sealed class RadarApp : IDisposable
                 nextAliveCheckAt = now.AddSeconds(1);
                 if (!IsAttachedProcessAlive(_process.ProcessId))
                 {
+                    ScriptNameBeforeProcessExit = _scripts.GetRunningNonDryRunScriptFileName();
                     ProcessExited = true;
                     break;
                 }
@@ -336,6 +355,28 @@ public sealed class RadarApp : IDisposable
             Tick();
             Thread.Sleep(targetMs);
         }
+    }
+
+    public void ScheduleAutoResumeScript(string scriptName)
+    {
+        if (string.IsNullOrWhiteSpace(scriptName)) return;
+        _ = Task.Run(async () =>
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(120);
+            while (!_shutdown && DateTime.UtcNow < deadline)
+            {
+                if (_state.InGame)
+                {
+                    if (!_scripts.IsRunning)
+                    {
+                        Console.WriteLine($"[AUTO-LOGIN] Re-entered game — auto-resuming script [{scriptName}]...");
+                        _scripts.RunFile(scriptName, dryRun: false);
+                    }
+                    return;
+                }
+                await Task.Delay(500).ConfigureAwait(false);
+            }
+        });
     }
 
     private static bool IsAttachedProcessAlive(int pid)
@@ -366,7 +407,14 @@ public sealed class RadarApp : IDisposable
 
         if (inGame)
         {
-            if (areaInstance != _lastAreaInstance) { _terrain = null; _lastAreaInstance = areaInstance; }
+            if (areaInstance != _lastAreaInstance)
+            {
+                _terrain = null;
+                _lastTerrainRaw = null;
+                _lastTerrainRefreshAt = DateTime.MinValue;
+                _terrainRefreshRequested = false;
+                _lastAreaInstance = areaInstance;
+            }
             _areaHash = _live.AreaHash(areaInstance);
             areaLevel = _live.AreaLevel(areaInstance);
             _areaCode = _live.AreaCode(areaInstance);
@@ -391,7 +439,25 @@ public sealed class RadarApp : IDisposable
             if ((now - _worldAt).TotalMilliseconds >= 1000.0 / WorldHz)
             {
                 _worldAt = now;
-                _terrain ??= _live.Terrain(areaInstance);
+                if (_terrain is null
+                    || _terrainRefreshRequested
+                    || (now - _lastTerrainRefreshAt).TotalMilliseconds >= 1500.0)
+                {
+                    _terrainRefreshRequested = false;
+                    _lastTerrainRefreshAt = now;
+                    var hadTerrain = _terrain is not null;
+                    if (_live.TryRefreshTerrain(areaInstance, _terrain, ref _lastTerrainRaw, out var refreshed)
+                        && refreshed is not null)
+                    {
+                        _terrain = refreshed;
+                        if (hadTerrain)
+                        {
+                            _pathPoints = null;
+                            _lastPathPlayerGrid = NumVec2.Zero;
+                            Console.WriteLine($"[TERRAIN] 检测到内存地图动态变化 (rev={refreshed.Revision}, {refreshed.Width}x{refreshed.Height})，已热刷新导航网格");
+                        }
+                    }
+                }
                 _entities = _live.Entities(areaInstance);
                 _landmarks = _live.Landmarks(areaInstance);
                 _tilePaths = _live.TilePaths(areaInstance);
@@ -399,6 +465,7 @@ public sealed class RadarApp : IDisposable
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState);
                 _progressionUi = _live.ReadProgressionUi(inGameState);
+                _inventoryUi = _live.ReadInventoryUi(inGameState);
                 _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
                 SyncSafetySettings();
@@ -413,6 +480,7 @@ public sealed class RadarApp : IDisposable
             _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
             _hoveredEntityAddress = 0;
             _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
+            _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
@@ -451,7 +519,8 @@ public sealed class RadarApp : IDisposable
             RecentUnknownVisuals: inGame ? _live.GetRecentUnknownVisuals(600) : Array.Empty<Poe2Live.UnknownVisualSample>(),
             ModalOverlay: _modalOverlay,
             HoveredEntityAddress: _hoveredEntityAddress,
-            TilePaths: _tilePaths);
+            TilePaths: _tilePaths,
+            InventoryUi: _inventoryUi);
 
         if (!_strategy.IsRunning)
         {
@@ -479,6 +548,11 @@ public sealed class RadarApp : IDisposable
 
         var scriptRunning = _scripts.IsRunning;
         var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;
+        (int X, int Y)? activeLookahead = null;
+        if (scriptRunning)
+        {
+            lock (_scriptLookaheadLock) activeLookahead = _scriptLookahead;
+        }
         var scriptDetail = string.IsNullOrEmpty(_scriptPathLabel)
             ? _scripts.CurrentStep
             : $"{_scripts.CurrentStep} → {_scriptPathLabel}";
@@ -519,7 +593,9 @@ public sealed class RadarApp : IDisposable
             InspectedName: _inspectedEntity,
             InspectedMeta: _inspectedMeta,
             GameMinimap: _live.GameMinimap,
-            PathTargetName: activePathBanner);
+            PathTargetName: activePathBanner,
+            PlayerWorldZ: _lastPlayerWorld.Z,
+            PathLookahead: activeLookahead);
         _renderer.Render(ctx);
     }
 
@@ -912,7 +988,7 @@ public sealed class RadarApp : IDisposable
         var result = AStarPathfinder.FindGlobalPath(t.Walkable, t.Width, t.Height, px, py, destX, destY);
         if (result is { Path: var pr })
         {
-            _pathPoints = AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, pr.Points, maxSegmentGrid: 24);
+            _pathPoints = AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, pr.Points, maxSegmentGrid: 20, clearanceRadius: 1);
             Console.WriteLine($"  Path found (reached={result.Value.ReachedGoal}): {pr.Points.Count} pts, {pr.GridDistance:F0} dist, {pr.NodesVisited} visited");
         }
         else
@@ -982,7 +1058,21 @@ public sealed class RadarApp : IDisposable
         {
             app._scriptPathPoints = path;
             app._scriptPathLabel = label;
+            if (path is null)
+            {
+                lock (app._scriptLookaheadLock) app._scriptLookahead = null;
+            }
         }
+        public void SetScriptLookahead((int X, int Y)? lookahead)
+        {
+            lock (app._scriptLookaheadLock) app._scriptLookahead = lookahead;
+        }
+        public void RequestTerrainRefresh()
+        {
+            app._terrainRefreshRequested = true;
+        }
+        public void ClearClipboard() => SendInputNative.TryClearClipboard();
+        public string? ReadClipboardText() => SendInputNative.TryGetClipboardText();
     }
 
     public void Dispose()

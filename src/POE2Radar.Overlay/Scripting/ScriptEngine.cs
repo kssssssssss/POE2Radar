@@ -82,6 +82,8 @@ public sealed class ScriptEngine : IDisposable
     private readonly QaHostOptions? _qaOptions;
     private readonly CombatConfigHub _combatHub;
     private readonly InputArbiter? _sharedArbiter;
+    private readonly Func<bool, (bool Ok, string? Error)>? _triggerAutoLogin;
+    private readonly Func<bool>? _isAutoLoginRunning;
 
     public ScriptStorage Storage => _storage;
     public CombatConfigHub CombatHub => _combatHub;
@@ -118,13 +120,29 @@ public sealed class ScriptEngine : IDisposable
         ScriptStorage storage,
         QaHostOptions? qaOptions = null,
         CombatConfigHub? combatHub = null,
-        InputArbiter? sharedArbiter = null)
+        InputArbiter? sharedArbiter = null,
+        Func<bool, (bool Ok, string? Error)>? triggerAutoLogin = null,
+        Func<bool>? isAutoLoginRunning = null)
     {
         _runtime = runtime;
         _storage = storage;
         _qaOptions = qaOptions;
         _combatHub = combatHub ?? CombatConfigHub.CreateIsolated(Path.Combine(storage.ScriptsDirectory, "_combat_hub"));
         _sharedArbiter = sharedArbiter;
+        _triggerAutoLogin = triggerAutoLogin;
+        _isAutoLoginRunning = isAutoLoginRunning;
+    }
+
+    public string? GetRunningNonDryRunScriptFileName()
+    {
+        lock (_lock)
+        {
+            if (_activeSession is { IsActive: true, DryRun: false } s
+                && !string.IsNullOrWhiteSpace(s.ScriptName)
+                && !s.ScriptName.StartsWith("<", StringComparison.Ordinal))
+                return s.ScriptName;
+            return null;
+        }
     }
 
     public void SetBreakpoints(IEnumerable<int> lines)
@@ -360,7 +378,7 @@ public sealed class ScriptEngine : IDisposable
             {
                 opts.CancellationToken(cts.Token);
                 opts.LimitRecursion(32);
-                opts.LimitMemory(32_000_000);
+                opts.LimitMemory(128_000_000);
             });
             BindHostApi(engine, api);
 
@@ -637,7 +655,9 @@ public sealed class ScriptEngine : IDisposable
                 session.Cts,
                 _combatHub,
                 _sharedArbiter,
-                session.SessionId);
+                session.SessionId,
+                _triggerAutoLogin,
+                _isAutoLoginRunning);
 
             lock (_lock)
             {
@@ -884,7 +904,7 @@ public sealed class ScriptEngine : IDisposable
         var skipHosts = new HashSet<string>(StringComparer.Ordinal)
         {
             "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "build", "loot", "mission", "script",
-            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "AllocatePassives", "RunMission",
+            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "SellInTown", "AllocatePassives", "CheckAndAllocatePassives", "RunMission",
         };
 
         foreach (var scope in info.CurrentScopeChain)
@@ -959,7 +979,10 @@ public sealed class ScriptEngine : IDisposable
         engine.SetValue("Interact", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.interact(p, o)));
         engine.SetValue("EnterZone", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.enterZone(p, o)));
         engine.SetValue("LootNearby", new Func<IDictionary<string, object?>?, object>(o => api.Mission.lootNearby(o)));
+        engine.SetValue("SellInTown", new Func<IDictionary<string, object?>?, object>(o => api.Mission.sellInTown(o)));
         engine.SetValue("AllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.allocatePassives(o)));
+        engine.SetValue("CheckAndAllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.checkAndAllocatePassives(o)));
+        engine.SetValue("EnsureLoggedIn", new Func<int, object>(ms => api.Game.ensureLoggedIn(ms <= 0 ? 150_000 : ms)));
         engine.SetValue("RunMission", new Func<object, IDictionary<string, object?>?, object>((s, o) => api.Mission.run(s, o)));
     }
 

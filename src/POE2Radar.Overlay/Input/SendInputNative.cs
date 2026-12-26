@@ -594,6 +594,84 @@ internal static class SendInputNative
         0x25 or 0x26 or 0x27 or 0x28 or // Arrows
         0x2D or 0x2E or                 // Insert, Delete
         0xA1 or 0xA3 or 0xA5;           // RShift, RCtrl, RAlt
+
+    private const uint CfUnicodeText = 13;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(nint hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint GetClipboardData(uint uFormat);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalLock(nint hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalUnlock(nint hMem);
+
+    /// <summary>
+    /// MTA-safe Win32 clipboard clear (no STA apartment requirement). Used before PoE2's official
+    /// Ctrl+C item-text copy so stale clipboard contents can never be misread as an item.
+    /// </summary>
+    public static bool TryClearClipboard()
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (OpenClipboard(0))
+            {
+                try
+                {
+                    return EmptyClipboard();
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+            Thread.Sleep(8);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// MTA-safe Win32 UTF-16 clipboard text read (used to inspect PoE2's Ctrl+C item tooltip copy).
+    /// </summary>
+    public static string? TryGetClipboardText()
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (OpenClipboard(0))
+            {
+                try
+                {
+                    var handle = GetClipboardData(CfUnicodeText);
+                    if (handle == 0) return null;
+                    var ptr = GlobalLock(handle);
+                    if (ptr == 0) return null;
+                    try
+                    {
+                        return Marshal.PtrToStringUni(ptr);
+                    }
+                    finally
+                    {
+                        GlobalUnlock(handle);
+                    }
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+            Thread.Sleep(8);
+        }
+        return null;
+    }
 }
 
 /// <summary>

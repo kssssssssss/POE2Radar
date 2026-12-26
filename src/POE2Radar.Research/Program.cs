@@ -87,6 +87,12 @@ if (HasFlag(args, "--probe-actor"))
 if (HasFlag(args, "--probe-hover"))
     return RunProbeHover(process, reader);
 
+if (HasFlag(args, "--probe-passives"))
+    return RunProbePassives(process, reader);
+
+if (HasFlag(args, "--probe-inventory"))
+    return RunProbeInventory(process, reader);
+
 if (HasFlag(args, "--probe-boss-diff"))
 {
     var duration = TryGetOptionInt(args, "--duration") ?? 10;
@@ -905,10 +911,20 @@ static int RunVerify(ProcessHandle process, MemoryReader reader)
         : "Vitals        : <null>");
     var ents = live.Entities(ai);
     Console.WriteLine($"Entities      : {ents.Count} ({string.Join(", ", ents.GroupBy(e => e.Category).Select(g => $"{g.Key}={g.Count()}"))})");
+    foreach (var tr in ents.Where(e => e.Category == Poe2Live.EntityCategory.Transition))
+        Console.WriteLine($"  Transition  : id={tr.Id} grid=({tr.Grid.X:F1},{tr.Grid.Y:F1}) targetable={tr.IsTargetable} meta=\"{tr.Metadata}\"");
+    foreach (var e in ents.Where(e => e.Category is Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Loot or Poe2Live.EntityCategory.Npc or Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other && (e.Category is Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Loot or Poe2Live.EntityCategory.Npc || e.IsTargetable || e.Poi)))
+        Console.WriteLine($"  Entity      : id={e.Id} cat={e.Category} grid=({e.Grid.X:F1},{e.Grid.Y:F1}) tgt={e.IsTargetable} open={e.Opened} poi={e.Poi} meta=\"{e.Metadata}\"");
     var terr = live.Terrain(ai);
     Console.WriteLine(terr is { } t ? $"Terrain       : {t.Width}x{t.Height} ({t.Walkable.Count(b => b != 0)} walkable cells)" : "Terrain       : <null>");
     var lms = live.Landmarks(ai);
     Console.WriteLine($"Landmarks     : {lms.Count}");
+    foreach (var lm in lms)
+        Console.WriteLine($"  Landmark    : name=\"{lm.Name}\" grid=({lm.Center.X:F1},{lm.Center.Y:F1}) path=\"{lm.Path}\"");
+    var gls = live.ReadGroundLabels(igs);
+    Console.WriteLine($"GroundLabels  : {gls.Count}");
+    foreach (var gl in gls.Take(20))
+        Console.WriteLine($"  Label       : text=\"{gl.Text}\" meta=\"{gl.Metadata}\" rect=({gl.X:F0},{gl.Y:F0},{gl.Width:F0}x{gl.Height:F0})");
     var map = live.ReadMap(igs, ai);
     Console.WriteLine($"MapUI         : visible={map.IsVisible} shift=({map.ShiftX:F1},{map.ShiftY:F1}) zoom={map.Zoom:F3}  minimapAvail={live.GameMinimap.Available} minimapZoom={live.GameMinimap.Zoom:F3}");
     var cam = live.CameraMatrix(igs);
@@ -2663,6 +2679,566 @@ static int RunProbeHover(ProcessHandle process, MemoryReader reader)
 
     PrintDiff("InGameState", igs1, igs2, entityAddrs);
     PrintDiff("AreaInstance", ai1, ai2, entityAddrs);
+    return 0;
+}
+
+static int RunProbeInventory(ProcessHandle process, MemoryReader reader)
+{
+    Console.WriteLine("--- Probe Inventory & Vendor Sell UI (read-only) ---");
+    var (slot, igs, ai, lp) = ResolveChain(process, reader);
+    if (slot == 0 || igs == 0) { Console.WriteLine("Not in-game."); return 1; }
+    if (!reader.TryReadStruct<nint>(igs + Poe2.InGameState.UiRoot, out var uiRoot) || uiRoot == 0) return 1;
+    if (!reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children, out var first)
+        || !reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last)
+        || first == 0 || last <= first) return 1;
+
+    var count = (long)(last - first) / 8;
+    Console.WriteLine($"UiRoot=0x{uiRoot:X16} children={count}");
+
+    string ReadStdW(nint addr)
+    {
+        if (addr == 0) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x10, out var len) || len <= 0 || len > 256) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x18, out var cap) || cap < len || cap > 2048) return "";
+        nint strPtr = cap >= 8 ? (reader.TryReadStruct<nint>(addr, out var p) ? p : 0) : addr;
+        if (strPtr == 0) return "";
+        var s = reader.ReadStringUtf16(strPtr, (int)len);
+        return s.Length > (int)len ? s[..(int)len] : s;
+    }
+    bool IsVis(nint el) => reader.TryReadStruct<uint>(el + Poe2.UiElement.Flags, out var fl) && (fl & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+    List<nint> Children(nint el)
+    {
+        var list = new List<nint>();
+        if (!reader.TryReadStruct<nint>(el + Poe2.UiElement.Children, out var cf)
+            || !reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var cl)
+            || cf == 0 || cl <= cf) return list;
+        var n = (long)(cl - cf) / 8;
+        if (n <= 0 || n > 512) return list;
+        for (long i = 0; i < n; i++)
+            if (reader.TryReadStruct<nint>(cf + (nint)(i * 8), out var c) && c != 0)
+                list.Add(c);
+        return list;
+    }
+
+    // List all UiRoot[i] top-level panels with name/size/vis
+    for (long i = 0; i < count && i < 160; i++)
+    {
+        if (!reader.TryReadStruct<nint>(first + (nint)(i * 8), out var el) || el == 0) continue;
+        var name = ReadStdW(el + Poe2.UiElement.ElementName);
+        var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+        var kids = Children(el);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+        if (i is 36 or 54 or 66 or 78 or 86 or 89 || IsVis(el) || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
+            Console.WriteLine($"  UiRoot[{i}] vis={IsVis(el)} kids={kids.Count} pos=({px:F0},{py:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\"");
+    }
+
+    // Deep dump UiRoot[36] (InventoryPanel) up to depth 5
+    if (count > 36 && reader.TryReadStruct<nint>(first + 36 * 8, out var invRoot) && invRoot != 0)
+    {
+        Console.WriteLine($"\n=== UiRoot[36] InventoryPanel (0x{invRoot:X16}, vis={IsVis(invRoot)}) ===");
+        var q = new Queue<(nint El, int D, string Path, float AbsX, float AbsY)>();
+        var seen = new HashSet<nint> { invRoot };
+        reader.TryReadStruct<float>(invRoot + Poe2.UiElementTextAndRect.PosX, out var rpx);
+        reader.TryReadStruct<float>(invRoot + Poe2.UiElementTextAndRect.PosY, out var rpy);
+        q.Enqueue((invRoot, 0, "36", rpx, rpy));
+        int printed = 0;
+        while (q.Count > 0 && printed < 160)
+        {
+            var (el, d, path, ax, ay) = q.Dequeue();
+            var vis = IsVis(el);
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+            var curAx = d == 0 ? px : ax + px;
+            var curAy = d == 0 ? py : ay + py;
+            var kids = Children(el);
+            Console.WriteLine($"  [{path}] d={d} vis={vis} kids={kids.Count} rel=({px:F0},{py:F0}) abs=({curAx:F0},{curAy:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\"");
+            printed++;
+            if (d < 4)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (seen.Add(kids[i]))
+                        q.Enqueue((kids[i], d + 1, $"{path}.{i}", curAx, curAy));
+            }
+        }
+
+        // Dump [36.7] (54 children = equipment frame/slot anchors) and [36.5.15..38] equipment slot containers
+        var invKids = Children(invRoot);
+        if (invKids.Count > 7)
+        {
+            reader.TryReadStruct<float>(invKids[7] + Poe2.UiElementTextAndRect.PosX, out var p7x);
+            reader.TryReadStruct<float>(invKids[7] + Poe2.UiElementTextAndRect.PosY, out var p7y);
+            var k7 = Children(invKids[7]);
+            Console.WriteLine($"\n=== UiRoot[36].7 EQUIP-LAYOUT abs=({rpx + p7x:F0},{rpy + p7y:F0}) kids={k7.Count} ===");
+            for (int i = 0; i < k7.Count; i++)
+            {
+                var c = k7[i];
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.PosX, out var cx);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.PosY, out var cy);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.Width, out var cw);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.Height, out var ch);
+                Console.WriteLine($"  [36.7.{i}] vis={IsVis(c)} abs=({rpx + p7x + cx:F0},{rpy + p7y + cy:F0}) sz=({cw:F0},{ch:F0}) kids={Children(c).Count} name=\"{ReadStdW(c + Poe2.UiElement.ElementName)}\"");
+            }
+        }
+        if (invKids.Count > 5)
+        {
+            var gKids = Children(invKids[5]);
+            Console.WriteLine($"\n=== UiRoot[36].5.15..38 EQUIP-SLOTS (parent chain walk) ===");
+            for (int i = 15; i <= 38 && i < gKids.Count; i++)
+            {
+                var sl = gKids[i];
+                reader.TryReadStruct<float>(sl + Poe2.UiElementTextAndRect.PosX, out var sx);
+                reader.TryReadStruct<float>(sl + Poe2.UiElementTextAndRect.PosY, out var sy);
+                reader.TryReadStruct<float>(sl + Poe2.UiElementTextAndRect.Width, out var sw);
+                reader.TryReadStruct<float>(sl + Poe2.UiElementTextAndRect.Height, out var sh);
+                // Check float pairs in +0x0C0..+0x140 that look like screen coordinates (1800..2800, 100..1300)
+                var extraPos = "";
+                for (int off = 0xC0; off <= 0x150; off += 4)
+                {
+                    if (reader.TryReadStruct<float>(sl + off, out var fx) && reader.TryReadStruct<float>(sl + off + 4, out var fy)
+                        && fx is >= 1800f and <= 2844f && fy is >= 120f and <= 1300f)
+                        extraPos += $" +0x{off:X}=({fx:F0},{fy:F0})";
+                }
+                var slKids = Children(sl);
+                Console.WriteLine($"  [36.5.{i}] vis={IsVis(sl)} rel=({sx:F0},{sy:F0}) sz=({sw:F0},{sh:F0}) kids={slKids.Count}{extraPos}");
+            }
+            if (gKids.Count > 39)
+            {
+                var bagGrid = gKids[39];
+                reader.TryReadStruct<float>(bagGrid + Poe2.UiElementTextAndRect.PosX, out var bx);
+                reader.TryReadStruct<float>(bagGrid + Poe2.UiElementTextAndRect.PosY, out var by);
+                reader.TryReadStruct<float>(bagGrid + Poe2.UiElementTextAndRect.Width, out var bw);
+                reader.TryReadStruct<float>(bagGrid + Poe2.UiElementTextAndRect.Height, out var bh);
+                var bKids = Children(bagGrid);
+                Console.WriteLine($"\n=== BACKPACK GRID UiRoot[36].5.39 (0x{bagGrid:X16}) pos=({bx:F0},{by:F0}) sz=({bw:F0},{bh:F0}) kids={bKids.Count} ===");
+                for (int i = 0; i < bKids.Count; i++)
+                {
+                    var sub = bKids[i];
+                    var sKids = Children(sub);
+                    reader.TryReadStruct<float>(sub + Poe2.UiElementTextAndRect.PosX, out var sx);
+                    reader.TryReadStruct<float>(sub + Poe2.UiElementTextAndRect.PosY, out var sy);
+                    reader.TryReadStruct<float>(sub + Poe2.UiElementTextAndRect.Width, out var sw);
+                    reader.TryReadStruct<float>(sub + Poe2.UiElementTextAndRect.Height, out var sh);
+                    Console.WriteLine($"  [36.5.39.{i}] vis={IsVis(sub)} pos=({sx:F0},{sy:F0}) sz=({sw:F0},{sh:F0}) kids={sKids.Count} name=\"{ReadStdW(sub + Poe2.UiElement.ElementName)}\"");
+                    for (int j = 0; j < sKids.Count && j < 80; j++)
+                    {
+                        var it = sKids[j];
+                        reader.TryReadStruct<float>(it + Poe2.UiElementTextAndRect.PosX, out var ix);
+                        reader.TryReadStruct<float>(it + Poe2.UiElementTextAndRect.PosY, out var iy);
+                        reader.TryReadStruct<float>(it + Poe2.UiElementTextAndRect.Width, out var iw);
+                        reader.TryReadStruct<float>(it + Poe2.UiElementTextAndRect.Height, out var ih);
+                        var itKids = Children(it);
+                        var txt = ReadStdW(it + Poe2.UiElementTextAndRect.TextStdWString);
+                        // Also check 1-level child texts (stack count!)
+                        var subTxt = "";
+                        foreach (var tk in itKids.Take(6))
+                        {
+                            var t2 = ReadStdW(tk + Poe2.UiElementTextAndRect.TextStdWString);
+                            if (!string.IsNullOrEmpty(t2)) subTxt += t2 + " ";
+                        }
+                        Console.WriteLine($"    item[{j}] vis={IsVis(it)} pos=({ix:F0},{iy:F0}) sz=({iw:F0},{ih:F0}) grid=({ix/78f:F1},{iy/78f:F1} {iw/78f:F1}x{ih/78f:F1}) kids={itKids.Count} name=\"{ReadStdW(it + Poe2.UiElement.ElementName)}\" txt=\"{txt}\" sub=\"{subTxt.Trim()}\"");
+                    }
+                }
+            }
+        }
+    }
+
+    var liveInv = new Poe2Live(reader, slot);
+    var invInfo = liveInv.ReadInventoryUi(igs);
+    var pbDesc = invInfo.PortalHudButton is { } pb ? $"({pb.X:F0},{pb.Y:F0} {pb.Width:F0}x{pb.Height:F0})" : "null";
+    var eqDesc = invInfo.EquipmentSlots is { Count: > 0 } eq ? $"{eq.Count} [{string.Join(", ", eq.Values.Select(v => $"{v.SlotName}@({v.AbsX:F0},{v.AbsY:F0})"))}]" : "0";
+    Console.WriteLine($"[LIVE-VERIFY] ReadInventoryUi: InvOpen={invInfo.IsInventoryOpen} VendorOpen={invInfo.IsVendorWindowOpen} Gold={invInfo.Gold} Grid=({invInfo.GridAbsX:F0},{invInfo.GridAbsY:F0} {invInfo.GridWidth:F0}x{invInfo.GridHeight:F0}) Occupied={invInfo.OccupiedCells}/{invInfo.TotalCells} Items={invInfo.Items.Count} PortalBtn={pbDesc} EquipSlots={eqDesc} CanvasH={invInfo.CanvasHeight:F0}");
+    foreach (var it in invInfo.Items.Take(20))
+        Console.WriteLine($"  [LIVE-ITEM] col={it.Col} row={it.Row} sz={it.CellsW}x{it.CellsH} abs=({it.AbsX:F0},{it.AbsY:F0}) txt=\"{it.Text}\"");
+
+    // Dump UiRoot[86] (NPCBuyWindow) visible hierarchy to locate live vendor stock items & price nodes
+    if (count > 86 && reader.TryReadStruct<nint>(first + 86 * 8, out var shopRoot) && shopRoot != 0 && IsVis(shopRoot))
+    {
+        Console.WriteLine($"\n=== UiRoot[86] NPCBuyWindow (0x{shopRoot:X16}, vis=True) ===");
+        var sq = new Queue<(nint El, int D, string Path, float AbsX, float AbsY)>();
+        var sseen = new HashSet<nint> { shopRoot };
+        reader.TryReadStruct<float>(shopRoot + Poe2.UiElementTextAndRect.PosX, out var spx);
+        reader.TryReadStruct<float>(shopRoot + Poe2.UiElementTextAndRect.PosY, out var spy);
+        sq.Enqueue((shopRoot, 0, "86", spx, spy));
+        int sp = 0;
+        while (sq.Count > 0 && sp < 260)
+        {
+            var (el, d, path, ax, ay) = sq.Dequeue();
+            var vis = IsVis(el);
+            if (!vis && d > 0) continue;
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+            var curAx = d == 0 ? px : ax + px;
+            var curAy = d == 0 ? py : ay + py;
+            var kids = Children(el);
+            if (d <= 5 || (w >= 60 && h >= 60) || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
+            {
+                Console.WriteLine($"  [{path}] d={d} kids={kids.Count} rel=({px:F0},{py:F0}) abs=({curAx:F0},{curAy:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\"");
+                sp++;
+            }
+            if (d < 6)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (sseen.Add(kids[i]))
+                        sq.Enqueue((kids[i], d + 1, $"{path}.{i}", curAx, curAy));
+            }
+        }
+    }
+
+    // Dump UiRoot[103] (HUD) visible children up to depth 5 to locate built-in Town Portal skill button
+    if (count > 103 && reader.TryReadStruct<nint>(first + 103 * 8, out var hudRoot) && hudRoot != 0)
+    {
+        Console.WriteLine($"\n=== UiRoot[103] HUD (0x{hudRoot:X16}, vis={IsVis(hudRoot)}) ===");
+        var hq = new Queue<(nint El, int D, string Path, float AbsX, float AbsY)>();
+        var hseen = new HashSet<nint> { hudRoot };
+        reader.TryReadStruct<float>(hudRoot + Poe2.UiElementTextAndRect.PosX, out var hpx);
+        reader.TryReadStruct<float>(hudRoot + Poe2.UiElementTextAndRect.PosY, out var hpy);
+        hq.Enqueue((hudRoot, 0, "103", hpx, hpy));
+        int hp = 0;
+        while (hq.Count > 0 && hp < 320)
+        {
+            var (el, d, path, ax, ay) = hq.Dequeue();
+            var vis = IsVis(el);
+            if (!vis && d > 0) continue;
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+            var curAx = d == 0 ? px : ax + px;
+            var curAy = d == 0 ? py : ay + py;
+            var kids = Children(el);
+            if (d <= 4 || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text))
+            {
+                Console.WriteLine($"  [{path}] d={d} kids={kids.Count} abs=({curAx:F0},{curAy:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\"");
+                hp++;
+            }
+            if (d < 5)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (hseen.Add(kids[i]))
+                        hq.Enqueue((kids[i], d + 1, $"{path}.{i}", curAx, curAy));
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int RunProbePassives(ProcessHandle process, MemoryReader reader)
+{
+    Console.WriteLine("--- Probe Passive Tree UI, HUD Available Points & Canvas Viewport (read-only) ---");
+    var (slot, igs, ai, lp) = ResolveChain(process, reader);
+    if (slot == 0 || igs == 0)
+    {
+        Console.WriteLine("Not in-game (ResolveChain failed).");
+        return 1;
+    }
+
+    var live = new Poe2Live(reader, slot);
+    var curUi = live.ReadProgressionUi(igs);
+    var curVp = curUi.PassiveViewport ?? Poe2Live.PassiveTreeViewportInfo.Empty;
+    Console.WriteLine($"[LIVE-VERIFY] ReadProgressionUi: HasIndicator={curUi.HasUnspentPassiveIndicator} TreeOpen={curUi.IsPassiveTreeOpen} Unspent={curUi.UnspentPassivePoints} Unconfirmed={curUi.UnconfirmedPassiveChanges} ApplyBtn={curUi.PassiveApplyButton.HasValue} HudBtn={curUi.PassiveHudButton.HasValue} ViewportAvail={curVp.Available} Pan=({curVp.CanvasPosX:F1},{curVp.CanvasPosY:F1}) Zoom={curVp.CanvasScale:F4} Tip=\"{curVp.HoveredTooltipTitle}\"");
+
+    if (!reader.TryReadStruct<nint>(igs + Poe2.InGameState.UiRoot, out var uiRoot) || uiRoot == 0)
+        return 1;
+    if (!reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children, out var first)
+        || !reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last)
+        || first == 0 || last <= first)
+        return 1;
+
+    var count = (long)(last - first) / 8;
+    Console.WriteLine($"UiRoot=0x{uiRoot:X16} children={count}");
+
+    string ReadStdW(nint addr)
+    {
+        if (addr == 0) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x10, out var len) || len <= 0 || len > 256) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x18, out var cap) || cap < len || cap > 2048) return "";
+        nint strPtr = cap >= 8 ? (reader.TryReadStruct<nint>(addr, out var p) ? p : 0) : addr;
+        if (strPtr == 0) return "";
+        var s = reader.ReadStringUtf16(strPtr, (int)len);
+        return s.Length > (int)len ? s[..(int)len] : s;
+    }
+
+    bool IsVis(nint el) => reader.TryReadStruct<uint>(el + Poe2.UiElement.Flags, out var fl) && (fl & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+
+    List<nint> Children(nint el)
+    {
+        var list = new List<nint>();
+        if (!reader.TryReadStruct<nint>(el + Poe2.UiElement.Children, out var cf)
+            || !reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var cl)
+            || cf == 0 || cl <= cf) return list;
+        var n = (long)(cl - cf) / 8;
+        if (n <= 0 || n > 256) return list;
+        for (long i = 0; i < n; i++)
+            if (reader.TryReadStruct<nint>(cf + (nint)(i * 8), out var c) && c != 0)
+                list.Add(c);
+        return list;
+    }
+
+    void DumpSubtree(nint root, int maxDepth, int maxNodes, string label)
+    {
+        Console.WriteLine($"\n=== {label} (0x{root:X16}, vis={IsVis(root)}) ===");
+        var q = new Queue<(nint El, int D, string Path, bool AncVis)>();
+        var seen = new HashSet<nint> { root };
+        q.Enqueue((root, 0, "0", IsVis(root)));
+        int printed = 0;
+        while (q.Count > 0 && printed < maxNodes)
+        {
+            var (el, d, path, ancVis) = q.Dequeue();
+            var vis = IsVis(el);
+            var effVis = ancVis && vis;
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+            var kids = Children(el);
+            if (!string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text) || d <= 2)
+            {
+                Console.WriteLine($"  [{path}] d={d} vis={vis}(eff={effVis}) kids={kids.Count} pos=({px:F1},{py:F1}) size=({w:F1},{h:F1}) name=\"{name}\" text=\"{text}\" @0x{el:X}");
+                printed++;
+            }
+            if (d < maxDepth)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (seen.Add(kids[i]))
+                        q.Enqueue((kids[i], d + 1, $"{path}.{i}", effVis));
+            }
+        }
+    }
+
+    // 1) HUD UiRoot[103] -> find available_points_button & passiveButton
+    if (count > 103 && reader.TryReadStruct<nint>(first + 103 * 8, out var hud) && hud != 0)
+    {
+        Console.WriteLine($"\n=== HUD UiRoot[103] (0x{hud:X16}, vis={IsVis(hud)}) ===");
+        var q = new Queue<(nint El, int D, bool AncVis)>();
+        var seen = new HashSet<nint> { hud };
+        q.Enqueue((hud, 0, IsVis(hud)));
+        while (q.Count > 0 && seen.Count < 1200)
+        {
+            var (el, d, ancVis) = q.Dequeue();
+            var vis = IsVis(el);
+            var effVis = ancVis && vis;
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            if (name.Contains("points", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("passive", StringComparison.OrdinalIgnoreCase))
+            {
+                DumpSubtree(el, maxDepth: 3, maxNodes: 30, $"HUD match \"{name}\" (d={d}, effVis={effVis})");
+            }
+            if (d < 6)
+            {
+                foreach (var k in Children(el))
+                    if (seen.Add(k)) q.Enqueue((k, d + 1, effVis));
+            }
+        }
+    }
+
+    // 2) Passive Tree UiRoot[25] full layout + float scan for camera Pan/Zoom
+    if (count > 25 && reader.TryReadStruct<nint>(first + 25 * 8, out var tree) && tree != 0)
+    {
+        DumpSubtree(tree, maxDepth: 5, maxNodes: 140, "PassiveTree UiRoot[25]");
+
+        Console.WriteLine("\n=== PassiveTree UiRoot[25] & direct children float scan (0x000..0x600) ===");
+        var scanTargets = new List<(string Label, nint Addr)> { ("UiRoot[25]", tree) };
+        var topKids = Children(tree);
+        for (int i = 0; i < Math.Min(topKids.Count, 16); i++)
+        {
+            var nm = ReadStdW(topKids[i] + Poe2.UiElement.ElementName);
+            scanTargets.Add(($"UiRoot[25].{i}({nm})", topKids[i]));
+        }
+
+        var buf = new byte[0x900];
+        foreach (var (lbl, addr) in scanTargets)
+        {
+            var got = reader.TryReadBytes(addr, buf);
+            if (got < 0x100) continue;
+            var interesting = new List<string>();
+            for (int off = 0x0C0; off + 4 <= got; off += 4)
+            {
+                var f = BitConverter.ToSingle(buf, off);
+                if (!float.IsFinite(f) || f == 0f) continue;
+                var af = MathF.Abs(f);
+                if ((af >= 0.05f && af <= 5.0f && MathF.Abs(af - 1f) > 1e-4f) || (af >= 10f && af <= 60000f))
+                    interesting.Add($"+0x{off:X3}={f:F3}");
+            }
+            if (interesting.Count > 0)
+                Console.WriteLine($"  {lbl}: {string.Join(" ", interesting.Take(48))}");
+        }
+
+        // 2b) Scan ServerData & UiRoot[25].2 for allocated passive SkillIds (ushort OR uint32 vectors) and canvas structs
+        var treeDataForScan = new POE2Radar.Core.PassiveTree.PassiveTreeRepository(loadEmbedded: true).GetTree();
+        var validSkillIds = new HashSet<ushort>();
+        foreach (var n in treeDataForScan.Nodes.Values)
+            if (n.SkillId is > 0 and <= ushort.MaxValue)
+                validSkillIds.Add((ushort)n.SkillId);
+
+        void ScanRegionForPassiveVectors(string regionName, nint baseAddr, int sizeBytes)
+        {
+            Console.WriteLine($"\n=== {regionName} (0x{baseAddr:X16}) Passive Vector Scan [0x0..0x{sizeBytes:X}) ===");
+            var rBuf = new byte[sizeBytes];
+            var rRead = reader.TryReadBytes(baseAddr, rBuf);
+            int hits = 0;
+            for (int off = 0; off + 24 <= rRead && hits < 25; off += 8)
+            {
+                var p0 = BitConverter.ToInt64(rBuf, off);
+                var p1 = BitConverter.ToInt64(rBuf, off + 8);
+                var p2 = BitConverter.ToInt64(rBuf, off + 16);
+                if (p0 < 0x10000 || p0 > 0x7FFFFFFFFFFF) continue;
+                if (p1 <= p0 || p1 > 0x7FFFFFFFFFFF) continue;
+                var byteLen = p1 - p0;
+                if (byteLen < 2 || byteLen > 1200) continue;
+                if (p2 < p1 || (p2 - p0) > 8192) continue;
+                var elemBuf = new byte[byteLen];
+                if (reader.TryReadBytes((nint)p0, elemBuf) != byteLen) continue;
+
+                // Try ushort[]
+                if ((byteLen % 2) == 0 && byteLen <= 400)
+                {
+                    var cnt16 = (int)(byteLen / 2);
+                    int m16 = 0; bool hasWitch = false;
+                    var ids = new List<ushort>(cnt16);
+                    for (int k = 0; k < cnt16; k++)
+                    {
+                        var id = BitConverter.ToUInt16(elemBuf, k * 2);
+                        ids.Add(id);
+                        if (validSkillIds.Contains(id)) m16++;
+                        if (id == 54447 || id == 4739 || id == 44871) hasWitch = true;
+                    }
+                    if (hasWitch || (cnt16 >= 1 && cnt16 <= 80 && m16 == cnt16 && ids.Any(id => id > 1000)))
+                    {
+                        Console.WriteLine($"  [u16] +0x{off:X4}: cnt={cnt16} witch={hasWitch} ids=[{string.Join(",", ids.Select(id => treeDataForScan.Nodes.TryGetValue(id.ToString(), out var tn) ? $"{id}({tn.Name})" : id.ToString()))}]");
+                        hits++;
+                    }
+                }
+                // Try uint32[]
+                if ((byteLen % 4) == 0 && byteLen <= 800)
+                {
+                    var cnt32 = (int)(byteLen / 4);
+                    int m32 = 0; bool hasWitch = false;
+                    var ids = new List<uint>(cnt32);
+                    for (int k = 0; k < cnt32; k++)
+                    {
+                        var id = BitConverter.ToUInt32(elemBuf, k * 4);
+                        ids.Add(id);
+                        if (id <= ushort.MaxValue && validSkillIds.Contains((ushort)id)) m32++;
+                        if (id == 54447 || id == 4739 || id == 44871) hasWitch = true;
+                    }
+                    if (hasWitch || (cnt32 >= 1 && cnt32 <= 80 && m32 == cnt32 && ids.Any(id => id > 1000)))
+                    {
+                        Console.WriteLine($"  [u32] +0x{off:X4}: cnt={cnt32} witch={hasWitch} ids=[{string.Join(",", ids.Select(id => treeDataForScan.Nodes.TryGetValue(id.ToString(), out var tn) ? $"{id}({tn.Name})" : id.ToString()))}]");
+                        hits++;
+                    }
+                }
+            }
+            if (hits == 0) Console.WriteLine("  (no vector hit)");
+        }
+
+        if (ai != 0 && reader.TryReadStruct<nint>(ai + Poe2.AreaInstance.ServerDataPtr, out var sd) && sd != 0)
+            ScanRegionForPassiveVectors("ServerData", sd, 0x20000);
+        ScanRegionForPassiveVectors("UiRoot[25]", tree, 0x1000);
+        if (topKids.Count > 2)
+        {
+            ScanRegionForPassiveVectors("UiRoot[25].2", topKids[2], 0x1000);
+            // Also inspect pointers in UiRoot[25].2 [0x280..0x700) to find PassiveSkillGraph / hovered node / viewport transform!
+            Console.WriteLine("\n=== UiRoot[25].2 Pointer & Vector Inventory [0x280..0x700) ===");
+            var cBuf = new byte[0x700];
+            var cRead = reader.TryReadBytes(topKids[2], cBuf);
+            for (int off = 0x280; off + 24 <= cRead; off += 8)
+            {
+                var p0 = BitConverter.ToInt64(cBuf, off);
+                var p1 = BitConverter.ToInt64(cBuf, off + 8);
+                var p2 = BitConverter.ToInt64(cBuf, off + 16);
+                if (p0 > 0x10000 && p0 < 0x7FFFFFFFFFFF && p1 > p0 && p1 < 0x7FFFFFFFFFFF && p2 >= p1 && (p1 - p0) < 10_000_000 && (p2 - p0) < 20_000_000)
+                {
+                    Console.WriteLine($"  Vec @ +0x{off:X3}: begin=0x{p0:X} bytes={p1 - p0} cap={p2 - p0}");
+                }
+            }
+        }
+
+        // 2c) Scan UiRoot top-level children for tooltip/hover/passive overlays
+        Console.WriteLine("\n=== UiRoot top-level tooltip/hover/passive/visible summary ===");
+        for (long i = 0; i < count; i++)
+        {
+            if (!reader.TryReadStruct<nint>(first + (nint)(i * 8), out var child) || child == 0) continue;
+            var nm = ReadStdW(child + Poe2.UiElement.ElementName);
+            var vis = IsVis(child);
+            if (nm.Contains("tip", StringComparison.OrdinalIgnoreCase)
+                || nm.Contains("hover", StringComparison.OrdinalIgnoreCase)
+                || nm.Contains("passive", StringComparison.OrdinalIgnoreCase)
+                || nm.Contains("skill", StringComparison.OrdinalIgnoreCase)
+                || i == 25 || i >= count - 10)
+            {
+                Console.WriteLine($"  UiRoot[{i,3}] vis={vis} kids={Children(child).Count} name=\"{nm}\" @0x{child:X}");
+            }
+        }
+
+        // 3) Compare UiRoot[25].2 canvas geometry against official embedded PassiveTreeData world bounds!
+        try
+        {
+            var repo = new POE2Radar.Core.PassiveTree.PassiveTreeRepository(loadEmbedded: true);
+            var treeData = repo.GetTree();
+            var c = treeData.Constants;
+            Console.WriteLine($"\n=== Official PassiveTreeData Bounds vs UiRoot[25].2 ===");
+            Console.WriteLine($"  Tree Min=({c.MinX:F1},{c.MinY:F1}) Max=({c.MaxX:F1},{c.MaxY:F1}) Span=({c.MaxX - c.MinX:F1},{c.MaxY - c.MinY:F1}) Nodes={treeData.Nodes.Count}");
+            var witch = treeData.Classes.FirstOrDefault(cl => cl.Name.Contains("Witch", StringComparison.OrdinalIgnoreCase));
+            if (witch?.StartNodeId is { } sid && treeData.Nodes.TryGetValue(sid, out var sn))
+            {
+                Console.WriteLine($"  Witch start: id={sn.Id} skillId={sn.SkillId} world=({sn.X:F1},{sn.Y:F1}) neighbors=[{string.Join(",", sn.NeighborIds)}]");
+                foreach (var nid in sn.NeighborIds)
+                    if (treeData.Nodes.TryGetValue(nid, out var nn))
+                        Console.WriteLine($"    neighbor id={nn.Id} skillId={nn.SkillId} name=\"{nn.Name}\" zh=\"{nn.NameZh}\" world=({nn.X:F1},{nn.Y:F1})");
+            }
+            foreach (var n in treeData.Nodes.Values.Where(n => n.Name.Contains("Deadly Swarm", StringComparison.OrdinalIgnoreCase) || n.NameZh.Contains("致命", StringComparison.Ordinal)).Take(4))
+                Console.WriteLine($"  Sample target: id={n.Id} skillId={n.SkillId} name=\"{n.Name}\" zh=\"{n.NameZh}\" world=({n.X:F1},{n.Y:F1})");
+
+            if (topKids.Count > 2)
+            {
+                var canvas = topKids[2];
+                reader.TryReadStruct<float>(canvas + Poe2.UiElementTextAndRect.PosX, out var cx);
+                reader.TryReadStruct<float>(canvas + Poe2.UiElementTextAndRect.PosY, out var cy);
+                reader.TryReadStruct<float>(canvas + Poe2.UiElementTextAndRect.PassiveCanvasZoomOff, out var cs);
+                reader.TryReadStruct<float>(canvas + Poe2.UiElementTextAndRect.Width, out var cw);
+                reader.TryReadStruct<float>(canvas + Poe2.UiElementTextAndRect.Height, out var ch);
+                Console.WriteLine($"  UiRoot[25].2 canvas: pos=({cx:F2},{cy:F2}) scale(+0x118)={cs:F4} size=({cw:F1},{ch:F1})");
+                if (witch?.StartNodeId is { } wsid && treeData.Nodes.TryGetValue(wsid, out var wn))
+                {
+                    // Test affine projection formulas:
+                    // Formula A: canvasPos + (world - min) * scale
+                    var ax = (cx + (wn.X - c.MinX)) * cs;
+                    var ay = (cy + (wn.Y - c.MinY)) * cs;
+                    // Formula B: canvasPos + (world - min) directly (if pos & size are already in scaled canvas coords or vice versa)
+                    var bx = cx + (wn.X - c.MinX) * cs;
+                    var by = cy + (wn.Y - c.MinY) * cs;
+                    // Formula C: canvasPos + (world + size/2) * scale  (origin at center of canvas!)
+                    var gx = (cx + cw * 0.5 + wn.X) * cs;
+                    var gy = (cy + ch * 0.5 + wn.Y) * cs;
+                    Console.WriteLine($"  Projection test for WitchStart({wn.X:F1},{wn.Y:F1}) on 2560x1600 virtual canvas:");
+                    Console.WriteLine($"    A (cx+(w-min))*s      = ({ax:F1}, {ay:F1})");
+                    Console.WriteLine($"    B cx+(w-min)*s        = ({bx:F1}, {by:F1})");
+                    Console.WriteLine($"    C (cx+cw/2+w)*s       = ({gx:F1}, {gy:F1})");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"  Tree bounds check error: {ex.Message}");
+        }
+    }
+
     return 0;
 }
 

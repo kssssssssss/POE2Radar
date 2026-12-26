@@ -42,4 +42,6 @@ public sealed record RenderContext(
     string? PathTargetName = null,
     bool ShowZoneGuide = false,
     string? ZoneGuideTitle = null,
-    string? ZoneGuideNotes = null);
+    string? ZoneGuideNotes = null,
+    float PlayerWorldZ = 0f,
+    (int X, int Y)? PathLookahead = null);

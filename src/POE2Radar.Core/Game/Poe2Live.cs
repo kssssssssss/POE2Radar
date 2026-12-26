@@ -31,6 +31,7 @@ public sealed class Poe2Live
     private readonly Dictionary<nint, EntityCategory> _category = new();
     private readonly Dictionary<nint, string> _meta = new();
     private readonly Dictionary<nint, nint> _iconAddr = new();     // entity → MinimapIcon component (0 = none); game POI
+    private readonly Dictionary<nint, string> _transitionDest = new(); // transition entity → "Code|LocalizedName"
     private readonly Dictionary<nint, uint> _idAt = new();         // entity address → last-seen std::map key id (recycle guard)
     private nint _entCacheKey;   // AreaInstance address the entity caches were built for
 
@@ -215,6 +216,27 @@ public sealed class Poe2Live
         float Height,
         float CanvasHeight = 1600f);
 
+    /// <summary>
+    /// Live 2D camera viewport state of the PoE2 Passive Skill Tree canvas (<c>UiRoot[25].2</c>),
+    /// validated live (<1px accuracy): <c>PosX/PosY (+0x100/+0x104)</c> tracks pan in unscaled tree units,
+    /// <c>PivotX/PivotY (+0x108/+0x10C)</c> holds the canvas world-(0,0) anchor (<c>Width/2, Height/2</c>),
+    /// <c>CanvasScale (+0x118)</c> tracks zoom, and <c>EffectiveScale (+0x0F8)</c> is <c>uiToClient * zoom</c>.
+    /// </summary>
+    public readonly record struct PassiveTreeViewportInfo(
+        bool Available,
+        float CanvasPosX,
+        float CanvasPosY,
+        float CanvasScale,
+        float CanvasWidth,
+        float CanvasHeight,
+        string HoveredTooltipTitle = "",
+        float PivotX = 0f,
+        float PivotY = 0f,
+        float EffectiveScale = 0f)
+    {
+        public static readonly PassiveTreeViewportInfo Empty = new(false, 0f, 0f, 0f, 0f, 0f, "", 0f, 0f, 0f);
+    }
+
     public sealed record ProgressionUiInfo(
         bool HasUnspentPassiveIndicator,
         bool IsPassiveTreeOpen,
@@ -224,9 +246,55 @@ public sealed class Poe2Live
         bool IsGemCutPanelOpen,
         UiNode? PassiveApplyButton = null,
         UiNode? PassiveHudButton = null,
-        float CanvasHeight = 1600f)
+        float CanvasHeight = 1600f,
+        PassiveTreeViewportInfo? PassiveViewport = null)
     {
         public static readonly ProgressionUiInfo Empty = new(false, false, 0, 0, false, false);
+    }
+
+    public readonly record struct InventorySlotItem(
+        nint Address,
+        int Col,
+        int Row,
+        int CellsW,
+        int CellsH,
+        float AbsX,
+        float AbsY,
+        float Width,
+        float Height,
+        string Text = "")
+    {
+        public int CellArea => Math.Max(1, CellsW) * Math.Max(1, CellsH);
+    }
+
+    public readonly record struct EquipmentSlotRect(
+        string SlotName,
+        float AbsX,
+        float AbsY,
+        float Width,
+        float Height);
+
+    public sealed record InventoryUiInfo(
+        bool IsInventoryOpen,
+        bool IsVendorWindowOpen,
+        int Gold,
+        float GridAbsX,
+        float GridAbsY,
+        float GridWidth,
+        float GridHeight,
+        IReadOnlyList<InventorySlotItem> Items,
+        int OccupiedCells,
+        int TotalCells = 60,
+        float CanvasHeight = 1600f,
+        UiNode? PortalHudButton = null,
+        IReadOnlyDictionary<string, EquipmentSlotRect>? EquipmentSlots = null,
+        IReadOnlyList<InventorySlotItem>? VendorShopItems = null)
+    {
+        public static readonly InventoryUiInfo Empty = new(
+            false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, 1600f, null, null, null);
+
+        public bool HasItemScan => IsInventoryOpen && Items.Count > 0;
+        public int FreeCells => Math.Max(0, TotalCells - OccupiedCells);
     }
 
     public sealed record LoginUiSnapshot(
@@ -276,7 +344,7 @@ public sealed class Poe2Live
     /// <summary>A raw tile path entry with grid position (unfiltered, for discovery).</summary>
     public readonly record struct TilePathEntry(string Path, System.Numerics.Vector2 Center, int TileCount);
 
-    public sealed record TerrainData(byte[] Walkable, int Width, int Height)
+    public sealed record TerrainData(byte[] Walkable, int Width, int Height, int Revision = 0)
     {
         public bool IsWalkable(int x, int y)
             => Walkable is not null
@@ -441,7 +509,7 @@ public sealed class Poe2Live
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
             _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
-            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _idAt.Clear();
+            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
             lock (_unknownVisualLock)
             {
@@ -564,6 +632,12 @@ public sealed class Poe2Live
             baseSpeed = ReadBaseSpeed(entity);
 
             var meta = _meta.GetValueOrDefault(entity, "");
+            if (cat == EntityCategory.Transition && !string.IsNullOrEmpty(meta))
+            {
+                var dest = ReadTransitionDestination(entity);
+                if (!string.IsNullOrEmpty(dest))
+                    meta = $"{meta}@{dest}";
+            }
             var league = DetectLeague(meta);
             var (poi, iconComplete) = ReadIcon(entity);
             var hasQuestMarker = cat == EntityCategory.Npc && ReadNpcMarker(entity);
@@ -632,7 +706,7 @@ public sealed class Poe2Live
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
         _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
-        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity);
+        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity);
     }
 
     public IReadOnlyList<UnknownVisualSample> GetRecentUnknownVisuals(int maxAgeMs = 600)
@@ -673,7 +747,7 @@ public sealed class Poe2Live
     {
         if (string.IsNullOrEmpty(dot.Metadata)) return;
         if (IsPlayerOwnedVisualMetadata(dot.Metadata)) return;
-        if (dot.IsFriendly && dot.Id < Poe2.EntityList.VisualIdThreshold) return;
+        if (dot.IsFriendly) return;
         if (IsBenignVisualMetadata(dot.Metadata)) return;
         if (POE2Radar.Core.Domain.WorldModel.TryClassifyGroundHazard(dot, out _, out _)) return;
 
@@ -724,6 +798,53 @@ public sealed class Poe2Live
         }
         if (npc == 0) return false;
         return _reader.TryReadStruct<byte>(npc + Poe2.NpcComponent.MarkerEnabled, out var b) && b != 0;
+    }
+
+    /// <summary>
+    /// Reads the destination WorldArea Code and localized Name (e.g. <c>"G1_2|皆伐"</c>) from an
+    /// AreaTransition entity's <c>AreaTransition (+0x48 -> WorldAreaRow)</c> component.
+    /// Live-validated on PoE2 1.0.0c so generic <c>AreaTransition_Animate</c> exits match target zones reliably.
+    /// </summary>
+    public string ReadTransitionDestination(nint entity)
+    {
+        if (_transitionDest.TryGetValue(entity, out var cached))
+            return cached;
+
+        var result = "";
+        var comp = ResolveComponent(entity, "AreaTransition");
+        if (comp != 0)
+        {
+            var worldArea = Ptr(comp + Poe2.AreaTransitionComponent.WorldAreaPtr);
+            if (worldArea != 0)
+            {
+                var codePtr = Ptr(worldArea + Poe2.WorldAreaRow.CodePtr);
+                var namePtr = Ptr(worldArea + Poe2.WorldAreaRow.NamePtr);
+                var code = codePtr != 0 ? SanitizeUiLabel(_reader.ReadStringUtf16(codePtr, 64)) : "";
+                var name = namePtr != 0 ? SanitizeUiLabel(_reader.ReadStringUtf16(namePtr, 64)) : "";
+                if (code.Length > 0 && name.Length > 0)
+                    result = $"{code}|{name}";
+                else if (code.Length > 0)
+                    result = code;
+                else if (name.Length > 0)
+                    result = name;
+            }
+        }
+
+        _transitionDest[entity] = result;
+        return result;
+    }
+
+    private static string SanitizeUiLabel(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var trimmed = raw.Trim();
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (char.IsControl(c) || char.IsSurrogate(c))
+                return "";
+        }
+        return trimmed;
     }
 
     /// <summary>
@@ -792,9 +913,12 @@ public sealed class Poe2Live
     }
 
     // Live-measured frame-data & 2D Sector SDF geometry profiles seeded from boss_probe,
-    // inc_20261220_172253_327_playerdeath.json, and inc_20261221_001351_460_playerdeath.json:
-    // skill_4415 & skill_5095 (~1090ms fast swings), skill_35554/36057/3559/36603 (long-range fan shockwaves),
-    // and skill_37510 (~2112ms heavy slam/rush).
+    // inc_20261220_172253_327_playerdeath.json, inc_20261221_001351_460_playerdeath.json,
+    // and Act 1 Beira (UrchinHagBoss) live boss_probe/incident captures:
+    // Swollen Miller: skill_4415 & skill_5095 (~1090ms fast swings), skill_35554/36057/3559/36603 (long-range fan shockwaves),
+    // skill_37510 (~2112ms heavy slam/rush).
+    // Beira (UrchinHagBoss): skill_499 (ice shard volley cone), skill_33018 (ice shard burst cone),
+    // skill_519 (ranged cast cone), and skill_1230/33625/34378 (live-observed cast IDs).
     private static readonly Dictionary<int, SkillFrameProfile> KnownSkillFrameProfiles = new()
     {
         [4415]  = new SkillFrameProfile(StartupMs: 320f, ActiveMs: 260f, RecoveryMs: 510f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
@@ -804,6 +928,13 @@ public sealed class Poe2Live
         [36057] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
         [36603] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 40f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
         [37510] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 460f, RecoveryMs: 1200f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 16f, HalfAngleDeg: 48f),
+        // Beira of the Rotten Pack (UrchinHagBoss)
+        [499]   = new SkillFrameProfile(StartupMs: 500f, ActiveMs: 450f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 48f),
+        [33018] = new SkillFrameProfile(StartupMs: 420f, ActiveMs: 360f, RecoveryMs: 380f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
+        [519]   = new SkillFrameProfile(StartupMs: 380f, ActiveMs: 320f, RecoveryMs: 360f, ShapeHint: "Cone", Range: 34f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
+        [1230]  = new SkillFrameProfile(StartupMs: 380f, ActiveMs: 320f, RecoveryMs: 400f, ShapeHint: "Cone", Range: 34f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
+        [33625] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 340f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
+        [34378] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 340f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
     };
 
     /// <summary>
@@ -1222,37 +1353,74 @@ public sealed class Poe2Live
         return result;
     }
 
-    /// <summary>Read the packed walkable grid (one nibble per cell, 2 cells/byte) into a flat 0/1 array.</summary>
+    /// <summary>Read the packed walkable grid (one nibble per cell, 2 cells/byte) into a flat clearance array.</summary>
     public TerrainData? Terrain(nint areaInstance)
     {
+        byte[]? raw = null;
+        return TryRefreshTerrain(areaInstance, current: null, ref raw, out var updated) ? updated : null;
+    }
+
+    /// <summary>
+    /// Reads the live packed <c>GridWalkableData</c> buffer and compares it byte-for-byte against
+    /// <paramref name="previousRaw"/>. Returns <c>true</c> with an incremented <see cref="TerrainData.Revision"/>
+    /// whenever dynamic doors, caravan gates, or bridges mutate walkability in memory; returns <c>false</c>
+    /// without unpacking or invalidating caches when the map is unchanged.
+    /// </summary>
+    public bool TryRefreshTerrain(
+        nint areaInstance,
+        TerrainData? current,
+        ref byte[]? previousRaw,
+        out TerrainData? updated)
+    {
+        updated = current;
         var terrain = areaInstance + Poe2.AreaInstance.TerrainMetadata;
         var first = Ptr(terrain + Poe2.Terrain.GridWalkableData);
-        if (!_reader.TryReadStruct<nint>(terrain + Poe2.Terrain.GridWalkableData + 8, out var last) || last == 0) return null;
-        if (!_reader.TryReadStruct<int>(terrain + Poe2.Terrain.BytesPerRow, out var bytesPerRow) || bytesPerRow <= 0 || bytesPerRow > 65536) return null;
+        if (!_reader.TryReadStruct<nint>(terrain + Poe2.Terrain.GridWalkableData + 8, out var last) || last == 0) return false;
+        if (!_reader.TryReadStruct<int>(terrain + Poe2.Terrain.BytesPerRow, out var bytesPerRow) || bytesPerRow <= 0 || bytesPerRow > 65536) return false;
         var totalBytes = (long)last - (long)first;
-        if (first == 0 || totalBytes <= 0 || totalBytes > 64 * 1024 * 1024) return null;
+        if (first == 0 || totalBytes <= 0 || totalBytes > 64 * 1024 * 1024) return false;
 
         var rows = (int)(totalBytes / bytesPerRow);
         var width = bytesPerRow * 2;
-        if (rows <= 0 || rows > 65536) return null;
+        if (rows <= 0 || rows > 65536) return false;
 
         var raw = new byte[totalBytes];
-        if (_reader.TryReadBytes(first, raw) != raw.Length) return null;
+        if (_reader.TryReadBytes(first, raw) != raw.Length) return false;
 
+        if (current is not null
+            && current.Width == width
+            && current.Height == rows
+            && previousRaw is not null
+            && previousRaw.Length == raw.Length
+            && raw.AsSpan().SequenceEqual(previousRaw))
+        {
+            return false;
+        }
+
+        var walk = UnpackWalkableNibbles(raw, bytesPerRow, rows);
+        previousRaw = raw;
+        var nextRev = current is null ? 1 : current.Revision + 1;
+        updated = new TerrainData(walk, width, rows, nextRev);
+        return true;
+    }
+
+    private static byte[] UnpackWalkableNibbles(byte[] raw, int bytesPerRow, int rows)
+    {
+        var width = bytesPerRow * 2;
         var walk = new byte[width * rows];
         for (var y = 0; y < rows; y++)
         {
             var rowBase = (long)y * bytesPerRow;
+            var dstRow = y * width;
             for (var x = 0; x < width; x++)
             {
                 var b = raw[rowBase + (x >> 1)];
                 var nibble = (x & 1) == 0 ? (b & 0x0F) : (b >> 4);
                 // Preserve native PoE2 clearance nibble (0 = wall, 1..5 = distance-to-wall walkability).
-                // All existing == 0 / != 0 walkability checks stay 100% compatible while pathfinding gets exact wall margin.
-                walk[y * width + x] = (byte)nibble;
+                walk[dstRow + x] = (byte)nibble;
             }
         }
-        return new TerrainData(walk, width, rows);
+        return walk;
     }
 
     private readonly List<nint> _mapEls = new();
@@ -1443,7 +1611,7 @@ public sealed class Poe2Live
         if (count <= 0 || count > 8192)
             return ResurrectDialogInfo.Closed;
 
-        var limit = (int)Math.Min(count, 128);
+        var limit = (int)Math.Min(count, 256);
         for (var i = 0; i < limit; i++)
         {
             var child = Ptr(first + (nint)(i * 8));
@@ -1539,13 +1707,18 @@ public sealed class Poe2Live
     [
         "hud", "quest", "chat", "ground_label", "item_label", "death_screen",
         "overlay", "minimap", "buff", "flask", "life", "mana", "skill_bar",
-        "tooltip", "cursor", "health", "boss_bar", "monster_bar"
+        "tooltip", "cursor", "health", "boss_bar", "monster_bar",
+        "inventory", "npcbuywindow", "vendor", "purchase"
     ];
 
-    private static readonly string[] ModalDeathExclusions =
+    private static readonly string[] ModalHardDeathExclusions =
     [
-        "death_screen", "You have died", "Resurrect", "Respawn",
-        "復活", "复活", "重生", "你已死亡", "已死亡"
+        "death_screen", "You have died", "你已死亡", "已死亡"
+    ];
+
+    private static readonly string[] ModalSoftDeathExclusions =
+    [
+        "Resurrect", "Respawn", "復活", "复活", "重生"
     ];
 
     private static readonly string[] ModalCheckpointKeywords =
@@ -1560,10 +1733,16 @@ public sealed class Poe2Live
         "世界地圖", "世界地图"
     ];
 
+    private static readonly string[] ModalConfirmKeywords =
+    [
+        "請問要摧毀", "请问要摧毁", "Would you like to destroy", "destroy this item"
+    ];
+
     private static readonly string[] ModalPauseMenuKeywords =
     [
         "escape_menu", "pause_menu", "options_panel", "settings_window",
-        "繼續遊戲", "继续游戏", "返回角色選擇", "返回角色选择", "Exit to Character Selection", "Resume Game"
+        "繼續遊戲", "继续游戏", "返回角色選擇", "返回角色选择",
+        "返回登入畫面", "返回登录界面", "Exit to Character Selection", "Exit to Log In", "Resume Game"
     ];
 
     /// <summary>
@@ -1577,12 +1756,12 @@ public sealed class Poe2Live
         int rootChildIndex = -1)
     {
         var name = elementName ?? "";
-        if (ContainsAnyKeyword(name, ModalDeathExclusions))
+        if (ContainsAnyKeyword(name, ModalHardDeathExclusions))
             return ModalOverlayInfo.Closed;
 
         for (var i = 0; i < visibleTexts.Count; i++)
         {
-            if (ContainsAnyKeyword(visibleTexts[i], ModalDeathExclusions))
+            if (ContainsAnyKeyword(visibleTexts[i], ModalHardDeathExclusions))
                 return ModalOverlayInfo.Closed;
         }
 
@@ -1591,12 +1770,28 @@ public sealed class Poe2Live
 
         var labelName = name.Length > 0 ? name : (visibleTexts.Count > 0 ? visibleTexts[0] : $"ui_{rootChildIndex}");
 
+        if (ContainsAnyKeyword(name, ModalConfirmKeywords))
+            return new ModalOverlayInfo(true, labelName, "ConfirmDialog", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalConfirmKeywords))
+                return new ModalOverlayInfo(true, labelName, "ConfirmDialog", rootChildIndex);
+        }
+
         if (ContainsAnyKeyword(name, ModalPauseMenuKeywords))
             return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
         for (var i = 0; i < visibleTexts.Count; i++)
         {
             if (ContainsAnyKeyword(visibleTexts[i], ModalPauseMenuKeywords))
                 return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
+        }
+
+        if (ContainsAnyKeyword(name, ModalSoftDeathExclusions))
+            return ModalOverlayInfo.Closed;
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalSoftDeathExclusions))
+                return ModalOverlayInfo.Closed;
         }
 
         if (ContainsAnyKeyword(name, ModalCheckpointKeywords))
@@ -1639,15 +1834,17 @@ public sealed class Poe2Live
         if (count <= 0 || count > 8192)
             return ModalOverlayInfo.Closed;
 
-        var limit = (int)Math.Min(count, 128);
+        var limit = (int)Math.Min(count, 256);
         var npcIdx = Poe2.UiElementTextAndRect.NpcDialogPanelIndex;
         var questIdx = Poe2.UiElementTextAndRect.QuestTrackerPanelIndex;
         var resIdx = Poe2.UiElementTextAndRect.ResurrectPanelIndex;
+        var invIdx = Poe2.UiElementTextAndRect.InventoryPanelIndex;
+        var vendorIdx = Poe2.UiElementTextAndRect.NpcBuyWindowIndex;
 
         for (var i = 0; i < limit; i++)
         {
-            // Skip known non-modal HUD/ground-label/quest/NPC/death indices (UiRoot[8]=ground labels, [103]=HUD)
-            if (i == 8 || i == 103 || i == npcIdx || i == questIdx || i == resIdx)
+            // Skip known non-modal HUD/ground-label/quest/NPC/death/inventory/vendor indices
+            if (i == 8 || i == 103 || i == npcIdx || i == questIdx || i == resIdx || i == invIdx || i == vendorIdx)
                 continue;
 
             var child = Ptr(first + (nint)(i * 8));
@@ -1746,17 +1943,28 @@ public sealed class Poe2Live
 
     private static readonly string[] PassivePointsLabelKeywords =
     [
-        "天賦點數", "天赋点数", "Passive Skill Points", "Skill Points"
+        "天賦點數", "天赋点数", "可用天賦", "可用天赋", "Passive Skill Points", "Skill Points"
+    ];
+
+    private static readonly string[] PassivePointsExcludeKeywords =
+    [
+        "昇華", "升华", "Ascendancy", "重置", "Reset", "武器", "Weapon"
     ];
 
     private static readonly string[] PassiveApplyKeywords =
     [
-        "套用", "確認", "确认", "Apply", "Confirm"
+        "套用", "應用", "应用", "確認", "确认", "Apply", "Confirm"
+    ];
+
+    private static readonly string[] PassiveApplyExcludeKeywords =
+    [
+        "重置", "Reset", "取消", "Cancel"
     ];
 
     /// <summary>
-    /// Reads live PoE2 progression UI state (HUD unspent passive indicator, Passive Skill Tree panel
-    /// UiRoot[25], Skills panel UiRoot[50/51], Gemcutting panel UiRoot[57/59]) in read-only fashion.
+    /// Reads live PoE2 progression UI state (HUD <c>UiRoot[103] -> available_points_button/num_points</c>,
+    /// Passive Skill Tree panel <c>UiRoot[25]</c> + <c>top_points_layout</c> + 2D viewport canvas <c>UiRoot[25].2</c>,
+    /// Skills panel <c>UiRoot[50/51]</c>, Gemcutting panel <c>UiRoot[57/59]</c>) in read-only fashion.
     /// </summary>
     public ProgressionUiInfo ReadProgressionUi(nint inGameState)
     {
@@ -1775,34 +1983,36 @@ public sealed class Poe2Live
             canvasH = rh;
 
         bool passiveTreeOpen = false;
-        int unspentPoints = 0;
+        int treeUnspentPoints = 0;
+        int hudUnspentPoints = 0;
         int unconfirmed = 0;
         UiNode? applyBtn = null;
         bool skillsOpen = false;
         bool gemCutOpen = false;
         bool hasUnspentHud = false;
         UiNode? passiveHudBtn = null;
+        PassiveTreeViewportInfo? viewportInfo = null;
 
         // UiRoot[25] is the Passive Skill Tree window (verified live on PoE2 1.0.0c).
-        // Parse unspent points text even while closed so town scripts know when points are available.
-        if (count > 25)
+        // Use a generous node visit cap (600) whether open or closed so BFS never truncates before
+        // reaching top_points_layout ([0.5.0.1] "天賦點數：" / [0.5.0.2] "<N>") or confirmation bar ([0.6]).
+        if (count > Poe2.UiElementTextAndRect.PassiveTreePanelIndex)
         {
-            var treeEl = Ptr(first + 25 * 8);
+            var treeEl = Ptr(first + Poe2.UiElementTextAndRect.PassiveTreePanelIndex * 8);
             if (treeEl != 0)
             {
                 passiveTreeOpen = IsVisible(treeEl);
-                var nodes = passiveTreeOpen
-                    ? CollectVisibleUiTextNodes(treeEl, maxNodes: 96, maxDepth: 8)
-                    : CollectUiTextNodesIncludingHidden(treeEl, maxNodes: 96, maxDepth: 6);
+                var nodes = CollectUiTextNodesIncludingHidden(treeEl, maxNodes: 160, maxDepth: 6, maxVisit: 600);
                 for (int i = 0; i < nodes.Count; i++)
                 {
                     var n = nodes[i];
-                    if (ContainsAnyKeyword(n.Text, PassivePointsLabelKeywords))
+                    if (ContainsAnyKeyword(n.Text, PassivePointsLabelKeywords)
+                        && !ContainsAnyKeyword(n.Text, PassivePointsExcludeKeywords))
                     {
                         if (TryExtractFirstInt(n.Text, out var parsed))
-                            unspentPoints = Math.Max(unspentPoints, parsed);
+                            treeUnspentPoints = Math.Max(treeUnspentPoints, parsed);
                         else if (i + 1 < nodes.Count && TryExtractFirstInt(nodes[i + 1].Text, out var nextParsed))
-                            unspentPoints = Math.Max(unspentPoints, nextParsed);
+                            treeUnspentPoints = Math.Max(treeUnspentPoints, nextParsed);
                     }
                     else if (n.Text.Contains("未確認", StringComparison.Ordinal)
                              || n.Text.Contains("未确认", StringComparison.Ordinal)
@@ -1811,11 +2021,20 @@ public sealed class Poe2Live
                         if (TryExtractFirstInt(n.Text, out var unc))
                             unconfirmed = unc;
                     }
-                    else if (passiveTreeOpen && applyBtn is null && n.Width > 30f && n.Height > 16f && ContainsAnyKeyword(n.Text, PassiveApplyKeywords))
+                    else if (passiveTreeOpen
+                             && applyBtn is null
+                             && n.Visible
+                             && n.Width > 30f
+                             && n.Height > 16f
+                             && ContainsAnyKeyword(n.Text, PassiveApplyKeywords)
+                             && !ContainsAnyKeyword(n.Text, PassiveApplyExcludeKeywords))
                     {
                         applyBtn = n;
                     }
                 }
+
+                // Read 2D viewport camera transform from UiRoot[25].2 canvas (PosX/PosY = pan, +0x118 = zoom, Width/Height = span)
+                viewportInfo = ReadPassiveTreeViewport(treeEl, passiveTreeOpen);
             }
         }
 
@@ -1833,20 +2052,35 @@ public sealed class Poe2Live
             gemCutOpen = (g57 != 0 && IsVisible(g57)) || (g59 != 0 && IsVisible(g59));
         }
 
-        // UiRoot[103] = HUD: check if "passiveButton" (unspent passive point indicator) is visible.
-        if (count > 103)
+        // UiRoot[103] = HUD: live-verified primary indicator is "available_points_button" (effVis=true)
+        // with child "num_points" holding the exact unspent integer string (e.g. "1").
+        // Fallback: "passiveButton" child "num_points" (only counts when num_points > 0, never treats
+        // the permanent menu button alone as unspent points).
+        if (count > Poe2.UiElementTextAndRect.HudPanelIndex)
         {
-            var hud = Ptr(first + 103 * 8);
+            var hud = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
             if (hud != 0 && IsVisible(hud))
             {
-                if (TryFindVisibleElementByName(hud, "passiveButton", maxDepth: 6, maxVisit: 180, out var btnNode))
+                if (TryFindVisibleElementByName(hud, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
                 {
                     hasUnspentHud = true;
-                    passiveHudBtn = btnNode;
+                    passiveHudBtn = availBtn;
+                    if (TryReadChildNumPoints(availBtn.Address, out var availPts))
+                        hudUnspentPoints = Math.Max(hudUnspentPoints, availPts);
+                }
+                else if (TryFindVisibleElementByName(hud, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
+                {
+                    if (TryReadChildNumPoints(menuBtn.Address, out var menuPts) && menuPts > 0)
+                    {
+                        hasUnspentHud = true;
+                        passiveHudBtn = menuBtn;
+                        hudUnspentPoints = Math.Max(hudUnspentPoints, menuPts);
+                    }
                 }
             }
         }
 
+        var unspentPoints = Math.Max(treeUnspentPoints, hudUnspentPoints);
         return new ProgressionUiInfo(
             HasUnspentPassiveIndicator: hasUnspentHud || unspentPoints > 0,
             IsPassiveTreeOpen: passiveTreeOpen,
@@ -1856,10 +2090,543 @@ public sealed class Poe2Live
             IsGemCutPanelOpen: gemCutOpen,
             PassiveApplyButton: applyBtn,
             PassiveHudButton: passiveHudBtn,
-            CanvasHeight: canvasH);
+            CanvasHeight: canvasH,
+            PassiveViewport: viewportInfo);
     }
 
-    private List<UiNode> CollectUiTextNodesIncludingHidden(nint root, int maxNodes, int maxDepth)
+    /// <summary>
+    /// Reads live PoE2 backpack inventory (<c>UiRoot[36]</c>) and NPC vendor Buy/Sell panel (<c>UiRoot[86]</c>)
+    /// in pure read-only fashion. Captures panel open flags, live Gold count (<c>[36.5.6.1]</c>), 12x5 grid rect
+    /// (<c>[36.5.39]</c>), and occupied item widgets when the inventory is open.
+    /// </summary>
+    public InventoryUiInfo ReadInventoryUi(nint inGameState)
+    {
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return InventoryUiInfo.Empty;
+
+        var first = Ptr(uiRoot + Poe2.UiElement.Children);
+        var last = Ptr(uiRoot + Poe2.UiElement.Children + 8);
+        if (first == 0 || last <= first) return InventoryUiInfo.Empty;
+
+        var count = (long)(last - first) / 8;
+        if (count <= Poe2.UiElementTextAndRect.InventoryPanelIndex || count > 256)
+            return InventoryUiInfo.Empty;
+
+        var canvasH = 1600f;
+        if (_reader.TryReadStruct<float>(uiRoot + Poe2.UiElementTextAndRect.Height, out var rh) && rh is >= 400f and <= 8192f)
+            canvasH = rh;
+
+        bool vendorOpen = false;
+        nint vendorEl = 0;
+        if (count > Poe2.UiElementTextAndRect.NpcBuyWindowIndex)
+        {
+            vendorEl = Ptr(first + Poe2.UiElementTextAndRect.NpcBuyWindowIndex * 8);
+            vendorOpen = vendorEl != 0 && IsVisible(vendorEl);
+        }
+
+        // UiRoot[103] -> HUDRight -> create_portal_button: PoE2's built-in Town Portal skill HUD button
+        // (live-verified at abs=(2155,1429) sz=(73,43) on 1600p canvas; works even when use_portal_scroll=0).
+        UiNode? portalHudBtn = null;
+        if (count > Poe2.UiElementTextAndRect.HudPanelIndex)
+        {
+            var hudEl = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
+            if (hudEl != 0 && IsVisible(hudEl)
+                && TryFindVisibleElementByName(hudEl, "create_portal_button", maxDepth: 4, maxVisit: 200, out var foundPortal)
+                && foundPortal.Width > 10f && foundPortal.Height > 10f)
+            {
+                portalHudBtn = foundPortal;
+            }
+        }
+
+        var invEl = Ptr(first + Poe2.UiElementTextAndRect.InventoryPanelIndex * 8);
+        if (invEl == 0)
+            return new InventoryUiInfo(false, vendorOpen, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, canvasH, portalHudBtn, null);
+
+        var invOpen = IsVisible(invEl);
+        var invX = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosX);
+        var invY = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosY);
+
+        int gold = 0;
+        float gridAbsX = 0f;
+        float gridAbsY = 0f;
+        float gridW = 0f;
+        float gridH = 0f;
+        nint bagGridEl = 0;
+        var equipSlots = new Dictionary<string, EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase);
+
+        var invKids = ReadUiChildPtrs(invEl, 64);
+        // [36.7] static paper-doll slot frames (live-verified on PoE2 1.0.0c: tracks invX dynamically across resolutions)
+        float frameBaseX = invX + 8f, frameBaseY = invY + 132f;
+        List<nint> frameKids = [];
+        if (invKids.Count > 7)
+        {
+            frameBaseX = invX + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosX);
+            frameBaseY = invY + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosY);
+            frameKids = ReadUiChildPtrs(invKids[7], 64);
+        }
+        // [36.2] client_area provides exact fallback anchor if [36.5.39] shifts
+        float clientAbsX = 0f, clientAbsY = 0f, clientW = 0f, clientH = 0f;
+        if (invKids.Count > 2)
+        {
+            var clientEl = invKids[2];
+            clientAbsX = invX + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosX);
+            clientAbsY = invY + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosY);
+            clientW = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Width);
+            clientH = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Height);
+        }
+
+        if (invKids.Count > 5)
+        {
+            var bodyEl = invKids[5];
+            var bodyAbsX = invX + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosX);
+            var bodyAbsY = invY + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosY);
+            var bodyKids = ReadUiChildPtrs(bodyEl, 96);
+
+            // [36.5.6.1] live Gold counter (kept updated even while inventory panel is closed)
+            if (bodyKids.Count > 6)
+            {
+                var goldKids = ReadUiChildPtrs(bodyKids[6], 8);
+                for (int gi = 0; gi < goldKids.Count; gi++)
+                {
+                    var gt = ReadUiStdWString(goldKids[gi] + Poe2.UiElementTextAndRect.TextStdWString);
+                    if (TryParseGroupedInt(gt, out var parsedGold))
+                    {
+                        gold = parsedGold;
+                        break;
+                    }
+                }
+            }
+
+            // [36.5.15..32] equipped gear slot containers, paired with [36.7] paper-doll frame rects
+            // (live-verified: [36.5.18/19] expose live PosY directly; others anchor to [36.7] frames while rel=(0,0)).
+            ReadOnlySpan<(string Name, int BodyIdx, int FrameIdx)> slotBindings =
+            [
+                ("MainHand",   19,  5),
+                ("OffHand",    18,  8),
+                ("Helm",       15, 11),
+                ("BodyArmour", 24, 13),
+                ("Gloves",     28, 15),
+                ("Boots",      30, 16),
+                ("Belt",       29, 27),
+                ("Amulet",     25, 28),
+                ("Ring1",      26, 31),
+                ("Ring2",      27, 32),
+                ("LifeFlask",  31, 29),
+                ("ManaFlask",  32, 30),
+            ];
+            for (int si = 0; si < slotBindings.Length; si++)
+            {
+                var (sName, bIdx, fIdx) = slotBindings[si];
+                float sx = 0f, sy = 0f, sw = 0f, sh = 0f;
+                if (bIdx < bodyKids.Count)
+                {
+                    var bEl = bodyKids[bIdx];
+                    var brx = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosX);
+                    var bry = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosY);
+                    var brw = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Width);
+                    var brh = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Height);
+                    if (bodyAbsY + bry >= 100f && brw >= 60f && brh >= 60f)
+                    {
+                        sx = bodyAbsX + brx;
+                        sy = bodyAbsY + bry;
+                        sw = brw;
+                        sh = brh;
+                    }
+                }
+                if ((sw < 60f || sh < 60f) && fIdx < frameKids.Count)
+                {
+                    var fEl = frameKids[fIdx];
+                    var fx = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosX);
+                    var fy = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosY);
+                    var fw = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Width);
+                    var fh = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Height);
+                    if (fw >= 60f && fh >= 60f)
+                    {
+                        sx = frameBaseX + fx;
+                        sy = frameBaseY + fy;
+                        sw = fw;
+                        sh = fh;
+                    }
+                }
+                if (sw >= 60f && sh >= 60f)
+                    equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh);
+            }
+
+            // [36.5.39] 12x5 backpack grid (936x390 on 1600p virtual canvas).
+            // Live-verified: [36.5] and [36.5.39] report rel=(0,0) while [36.2] client_area holds the true
+            // screen anchor (abs=(1834,886), sz=(970,390)); only trust bagGridEl's PosY when >= 200.
+            if (bodyKids.Count > 39)
+            {
+                bagGridEl = bodyKids[39];
+                var bx = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosX);
+                var by = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosY);
+                var bw = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Width);
+                var bh = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Height);
+                if (bw >= 500f && bh >= 200f)
+                {
+                    gridW = bw;
+                    gridH = bh;
+                    if (bodyAbsY + by >= 200f)
+                    {
+                        gridAbsX = bodyAbsX + bx;
+                        gridAbsY = bodyAbsY + by;
+                    }
+                    else if (clientW >= 600f && clientAbsY >= 200f)
+                    {
+                        gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
+                        gridAbsY = clientAbsY;
+                    }
+                    else
+                    {
+                        gridAbsX = bodyAbsX + bx;
+                        gridAbsY = bodyAbsY + by;
+                    }
+                }
+            }
+        }
+
+        // Fallback grid rect from client_area (970x390 with 17px horizontal padding -> 936x390)
+        if (gridW < 500f && clientW >= 600f && clientH >= 200f)
+        {
+            gridW = MathF.Min(936f, clientW);
+            gridH = MathF.Min(390f, clientH);
+            gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
+            gridAbsY = clientAbsY;
+        }
+
+        var items = new List<InventorySlotItem>();
+        int occupiedCells = 0;
+
+        if (invOpen && bagGridEl != 0 && gridW >= 400f && gridH >= 150f)
+        {
+            var cellW = gridW / 12f;
+            var cellH = gridH / 5f;
+            var occupied = new bool[60];
+            var seenSlot = new HashSet<int>();
+
+            var containers = ReadUiChildPtrs(bagGridEl, 64);
+            var candidateNodes = new List<(nint El, float OffsetX, float OffsetY)>();
+
+            for (int i = 0; i < containers.Count; i++)
+            {
+                var c = containers[i];
+                var cw = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.Width);
+                var ch = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.Height);
+                var cx = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.PosX);
+                var cy = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.PosY);
+
+                // Direct item widget under bagGrid
+                if (cw >= cellW * 0.65f && cw <= cellW * 4.5f && ch >= cellH * 0.65f && ch <= cellH * 4.5f && IsVisible(c))
+                {
+                    candidateNodes.Add((c, 0f, 0f));
+                    continue;
+                }
+
+                // Standard PoE2 container [36.5.39.0] holds individual item children
+                var subKids = ReadUiChildPtrs(c, 128);
+                for (int j = 0; j < subKids.Count; j++)
+                {
+                    var it = subKids[j];
+                    if (it != 0 && IsVisible(it))
+                        candidateNodes.Add((it, cx, cy));
+                }
+            }
+
+            for (int k = 0; k < candidateNodes.Count; k++)
+            {
+                var (it, ox, oy) = candidateNodes[k];
+                var ix = ox + ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosX);
+                var iy = oy + ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosY);
+                var iw = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Width);
+                var ih = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Height);
+                if (iw < cellW * 0.65f || iw > cellW * 4.5f || ih < cellH * 0.65f || ih > cellH * 4.5f)
+                    continue;
+                if (ix < -cellW * 0.4f || iy < -cellH * 0.4f || ix >= gridW || iy >= gridH)
+                    continue;
+
+                var col = Math.Clamp((int)MathF.Round(ix / cellW), 0, 11);
+                var row = Math.Clamp((int)MathF.Round(iy / cellH), 0, 4);
+                var cellsW = Math.Clamp((int)MathF.Round(iw / cellW), 1, 4);
+                var cellsH = Math.Clamp((int)MathF.Round(ih / cellH), 1, 4);
+                if (!seenSlot.Add(row * 12 + col))
+                    continue;
+
+                var txt = ReadUiStdWString(it + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                if (txt.Length == 0)
+                {
+                    var itKids = ReadUiChildPtrs(it, 6);
+                    for (int t = 0; t < itKids.Count; t++)
+                    {
+                        var sub = ReadUiStdWString(itKids[t] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                        if (sub.Length > 0 && !string.Equals(sub, "Noto Sans CJK TC", StringComparison.Ordinal))
+                        {
+                            txt = sub;
+                            break;
+                        }
+                    }
+                }
+
+                items.Add(new InventorySlotItem(
+                    Address: it,
+                    Col: col,
+                    Row: row,
+                    CellsW: cellsW,
+                    CellsH: cellsH,
+                    AbsX: gridAbsX + ix,
+                    AbsY: gridAbsY + iy,
+                    Width: iw,
+                    Height: ih,
+                    Text: txt));
+
+                for (int r = row; r < Math.Min(5, row + cellsH); r++)
+                    for (int c = col; c < Math.Min(12, col + cellsW); c++)
+                        occupied[r * 12 + c] = true;
+            }
+
+            for (int idx = 0; idx < occupied.Length; idx++)
+                if (occupied[idx]) occupiedCells++;
+        }
+
+        IReadOnlyList<InventorySlotItem>? vendorShopItems = vendorOpen && vendorEl != 0
+            ? ReadVendorShopItems(vendorEl)
+            : null;
+
+        return new InventoryUiInfo(
+            IsInventoryOpen: invOpen,
+            IsVendorWindowOpen: vendorOpen,
+            Gold: gold,
+            GridAbsX: gridAbsX,
+            GridAbsY: gridAbsY,
+            GridWidth: gridW,
+            GridHeight: gridH,
+            Items: items,
+            OccupiedCells: occupiedCells,
+            TotalCells: 60,
+            CanvasHeight: canvasH,
+            PortalHudButton: portalHudBtn,
+            EquipmentSlots: equipSlots.Count > 0 ? equipSlots : null,
+            VendorShopItems: vendorShopItems);
+    }
+
+    /// <summary>
+    /// Reads live vendor stock item slots from visible <c>UiRoot[86]</c> (<c>NPCBuyWindow</c>):
+    /// live-verified hierarchy <c>NPCBuyWindow -> TabContainer -> pages_container -> visible page -> grid -> item widgets</c>.
+    /// </summary>
+    private IReadOnlyList<InventorySlotItem>? ReadVendorShopItems(nint vendorEl)
+    {
+        var vx = ReadFiniteFloat(vendorEl + Poe2.UiElementTextAndRect.PosX);
+        var vy = ReadFiniteFloat(vendorEl + Poe2.UiElementTextAndRect.PosY);
+        var topKids = ReadUiChildPtrs(vendorEl, 32);
+
+        nint tabContainer = 0;
+        float tabAbsX = vx, tabAbsY = vy;
+        for (int i = 0; i < topKids.Count; i++)
+        {
+            var k = topKids[i];
+            if (!IsVisible(k)) continue;
+            var nm = ReadUiStdWString(k + Poe2.UiElement.ElementName);
+            if (string.Equals(nm, "TabContainer", StringComparison.OrdinalIgnoreCase))
+            {
+                tabContainer = k;
+                tabAbsX = vx + ReadFiniteFloat(k + Poe2.UiElementTextAndRect.PosX);
+                tabAbsY = vy + ReadFiniteFloat(k + Poe2.UiElementTextAndRect.PosY);
+                break;
+            }
+        }
+        if (tabContainer == 0) return null;
+
+        var tcKids = ReadUiChildPtrs(tabContainer, 16);
+        nint pagesContainer = 0;
+        float pagesAbsX = tabAbsX, pagesAbsY = tabAbsY;
+        for (int i = 0; i < tcKids.Count; i++)
+        {
+            var k = tcKids[i];
+            if (!IsVisible(k)) continue;
+            var nm = ReadUiStdWString(k + Poe2.UiElement.ElementName);
+            if (string.Equals(nm, "pages_container", StringComparison.OrdinalIgnoreCase))
+            {
+                pagesContainer = k;
+                pagesAbsX = tabAbsX + ReadFiniteFloat(k + Poe2.UiElementTextAndRect.PosX);
+                pagesAbsY = tabAbsY + ReadFiniteFloat(k + Poe2.UiElementTextAndRect.PosY);
+                break;
+            }
+        }
+        if (pagesContainer == 0) return null;
+
+        // Walk visible active page -> grid container (first child with >= 2 visible item-sized widgets)
+        var pages = ReadUiChildPtrs(pagesContainer, 8);
+        var shopItems = new List<InventorySlotItem>();
+        for (int p = 0; p < pages.Count; p++)
+        {
+            var page = pages[p];
+            if (!IsVisible(page)) continue;
+            var pAbsX = pagesAbsX + ReadFiniteFloat(page + Poe2.UiElementTextAndRect.PosX);
+            var pAbsY = pagesAbsY + ReadFiniteFloat(page + Poe2.UiElementTextAndRect.PosY);
+            var grids = ReadUiChildPtrs(page, 8);
+            for (int g = 0; g < grids.Count; g++)
+            {
+                var grid = grids[g];
+                if (!IsVisible(grid)) continue;
+                var gAbsX = pAbsX + ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.PosX);
+                var gAbsY = pAbsY + ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.PosY);
+                var gw = ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.Width);
+                var gh = ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.Height);
+                if (gw < 300f || gh < 250f) continue;
+
+                var itemKids = ReadUiChildPtrs(grid, 96);
+                for (int j = 0; j < itemKids.Count; j++)
+                {
+                    var it = itemKids[j];
+                    if (!IsVisible(it)) continue;
+                    var ix = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosX);
+                    var iy = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosY);
+                    var iw = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Width);
+                    var ih = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Height);
+                    if (iw < 55f || ih < 55f || iw > 360f || ih > 360f) continue;
+
+                    var col = Math.Clamp((int)MathF.Round(ix / 78f), 0, 11);
+                    var row = Math.Clamp((int)MathF.Round(iy / 78f), 0, 10);
+                    var cw = Math.Clamp((int)MathF.Round(iw / 78f), 1, 4);
+                    var ch = Math.Clamp((int)MathF.Round(ih / 78f), 1, 4);
+                    shopItems.Add(new InventorySlotItem(
+                        Address: it,
+                        Col: col,
+                        Row: row,
+                        CellsW: cw,
+                        CellsH: ch,
+                        AbsX: gAbsX + ix,
+                        AbsY: gAbsY + iy,
+                        Width: iw,
+                        Height: ih,
+                        Text: ""));
+                }
+                if (shopItems.Count > 0)
+                    return shopItems;
+            }
+        }
+
+        return shopItems.Count > 0 ? shopItems : null;
+    }
+
+    private float ReadFiniteFloat(nint addr)
+        => _reader.TryReadStruct<float>(addr, out var v) && float.IsFinite(v) ? v : 0f;
+
+    private List<nint> ReadUiChildPtrs(nint el, int maxCount)
+    {
+        var list = new List<nint>();
+        if (el == 0) return list;
+        var cf = Ptr(el + Poe2.UiElement.Children);
+        var cl = Ptr(el + Poe2.UiElement.Children + 8);
+        if (cf == 0 || cl <= cf) return list;
+        var cnt = (long)(cl - cf) / 8;
+        if (cnt <= 0 || cnt > 512) return list;
+        var take = (int)Math.Min(cnt, maxCount);
+        for (int i = 0; i < take; i++)
+        {
+            var child = Ptr(cf + (nint)(i * 8));
+            if (child != 0) list.Add(child);
+        }
+        return list;
+    }
+
+    private static bool TryParseGroupedInt(string text, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        Span<char> buf = stackalloc char[16];
+        int len = 0;
+        bool started = false;
+        for (int i = 0; i < text.Length && len < buf.Length; i++)
+        {
+            var ch = text[i];
+            if (char.IsDigit(ch))
+            {
+                started = true;
+                buf[len++] = ch;
+            }
+            else if (started && (ch == ',' || ch == ' '))
+            {
+                continue;
+            }
+            else if (started)
+            {
+                break;
+            }
+        }
+        return len > 0 && int.TryParse(buf[..len], out value);
+    }
+
+    private PassiveTreeViewportInfo ReadPassiveTreeViewport(nint treeEl, bool treeOpen)
+    {
+        var cf = Ptr(treeEl + Poe2.UiElement.Children);
+        var cl = Ptr(treeEl + Poe2.UiElement.Children + 8);
+        if (cf == 0 || cl <= cf) return PassiveTreeViewportInfo.Empty;
+        var cnt = (long)(cl - cf) / 8;
+        if (cnt <= Poe2.UiElementTextAndRect.PassiveCanvasChildIdx || cnt > 64)
+            return PassiveTreeViewportInfo.Empty;
+
+        var canvasEl = Ptr(cf + Poe2.UiElementTextAndRect.PassiveCanvasChildIdx * 8);
+        if (canvasEl == 0) return PassiveTreeViewportInfo.Empty;
+
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PassiveCanvasEffectiveScaleOff, out var effScale);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PosX, out var posX);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PosY, out var posY);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PassiveCanvasPivotXOff, out var pivotX);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PassiveCanvasPivotYOff, out var pivotY);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.PassiveCanvasZoomOff, out var zoom);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.Width, out var width);
+        _reader.TryReadStruct<float>(canvasEl + Poe2.UiElementTextAndRect.Height, out var height);
+
+        var valid = float.IsFinite(posX) && float.IsFinite(posY)
+            && float.IsFinite(zoom) && zoom is >= 0.03f and <= 3.0f
+            && float.IsFinite(width) && width > 5000f
+            && float.IsFinite(height) && height > 5000f;
+        if (!valid)
+            return PassiveTreeViewportInfo.Empty;
+
+        if (!float.IsFinite(pivotX) || pivotX < 1000f || pivotX > width) pivotX = width * 0.5f;
+        if (!float.IsFinite(pivotY) || pivotY < 1000f || pivotY > height) pivotY = height * 0.5f;
+        if (!float.IsFinite(effScale) || effScale < 0.005f || effScale > 5.0f) effScale = 0f;
+
+        // Read hovered passive tooltip title when tree is open (UiRoot[25].1 or UiRoot[25].3 tooltip container)
+        var tooltipTitle = "";
+        if (treeOpen)
+        {
+            ReadOnlySpan<int> tooltipCandidates = [1, 3];
+            for (int tIdx = 0; tIdx < tooltipCandidates.Length; tIdx++)
+            {
+                var ci = tooltipCandidates[tIdx];
+                if (ci >= cnt) continue;
+                var tipEl = Ptr(cf + (nint)(ci * 8));
+                if (tipEl == 0 || !IsVisible(tipEl)) continue;
+                var tipNodes = CollectVisibleUiTextNodes(tipEl, maxNodes: 24, maxDepth: 4);
+                for (int k = 0; k < tipNodes.Count; k++)
+                {
+                    var txt = tipNodes[k].Text.Trim();
+                    if (txt.Length >= 2 && !string.Equals(txt, "Noto Sans CJK TC", StringComparison.Ordinal))
+                    {
+                        tooltipTitle = txt;
+                        break;
+                    }
+                }
+                if (tooltipTitle.Length > 0) break;
+            }
+        }
+
+        return new PassiveTreeViewportInfo(true, posX, posY, zoom, width, height, tooltipTitle, pivotX, pivotY, effScale);
+    }
+
+    private bool TryReadChildNumPoints(nint containerEl, out int points)
+    {
+        points = 0;
+        if (containerEl == 0) return false;
+        if (!TryFindVisibleElementByName(containerEl, "num_points", maxDepth: 3, maxVisit: 40, out var numNode))
+            return false;
+        var text = ReadUiStdWString(numNode.Address + Poe2.UiElementTextAndRect.TextStdWString);
+        return TryExtractFirstInt(text, out points);
+    }
+
+    private List<UiNode> CollectUiTextNodesIncludingHidden(nint root, int maxNodes, int maxDepth, int maxVisit = 400)
     {
         var results = new List<UiNode>();
         var queue = new Queue<(nint Addr, int Depth, float AbsX, float AbsY)>();
@@ -1867,7 +2634,7 @@ public sealed class Poe2Live
         queue.Enqueue((root, 0, 0f, 0f));
         visited.Add(root);
 
-        while (queue.Count > 0 && visited.Count <= 400 && results.Count < maxNodes)
+        while (queue.Count > 0 && visited.Count <= maxVisit && results.Count < maxNodes)
         {
             var (el, depth, parentX, parentY) = queue.Dequeue();
             var relX = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var rx) && float.IsFinite(rx) ? rx : 0f;
@@ -2565,12 +3332,14 @@ public sealed class Poe2Live
         return false;
     }
 
-    /// <summary>True for "/Monsters/" entities that aren't real fight targets (effects / summons).</summary>
-    private static bool IsNonCombat(string meta) =>
+    /// <summary>True for "/Monsters/" entities that aren't real fight targets (effects / player summons).</summary>
+    public static bool IsNonCombatMonsterMetadata(string meta) =>
         meta.Contains("MonsterMods", StringComparison.Ordinal) ||
-        meta.Contains("Summoned", StringComparison.Ordinal) ||
+        meta.Contains("PlayerSummoned", StringComparison.Ordinal) ||
         meta.Contains("/Daemon/", StringComparison.Ordinal) ||
         meta.Contains("Invisible", StringComparison.Ordinal);
+
+    private static bool IsNonCombat(string meta) => IsNonCombatMonsterMetadata(meta);
 
     /// <summary>Resolve a component address by name via EntityDetails → ComponentLookUp (StdBucket) → ComponentList.</summary>
     private nint ResolveComponent(nint entity, string name)

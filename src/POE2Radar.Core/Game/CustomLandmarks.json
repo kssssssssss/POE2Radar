@@ -22,7 +22,8 @@
     "Metadata/Terrain/Woods/OldForestWoods/Feature/BurnTheWitch_01.tdtx:0-y:4": "Areagne's Hut (Support Gem Level 1 and Flasks)",
     "Metadata/Terrain/Woods/AreaTransitions/OldForestToGrimTangle_02_metatile.tdtx:6-y:2": "The Grim Tangle",
     "Metadata/Terrain/Woods/AreaTransitions/redvale_transition_02_oldforest.tdtx:2-y:4": "The Red Vale",
-    "Metadata/Terrain/Woods/AreaTransitions/OldForest_Clearfell_transition_01.tdtx:4-y:3": "Clearfell"
+    "Metadata/Terrain/Woods/AreaTransitions/OldForest_Clearfell_transition_01.tdtx:4-y:3": "Clearfell",
+    "Metadata/Terrain/Gallows/Act1/1_4/Rooms/entrance_tile": "Clearfell"
   },
   "G1_5": {
     "Metadata/Terrain/Woods/AreaTransitions/redvale_transition_02_redvale.tdtx:1-y:1": "The Grelwood"

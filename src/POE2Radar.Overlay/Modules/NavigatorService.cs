@@ -44,6 +44,7 @@ public sealed class NavigatorService
     private readonly Action<List<(int X, int Y)>?, string?>? _setPathHighlight;
     private readonly double _stuckThresholdMs;
     private readonly HashSet<(int X, int Y)> _blockedCells = new();
+    private int _blockedTerrainRev = -1;
     private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
     private readonly FrontierCommitmentController _frontier = new();
 
@@ -51,6 +52,8 @@ public sealed class NavigatorService
     private byte[]? _wallClearanceCost;
     private int _wallClearanceWidth;
     private int _wallClearanceHeight;
+    private int _wallClearanceRev = -1;
+    private int _cachedTerrainRev = -1;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<(int X, int Y)>? _cachedPath;
@@ -121,6 +124,7 @@ public sealed class NavigatorService
         HashSet<(int X, int Y)>? blockedSnapshot;
         lock (_lock)
         {
+            EnsureBlockedCellsRevLocked(terrain.Revision);
             blockedSnapshot = _blockedCells.Count > 0 ? new HashSet<(int X, int Y)>(_blockedCells) : null;
         }
 
@@ -213,8 +217,10 @@ public sealed class NavigatorService
         {
             _cachedPath = null;
             _cachedPathIdx = 0;
+            _cachedTerrainRev = -1;
             _cachedAtUtc = DateTime.MinValue;
             _blockedCells.Clear();
+            _blockedTerrainRev = -1;
             _knownMapPlanner.Reset();
             _frontier.Reset();
             _hasProgressSample = false;
@@ -447,6 +453,7 @@ public sealed class NavigatorService
 
         lock (_lock)
         {
+            EnsureBlockedCellsRevLocked(terrain.Revision);
             _blockedCells.Add((px, py));
             _blockedCells.Add((blockX, blockY));
             _cachedPath = null;
@@ -466,8 +473,11 @@ public sealed class NavigatorService
 
         lock (_lock)
         {
+            EnsureBlockedCellsRevLocked(terrain.Revision);
+
             if (!forceReplan && _cachedPath is { Count: > 0 } cached
                 && _areaHash == snap.AreaHash
+                && _cachedTerrainRev == terrain.Revision
                 && (destVec - _cachedDest).Length() <= CacheDestTolerance
                 && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs)
             {
@@ -524,7 +534,7 @@ public sealed class NavigatorService
             return null;
         }
 
-        var simplified = AStarPathfinder.SimplifyLos(walkable, terrain.Width, terrain.Height, pr.Points);
+        var simplified = AStarPathfinder.SimplifyLos(walkable, terrain.Width, terrain.Height, pr.Points, maxSegmentGrid: 20, clearanceRadius: 1);
         if (simplified.Count == 0)
         {
             simplified = pr.Points;
@@ -534,6 +544,7 @@ public sealed class NavigatorService
         {
             _cachedPath = simplified;
             _cachedPathIdx = 0;
+            _cachedTerrainRev = terrain.Revision;
             _cachedDest = destVec;
             _cachedAtUtc = now;
         }
@@ -572,6 +583,7 @@ public sealed class NavigatorService
         lock (_lock)
         {
             if (_wallClearanceCost is not null
+                && _wallClearanceRev == terrain.Revision
                 && _wallClearanceWidth == terrain.Width
                 && _wallClearanceHeight == terrain.Height)
             {
@@ -585,6 +597,7 @@ public sealed class NavigatorService
             _wallClearanceCost = computed;
             _wallClearanceWidth = terrain.Width;
             _wallClearanceHeight = terrain.Height;
+            _wallClearanceRev = terrain.Revision;
         }
         return computed;
     }
@@ -681,12 +694,23 @@ public sealed class NavigatorService
         _cachedPath = null;
         _cachedPathIdx = 0;
         _wallClearanceCost = null;
+        _wallClearanceRev = -1;
+        _cachedTerrainRev = -1;
         _cachedAtUtc = DateTime.MinValue;
         _blockedCells.Clear();
+        _blockedTerrainRev = -1;
         _hasProgressSample = false;
         _stuckTier = 0;
         _lastTargetEntityId = 0;
         _frontier.Reset();
+    }
+
+    private void EnsureBlockedCellsRevLocked(int terrainRev)
+    {
+        if (_blockedTerrainRev == terrainRev)
+            return;
+        _blockedCells.Clear();
+        _blockedTerrainRev = terrainRev;
     }
 
     private static bool HasValidTerrain(Poe2Live.TerrainData? terrain)

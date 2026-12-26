@@ -12,15 +12,16 @@ internal static class BuiltInScripts
         ("02_combat_farm.js", CombatFarmScript),
         ("03_self_test.js", SelfTestScript),
         ("04_verify_underlying_apis.js", VerifyUnderlyingApisScript),
+        ..ActionTestScripts.All,
     ];
 
     private const string Act1DeclarativeMissionScript = """
-// 第一章声明式极简任务脚本（魔兽兄弟风格）：只需写明目标，导航/已知内存地图/战斗/拾取/天赋/防卡弹窗全部交由底层引擎执行
-// 支持顶层直呼：KillBoss("...") / NavTo("...") / TalkTo("...") / Interact("...") / EnterZone("...") / LootNearby() / AllocatePassives()
+// 第一章声明式极简任务脚本（魔兽兄弟风格）：只需写明目标，导航/已知内存地图/战斗/拾取/自动回城清包/记忆点激活/天赋/防卡弹窗/掉线自动登录全部交由底层引擎执行
+// 支持顶层直呼：EnsureLoggedIn() / KillBoss("...") / NavTo("...") / TalkTo("...") / Interact("...") / EnterZone("...") / LootNearby() / SellInTown() / AllocatePassives()
 
 const ACT1_MISSION = [
   // ── 河岸 (G1_1)：击杀浮肿米勒 -> 自动拾取 -> 进营地 ──
-  { zone: "G1_1", action: "KillBoss",  target: "Miller|BloatedMiller|浮肿米勒|浮腫米勒", landmark: "Miller|Boss|Arena", milestone: "a1_miller" },
+  { zone: "G1_1", action: "KillBoss",  target: "Miller|BloatedMiller|浮肿米勒|浮腫米勒", landmark: "Miller|Boss|Arena", milestone: "a1_miller", oneWay: true },
   { zone: "G1_1", action: "EnterZone", target: "Clearfell|Encampment|Town|G1_town|皆伐营地|皆伐營地" },
 
   // ── 皆伐营地 (G1_town)：自动检查天赋点 -> 对话交付 -> 出城 ──
@@ -30,18 +31,19 @@ const ACT1_MISSION = [
   { zone: "G1_town", action: "EnterZone", target: "Clearfell|G1_2|皆伐荒野|皆伐" },
 
   // ── 皆伐荒野 (G1_2)：击杀腐烂贝伊拉 (+10%冰抗) -> 前往葛瑞尔林 ──
-  { zone: "G1_2", action: "KillBoss",  target: "Beira|UrchinHag|贝伊拉|貝伊拉|腐烂贝拉", landmark: "Beira|HagWitch|Cold Res", milestone: "a1_beira" },
+  { zone: "G1_2", action: "KillBoss",  target: "Beira|UrchinHagBoss|HagWitch|贝伊拉|貝伊拉|腐烂贝拉", landmark: "Beira|HagWitch|Cold Res", milestone: "a1_beira" },
   { zone: "G1_2", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
 
-  // ── 葛瑞尔林 (G1_4)：交互尸树 -> 进入赤谷或缠绕幽暗 ──
-  { zone: "G1_4", action: "Interact",  target: "CorpseTree|Corpse Tree|尸树|屍樹", milestone: "a1_corpse_tree" },
+  // ── 葛瑞尔林 (G1_4)：尸树与黑衣幽魂/乌娜对话 -> 进入赤谷 ──
+  { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|黑衣幽魂|烏娜", landmark: "Corpse Tree", milestone: "a1_corpse_tree" },
   { zone: "G1_4", action: "EnterZone", target: "RedVale|Red Vale|G1_5|赤谷" },
 
   // ── 赤谷 (G1_5)：击杀锈蚀之王 -> 返回葛瑞尔林 ──
-  { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust", milestone: "a1_rust_king" },
+  { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust|Rustking", milestone: "a1_rust_king" },
   { zone: "G1_5", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
 ];
 
+EnsureLoggedIn(150000);
 RunMission(ACT1_MISSION, { autoPassivesInTown: true });
 """;
 
@@ -104,8 +106,9 @@ function runCampaignLoop() {
 
   while (isRunning()) {
     if (!game.inGame()) {
-      script.setStep("等待进入地图...");
-      if (!game.waitInGame(30000)) { log("等待进图超时"); break; }
+      script.setStep("检测到未在游戏内，触发自动登录...");
+      game.ensureLoggedIn(150000);
+      if (!game.inGame() && !game.waitInGame(30000)) { log("自动登录/等待进图超时"); sleep(2000); continue; }
     }
 
     if ((typeof player.isDead === "function" && player.isDead()) ||
@@ -292,7 +295,11 @@ combat.setAutoRules(true);
 log("自动战斗脚本启动 (dryRun=" + script.isDryRun() + ")");
 
 while (isRunning()) {
-  if (!game.inGame()) { sleep(500); continue; }
+  if (!game.inGame()) {
+    game.ensureLoggedIn(150000);
+    sleep(500);
+    continue;
+  }
 
   const monsters = world.findMonsters(SEARCH_RADIUS);
   if (monsters.length > 0) {

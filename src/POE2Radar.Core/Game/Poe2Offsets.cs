@@ -251,13 +251,15 @@ public static class Poe2
         public const int DisableDefaultStats = 0x24; // (IDA) byte
     }
 
-    /// <summary>Targetable component. Byte setter: sub_1417263A0 (IDA).</summary>
+    /// <summary>Targetable component. Live-validated 2026-12-22 on G1_town (7/7 exact match):
+    /// +0x69 == 1 on active Una/Waypoint/open AreaTransition #18, and == 0 on phase ghosts UnaAfterIronCount/UnaVisitedAct2 and closed gates #16/#17.
+    /// (Legacy IDA .ot setter offset 0x18 pointed into the runtime vtable pointer 0x7FF7..., always reading non-zero.)</summary>
     public static class Targetable
     {
-        public const int Attackable     = 0x17; // (IDA) byte
-        public const int IsTargetable   = 0x18; // (IDA) byte
-        public const int ForceTarget    = 0x19; // (IDA) byte
-        public const int NoHighlight    = 0x1A; // (IDA) byte
+        public const int Attackable     = 0x17; // (IDA .ot) byte
+        public const int IsTargetable   = 0x69; // ✓ live validated 2026-12-22 (1 = targetable/interactive, 0 = hidden/closed)
+        public const int ForceTarget    = 0x19; // (IDA .ot) byte
+        public const int NoHighlight    = 0x1A; // (IDA .ot) byte
     }
 
     /// <summary>Pathfinding component. Int setter: sub_141CBD6E0 (IDA).</summary>
@@ -269,11 +271,19 @@ public static class Poe2
         public const int MaintainHeight  = 0xE8; // (IDA) byte
     }
 
-    /// <summary>AreaTransition component. Float setter: sub_141CD2AA0 (IDA).</summary>
+    /// <summary>AreaTransition component. Float setter: sub_141CD2AA0 (IDA); WorldAreaPtr live-validated 2026-12-21.</summary>
     public static class AreaTransitionComponent
     {
         public const int GracePeriod    = 0x18; // (IDA) float
         public const int TeleportDelay  = 0x1C; // (IDA) float
+        public const int WorldAreaPtr   = 0x48; // ✓ live validated -> destination WorldArea row (+0x00 Code UTF-16 ptr, +0x08 Name UTF-16 ptr)
+    }
+
+    /// <summary>WorldArea DAT row layout (AreaInfo &amp; AreaTransition+0x48 target). ✓ live validated 2026-12-21.</summary>
+    public static class WorldAreaRow
+    {
+        public const int CodePtr = 0x00; // ✓ UTF-16 zone code (e.g. "G1_2", "G1_town")
+        public const int NamePtr = 0x08; // ✓ UTF-16 localized zone name (e.g. "皆伐", "皆伐營地")
     }
 
     /// <summary>InteractionAction component. Byte/Int/Float setters (IDA).</summary>
@@ -414,6 +424,15 @@ public static class Poe2
         public const int Height                 = 0x274; // ✓ live validated
         public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
         public const int NpcDialogPanelIndex    = 24;    // ✓ live validated 2026-12-18 (rootChildIndex=24, NPC "Una" dialog)
+        public const int PassiveTreePanelIndex         = 25;    // ✓ live validated 2026-12-21 (rootChildIndex=25, "天賦技能")
+        public const int PassiveCanvasChildIdx         = 2;     // ✓ live validated 2026-12-21 (UiRoot[25].2, pos=Pan, +0x108/+0x10C=Pivot, +0x118=Zoom, size=37115x37150)
+        public const int PassiveCanvasEffectiveScaleOff = 0x0F8; // ✓ live validated 2026-12-21 (float uiToClient*Zoom, e.g. 0.675*0.16=0.108)
+        public const int PassiveCanvasPivotXOff        = 0x108; // ✓ live validated 2026-12-21 (float 18557.875 == Width/2, world (0,0) canvas anchor X)
+        public const int PassiveCanvasPivotYOff        = 0x10C; // ✓ live validated 2026-12-21 (float 18575.045 == Height/2, world (0,0) canvas anchor Y)
+        public const int PassiveCanvasZoomOff          = 0x118; // ✓ live validated 2026-12-21 (float 0.160 at default zoom)
+        public const int InventoryPanelIndex           = 36;    // ✓ live validated 2026-12-24 (UiRoot[36], "背包", client_area=[36.2], 12x5 grid=[36.5.39], gold=[36.5.6.1])
+        public const int NpcBuyWindowIndex             = 86;    // ✓ live validated 2026-12-24 (UiRoot[86], "NPCBuyWindow" vendor buy/sell panel)
+        public const int HudPanelIndex          = 103;   // ✓ live validated 2026-12-21 (UiRoot[103] -> available_points_button / num_points)
         public const int QuestTrackerPanelIndex = 7;     // ✓ live validated (rootChildIndex=7 quests_display_pages_root)
         public const int ResurrectPanelIndex    = -1;    // dynamic visible UiRoot scan when dead; set >= 0 if pinned
     }

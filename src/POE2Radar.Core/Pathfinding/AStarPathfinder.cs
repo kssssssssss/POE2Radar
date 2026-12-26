@@ -5,7 +5,7 @@ namespace POE2Radar.Core.Pathfinding;
 public static class AStarPathfinder
 {
     public readonly record struct PathResult(List<(int X, int Y)> Points, float GridDistance, int NodesVisited);
-    public readonly record struct PartialPathResult(PathResult Path, bool ReachedGoal);
+    public readonly record struct PartialPathResult(PathResult Path, bool ReachedGoal, bool IsGateBridge = false);
 
     private const float DiagonalCost = 1.41421356f;
 
@@ -150,8 +150,38 @@ public static class AStarPathfinder
                 allowPartial: true,
                 goalSnapRadius: Math.Max(32, goalSnapRadius / scale));
 
-            if (coarseRes is not { Path.Points.Count: > 0 } cr)
+            // Gate/Barricade Bridge Discovery: when a closed dynamic door/barricade (e.g. ConquerorsBlocker)
+            // disconnects the player's component from the goal's component, Euclidean partial A* either returns
+            // null (when already standing at the cliff closest to the goal) or pulls toward a dead-end cliff
+            // and oscillates when the blocker streams in/out of AOI.
+            // Detect the narrowest thin-wall bridge (<= 32 grid cells) between Comp(start) and Comp(goal) and
+            // route straight to the approach side of that gate instead.
+            var isGateBridge = false;
+            PartialPathResult cr;
+            if (coarseRes is { ReachedGoal: true, Path.Points.Count: > 0 } directCoarse)
+            {
+                cr = directCoarse;
+            }
+            else if (TryFindComponentBridge(cWalk, cw, ch, csx, csy, cgx, cgy, maxGapCoarseCells: 8, out var bridgeAx, out var bridgeAy)
+                && FindPathInternal(
+                    cWalk, cw, ch, csx, csy, bridgeAx, bridgeAy,
+                    hasDanger ? cDanger : null,
+                    dangerWeight,
+                    maxNodes: Math.Max(cTotal, 250_000),
+                    allowPartial: false,
+                    goalSnapRadius: 8) is { ReachedGoal: true, Path.Points.Count: > 0 } br)
+            {
+                cr = br;
+                isGateBridge = true;
+            }
+            else if (coarseRes is { Path.Points.Count: > 0 } partialCoarse)
+            {
+                cr = partialCoarse;
+            }
+            else
+            {
                 return null;
+            }
 
             // Lift coarse path back to exact 1x1 walkable coordinates
             var lifted = new List<(int X, int Y)>(cr.Path.Points.Count + 2) { (startX, startY) };
@@ -164,7 +194,7 @@ public static class AStarPathfinder
                 if (lifted[^1] != (lx, ly))
                     lifted.Add((lx, ly));
             }
-            if (cr.ReachedGoal && lifted[^1] != (goalX, goalY))
+            if (!isGateBridge && cr.ReachedGoal && lifted[^1] != (goalX, goalY))
                 lifted.Add((goalX, goalY));
 
             // Stitch any local 1x1 gaps between consecutive lifted points (or refine the near segment)
@@ -178,7 +208,8 @@ public static class AStarPathfinder
                 gridDist += MathF.Sqrt(dx * dx + dy * dy);
             }
 
-            return new PartialPathResult(new PathResult(refined, gridDist, cr.Path.NodesVisited), cr.ReachedGoal);
+            var reachedFinal = cr.ReachedGoal && !isGateBridge;
+            return new PartialPathResult(new PathResult(refined, gridDist, cr.Path.NodesVisited), reachedFinal, isGateBridge);
         }
         finally
         {
@@ -219,6 +250,136 @@ public static class AStarPathfinder
         for (var i = anchorIdx + 1; i < coarseLifted.Count; i++)
             combined.Add(coarseLifted[i]);
         return combined;
+    }
+
+    /// <summary>
+    /// Finds the narrowest thin-wall bridge (closed door, caravan barricade, boss gate) separating the
+    /// start connected component from the goal connected component on the 4x coarse grid.
+    /// Returns the coarse cell on the player's side of that bridge so the agent approaches the real
+    /// chokepoint rather than walking into a Euclidean dead-end cliff facing the goal.
+    /// </summary>
+    private static bool TryFindComponentBridge(
+        byte[] cWalk,
+        int cw,
+        int ch,
+        int csx,
+        int csy,
+        int cgx,
+        int cgy,
+        int maxGapCoarseCells,
+        out int bridgeAx,
+        out int bridgeAy)
+    {
+        bridgeAx = csx;
+        bridgeAy = csy;
+        var total = cw * ch;
+        if (total <= 0) return false;
+
+        if (cWalk[csy * cw + csx] == 0)
+            (csx, csy) = NearestWalkable(cWalk, cw, ch, csx, csy, minValue: 1, maxRadius: 8);
+        if (cWalk[cgy * cw + cgx] == 0)
+            (cgx, cgy) = NearestWalkable(cWalk, cw, ch, cgx, cgy, minValue: 1, maxRadius: 32);
+        if (cWalk[csy * cw + csx] == 0 || cWalk[cgy * cw + cgx] == 0)
+            return false;
+
+        var comp = ArrayPool<byte>.Shared.Rent(total);
+        var queue = ArrayPool<int>.Shared.Rent(total);
+        try
+        {
+            Array.Clear(comp, 0, total);
+
+            void Flood(int sx, int sy, byte tag)
+            {
+                ReadOnlySpan<int> dxs = [1, -1, 0, 0];
+                ReadOnlySpan<int> dys = [0, 0, 1, -1];
+                var sIdx = sy * cw + sx;
+                if (comp[sIdx] != 0) return;
+                int qh = 0, qt = 0;
+                comp[sIdx] = tag;
+                queue[qt++] = sIdx;
+                while (qh < qt)
+                {
+                    var cur = queue[qh++];
+                    var x = cur % cw;
+                    var y = cur / cw;
+                    for (int d = 0; d < 4; d++)
+                    {
+                        var nx = x + dxs[d];
+                        var ny = y + dys[d];
+                        if ((uint)nx >= (uint)cw || (uint)ny >= (uint)ch) continue;
+                        var ni = ny * cw + nx;
+                        if (comp[ni] != 0 || cWalk[ni] == 0) continue;
+                        comp[ni] = tag;
+                        queue[qt++] = ni;
+                    }
+                }
+            }
+
+            Flood(csx, csy, 1);
+            if (comp[cgy * cw + cgx] == 1)
+                return false; // Already connected on 4-conn coarse grid
+            Flood(cgx, cgy, 2);
+
+            var maxGap = Math.Clamp(maxGapCoarseCells, 2, 12);
+            var maxGapSq = maxGap * maxGap;
+            var bestGapSq = int.MaxValue;
+            var bestTieDist = float.MaxValue;
+            var found = false;
+
+            for (int y = 0; y < ch; y++)
+            {
+                var row = y * cw;
+                for (int x = 0; x < cw; x++)
+                {
+                    var idx = row + x;
+                    if (comp[idx] != 1) continue;
+
+                    // Only inspect boundary cells of Comp 1 adjacent to a wall
+                    var isBoundary = (x > 0 && cWalk[idx - 1] == 0)
+                        || (x + 1 < cw && cWalk[idx + 1] == 0)
+                        || (y > 0 && cWalk[idx - cw] == 0)
+                        || (y + 1 < ch && cWalk[idx + cw] == 0);
+                    if (!isBoundary) continue;
+
+                    var y0 = Math.Max(0, y - maxGap);
+                    var y1 = Math.Min(ch - 1, y + maxGap);
+                    var x0 = Math.Max(0, x - maxGap);
+                    var x1 = Math.Min(cw - 1, x + maxGap);
+                    for (int ny = y0; ny <= y1; ny++)
+                    {
+                        var dy = ny - y;
+                        var dySq = dy * dy;
+                        if (dySq > bestGapSq) continue;
+                        var nRow = ny * cw;
+                        for (int nx = x0; nx <= x1; nx++)
+                        {
+                            if (comp[nRow + nx] != 2) continue;
+                            var dx = nx - x;
+                            var dSq = dx * dx + dySq;
+                            if (dSq > maxGapSq || dSq > bestGapSq) continue;
+
+                            var tieDist = MathF.Sqrt((x - csx) * (float)(x - csx) + (y - csy) * (float)(y - csy))
+                                + MathF.Sqrt((nx - cgx) * (float)(nx - cgx) + (ny - cgy) * (float)(ny - cgy));
+                            if (dSq < bestGapSq || (dSq == bestGapSq && tieDist < bestTieDist))
+                            {
+                                bestGapSq = dSq;
+                                bestTieDist = tieDist;
+                                bridgeAx = x;
+                                bridgeAy = y;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return found;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(comp);
+            ArrayPool<int>.Shared.Return(queue);
+        }
     }
 
     private static PartialPathResult? FindPathInternal(byte[] walkable, int width, int height,
@@ -640,7 +801,7 @@ public static class AStarPathfinder
     }
 
     public static List<(int X, int Y)> SimplifyLos(byte[] walkable, int width, int height,
-        List<(int X, int Y)> points, int maxSegmentGrid = 28)
+        List<(int X, int Y)> points, int maxSegmentGrid = 28, int clearanceRadius = 0)
     {
         if (points is null || points.Count == 0) return [];
         if (points.Count <= 2) return new List<(int X, int Y)>(points);
@@ -662,10 +823,31 @@ public static class AStarPathfinder
                 var dy = cand.Y - cur.Y;
                 if ((long)dx * dx + (long)dy * dy > maxDistSq) continue;
 
-                if (HasLineOfSight(walkable, width, height, cur.X, cur.Y, cand.X, cand.Y))
+                var ok = clearanceRadius > 0
+                    ? HasClearLineOfSight(walkable, width, height, cur.X, cur.Y, cand.X, cand.Y, clearanceRadius)
+                    : HasLineOfSight(walkable, width, height, cur.X, cur.Y, cand.X, cand.Y);
+                if (ok)
                 {
                     next = j;
                     break;
+                }
+            }
+
+            // Narrow doorway fallback when clearanceRadius > 0 rejected every skip
+            if (clearanceRadius > 0 && next == idx + 1)
+            {
+                for (var j = points.Count - 1; j > idx + 1; j--)
+                {
+                    var cand = points[j];
+                    var dx = cand.X - cur.X;
+                    var dy = cand.Y - cur.Y;
+                    if ((long)dx * dx + (long)dy * dy > maxDistSq) continue;
+
+                    if (HasLineOfSight(walkable, width, height, cur.X, cur.Y, cand.X, cand.Y))
+                    {
+                        next = j;
+                        break;
+                    }
                 }
             }
 

@@ -353,6 +353,7 @@ WriteStartupLog(startupLogPath, $"[BOOT] Loading AutoLogin config from {sharedCo
 using var sharedAutoLogin = new AutoLoginService(
     AutoLoginConfig.Load(Path.Combine(sharedConfigDir, "auto_login.json")),
     new LiveAutoLoginHost());
+string? pendingResumeScript = null;
 
 while (!exitRequested)
 {
@@ -437,19 +438,35 @@ while (!exitRequested)
 
     WriteStartupLog(startupLogPath, "[BOOT] Creating RadarApp (OverlayWindow + Direct2D + ApiServer)...");
     bool processExited;
+    string? scriptBeforeExit;
     using (var app = new RadarApp(processHandle, reader, slot, sharedAutoLogin, qaOptions.QaTestMode ? qaOptions : null))
     {
         activeApp = app;
+        if (!string.IsNullOrWhiteSpace(pendingResumeScript))
+        {
+            app.ScheduleAutoResumeScript(pendingResumeScript);
+            pendingResumeScript = null;
+        }
         WriteStartupLog(startupLogPath, "[BOOT] RadarApp ready; entering main loop.");
         app.Run();
         processExited = app.ProcessExited;
+        scriptBeforeExit = app.ScriptNameBeforeProcessExit;
         activeApp = null;
     }
 
     if (processExited && !exitRequested && !qaOptions.QaTestMode)
     {
+        if (!string.IsNullOrWhiteSpace(scriptBeforeExit))
+            pendingResumeScript = scriptBeforeExit;
         WriteStartupLog(startupLogPath, $"[BOOT] Attached PoE2 (PID {processHandle.ProcessId}) exited; auto-reattaching when PoE2 restarts...");
         Console.WriteLine($"PoE2 (PID {processHandle.ProcessId}) exited — returning to Standby Launcher to auto-reattach...");
+        var autoCfg = sharedAutoLogin.GetSafeConfig();
+        if (autoCfg.HasPassword && !sharedAutoLogin.GetStatus().Running)
+        {
+            var (alOk, alErr, _) = sharedAutoLogin.Start(dryRun: false);
+            WriteStartupLog(startupLogPath, $"[BOOT] Auto-triggered AutoLogin after PoE2 exit (ok={alOk}, err={alErr}, resumeScript={pendingResumeScript ?? "none"})");
+            Console.WriteLine($"[AUTO-LOGIN] 检测到游戏退出，已自动启动重连登录 (ok={alOk}, resume={pendingResumeScript ?? "none"})");
+        }
         Thread.Sleep(500);
         continue;
     }

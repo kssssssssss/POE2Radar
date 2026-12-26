@@ -25,6 +25,8 @@ public sealed class LootApi
     private uint _blacklistAreaHash;
     private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.OrdinalIgnoreCase);
     private int _totalPickedCount;
+    private int _consecutiveFullBagRejects;
+    private bool _inventoryFullLatched;
 
     internal LootApi(
         ScriptHostContext ctx,
@@ -72,10 +74,56 @@ public sealed class LootApi
         }).ToArray();
     }
 
+    public bool isInventoryFull()
+    {
+        var s = _ctx.Snap();
+        if (s.InventoryUi is { IsInventoryOpen: true } inv)
+        {
+            if (inv.OccupiedCells >= 54)
+            {
+                _inventoryFullLatched = true;
+                return true;
+            }
+            if (inv.HasItemScan && inv.OccupiedCells < 48)
+            {
+                _inventoryFullLatched = false;
+                _consecutiveFullBagRejects = 0;
+                return false;
+            }
+        }
+        return _inventoryFullLatched || _consecutiveFullBagRejects >= 3;
+    }
+
+    public object inventoryInfo()
+    {
+        var inv = _ctx.Snap().InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
+        return new
+        {
+            isOpen = inv.IsInventoryOpen,
+            vendorOpen = inv.IsVendorWindowOpen,
+            gold = inv.Gold,
+            occupiedCells = inv.OccupiedCells,
+            freeCells = inv.FreeCells,
+            totalCells = inv.TotalCells,
+            itemCount = inv.Items.Count,
+            hasPortalButton = inv.PortalHudButton.HasValue,
+            consecutiveRejects = _consecutiveFullBagRejects,
+            isFull = isInventoryFull(),
+        };
+    }
+
+    public void resetFullBagFlag()
+    {
+        _inventoryFullLatched = false;
+        _consecutiveFullBagRejects = 0;
+    }
+
+    public void markInventoryFull() => _inventoryFullLatched = true;
+
     public object pickupNearby(IDictionary<string, object?>? opts = null)
     {
         if (!_ctx.AllowSideEffect("loot.pickupNearby", "ground item / gold / currency pickup"))
-            return new { picked = 0, skipped = 0, reason = "blocked_by_qa_guard", items = Array.Empty<string>() };
+            return new { picked = 0, skipped = 0, inventoryFull = isInventoryFull(), reason = "blocked_by_qa_guard", items = Array.Empty<string>() };
         var maxDist = ScriptHostContext.OptDouble(opts, "maxDist", 50);
         var maxItems = ScriptHostContext.OptInt(opts, "maxItems", 6);
         var dangerRadius = ScriptHostContext.OptDouble(opts, "dangerRadius", 28);
@@ -85,10 +133,11 @@ public sealed class LootApi
         var pickupGems = ScriptHostContext.OptBool(opts, "gems", true);
         var pickupEquipment = ScriptHostContext.OptBool(opts, "equipment", true);
         var pickupFlasks = ScriptHostContext.OptBool(opts, "flasks", true);
+        var ignoreFullBag = ScriptHostContext.OptBool(opts, "ignoreFullBag", false);
 
         var s0 = _ctx.Snap();
         if (!s0.InGame || _player.isDead())
-            return new { picked = 0, skipped = 0, reason = "not_alive", items = Array.Empty<string>() };
+            return new { picked = 0, skipped = 0, inventoryFull = isInventoryFull(), reason = "not_alive", items = Array.Empty<string>() };
 
         ResetBlacklistOnAreaChange(s0.AreaHash);
 
@@ -101,39 +150,74 @@ public sealed class LootApi
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             var s = _ctx.Snap();
             if (!s.InGame || s.AreaHash != s0.AreaHash)
-                return new { picked = pickedNames.Count, skipped, reason = "zone_changed", items = pickedNames.ToArray() };
+                return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "zone_changed", items = pickedNames.ToArray() };
             if (_player.isDead() || _world.inHazard())
-                return new { picked = pickedNames.Count, skipped, reason = "danger_abort", items = pickedNames.ToArray() };
+                return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "danger_abort", items = pickedNames.ToArray() };
             if (dangerRadius > 0 && _world.findMonsters(dangerRadius).Length > 0)
-                return new { picked = pickedNames.Count, skipped, reason = "monsters_nearby", items = pickedNames.ToArray() };
+                return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "monsters_nearby", items = pickedNames.ToArray() };
 
-            var candidates = CollectLootCandidates(maxDist, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, onlyPickupable: true);
-            var target = candidates.FirstOrDefault(c => !_failedAttempts.TryGetValue(c.Key, out var fails) || fails < 2);
+            // When backpack is already latched full, still allow Gold & QuestItems, but suppress bulky items
+            // so the bot never spams ground equipment clicks instead of TPing to town to sell.
+            var fullNow = !ignoreFullBag && isInventoryFull();
+            var effGold = pickupGold;
+            var effCurrency = fullNow ? false : pickupCurrency;
+            var effGems = fullNow ? false : pickupGems;
+            var effEquip = fullNow ? false : pickupEquipment;
+            var effFlasks = fullNow ? false : pickupFlasks;
+
+            var candidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
+            var target = candidates.FirstOrDefault(c => !IsBlacklisted(c));
             if (target is null)
                 break;
 
             if (target.HasScreenRect)
             {
                 if (!_ctx.EnsureInputReady($"loot click {target.DisplayName} @ ({target.ScreenX},{target.ScreenY})", needsMouse: true))
-                    return new { picked = pickedNames.Count, skipped, reason = "not_focused", items = pickedNames.ToArray() };
+                    return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "not_focused", items = pickedNames.ToArray() };
 
                 _ctx.Log($"[LOOT] 拾取 [{target.Classified.CategoryZh}] {target.DisplayName} (prio={target.Classified.Priority})");
                 _input.click(target.ScreenX, target.ScreenY, "LMB", 55);
-                pickedNames.Add(target.DisplayName);
-                _totalPickedCount++;
 
                 if (_ctx.DryRun)
-                    return new { picked = pickedNames.Count, skipped, reason = "dry_run_preview", items = pickedNames.ToArray() };
+                {
+                    pickedNames.Add(target.DisplayName);
+                    _totalPickedCount++;
+                    return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "dry_run_preview", items = pickedNames.ToArray() };
+                }
 
                 _ctx.Sleep(280);
 
-                // Verify label vanished; if still present at same rect, increment failure count (prevents full-bag infinite loop)
-                var stillThere = CollectLootCandidates(maxDist, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, onlyPickupable: true)
-                    .Any(c => string.Equals(c.Key, target.Key, StringComparison.OrdinalIgnoreCase));
+                // Closed-loop verification: ONLY count as picked when the ground label actually disappeared.
+                // Check address, quantized spatial+text key, and nearby same-name label so PoE2 label
+                // reallocation/jiggle on a full bag can never bypass the blacklist.
+                var afterCandidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
+                var stillThere = afterCandidates.Any(c =>
+                    string.Equals(c.Key, target.Key, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.StableKey, target.StableKey, StringComparison.OrdinalIgnoreCase)
+                    || (c.HasScreenRect
+                        && string.Equals(c.DisplayName, target.DisplayName, StringComparison.OrdinalIgnoreCase)
+                        && Math.Abs(c.ScreenX - target.ScreenX) <= 64
+                        && Math.Abs(c.ScreenY - target.ScreenY) <= 64));
                 if (stillThere)
                 {
-                    _failedAttempts[target.Key] = _failedAttempts.TryGetValue(target.Key, out var f) ? f + 1 : 1;
+                    RecordFailedAttempt(target);
                     skipped++;
+                    if (target.Classified.Kind != LootKind.Gold)
+                    {
+                        _consecutiveFullBagRejects++;
+                        if (_consecutiveFullBagRejects >= 3)
+                        {
+                            _inventoryFullLatched = true;
+                            _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击地面物品 \"{target.DisplayName}\" 均未能拾取，判定背包已满，停止重试并准备回城出售");
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    pickedNames.Add(target.DisplayName);
+                    _totalPickedCount++;
+                    _consecutiveFullBagRejects = 0;
                 }
             }
             else
@@ -149,7 +233,7 @@ public sealed class LootApi
                         ["label"] = $"Loot {target.DisplayName}",
                     });
                     if (_ctx.DryRun)
-                        return new { picked = pickedNames.Count, skipped, reason = "dry_run_approach", items = pickedNames.ToArray() };
+                        return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "dry_run_approach", items = pickedNames.ToArray() };
                     _ctx.Sleep(220);
                 }
 
@@ -167,26 +251,73 @@ public sealed class LootApi
                     {
                         _ctx.Log($"[LOOT] 点击拾取 [{target.Classified.CategoryZh}] {target.DisplayName}");
                         _input.click(sp.screenX, sp.screenY, "LMB", 55);
-                        pickedNames.Add(target.DisplayName);
-                        _totalPickedCount++;
+                        if (_ctx.DryRun)
+                        {
+                            pickedNames.Add(target.DisplayName);
+                            _totalPickedCount++;
+                            return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "dry_run_preview", items = pickedNames.ToArray() };
+                        }
                         _ctx.Sleep(260);
+
+                        var entityStillPresent = target.EntityId != 0
+                            && _ctx.Snap().Entities.Any(e => e.Id == target.EntityId);
+                        if (entityStillPresent)
+                        {
+                            RecordFailedAttempt(target);
+                            skipped++;
+                            _consecutiveFullBagRejects++;
+                            if (_consecutiveFullBagRejects >= 3)
+                            {
+                                _inventoryFullLatched = true;
+                                _ctx.Log($"[LOOT] 连续 {_consecutiveFullBagRejects} 次点击掉落实体 \"{target.DisplayName}\" 仍在地面，判定背包已满，准备回城出售");
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            pickedNames.Add(target.DisplayName);
+                            _totalPickedCount++;
+                            _consecutiveFullBagRejects = 0;
+                        }
                     }
-                    _failedAttempts[target.Key] = _failedAttempts.TryGetValue(target.Key, out var f) ? f + 1 : 1;
+                    else
+                    {
+                        RecordFailedAttempt(target);
+                        skipped++;
+                    }
                 }
             }
         }
 
+        var invFull = isInventoryFull();
         return new
         {
             picked = pickedNames.Count,
             skipped,
             totalSessionPicked = _totalPickedCount,
-            reason = pickedNames.Count > 0 ? "picked" : "none_nearby",
+            inventoryFull = invFull,
+            reason = pickedNames.Count > 0 ? "picked" : (invFull ? "inventory_full" : "none_nearby"),
             items = pickedNames.ToArray(),
         };
     }
 
     public void clearBlacklist() => _failedAttempts.Clear();
+
+    private bool IsBlacklisted(LootCandidate c)
+    {
+        if (_failedAttempts.TryGetValue(c.Key, out var f1) && f1 >= 2)
+            return true;
+        if (!string.IsNullOrEmpty(c.StableKey) && _failedAttempts.TryGetValue(c.StableKey, out var f2) && f2 >= 2)
+            return true;
+        return false;
+    }
+
+    private void RecordFailedAttempt(LootCandidate c)
+    {
+        _failedAttempts[c.Key] = _failedAttempts.TryGetValue(c.Key, out var f1) ? f1 + 1 : 1;
+        if (!string.IsNullOrEmpty(c.StableKey) && !string.Equals(c.StableKey, c.Key, StringComparison.OrdinalIgnoreCase))
+            _failedAttempts[c.StableKey] = _failedAttempts.TryGetValue(c.StableKey, out var f2) ? f2 + 1 : 1;
+    }
 
     private void ResetBlacklistOnAreaChange(uint areaHash)
     {
@@ -199,6 +330,7 @@ public sealed class LootApi
 
     private sealed record LootCandidate(
         string Key,
+        string StableKey,
         string Source,
         ClassifiedLoot Classified,
         string DisplayName,
@@ -207,7 +339,8 @@ public sealed class LootApi
         int ScreenY,
         float GridX,
         float GridY,
-        float Dist);
+        float Dist,
+        uint EntityId = 0);
 
     private List<LootCandidate> CollectLootCandidates(
         double maxDist,
@@ -243,8 +376,9 @@ public sealed class LootApi
                 var key = $"lbl:{lb.Address:X}";
                 if (!seenKeys.Add(key)) continue;
                 var display = !string.IsNullOrWhiteSpace(lb.Text) ? lb.Text : ScriptHostContext.ShortName(lb.Metadata);
+                var stableKey = $"lbltxt:{display.Trim()}@{(int)Math.Round(cx / 32.0)}:{(int)Math.Round(cy / 32.0)}";
                 var screenCenterDist = MathF.Sqrt((cx - winW * 0.5f) * (cx - winW * 0.5f) + (cy - winH * 0.45f) * (cy - winH * 0.45f)) / 40f;
-                list.Add(new LootCandidate(key, "label", cls, display, true, s.WindowX + cx, s.WindowY + cy, s.PlayerGrid.X, s.PlayerGrid.Y, screenCenterDist));
+                list.Add(new LootCandidate(key, stableKey, "label", cls, display, true, s.WindowX + cx, s.WindowY + cy, s.PlayerGrid.X, s.PlayerGrid.Y, screenCenterDist));
             }
         }
 
@@ -266,7 +400,7 @@ public sealed class LootApi
             var key = $"ent:{e.Id}";
             if (!seenKeys.Add(key)) continue;
             var display = ScriptHostContext.ShortName(e.Metadata);
-            list.Add(new LootCandidate(key, "entity", cls, string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display, false, 0, 0, e.Grid.X, e.Grid.Y, dist));
+            list.Add(new LootCandidate(key, key, "entity", cls, string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display, false, 0, 0, e.Grid.X, e.Grid.Y, dist, e.Id));
         }
 
         list.Sort((a, b) =>

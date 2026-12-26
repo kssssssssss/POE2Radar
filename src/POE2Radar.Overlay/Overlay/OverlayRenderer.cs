@@ -358,53 +358,83 @@ public sealed class OverlayRenderer : IDisposable
 
     private void DrawGroundWaypoints(ID2D1RenderTarget rt, RenderContext ctx)
     {
-        if (ctx.CameraMatrix is not { } m || ctx.PathPoints is not { Count: >= 2 } pp) return;
+        if (ctx.CameraMatrix is not { Length: >= 16 } m || ctx.PathPoints is not { Count: >= 2 } pp) return;
         float W = ctx.WindowWidth, H = ctx.WindowHeight;
         var ratio = Poe2.WorldToGridRatio;
         var pathBrush = _bTrans!;
+        var wz = float.IsFinite(ctx.PlayerWorldZ) ? ctx.PlayerWorldZ : 0f;
+        var player = ctx.PlayerGrid;
 
-        // Draw every Nth point as a ground marker (skip dense points for perf)
-        var step = Math.Max(1, pp.Count / 40);
-        NumVec2? prevScreen = null;
-
-        for (var i = 0; i < pp.Count; i += step)
+        bool TryProjectGround(float gx, float gy, out NumVec2 sp)
         {
-            var wx = pp[i].X * ratio;
-            var wy = pp[i].Y * ratio;
-            float wz = 0;
-
+            var wx = gx * ratio;
+            var wy = gy * ratio;
             var cw = wx * m[3] + wy * m[7] + wz * m[11] + m[15];
-            if (cw <= 0.001f) continue;
+            if (!(cw > 0.001f)) { sp = default; return false; }
             var cx = wx * m[0] + wy * m[4] + wz * m[8] + m[12];
             var cy = wx * m[1] + wy * m[5] + wz * m[9] + m[13];
             var sx = (cx / cw / 2f + 0.5f) * W;
             var sy = (0.5f - cy / cw / 2f) * H;
-            if (sx < -50 || sx > W + 50 || sy < -50 || sy > H + 50) continue;
-
-            var sp = new NumVec2(sx, sy);
-
-            if (prevScreen.HasValue)
-                rt.DrawLine(prevScreen.Value, sp, pathBrush, 2f);
-
-            var dotR = i == pp.Count - 1 || i >= pp.Count - step ? 6f : 3f;
-            rt.FillEllipse(new Ellipse(sp, dotR, dotR), pathBrush);
-            prevScreen = sp;
+            if (!float.IsFinite(sx) || !float.IsFinite(sy)) { sp = default; return false; }
+            sp = new NumVec2(sx, sy);
+            return true;
         }
 
-        // Draw destination marker larger
-        var last = pp[^1];
-        var lwx = last.X * ratio; var lwy = last.Y * ratio;
-        var lcw = lwx * m[3] + lwy * m[7] + m[15];
-        if (lcw > 0.001f)
+        // Draw continuous world-space navigation ribbon along the active simplified route (never skip corners!)
+        NumVec2? prevScreen = null;
+        bool prevNearViewport = false;
+        var ribbonWidth = Math.Clamp(ctx.Radar?.PathWidth ?? 2.8f, 2.0f, 5.0f);
+
+        for (var i = 0; i < pp.Count; i++)
         {
-            var lsx = (lwx * m[0] + lwy * m[4] + m[12]) / lcw / 2f + 0.5f;
-            var lsy = 0.5f - (lwx * m[1] + lwy * m[5] + m[13]) / lcw / 2f;
-            var destP = new NumVec2(lsx * W, lsy * H);
-            if (destP.X > 0 && destP.X < W && destP.Y > 0 && destP.Y < H)
+            var pt = pp[i];
+            var dx = pt.X - player.X;
+            var dy = pt.Y - player.Y;
+            // Only project segments within local camera visibility horizon (~180 grid cells)
+            if (dx * dx + dy * dy > 180f * 180f && i != pp.Count - 1)
             {
-                rt.DrawEllipse(new Ellipse(destP, 10f, 10f), pathBrush, 2f);
-                rt.FillEllipse(new Ellipse(destP, 5f, 5f), pathBrush);
+                prevScreen = null;
+                prevNearViewport = false;
+                continue;
             }
+
+            if (!TryProjectGround(pt.X, pt.Y, out var sp))
+            {
+                prevScreen = null;
+                prevNearViewport = false;
+                continue;
+            }
+
+            var inBounds = sp.X >= -320 && sp.X <= W + 320 && sp.Y >= -320 && sp.Y <= H + 320;
+            if (prevScreen.HasValue && (inBounds || prevNearViewport))
+                rt.DrawLine(prevScreen.Value, sp, pathBrush, ribbonWidth);
+
+            if (sp.X >= -20 && sp.X <= W + 20 && sp.Y >= -20 && sp.Y <= H + 20)
+            {
+                var dotR = i == pp.Count - 1 ? 6f : 3.2f;
+                rt.FillEllipse(new Ellipse(sp, dotR, dotR), pathBrush);
+            }
+
+            prevScreen = sp;
+            prevNearViewport = inBounds;
+        }
+
+        // Draw active Pure Pursuit Lookahead Carrot ring on the ground
+        if (ctx.PathLookahead is { } la && TryProjectGround(la.X, la.Y, out var laSp)
+            && laSp.X >= 0 && laSp.X <= W && laSp.Y >= 0 && laSp.Y <= H)
+        {
+            var carrotBrush = _bRare ?? _bPlayer!;
+            rt.DrawEllipse(new Ellipse(laSp, 11f, 11f), carrotBrush, 2.5f);
+            rt.FillEllipse(new Ellipse(laSp, 4.5f, 4.5f), carrotBrush);
+        }
+
+        // Draw destination marker larger when on screen
+        var last = pp[^1];
+        if (TryProjectGround(last.X, last.Y, out var destP)
+            && destP.X > 0 && destP.X < W && destP.Y > 0 && destP.Y < H)
+        {
+            rt.DrawEllipse(new Ellipse(destP, 11f, 11f), pathBrush, 2.2f);
+            rt.FillEllipse(new Ellipse(destP, 5f, 5f), pathBrush);
         }
     }
 
@@ -532,7 +562,8 @@ public sealed class OverlayRenderer : IDisposable
             var iA = (byte)Math.Clamp((int)((ts?.InteriorOpacity ?? ctx.Radar?.TerrainInteriorAlpha ?? 0.12f) * 255), 0, 255);
             _terrain.EnsureBuiltRaw(t.Walkable, t.Width, t.Height, ctx.AreaHash, inTransition: false,
                 edgeR: eR, edgeG: eG, edgeB: eB, edgeAlpha: eA,
-                interiorR: iR, interiorG: iG, interiorB: iB, interiorAlpha: iA);
+                interiorR: iR, interiorG: iG, interiorB: iB, interiorAlpha: iA,
+                terrainRevision: t.Revision);
             if (_terrain.Bitmap is { } bmp)
             {
                 var p00 = Project(new NumVec2(0, 0), player, center, scale);
@@ -788,6 +819,13 @@ public sealed class OverlayRenderer : IDisposable
                 var b = Project(new NumVec2(pp[i + 1].X, pp[i + 1].Y), player, center, scale);
                 rt.DrawLine(a, b, _bTrans!, rs?.PathWidth ?? 2.5f);
             }
+            if (ctx.PathLookahead is { } la)
+            {
+                var lp = Project(new NumVec2(la.X, la.Y), player, center, scale);
+                var carrotBrush = _bRare ?? _bPlayer!;
+                rt.DrawEllipse(new Ellipse(lp, 6.5f, 6.5f), carrotBrush, 2f);
+                rt.FillEllipse(new Ellipse(lp, 2.8f, 2.8f), carrotBrush);
+            }
             var end = Project(new NumVec2(pp[^1].X, pp[^1].Y), player, center, scale);
             var pem = rs?.PathEndMarkerSize ?? 5f;
             rt.FillEllipse(new Ellipse(end, pem, pem), _bTrans!);
@@ -953,6 +991,15 @@ public sealed class OverlayRenderer : IDisposable
         if (rs.MinimapShowTerrain && ctx.Terrain is { } t)
         {
             _terrain ??= new TerrainBitmap(rt);
+            var ts = ctx.Radar?.Terrain;
+            ParseHex(ts?.EdgeColor ?? ctx.Radar?.TerrainEdgeColor ?? "#3cdcff", out var eR, out var eG, out var eB);
+            var eA = (byte)Math.Clamp((int)((ts?.EdgeOpacity ?? ctx.Radar?.TerrainEdgeAlpha ?? 0.7f) * 255), 0, 255);
+            ParseHex(ts?.InteriorColor ?? "#506482", out var iR, out var iG, out var iB);
+            var iA = (byte)Math.Clamp((int)((ts?.InteriorOpacity ?? ctx.Radar?.TerrainInteriorAlpha ?? 0.12f) * 255), 0, 255);
+            _terrain.EnsureBuiltRaw(t.Walkable, t.Width, t.Height, ctx.AreaHash, inTransition: false,
+                edgeR: eR, edgeG: eG, edgeB: eB, edgeAlpha: eA,
+                interiorR: iR, interiorG: iG, interiorB: iB, interiorAlpha: iA,
+                terrainRevision: t.Revision);
             if (_terrain.Bitmap is { } bmp)
             {
                 var p00 = Project(new NumVec2(0, 0), player, center, mmScale);
@@ -1065,7 +1112,13 @@ public sealed class OverlayRenderer : IDisposable
             {
                 var a = Project(new NumVec2(pp[i].X, pp[i].Y), player, center, mmScale);
                 var b2 = Project(new NumVec2(pp[i + 1].X, pp[i + 1].Y), player, center, mmScale);
-                rt.DrawLine(a, b2, _bTrans!, 1.5f);
+                rt.DrawLine(a, b2, _bTrans!, 1.8f);
+            }
+            if (ctx.PathLookahead is { } la)
+            {
+                var lp = Project(new NumVec2(la.X, la.Y), player, center, mmScale);
+                var carrotBrush = _bRare ?? _bPlayer!;
+                rt.DrawEllipse(new Ellipse(lp, 4.5f, 4.5f), carrotBrush, 1.5f);
             }
         }
 

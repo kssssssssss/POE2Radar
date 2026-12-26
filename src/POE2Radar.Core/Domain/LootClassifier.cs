@@ -68,7 +68,7 @@ public static class LootClassifier
 
     private static readonly string[] FlaskKeywords =
     [
-        "/Flasks/", "Flask", "藥劑", "药剂", "Charm", "護符", "护符"
+        "/Flasks/", "Flask", "藥劑", "药剂", "Charm", "Talisman", "護符", "护符", "魔符"
     ];
 
     private static readonly string[] EquipmentKeywords =

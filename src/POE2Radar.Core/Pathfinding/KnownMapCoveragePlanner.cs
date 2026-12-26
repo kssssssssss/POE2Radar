@@ -47,6 +47,7 @@ public sealed class KnownMapCoveragePlanner
     private uint _areaHash;
     private int _terrainW;
     private int _terrainH;
+    private int _terrainRev = -1;
     private float _aoiRadius = DefaultAoiDiscoveryRadius;
     private int _coarseScale = 4;
     private int _cw;
@@ -103,6 +104,7 @@ public sealed class KnownMapCoveragePlanner
             _areaHash = 0;
             _terrainW = 0;
             _terrainH = 0;
+            _terrainRev = -1;
             _reachableCoarse = null;
             _reachableCount = 0;
             _tour.Clear();
@@ -181,7 +183,8 @@ public sealed class KnownMapCoveragePlanner
             if (!_built
                 || (areaHash != 0 && areaHash != _areaHash)
                 || _terrainW != terrain.Width
-                || _terrainH != terrain.Height)
+                || _terrainH != terrain.Height
+                || _terrainRev != terrain.Revision)
             {
                 BuildPlanLocked(areaHash, terrain, playerX, playerY, tilePaths, landmarks, aoiRadiusOverride);
             }
@@ -327,6 +330,7 @@ public sealed class KnownMapCoveragePlanner
         _areaHash = areaHash;
         _terrainW = terrain.Width;
         _terrainH = terrain.Height;
+        _terrainRev = terrain.Revision;
         _tour.Clear();
         ClearActiveLocked();
         _built = true;

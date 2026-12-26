@@ -36,9 +36,11 @@ internal sealed class ScriptHostApi
         CancellationTokenSource? sessionCts = null,
         CombatConfigHub? combatHub = null,
         InputArbiter? sharedArbiter = null,
-        long sessionId = 0)
+        long sessionId = 0,
+        Func<bool, (bool Ok, string? Error)>? triggerAutoLogin = null,
+        Func<bool>? isAutoLoginRunning = null)
     {
-        _ctx = new ScriptHostContext(runtime, storage, log, setStep, dryRun, ct, dryRunGuard, testGuard, sessionCts, combatHub, sharedArbiter, sessionId);
+        _ctx = new ScriptHostContext(runtime, storage, log, setStep, dryRun, ct, dryRunGuard, testGuard, sessionCts, combatHub, sharedArbiter, sessionId, triggerAutoLogin, isAutoLoginRunning);
 
         Game = new GameApi(_ctx);
         Player = new PlayerApi(_ctx);
