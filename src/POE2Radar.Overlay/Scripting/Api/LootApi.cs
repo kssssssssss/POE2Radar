@@ -176,6 +176,7 @@ public sealed class LootApi
                     return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "not_focused", items = pickedNames.ToArray() };
 
                 _ctx.Log($"[LOOT] 拾取 [{target.Classified.CategoryZh}] {target.DisplayName} (prio={target.Classified.Priority})");
+                var posBeforeClick = s.PlayerGrid;
                 _input.click(target.ScreenX, target.ScreenY, "LMB", 55);
 
                 if (_ctx.DryRun)
@@ -185,24 +186,41 @@ public sealed class LootApi
                     return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "dry_run_preview", items = pickedNames.ToArray() };
                 }
 
-                _ctx.Sleep(280);
+                // Wait up to 900ms while label is still present AND player is walking toward it,
+                // returning immediately (~260ms) once the item disappears from ground.
+                bool stillThere = true;
+                var lastPos = posBeforeClick;
+                var totalMoved = 0f;
+                for (int poll = 0; poll < 5; poll++)
+                {
+                    _ctx.Sleep(poll == 0 ? 260 : 150);
+                    var curSnap = _ctx.Snap();
+                    if (!curSnap.InGame || curSnap.AreaHash != s0.AreaHash)
+                        return new { picked = pickedNames.Count, skipped, inventoryFull = isInventoryFull(), reason = "zone_changed", items = pickedNames.ToArray() };
+                    var stepMoved = (curSnap.PlayerGrid - lastPos).Length();
+                    totalMoved = (curSnap.PlayerGrid - posBeforeClick).Length();
+                    lastPos = curSnap.PlayerGrid;
 
-                // Closed-loop verification: ONLY count as picked when the ground label actually disappeared.
-                // Check address, quantized spatial+text key, and nearby same-name label so PoE2 label
-                // reallocation/jiggle on a full bag can never bypass the blacklist.
-                var afterCandidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
-                var stillThere = afterCandidates.Any(c =>
-                    string.Equals(c.Key, target.Key, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(c.StableKey, target.StableKey, StringComparison.OrdinalIgnoreCase)
-                    || (c.HasScreenRect
-                        && string.Equals(c.DisplayName, target.DisplayName, StringComparison.OrdinalIgnoreCase)
-                        && Math.Abs(c.ScreenX - target.ScreenX) <= 64
-                        && Math.Abs(c.ScreenY - target.ScreenY) <= 64));
+                    var afterCandidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
+                    stillThere = afterCandidates.Any(c =>
+                        string.Equals(c.Key, target.Key, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(c.StableKey, target.StableKey, StringComparison.OrdinalIgnoreCase)
+                        || (c.HasScreenRect
+                            && string.Equals(c.DisplayName, target.DisplayName, StringComparison.OrdinalIgnoreCase)
+                            && Math.Abs(c.ScreenX - target.ScreenX) <= 64
+                            && Math.Abs(c.ScreenY - target.ScreenY) <= 64));
+                    if (!stillThere)
+                        break;
+                    // If the player stopped moving (already at item or blocked), no need to wait further
+                    if (poll >= 1 && stepMoved < 0.8f)
+                        break;
+                }
                 if (stillThere)
                 {
                     RecordFailedAttempt(target);
                     skipped++;
-                    if (target.Classified.Kind != LootKind.Gold)
+                    // Only count toward full-bag latch if it's a non-Gold item AND the player wasn't still walking a long distance to reach it
+                    if (target.Classified.Kind != LootKind.Gold && totalMoved < 8.0f)
                     {
                         _consecutiveFullBagRejects++;
                         if (_consecutiveFullBagRejects >= 3)
@@ -325,6 +343,7 @@ public sealed class LootApi
         {
             _blacklistAreaHash = areaHash;
             _failedAttempts.Clear();
+            _consecutiveFullBagRejects = 0;
         }
     }
 

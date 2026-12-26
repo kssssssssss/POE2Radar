@@ -47,6 +47,20 @@ public sealed record ParsedPoe2Item(
 {
     public bool IsSellableGear =>
         !IsProtectedFromSale && !IsPermanentStatConsumable && Category is Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask;
+
+    /// <summary>
+    /// Valuable or non-immediately-usable items that should be deposited into the player's town Stash
+    /// rather than carried forever or sold: Uniques, High-Value Currencies, Runes/Essences/other non-scroll Currency,
+    /// Gems, Waystones, and Charms (excludes Scrolls of Wisdom, Quest Items, Permanent Stat Consumables, and low-tier crafting orbs).
+    /// </summary>
+    public bool IsStashCandidate =>
+        !IsScrollOfWisdom
+        && !IsPermanentStatConsumable
+        && Category != Poe2ItemCategory.QuestItem
+        && (string.Equals(Rarity, "Unique", StringComparison.OrdinalIgnoreCase)
+            || IsHighValueProtectedCurrency
+            || (Category == Poe2ItemCategory.Currency && CraftOrbKind == SafeCraftOrbKind.None)
+            || Category is Poe2ItemCategory.Gem or Poe2ItemCategory.Waystone or Poe2ItemCategory.Charm);
 }
 
 public sealed record VendorPurchaseDecision(
@@ -881,7 +895,7 @@ public static partial class Poe2ItemTextParser
     private static string NormalizeRarity(string raw)
     {
         var t = raw.Trim();
-        if (ContainsAny(t, ["Unique", "傳奇", "传奇"])) return "Unique";
+        if (ContainsAny(t, ["Unique", "傳奇", "传奇", "獨特", "独特"])) return "Unique";
         if (ContainsAny(t, ["Rare", "稀有"])) return "Rare";
         if (ContainsAny(t, ["Magic", "魔法"])) return "Magic";
         if (ContainsAny(t, ["Currency", "通貨", "通货"])) return "Currency";

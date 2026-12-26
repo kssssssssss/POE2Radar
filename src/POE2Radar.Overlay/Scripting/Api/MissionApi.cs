@@ -22,6 +22,7 @@ public sealed class MissionApi
         "Continue|Accept|Complete|Reward|Take|Help|Talk|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
+    private const string DefaultStashPattern = "Stash|倉庫|仓库";
     private const string DefaultVendorPattern =
         "Renly|Una|Finn|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|芬恩|扎卡";
     private const string DefaultVendorSellOptionPattern =
@@ -175,6 +176,23 @@ public sealed class MissionApi
                     {
                         TryUsePermanentConsumablesAfterLoot();
                         TryAllocatePassivesIfSafe("KillBoss.Complete");
+                        if (autoLoot && _loot.isInventoryFull() && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc)
+                        {
+                            _lastAutoSellUtc = _ctx.Clock.UtcNow;
+                            _ctx.Log("[MISSION][SELL] Boss 战利品装满背包，自动回城鉴定/换装/出售后传回继续");
+                            var postBossSell = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["combatRadius"] = combatRadius,
+                                ["returnToField"] = true,
+                            });
+                            if (ReadIntProp(postBossSell, "sold") == 0
+                                && ReadIntProp(postBossSell, "equipped") == 0
+                                && ReadIntProp(postBossSell, "consumed") == 0
+                                && _loot.isInventoryFull())
+                            {
+                                _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(300);
+                            }
+                        }
                     }
                     return new { ok = true, defeated = true, skipped = false, reason = "boss_defeated", fight = res };
                 }
@@ -842,7 +860,7 @@ public sealed class MissionApi
                 return new { ok = false, sold = 0, returned = false, reason = "portal_enter_failed" };
             }
 
-            _ctx.Sleep(350);
+            _ctx.Sleep(750);
         }
 
         // ── Phase B: Identify all items, auto-consume permanent stat quest items, equip upgrades & low-tier craft ──
@@ -850,11 +868,31 @@ public sealed class MissionApi
         var equippedCount = 0;
         var consumedCount = 0;
         var craftedCount = 0;
+        var stashedCount = 0;
         var boughtCount = 0;
+        int? occupiedCellsWhileOpen = null;
         List<(int ScreenX, int ScreenY)>? scannedSellTargets = null;
+        List<(int ScreenX, int ScreenY)>? scannedStashTargets = null;
         if (identifyAndEquip && !_ctx.DryRun)
         {
-            TryIdentifyAndEquipInTown(out identifiedCount, out equippedCount, out consumedCount, out craftedCount, out scannedSellTargets);
+            TryIdentifyAndEquipInTown(
+                out identifiedCount, out equippedCount, out consumedCount, out craftedCount,
+                out scannedSellTargets, out scannedStashTargets, out var phaseBOccupied, out var needsScrollBuyInPhaseC);
+            if (phaseBOccupied.HasValue)
+                occupiedCellsWhileOpen = phaseBOccupied;
+            if (needsScrollBuyInPhaseC)
+            {
+                scannedSellTargets = null; // Defer selling until Phase C buys Scrolls of Wisdom from vendor, identifies & equips!
+                scannedStashTargets = null;
+            }
+        }
+
+        // ── Phase B.5: Auto-Stash Uniques, high-value currency, gems, and un-equippable upgrade gear into town Stash ──
+        var stashInTown = ScriptHostContext.OptBool(opts, "stashValuables", true);
+        if (stashInTown && !_ctx.DryRun && scannedStashTargets is { Count: > 0 })
+        {
+            stashedCount += TryStashValuableItemsInTown(scannedStashTargets, ref occupiedCellsWhileOpen);
+            scannedStashTargets = null;
         }
 
         // ── Phase C: Find town vendor, sell unwanted gear, AND scan vendor shop for build upgrades (+Skills / MS Boots / Spirit) ──
@@ -909,18 +947,27 @@ public sealed class MissionApi
                 // QuestItems/Charms/Waystones/Uniques). NEVER blind-sweep inventory columns when Ctrl+C scan fails!
                 if (vendorOpened)
                 {
-                    // Fallback: if Phase B ('I' hotkey) missed opening Inventory, PoE2's Vendor window HAS opened
-                    // the right-hand Inventory grid now — perform in-vendor Ctrl+C scan & Scroll ID right here!
+                    // Fallback / Scroll-Buy path: if Phase B missed opening Inventory OR deferred because bag had
+                    // unidentified gear with 0 Scrolls of Wisdom, PoE2's Vendor window HAS opened both the shop
+                    // and the full right-hand Inventory + Equipment paper-doll — buy scrolls, identify, equip, craft!
                     if (scannedSellTargets is null && !_ctx.DryRun)
                     {
-                        var waitItemsUntil = _ctx.Clock.UtcNow.AddMilliseconds(450);
+                        var waitItemsUntil = _ctx.Clock.UtcNow.AddMilliseconds(500);
                         while (_ctx.Clock.UtcNow < waitItemsUntil && (_ctx.Snap().InventoryUi?.Items.Count ?? 0) == 0)
                             _ctx.Sleep(75);
                         TryIdentifyAndEquipInTown(
-                            out var cId, out _, out var cCons, out _, out scannedSellTargets,
-                            allowEquipAndCraft: false);
+                            out var cId, out var cEq, out var cCons, out var cCraft, out scannedSellTargets,
+                            out var phaseCStashTargets, out var phaseCOccupied, out _,
+                            allowEquipAndCraft: true,
+                            allowVendorScrollBuy: true);
                         identifiedCount += cId;
+                        equippedCount += cEq;
                         consumedCount += cCons;
+                        craftedCount += cCraft;
+                        if (phaseCStashTargets is { Count: > 0 })
+                            scannedStashTargets = phaseCStashTargets;
+                        if (phaseCOccupied.HasValue)
+                            occupiedCellsWhileOpen = phaseCOccupied;
                     }
 
                     var snapNow = _ctx.Snap();
@@ -971,16 +1018,26 @@ public sealed class MissionApi
 
                     // Capture post-sale gold & occupancy while Inventory/Vendor UI is still open
                     var postSaleInv = _ctx.Snap().InventoryUi;
-                    if (postSaleInv is not null && postSaleInv.Gold > 0)
-                        goldAfterOpen = postSaleInv.Gold;
+                    if (postSaleInv is not null)
+                    {
+                        if (postSaleInv.Gold > 0)
+                            goldAfterOpen = postSaleInv.Gold;
+                        if (postSaleInv.IsInventoryOpen || postSaleInv.IsVendorWindowOpen)
+                            occupiedCellsWhileOpen = postSaleInv.OccupiedCells;
+                    }
 
                     // Phase C.2: Scan open vendor shop stock for high-value build upgrades (+Skill Levels, MoveSpeed Boots, +Spirit, etc.)
                     if (scanVendorShop && !_ctx.DryRun && IsVendorOrInventoryOpen())
                     {
                         boughtCount = TryScanAndBuyVendorUpgrades(ref equippedCount);
                         var postBuyInv = _ctx.Snap().InventoryUi;
-                        if (postBuyInv is not null && postBuyInv.Gold >= 0)
-                            goldAfterOpen = postBuyInv.Gold;
+                        if (postBuyInv is not null)
+                        {
+                            if (postBuyInv.Gold >= 0)
+                                goldAfterOpen = postBuyInv.Gold;
+                            if (postBuyInv.IsInventoryOpen || postBuyInv.IsVendorWindowOpen)
+                                occupiedCellsWhileOpen = postBuyInv.OccupiedCells;
+                        }
                     }
 
                     // Close vendor & inventory panels cleanly
@@ -1005,8 +1062,16 @@ public sealed class MissionApi
             vendorOpened = true; // All backpack gear was equipped or protected; no vendor trip needed
         }
 
+        // Phase C.3: If Phase C discovered Uniques/valuables/un-equippable upgrades while in Vendor, deposit them into town Stash now!
+        if (stashInTown && !_ctx.DryRun && scannedStashTargets is { Count: > 0 })
+        {
+            stashedCount += TryStashValuableItemsInTown(scannedStashTargets, ref occupiedCellsWhileOpen);
+        }
+
         var goldAfter = goldAfterOpen ?? (_ctx.Snap().InventoryUi?.Gold ?? goldBefore);
-        if (soldCount > 0 || equippedCount > 0 || goldAfter > goldBefore || (_ctx.Snap().InventoryUi is { HasItemScan: true, OccupiedCells: < 48 }))
+        if (soldCount > 0 || stashedCount > 0 || equippedCount > 0 || consumedCount > 0 || goldAfter > goldBefore
+            || occupiedCellsWhileOpen is < 48
+            || (_ctx.Snap().InventoryUi is { HasItemScan: true, OccupiedCells: < 48 }))
         {
             _loot.resetFullBagFlag();
             _loot.clearBlacklist();
@@ -1020,38 +1085,88 @@ public sealed class MissionApi
         var returned = startedInTown;
         if (!startedInTown && returnToField)
         {
-            var townPortal = _world.findPortals().FirstOrDefault(p => p.targetable)
-                ?? _world.findPortals().FirstOrDefault();
-            if (townPortal is not null)
+            if (!_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase))
             {
-                if (townPortal.dist > 20.0)
+                returned = true;
+            }
+            else
+            {
+                var townPortal = _world.findPortals().FirstOrDefault(p => p.targetable)
+                    ?? _world.findPortals().FirstOrDefault();
+                if (townPortal is not null)
                 {
-                    _ctx.Log($"[MISSION][SELL] 走近城镇传送门 ({townPortal.x:F0},{townPortal.y:F0}) dist={townPortal.dist:F1}格 后返回原图");
-                    _nav.MoveToAlongPlannedRoute(
-                        townPortal.x, townPortal.y,
-                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                        {
-                            ["arriveDist"] = 16.0,
-                            ["combatRadius"] = 0.0,
-                            ["timeoutMs"] = 12_000,
-                            ["label"] = "ReturnTownPortal",
-                        },
-                        shouldAbortEarly: null,
-                        onAfterCombat: null,
-                        onEnRouteTick: null);
-                }
-                var retRes = _nav.interact(
-                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)townPortal.id },
-                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    if (townPortal.dist > 20.0)
                     {
-                        ["arriveDist"] = 18.0,
-                        ["expectZoneChange"] = true,
-                        ["retries"] = 3,
-                        ["timeoutMs"] = 15_000,
-                        ["zoneChangeWaitMs"] = 3500,
-                    });
-                returned = ReadBoolProp(retRes, "zoneChanged")
-                    || !_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+                        _ctx.Log($"[MISSION][SELL] 走近城镇传送门 ({townPortal.x:F0},{townPortal.y:F0}) dist={townPortal.dist:F1}格 后返回原图");
+                        _nav.MoveToAlongPlannedRoute(
+                            townPortal.x, townPortal.y,
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 16.0,
+                                ["combatRadius"] = 0.0,
+                                ["timeoutMs"] = 12_000,
+                                ["label"] = "ReturnTownPortal",
+                            },
+                            shouldAbortEarly: () => !_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase),
+                            onAfterCombat: null,
+                            onEnRouteTick: null);
+                    }
+
+                    // Walking close to the portal may already have clicked it and returned us to the field zone.
+                    // Never re-click the stale numeric portal ID in the field zone (where that ID could be a monster!).
+                    if (!_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase))
+                    {
+                        returned = true;
+                    }
+                    else
+                    {
+                        var retRes = _nav.interact(
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["id"] = (int)townPortal.id,
+                                ["category"] = "Transition",
+                            },
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 18.0,
+                                ["expectZoneChange"] = true,
+                                ["retries"] = 3,
+                                ["timeoutMs"] = 15_000,
+                                ["zoneChangeWaitMs"] = 3500,
+                            });
+                        returned = ReadBoolProp(retRes, "zoneChanged")
+                            || !_game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+            }
+        }
+
+        // ── Phase D.2: Resume picking up any leftover ground drops left behind when the bag filled up! ──
+        var resumedLootCount = 0;
+        if (!startedInTown && returnToField && returned && !_ctx.DryRun && !_loot.isInventoryFull())
+        {
+            _ctx.Sleep(350);
+            if (combatRadius > 0 && _world.findMonsters(24.0).Length > 0)
+            {
+                _combat.clearNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["radius"] = Math.Min(combatRadius, 36.0),
+                    ["timeoutMs"] = 10_000,
+                    ["caller"] = "mission.sellInTown.post_return_clear",
+                });
+            }
+            if (_world.findMonsters(20.0).Length == 0 && !_player.isDead())
+            {
+                var resumeRes = _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["maxDist"] = 55.0,
+                    ["maxItems"] = 12,
+                    ["dangerRadius"] = 22.0,
+                    ["timeoutMs"] = 8500,
+                });
+                resumedLootCount = ReadIntProp(resumeRes, "picked");
+                if (resumedLootCount > 0)
+                    _ctx.Log($"[MISSION][SELL] 传回原图后自动补捡 {resumedLootCount} 件之前未拾取的地面掉落");
             }
         }
 
@@ -1059,8 +1174,8 @@ public sealed class MissionApi
         var reason = !vendorOpened
             ? "vendor_open_failed"
             : (!returned && returnToField && !startedInTown ? "return_portal_failed" : "sold_and_returned");
-        _ctx.Log($"[MISSION][SELL] 回城整理结束: ok={ok} identified={identifiedCount} consumed={consumedCount} equipped={equippedCount} crafted={craftedCount} bought={boughtCount} sold={soldCount} gold={goldBefore}->{goldAfter} returned={returned} reason={reason}");
-        return new { ok, identified = identifiedCount, consumed = consumedCount, equipped = equippedCount, crafted = craftedCount, bought = boughtCount, sold = soldCount, goldBefore, goldAfter, returned, reason };
+        _ctx.Log($"[MISSION][SELL] 回城整理结束: ok={ok} identified={identifiedCount} consumed={consumedCount} equipped={equippedCount} crafted={craftedCount} stashed={stashedCount} bought={boughtCount} sold={soldCount} resumedLoot={resumedLootCount} gold={goldBefore}->{goldAfter} returned={returned} reason={reason}");
+        return new { ok, identified = identifiedCount, consumed = consumedCount, equipped = equippedCount, crafted = craftedCount, stashed = stashedCount, bought = boughtCount, sold = soldCount, resumedLoot = resumedLootCount, goldBefore, goldAfter, returned, reason };
     }
 
     private sealed class ScannedBagEntry
@@ -1070,6 +1185,7 @@ public sealed class MissionApi
         public int ScreenY { get; init; }
         public ParsedPoe2Item? Parsed { get; set; }
         public bool IsNowEmpty { get; set; }
+        public bool KeepForStash { get; set; }
     }
 
     private bool TryIdentifyAllWithHoodedOne()
@@ -1167,24 +1283,32 @@ public sealed class MissionApi
         out int consumedCount,
         out int craftedCount,
         out List<(int ScreenX, int ScreenY)>? scannedSellTargets,
-        bool allowEquipAndCraft = true)
+        out List<(int ScreenX, int ScreenY)>? scannedStashTargets,
+        out int? observedOccupiedCells,
+        out bool needsScrollBuyInPhaseC,
+        bool allowEquipAndCraft = true,
+        bool allowVendorScrollBuy = false)
     {
         identifiedCount = 0;
         equippedCount = 0;
         consumedCount = 0;
         craftedCount = 0;
         scannedSellTargets = null;
+        scannedStashTargets = null;
+        observedOccupiedCells = null;
+        needsScrollBuyInPhaseC = false;
 
         // 1) Free mass-identification via The Hooded One when available in town (only before opening Vendor)
-        var usedHoodedOne = allowEquipAndCraft && TryIdentifyAllWithHoodedOne();
+        var usedHoodedOne = !allowVendorScrollBuy && allowEquipAndCraft && TryIdentifyAllWithHoodedOne();
 
         // 2) Open Inventory panel ('I') so we can inspect items via Ctrl+C, fallback-ID with Scrolls of Wisdom, and equip upgrades
         var openedByUs = false;
-        if (allowEquipAndCraft && !IsVendorOrInventoryOpen())
+        if (!allowVendorScrollBuy && !IsVendorOrInventoryOpen())
         {
-            for (int openTry = 0; openTry < 2 && !IsVendorOrInventoryOpen(); openTry++)
+            _ctx.DismissBlockingModalIfOpen("mission.sellInTown.pre_inventory");
+            for (int openTry = 0; openTry < 3 && !IsVendorOrInventoryOpen(); openTry++)
             {
-                if (!TapUiKey(InventoryKeyVk, 45, "mission.sellInTown.open_inventory"))
+                if (!TapUiKey(InventoryKeyVk, 50, "mission.sellInTown.open_inventory"))
                     return;
                 openedByUs = true;
                 var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(950);
@@ -1199,9 +1323,12 @@ public sealed class MissionApi
             var inv = snap.InventoryUi;
             if (inv is null || (!inv.IsInventoryOpen && !inv.IsVendorWindowOpen) || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
             {
-                _ctx.Log($"[MISSION][SELL] {(allowEquipAndCraft ? "PhaseB" : "PhaseC")} 背包未就绪 (invOpen={inv?.IsInventoryOpen ?? false}, vendorOpen={inv?.IsVendorWindowOpen ?? false}, items={inv?.Items.Count ?? 0})");
+                if (inv is not null && (inv.IsInventoryOpen || inv.IsVendorWindowOpen))
+                    observedOccupiedCells = inv.OccupiedCells;
+                _ctx.Log($"[MISSION][SELL] {(allowVendorScrollBuy ? "PhaseC" : "PhaseB")} 背包未就绪 (invOpen={inv?.IsInventoryOpen ?? false}, vendorOpen={inv?.IsVendorWindowOpen ?? false}, items={inv?.Items.Count ?? 0})");
                 return;
             }
+            observedOccupiedCells = inv.OccupiedCells;
 
             var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
             var winW = Math.Max(800, snap.WindowWidth);
@@ -1260,10 +1387,25 @@ public sealed class MissionApi
                 }
             }
 
-            // 3) Scroll of Wisdom fallback: identify any remaining Unidentified equipment items
+            // 3) Scroll of Wisdom identification: always identify gear BEFORE equip-evaluation & selling
+            //    (higher vendor gold value + discovers hidden build upgrades!).
             var unidEntries = entries
                 .Where(e => e.Parsed is { IsUnidentified: true, Category: Poe2ItemCategory.Equipment })
                 .ToList();
+            if (unidEntries.Count > 0 && wisdomScrollPt is null)
+            {
+                if (!allowVendorScrollBuy && !usedHoodedOne && inv.Gold >= 25)
+                {
+                    // Defer identification/equip/sale to Phase C once Vendor opens so we can buy Scrolls of Wisdom (25g each) first!
+                    _ctx.Log($"[MISSION][IDENTIFY] 发现 {unidEntries.Count} 件未鉴定装备但背包无知识卷轴 (金币={inv.Gold})，先前往商人补买卷轴再鉴定与评估换装");
+                    needsScrollBuyInPhaseC = true;
+                    return;
+                }
+                if (allowVendorScrollBuy && inv.IsVendorWindowOpen && inv.Gold >= 25)
+                {
+                    wisdomScrollPt = TryBuyWisdomScrollsInVendor(unidEntries.Count, snap, inv, scale, winW, winH);
+                }
+            }
             if (unidEntries.Count > 0 && wisdomScrollPt is { } scrollPt)
             {
                 _ctx.Log($"[MISSION][IDENTIFY] 使用背包内知识卷轴鉴定 {unidEntries.Count} 件未鉴定装备");
@@ -1432,7 +1574,8 @@ public sealed class MissionApi
                     }
                     else
                     {
-                        _ctx.Log($"[MISSION][EQUIP] 尝试穿戴 \"{cand.Name}\" 到 [{decision.TargetSlot}] 未生效（可能属性不满足），已放回背包");
+                        entry.KeepForStash = true;
+                        _ctx.Log($"[MISSION][EQUIP] 暂不满足穿戴条件，保留提升装 \"{cand.Name}\" [{decision.TargetSlot}] 存入仓库（绝不出售）");
                     }
                 }
 
@@ -1441,12 +1584,17 @@ public sealed class MissionApi
                 craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
             }
 
-            // 5) Build exact unwanted-gear sell list (never sells Currency, Gems, QuestItems, Charms, Waystones, Scrolls, or Uniques)
+            // 5) Partition remaining backpack items into:
+            //    - scannedStashTargets: Uniques, high-value/non-scroll Currency, Gems, Waystones, Charms, and un-equippable upgrade gear (NEVER sold!)
+            //    - scannedSellTargets: ONLY unwanted Normal/Magic/Rare equipment & flasks (strictly protects all valuables/Uniques/QuestItems)
             scannedSellTargets = new List<(int ScreenX, int ScreenY)>();
+            scannedStashTargets = new List<(int ScreenX, int ScreenY)>();
             foreach (var entry in entries)
             {
                 if (entry.IsNowEmpty || entry.Parsed is null) continue;
-                if (entry.Parsed.IsSellableGear)
+                if (entry.KeepForStash || entry.Parsed.IsStashCandidate)
+                    scannedStashTargets.Add((entry.ScreenX, entry.ScreenY));
+                else if (entry.Parsed.IsSellableGear)
                     scannedSellTargets.Add((entry.ScreenX, entry.ScreenY));
             }
         }
@@ -1458,6 +1606,202 @@ public sealed class MissionApi
                     _ctx.Sleep(180);
             }
         }
+    }
+
+    private int TryStashValuableItemsInTown(
+        List<(int ScreenX, int ScreenY)> stashTargets,
+        ref int? occupiedCellsWhileOpen)
+    {
+        if (stashTargets.Count == 0 || _ctx.DryRun)
+            return 0;
+
+        var stashEnt = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["pattern"] = DefaultStashPattern,
+            ["targetable"] = true,
+        }).FirstOrDefault(e =>
+            !e.metadata.Contains("Guild", StringComparison.OrdinalIgnoreCase)
+            && !e.shortName.Contains("Guild", StringComparison.OrdinalIgnoreCase));
+
+        if (stashEnt is null)
+            return 0;
+
+        _ctx.Log($"[MISSION][STASH] 前往城镇仓库 {stashEnt.shortName} (#{stashEnt.id}, d={stashEnt.dist:F1}) 存入 {stashTargets.Count} 件贵重/传奇/保留物品");
+        var ir = _nav.interact(
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)stashEnt.id },
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = 18.0,
+                ["expectZoneChange"] = false,
+                ["timeoutMs"] = 16_000,
+            });
+        if (!ReadBoolProp(ir, "ok"))
+            return 0;
+
+        var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(1800);
+        while (_ctx.Clock.UtcNow < waitOpen && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            _ctx.Sleep(100);
+
+        if (!(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+        {
+            _ctx.Log("[MISSION][STASH] 仓库界面未打开，跳过存仓（受保护物品仍保留在背包，绝不出售）");
+            return 0;
+        }
+
+        var stashed = 0;
+        if (_ctx.EnsureInputReady("mission.stash.ctrl_click", needsMouse: true, allowModalOverlay: true))
+        {
+            var useNativeCtrl = UseNativeModifierKeys();
+            if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+            else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+            try
+            {
+                _ctx.Sleep(45);
+                for (int i = 0; i < stashTargets.Count; i++)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var beforeInv = _ctx.Snap().InventoryUi;
+                    if (beforeInv is not { IsInventoryOpen: true })
+                        break;
+                    var countBefore = beforeInv.Items.Count;
+                    var (sx, sy) = stashTargets[i];
+                    _ctx.EffectiveInput.MouseMove(sx, sy);
+                    _ctx.Sleep(25);
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
+                    _ctx.Sleep(110);
+                    var afterInv = _ctx.Snap().InventoryUi;
+                    if (afterInv is not null && afterInv.Items.Count < countBefore)
+                        stashed++;
+                }
+            }
+            finally
+            {
+                if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+                else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+            }
+            _ctx.Sleep(150);
+        }
+
+        var postStashInv = _ctx.Snap().InventoryUi;
+        if (postStashInv is { IsInventoryOpen: true })
+            occupiedCellsWhileOpen = postStashInv.OccupiedCells;
+
+        for (int c = 0; c < 2 && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false); c++)
+        {
+            if (TapUiKey(EscapeVk, 35, "mission.stash.close"))
+                _ctx.Sleep(180);
+        }
+
+        _ctx.Log($"[MISSION][STASH] 自动存仓完成: 已存入 {stashed}/{stashTargets.Count} 件物品");
+        return stashed;
+    }
+
+    /// <summary>
+    /// Scans the open Vendor shop (<c>UiRoot[86]</c>) for <c>Scroll of Wisdom</c> / <c>知識卷軸</c>,
+    /// purchases enough scrolls to identify the player's unidentified gear (25g each in PoE2),
+    /// and returns the screen coordinates of the newly acquired scroll stack in the backpack.
+    /// </summary>
+    private (int Sx, int Sy)? TryBuyWisdomScrollsInVendor(
+        int neededCount,
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        double scale,
+        int winW,
+        int winH)
+    {
+        if (inv.VendorShopItems is not { Count: > 0 } shopSlots || inv.FreeCells < 1 || inv.Gold < 25)
+            return null;
+
+        (int Sx, int Sy)? shopScrollPt = null;
+        var maxScan = Math.Min(shopSlots.Count, 24);
+        for (int i = 0; i < maxScan; i++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var sSlot = shopSlots[i];
+            var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
+            var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
+            var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+            if (parsed is { IsScrollOfWisdom: true })
+            {
+                shopScrollPt = (sx, sy);
+                break;
+            }
+        }
+
+        if (shopScrollPt is not { } buyPt)
+            return null;
+
+        var preInv = _ctx.Snap().InventoryUi ?? inv;
+        var prevBagKeys = new HashSet<int>(preInv.Items.Select(x => x.Row * 12 + x.Col));
+        var affordable = Math.Max(1, preInv.Gold / 25);
+        var buyTarget = Math.Clamp(Math.Min(neededCount, affordable), 1, 8);
+        var bought = 0;
+
+        if (!_ctx.EnsureInputReady("mission.buy_wisdom_scrolls", needsMouse: true, allowModalOverlay: true))
+            return null;
+
+        var useNativeCtrl = UseNativeModifierKeys();
+        if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+        else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+        try
+        {
+            _ctx.Sleep(35);
+            for (int k = 0; k < buyTarget; k++)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var curBefore = _ctx.Snap().InventoryUi;
+                if (curBefore is not { IsVendorWindowOpen: true } || curBefore.Gold < 25)
+                    break;
+                var goldPre = curBefore.Gold;
+                var cntPre = curBefore.Items.Count;
+                _ctx.EffectiveInput.MouseMove(buyPt.Sx, buyPt.Sy);
+                _ctx.Sleep(25);
+                _ctx.EffectiveInput.MouseClick(buyPt.Sx, buyPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(130);
+                var curAfter = _ctx.Snap().InventoryUi;
+                if (curAfter is not null && (curAfter.Gold < goldPre || curAfter.Items.Count > cntPre))
+                    bought++;
+                else
+                    break;
+            }
+        }
+        finally
+        {
+            if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+            else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+        }
+
+        if (bought == 0)
+            return null;
+
+        _ctx.Log($"[MISSION][IDENTIFY] 已从商人处自动购入 {bought} 张知識卷軸用于鉴定 {neededCount} 件未鉴定装备");
+        var afterInv = _ctx.Snap().InventoryUi;
+        if (afterInv is not { Items.Count: > 0 })
+            return null;
+
+        // First check newly appeared 1x1 slot; fallback to scanning 1x1 items via Ctrl+C
+        foreach (var it in afterInv.Items)
+        {
+            if (prevBagKeys.Contains(it.Row * 12 + it.Col))
+                continue;
+            var bx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+            var by = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+            var p = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bx, by));
+            if (p is { IsScrollOfWisdom: true })
+                return (bx, by);
+        }
+
+        foreach (var it in afterInv.Items)
+        {
+            if (it.CellsW != 1 || it.CellsH != 1) continue;
+            var bx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+            var by = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+            var p = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bx, by));
+            if (p is { IsScrollOfWisdom: true })
+                return (bx, by);
+        }
+
+        return null;
     }
 
     private int TryCraftEquippedWithLowTierOrbs(
@@ -2201,9 +2545,10 @@ public sealed class MissionApi
                     ["returnToField"] = true,
                 });
                 var soldCnt = ReadIntProp(sellRes, "sold");
+                var stashCnt = ReadIntProp(sellRes, "stashed");
                 var eqCnt = ReadIntProp(sellRes, "equipped");
                 var consCnt = ReadIntProp(sellRes, "consumed");
-                if (soldCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
+                if (soldCnt == 0 && stashCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
                 {
                     _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(300);
                     _ctx.Log("[MISSION][SELL] 本次回城未释放背包空间（可能均为受保护物品），5 分钟内暂停自动回城防止死循环");

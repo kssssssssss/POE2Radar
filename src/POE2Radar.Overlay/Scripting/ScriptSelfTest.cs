@@ -14587,6 +14587,231 @@ internal static class ScriptSelfTest
             var d10Sold = (int)(d10Res.GetType().GetProperty("sold")?.GetValue(d10Res) ?? 0);
             Assert(d10Sold == 1 && d10SoldPts.Count == 1 && d10SoldPts[0].X >= 1350,
                 $"Part 4l7d10: Phase C in-vendor fallback Ctrl+C scan must sell the 1 unwanted mace and protect Divine Orb when Phase B 'I' missed (sold={d10Sold}, pts={d10SoldPts.Count})");
+
+            // 4l7d11: Full-bag Scroll-of-Wisdom auto-buy -> identify -> equip upgrade -> sell junk -> reset full-bag flag -> clean portal return!
+            const string unidWandRaw11 = """
+                物品種類: 法杖
+                稀有度: 魔法
+                調和法杖
+                --------
+                未鑑定
+                """;
+            const string unidMaceRaw11 = """
+                物品種類: 雙手錘
+                稀有度: 魔法
+                橡木巨錘
+                --------
+                未鑑定
+                """;
+            const string scrollRaw11 = """
+                物品種類: 可堆疊通貨
+                稀有度: 通貨
+                知識卷軸
+                --------
+                堆疊數量: 1/40
+                """;
+            var d11InvOpen = false;
+            var d11VendorOpen = false;
+            var d11DlgOpen = false;
+            var d11CtrlDown = false;
+            var d11ShiftDown = false;
+            var d11ScrollArmed = false;
+            var d11BoughtScroll = false;
+            var d11WandId = false;
+            var d11MaceId = false;
+            var d11EquippedWand = false;
+            var d11HoldingWand = false;
+            var d11SoldCount = 0;
+            var d11Gold = 200;
+            var d11HoverX = 0;
+            var d11HoverY = 0;
+            T73DynamicRuntime? d11Rt = null;
+            var d11EquipSlots = new Dictionary<string, Poe2Live.EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MainHand"] = new("MainHand", 1940f, 320f, 156f, 234f),
+            };
+            var d11ShopSlots = new Poe2Live.InventorySlotItem[]
+            {
+                new(0xF0, Col: 0, Row: 0, CellsW: 1, CellsH: 1, AbsX: 300f, AbsY: 400f, Width: 78f, Height: 78f, Text: "1"),
+            };
+            List<Poe2Live.InventorySlotItem> BuildD11Bag()
+            {
+                var list = new List<Poe2Live.InventorySlotItem>();
+                if (!d11EquippedWand)
+                    list.Add(new(0xF1, Col: 0, Row: 0, CellsW: 1, CellsH: 3, AbsX: 1884f, AbsY: 886f, Width: 78f, Height: 234f, Text: ""));
+                if (d11SoldCount == 0)
+                    list.Add(new(0xF2, Col: 3, Row: 0, CellsW: 2, CellsH: 3, AbsX: 2118f, AbsY: 886f, Width: 156f, Height: 234f, Text: ""));
+                if (d11BoughtScroll)
+                    list.Add(new(0xF3, Col: 6, Row: 0, CellsW: 1, CellsH: 1, AbsX: 2352f, AbsY: 886f, Width: 78f, Height: 78f, Text: "2"));
+                return list;
+            }
+            var d11Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x49) d11InvOpen = !d11InvOpen;
+                    else if (vk == 0x1B) { d11InvOpen = false; d11VendorOpen = false; d11DlgOpen = false; }
+                    else if (vk == 0x43 && d11CtrlDown && d11Rt is not null)
+                    {
+                        if (d11VendorOpen && d11HoverX < 500)
+                            d11Rt.ClipboardText = scrollRaw11;
+                        else if (d11HoverY < 450 && d11HoverX >= 1250)
+                            d11Rt.ClipboardText = d11EquippedWand ? shopPlusSkillWandRaw : null;
+                        else if (d11HoverX >= 1250 && d11HoverX < 1380)
+                            d11Rt.ClipboardText = d11EquippedWand ? null : (d11WandId ? shopPlusSkillWandRaw : unidWandRaw11);
+                        else if (d11HoverX >= 1380 && d11HoverX < 1560)
+                            d11Rt.ClipboardText = d11SoldCount > 0 ? null : (d11MaceId ? offClassMaceRaw : unidMaceRaw11);
+                        else if (d11HoverX >= 1560 && d11BoughtScroll)
+                            d11Rt.ClipboardText = scrollRaw11;
+                        else
+                            d11Rt.ClipboardText = null;
+                    }
+                },
+                onMouseMove: (x, y) => { d11HoverX = x; d11HoverY = y; },
+                onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    if (btn == MouseButton.Right)
+                    {
+                        if (x >= 1560 && y >= 598 && d11BoughtScroll) d11ScrollArmed = true;
+                        else d11ScrollArmed = false;
+                        return;
+                    }
+                    if (btn != MouseButton.Left) return;
+                    if (!d11DlgOpen && !d11VendorOpen && !d11InvOpen) { d11DlgOpen = true; return; }
+                    if (d11DlgOpen && !d11VendorOpen) { d11DlgOpen = false; d11VendorOpen = true; d11InvOpen = true; return; }
+                    if (d11VendorOpen && d11CtrlDown && x < 500)
+                    {
+                        d11BoughtScroll = true;
+                        d11Gold = Math.Max(0, d11Gold - 25);
+                        return;
+                    }
+                    if (d11ScrollArmed && y >= 550)
+                    {
+                        if (x >= 1250 && x < 1380) d11WandId = true;
+                        else if (x >= 1380 && x < 1560) d11MaceId = true;
+                        if (!d11ShiftDown) d11ScrollArmed = false;
+                        return;
+                    }
+                    if (d11InvOpen && !d11CtrlDown && !d11ScrollArmed)
+                    {
+                        if (y >= 550 && x >= 1250 && x < 1380 && d11WandId && !d11EquippedWand) d11HoldingWand = true;
+                        else if (y < 450 && x >= 1250 && d11HoldingWand) { d11EquippedWand = true; d11HoldingWand = false; }
+                        return;
+                    }
+                    if (d11VendorOpen && d11CtrlDown && y >= 550 && x >= 1380 && x < 1560 && d11SoldCount == 0)
+                    {
+                        d11SoldCount++;
+                        d11Gold += 32;
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) d11CtrlDown = true; else if (vk == 0xA0) d11ShiftDown = true; },
+                onKeyUp: vk => { if (vk == 0xA2) d11CtrlDown = false; else if (vk == 0xA0) d11ShiftDown = false; });
+            ScriptGameSnapshot MakeD11Snap() => MakeD10Snap() with
+            {
+                PlayerName = "WitchHero", PlayerLevel = 5,
+                NpcDialog = d11DlgOpen
+                    ? new Poe2Live.NpcDialogInfo(true, "烏娜", [new Poe2Live.UiNode(0xDA, "購買或出售物品", 400f, 500f, 220f, 42f, true, 2)], 2844f, 1600f)
+                    : Poe2Live.NpcDialogInfo.Closed,
+                InventoryUi = new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: d11InvOpen, IsVendorWindowOpen: d11VendorOpen, Gold: d11Gold,
+                    GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                    Items: (d11InvOpen || d11VendorOpen) ? BuildD11Bag() : Array.Empty<Poe2Live.InventorySlotItem>(),
+                    OccupiedCells: d11SoldCount > 0 ? 1 : 10, TotalCells: 60, CanvasHeight: 1600f,
+                    EquipmentSlots: d11EquipSlots,
+                    VendorShopItems: d11VendorOpen ? d11ShopSlots : null),
+            };
+            d11Rt = new T73DynamicRuntime(MakeD11Snap, d11Input, new VirtualClock(t0));
+            var d11Api = new ScriptHostApi(d11Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            d11Api.Build.setProfile(witchProfile.Id);
+            d11Api.Loot.markInventoryFull(); // simulate latched full bag
+            var d11Res = d11Api.Mission.sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["returnToField"] = false,
+                ["buyUpgrades"] = false,
+            });
+            var d11IdCnt = (int)(d11Res.GetType().GetProperty("identified")?.GetValue(d11Res) ?? 0);
+            var d11EqCnt = (int)(d11Res.GetType().GetProperty("equipped")?.GetValue(d11Res) ?? 0);
+            var d11SoldCnt = (int)(d11Res.GetType().GetProperty("sold")?.GetValue(d11Res) ?? 0);
+            Assert(d11BoughtScroll && d11IdCnt >= 2 && d11EqCnt >= 1 && d11SoldCnt == 1 && !d11Api.Loot.isInventoryFull(),
+                $"Part 4l7d11: 0-scroll town trip must auto-buy Wisdom Scrolls, identify both items ({d11IdCnt}), equip upgrade wand ({d11EqCnt}), sell only junk mace ({d11SoldCnt}), and clear full-bag flag (full={d11Api.Loot.isInventoryFull()})");
+
+            // 4l7d12: Unique gear (傳奇) + Divine Orb must NEVER be sold and MUST be auto-stashed into town Stash (倉庫)!
+            const string uniqueArmorZhRaw = """
+                物品種類: 胸甲
+                稀有度: 傳奇
+                白袍
+                簡易之袍
+                --------
+                +20 最大生命
+                """;
+            var pUniq12 = Poe2ItemTextParser.Parse(uniqueArmorZhRaw);
+            Assert(pUniq12 is { Rarity: "Unique", IsProtectedFromSale: true, IsSellableGear: false, IsStashCandidate: true },
+                $"Part 4l7d12a: Traditional ZH Unique (稀有度: 傳奇) must parse as protected & stashable, never sellable");
+
+            var d12InvOpen = false;
+            var d12StashOpen = false;
+            var d12CtrlDown = false;
+            var d12StashedUnique = false;
+            var d12StashedDivine = false;
+            var d12HoverX = 0;
+            T73DynamicRuntime? d12Rt = null;
+            List<Poe2Live.InventorySlotItem> BuildD12Bag()
+            {
+                var list = new List<Poe2Live.InventorySlotItem>();
+                if (!d12StashedUnique)
+                    list.Add(new(0x120, Col: 0, Row: 0, CellsW: 2, CellsH: 3, AbsX: 1884f, AbsY: 886f, Width: 156f, Height: 234f, Text: ""));
+                if (!d12StashedDivine)
+                    list.Add(new(0x121, Col: 3, Row: 0, CellsW: 1, CellsH: 1, AbsX: 2118f, AbsY: 886f, Width: 78f, Height: 78f, Text: "1"));
+                return list;
+            }
+            var d12Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x49) d12InvOpen = !d12InvOpen;
+                    else if (vk == 0x1B) { d12InvOpen = false; d12StashOpen = false; }
+                    else if (vk == 0x43 && d12CtrlDown && d12Rt is not null)
+                        d12Rt.ClipboardText = d12HoverX < 1400 ? uniqueArmorZhRaw : divineOrbRaw;
+                },
+                onMouseMove: (x, _) => { d12HoverX = x; },
+                onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (x, _, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    if (!d12StashOpen && !d12InvOpen) { d12StashOpen = true; d12InvOpen = true; return; }
+                    if (d12StashOpen && d12CtrlDown)
+                    {
+                        if (x < 1400) d12StashedUnique = true;
+                        else d12StashedDivine = true;
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) d12CtrlDown = true; },
+                onKeyUp: vk => { if (vk == 0xA2) d12CtrlDown = false; });
+            ScriptGameSnapshot MakeD12Snap() => MakeD10Snap() with
+            {
+                Entities =
+                [
+                    new(7730, 0x7730, new NumVec2(43f, 40f),
+                        new Vector3 { X = 43f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/Stash",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+                InventoryUi = new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: d12InvOpen, IsVendorWindowOpen: false, Gold: 50,
+                    GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                    Items: d12InvOpen ? BuildD12Bag() : Array.Empty<Poe2Live.InventorySlotItem>(),
+                    OccupiedCells: (d12StashedUnique ? 0 : 6) + (d12StashedDivine ? 0 : 1), TotalCells: 60, CanvasHeight: 1600f),
+            };
+            d12Rt = new T73DynamicRuntime(MakeD12Snap, d12Input, new VirtualClock(t0));
+            var d12Api = new ScriptHostApi(d12Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var d12Res = d12Api.Mission.sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["returnToField"] = false,
+                ["buyUpgrades"] = false,
+            });
+            var d12Stashed = (int)(d12Res.GetType().GetProperty("stashed")?.GetValue(d12Res) ?? 0);
+            var d12Sold = (int)(d12Res.GetType().GetProperty("sold")?.GetValue(d12Res) ?? 0);
+            Assert(d12Stashed == 2 && d12Sold == 0 && d12StashedUnique && d12StashedDivine,
+                $"Part 4l7d12b: Unique + Divine Orb must be auto-stashed into town Stash (stashed={d12Stashed}) and NEVER sold (sold={d12Sold})");
         }
         finally
         {
