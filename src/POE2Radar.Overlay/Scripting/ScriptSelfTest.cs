@@ -14618,6 +14618,22 @@ internal static class ScriptSelfTest
                 && sceptreEmptyMhDec.ShouldEquip && sceptreEmptyMhDec.TargetSlot == EquipmentSlot.OffHand,
                 $"Part 4l7d4d: Minion/Sceptre Witch must reject 2H Staff (upOh={staffUpWithOh.ShouldEquip}, upEmpty={staffUpEmptyOh.ShouldEquip}, buy={staffBuyDec.ShouldBuy}, spirit={staffCmp.BeforeStats.SpiritMax}->{staffCmp.AfterStats.SpiritMax}, verdict={staffCmp.Verdict}) and route Sceptre to OffHand when MainHand empty (slot={sceptreEmptyMhDec.TargetSlot})");
 
+            // 4l7d4e: Empty MainHand may buy a Normal matching Wand from Vendor, and SkillAliasCatalog recognizes BoneBlast/PowerSiphon/LightningBolt
+            const string normalWandRaw = """
+                物品種類: 法杖
+                稀有度: 普通
+                凋零法杖
+                --------
+                需求: 等級 2
+                """;
+            var pNormWand = Poe2ItemTextParser.Parse(normalWandRaw)!;
+            var buyEmptyMhWand = Poe2ItemTextParser.DecideVendorPurchase(witchBuild, witchChar, pNormWand, null, null, null, pSceptre4c, playerGold: 120);
+            var boneMatch = SkillAliasCatalog.FindByIconPath("Art/2DArt/SkillIcons/BoneBlastWeaponSkill.dds");
+            var siphonMatch = SkillAliasCatalog.FindByIconPath("Art/2DArt/SkillIcons/PowerSiphonWeaponSkill.dds");
+            Assert(buyEmptyMhWand.ShouldBuy && buyEmptyMhWand.TargetSlot == EquipmentSlot.MainHand
+                && boneMatch?.SkillId == "bone_blast" && siphonMatch?.SkillId == "power_siphon",
+                $"Part 4l7d4e: Empty MainHand must allow buying Normal Wand ({buyEmptyMhWand.ShouldBuy}/{buyEmptyMhWand.TargetSlot}) and SkillAliasCatalog must recognize BoneBlast/PowerSiphon");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

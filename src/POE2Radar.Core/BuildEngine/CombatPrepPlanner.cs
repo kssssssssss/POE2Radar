@@ -80,6 +80,24 @@ public static class SkillAliasCatalog
         new("chaos_bolt", "Chaos Bolt", "clear",
             ["Chaos Bolt", "混沌弩箭", "混沌箭"],
             ["ChaosBoltWeaponSkill", "ChaosBolt"]),
+        new("bone_blast", "Bone Blast", "clear",
+            ["Bone Blast", "骸骨爆破", "骨爆"],
+            ["BoneBlastWeaponSkill", "BoneBlast"]),
+        new("power_siphon", "Power Siphon", "clear",
+            ["Power Siphon", "力量抽取", "吸取力量"],
+            ["PowerSiphonWeaponSkill", "PowerSiphon"]),
+        new("lightning_bolt", "Lightning Bolt", "clear",
+            ["Lightning Bolt", "閃電彈", "闪电弹"],
+            ["LightningBoltWeaponSkill", "LightningBolt"]),
+        new("volatile_dead", "Volatile Dead", "clear",
+            ["Volatile Dead", "靈體火球", "灵体火球"],
+            ["VolatileDeadWeaponSkill", "VolatileDead"]),
+        new("firebolt", "Firebolt", "clear",
+            ["Firebolt", "火焰彈", "火焰弹", "火焰箭"],
+            ["FireboltWeaponSkill", "Firebolt"]),
+        new("freezing_shards", "Freezing Shards", "clear",
+            ["Freezing Shards", "冰凍裂片", "冰冻裂片"],
+            ["FreezingShardsWeaponSkill", "FreezingShards"]),
         new("skeletal_warrior", "Skeletal Warrior", "minion",
             ["Skeletal Warrior", "骷髏戰士", "骷髅战士", "魔侍戰士", "魔侍战士"],
             ["WitchSkeletonWarrior", "SkeletalWarrior"]),
@@ -443,6 +461,10 @@ public static class CombatPrepPlanner
                     || s.Contains("Chaos Bolt", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("混沌箭", StringComparison.Ordinal)
                     || s.Contains("混沌弩箭", StringComparison.Ordinal)
+                    || s.Contains("BoneBlast", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("Bone Blast", StringComparison.OrdinalIgnoreCase)
+                    || s.Contains("骸骨爆破", StringComparison.Ordinal)
+                    || s.Contains("VolatileDead", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("Firebolt", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("FreezingShards", StringComparison.OrdinalIgnoreCase)
                     || s.Contains("LivingBomb", StringComparison.OrdinalIgnoreCase)

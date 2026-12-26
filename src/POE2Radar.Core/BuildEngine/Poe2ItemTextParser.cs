@@ -707,13 +707,18 @@ public static partial class Poe2ItemTextParser
 
         var emptySlotMagicOrBetter = curEquip is null
             && !string.Equals(shopItem.Rarity, "Normal", StringComparison.OrdinalIgnoreCase);
+        // Never fight bare-handed: if MainHand is completely empty, allow buying even a Normal build-matching weapon
+        // (lower priority than Magic/Rare/Premium upgrades so vendor scan always picks the best Wand/Bow first).
+        var emptyMainHandWeapon = curEquip is null
+            && baseDecision.TargetSlot == EquipmentSlot.MainHand
+            && baseDecision.ShouldEquip;
 
         var allowPremiumBuy = hasPremiumAffix && baseDecision.Verdict is SwapVerdict.Upgrade or SwapVerdict.Sidegrade;
-        if (allowPremiumBuy || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 14.0 || emptySlotMagicOrBetter)))
+        if (allowPremiumBuy || emptyMainHandWeapon || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 14.0 || emptySlotMagicOrBetter)))
         {
             var tagZh = skillLevelGain >= 1 ? $"+{skillLevelGain} 技能等级"
                 : (msGain >= 5.0 && baseDecision.TargetSlot == EquipmentSlot.Boots ? $"+{candStats.MovementSpeedPct:F0}% 移动速度"
-                : (spiritGain >= 20 ? $"+{spiritGain} 精魂" : $"评分 +{baseDecision.ScoreDelta:F1}"));
+                : (spiritGain >= 20 ? $"+{spiritGain} 精魂" : (emptyMainHandWeapon ? "补齐空主手武器" : $"评分 +{baseDecision.ScoreDelta:F1}")));
             return new VendorPurchaseDecision(true, baseDecision.TargetSlot, priorityScore,
                 $"商店高价值提升 [{baseDecision.TargetSlot}] ({tagZh}): {shopItem.Name}",
                 $"Vendor upgrade [{baseDecision.TargetSlot}] ({tagZh}): {shopItem.Name}",

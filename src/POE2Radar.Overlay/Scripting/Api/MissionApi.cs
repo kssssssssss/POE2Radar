@@ -1624,6 +1624,10 @@ public sealed class MissionApi
                     return parsed;
                 }
 
+                // For Wand/Spear + Sceptre profiles: if a Sceptre is sitting in MainHand while OffHand is empty,
+                // relocate it to OffHand first so MainHand is open to equip a Wand/Spear (preserving +100 Spirit!).
+                TryRelocateMainHandSceptreToEmptyOffHand(profile, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, snap.WindowX + 40, snap.WindowY + 40);
+
                 // Rank all identified candidates first and equip ONLY the single highest-scoring upgrade per slot
                 // (prevents equipping junk 2x4 Tower Shields before a Sceptre, avoiding redundant size-mismatch swaps).
                 var bestBySlot = new Dictionary<EquipmentSlot, (ScannedBagEntry Entry, TownGearUpgradeDecision Decision)>();
@@ -2193,6 +2197,9 @@ public sealed class MissionApi
             return parsed;
         }
 
+        // Relocate MainHand Sceptre -> empty OffHand before evaluating Vendor shop weapons so Wands aren't blocked by Spirit loss!
+        TryRelocateMainHandSceptreToEmptyOffHand(profile, equippedCache, GetEquipCenter, GetEquipped, snap.WindowX + 40, snap.WindowY + 40);
+
         var candidates = new List<(Poe2Live.InventorySlotItem Slot, int Sx, int Sy, ParsedPoe2Item Item, VendorPurchaseDecision Decision)>();
         var maxScan = Math.Min(shopSlots.Count, 24);
         for (int i = 0; i < maxScan; i++)
@@ -2328,6 +2335,68 @@ public sealed class MissionApi
         }
 
         return bought;
+    }
+
+    private void TryRelocateMainHandSceptreToEmptyOffHand(
+        BuildProfile profile,
+        Dictionary<EquipmentSlot, ParsedPoe2Item?> equippedCache,
+        Func<EquipmentSlot, (int Sx, int Sy)?> getEquipCenter,
+        Func<EquipmentSlot, ParsedPoe2Item?> getEquipped,
+        int neutralX,
+        int neutralY)
+    {
+        var hasSceptre = profile.PrimaryWeaponTypes.Any(w => w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase));
+        var hasOneHandMain = profile.PrimaryWeaponTypes.Any(w =>
+            w.Contains("Wand", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("Spear", StringComparison.OrdinalIgnoreCase));
+        if (!hasSceptre || !hasOneHandMain)
+            return;
+
+        var mhPt = getEquipCenter(EquipmentSlot.MainHand);
+        var ohPt = getEquipCenter(EquipmentSlot.OffHand);
+        if (mhPt is null || ohPt is null)
+            return;
+
+        var mh = getEquipped(EquipmentSlot.MainHand);
+        if (mh?.Equipment is null || !mh.Equipment.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var oh = getEquipped(EquipmentSlot.OffHand);
+        if (oh is not null)
+            return;
+
+        if (!_ctx.EnsureInputReady("mission.relocate_sceptre_to_offhand", needsMouse: true, allowModalOverlay: true))
+            return;
+
+        // 2-click slot move: lift Sceptre from MainHand -> drop into empty OffHand (fallback click back to MainHand if rejected)
+        _ctx.EffectiveInput.MouseMove(mhPt.Value.Sx, mhPt.Value.Sy);
+        _ctx.Sleep(35);
+        _ctx.EffectiveInput.MouseClick(mhPt.Value.Sx, mhPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+        _ctx.Sleep(110);
+
+        _ctx.EffectiveInput.MouseMove(ohPt.Value.Sx, ohPt.Value.Sy);
+        _ctx.Sleep(35);
+        _ctx.EffectiveInput.MouseClick(ohPt.Value.Sx, ohPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+        _ctx.Sleep(130);
+
+        var afterOh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(ohPt.Value.Sx, ohPt.Value.Sy));
+        if (afterOh?.Equipment is not null && afterOh.Equipment.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
+        {
+            _ctx.EffectiveInput.MouseMove(neutralX, neutralY);
+            _ctx.Sleep(60);
+            var afterMh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(mhPt.Value.Sx, mhPt.Value.Sy));
+            equippedCache[EquipmentSlot.OffHand] = afterOh;
+            equippedCache[EquipmentSlot.MainHand] = afterMh;
+            _ctx.Log($"[MISSION][EQUIP] 将主手权杖 \"{mh.Name}\" 自动移至空副手 [OffHand]，腾出主手 [MainHand] 装备法杖/长矛");
+        }
+        else
+        {
+            // Rollback safely to MainHand if game rejected placement
+            _ctx.EffectiveInput.MouseMove(mhPt.Value.Sx, mhPt.Value.Sy);
+            _ctx.Sleep(30);
+            _ctx.EffectiveInput.MouseClick(mhPt.Value.Sx, mhPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
+            _ctx.Sleep(100);
+        }
     }
 
     private void TryUsePermanentConsumablesAfterLoot()
