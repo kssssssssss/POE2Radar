@@ -1832,6 +1832,7 @@ public sealed class UnifiedCombatService
         // Never fire corner_breakout_roll when safely far from the Boss (e.g. dist >= 22); walk out at 15..22 and reserve Space roll for < 15.
         if (snap.Terrain is not null
             && !bossInRecovery
+            && (primaryDist <= 42f || nearestMobDist < 12f)
             && TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)
             && (nearestMobDist < 22f
                 || (kitePlan.Kind == PositioningMoveKind.NoSafeEscape && nearestMobDist < MathF.Max(effMinRange + 6f, 28f)))

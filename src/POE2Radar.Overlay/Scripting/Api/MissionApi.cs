@@ -3300,7 +3300,8 @@ public sealed class MissionApi
                             ? consecutiveStepFails + 1
                             : 1;
                         lastFailedKey = failKey;
-                        if (consecutiveStepFails >= 3)
+                        var maxAllowedFails = (action.Equals("killboss", StringComparison.OrdinalIgnoreCase) && stepReason == "player_died") ? 8 : 3;
+                        if (consecutiveStepFails >= maxAllowedFails)
                         {
                             _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 连续失败 {consecutiveStepFails} 次 (reason={stepReason})，终止任务避免静默空转");
                             return new
@@ -4036,7 +4037,21 @@ public sealed class MissionApi
             _enRouteInteractedIds.Clear();
             _visitedBossCheckpoints.Clear();
             _ui.clickResurrect();
-            if (!_ctx.DryRun) _ctx.Sleep(450);
+            if (!_ctx.DryRun)
+            {
+                var waitReviveUntil = _ctx.Clock.UtcNow.AddMilliseconds(3800);
+                var retriedClick = false;
+                var retryAt = _ctx.Clock.UtcNow.AddMilliseconds(1600);
+                while (_ctx.Clock.UtcNow < waitReviveUntil && (_player.isDead() || _ui.isResurrectOpen()))
+                {
+                    if (!retriedClick && _ctx.Clock.UtcNow >= retryAt && _ui.isResurrectOpen())
+                    {
+                        retriedClick = true;
+                        _ui.clickResurrect();
+                    }
+                    _ctx.Sleep(120);
+                }
+            }
             if (_player.isDead()) return false;
         }
         _ctx.DismissBlockingModalIfOpen($"mission:{caller}");

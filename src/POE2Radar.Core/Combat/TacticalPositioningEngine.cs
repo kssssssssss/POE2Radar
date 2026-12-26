@@ -1063,14 +1063,21 @@ public static class TacticalPositioningEngine
                     if (candU < 48f && candU < curU - 0.5f)
                         score -= (48f - candU) * 18f + (curU - candU) * 45f;
                 }
-                if (arenaOriginPos is { } breakoutArena && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                if (arenaOriginPos is { } breakoutArena)
                 {
                     var curA = Vector2.Distance(playerGrid, breakoutArena);
                     var candA = Vector2.Distance(cand, breakoutArena);
-                    if (candA > 85f && candA > curA + 0.5f)
-                        score -= (candA - 85f) * 20f + (candA - curA) * 45f;
-                    else if (curA > 85f && candA < curA - 0.5f)
-                        score += 110f + MathF.Min(curA - candA, 16f) * 18f;
+                    if (minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                    {
+                        if (candA > 85f && candA > curA + 0.5f)
+                            score -= (candA - 85f) * 20f + (candA - curA) * 45f;
+                        else if (curA > 85f && candA < curA - 0.5f)
+                            score += 110f + MathF.Min(curA - candA, 16f) * 18f;
+                    }
+                    else if (curA > 75f && candA > curA + 0.5f)
+                    {
+                        score -= (candA - curA) * 32f;
+                    }
                 }
 
                 if (canDodgeRoll && stepDist <= rollDist + 0.5f)
@@ -1830,14 +1837,21 @@ public static class TacticalPositioningEngine
                     if (candU < 48f && candU < curU - 0.5f)
                         score -= (48f - candU) * 18f + (curU - candU) * 45f;
                 }
-                if (arenaOriginPos is { } breakoutArena && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                if (arenaOriginPos is { } breakoutArena)
                 {
                     var curA = Vector2.Distance(playerGrid, breakoutArena);
                     var candA = Vector2.Distance(cand, breakoutArena);
-                    if (candA > 85f && candA > curA + 0.5f)
-                        score -= (candA - 85f) * 20f + (candA - curA) * 45f;
-                    else if (curA > 85f && candA < curA - 0.5f)
-                        score += 110f + MathF.Min(curA - candA, 16f) * 18f;
+                    if (minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                    {
+                        if (candA > 85f && candA > curA + 0.5f)
+                            score -= (candA - 85f) * 20f + (candA - curA) * 45f;
+                        else if (curA > 85f && candA < curA - 0.5f)
+                            score += 110f + MathF.Min(curA - candA, 16f) * 18f;
+                    }
+                    else if (curA > 75f && candA > curA + 0.5f)
+                    {
+                        score -= (candA - curA) * 32f;
+                    }
                 }
 
                 score += Vector2.Dot(d, perp) * 18f;
