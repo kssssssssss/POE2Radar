@@ -50,6 +50,7 @@ public sealed class BuildApi
 
     private string _activeProfileId;
     private string? _lastPostFightCauseKey;
+    private string _lastSyncedSkillBarSignature = "";
 
     internal BuildApi(
         ScriptHostContext ctx,
@@ -289,7 +290,12 @@ public sealed class BuildApi
             : plan.GeneratedRotation;
 
         if (liveRules is { Count: > 0 })
+        {
+            var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar);
             _ctx.CombatSession.LiveSkillBarRotation = liveRules;
+            _ctx.CombatHub.SetLiveSkillBarRotation(liveRules, sig);
+            _lastSyncedSkillBarSignature = sig;
+        }
 
         _combat.ApplySkillRules($"{profile.Id}:{plan.StageId}", effectiveRotation, finalMin, finalMax, finalKiteHp, finalKiteCd);
 
@@ -297,6 +303,39 @@ public sealed class BuildApi
         var syncSrc = liveRules is { Count: > 0 } ? "实机技能栏同步" : "构筑默认";
         _ctx.Log($"[BUILD] 已同步战斗技能循环 ({syncSrc}) [{profile.NameZh} / {plan.StageNameZh} Lv{ch.Level}]: {bindingSummary}");
         return _combat.getProfile();
+    }
+
+    /// <summary>
+    /// Pure in-memory check: whenever the player's live HUD skill bar changes (or hasn't been synced yet in this session),
+    /// automatically adds every bound active/command skill onto the active combat skill rotation.
+    /// </summary>
+    internal bool SyncLiveSkillBarRotationIfChanged(bool force = false)
+    {
+        var liveBar = _ctx.Snap().ProgressionUi?.SkillBar;
+        var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar);
+        if (string.IsNullOrEmpty(sig))
+            return false;
+        if (!force
+            && string.Equals(sig, _lastSyncedSkillBarSignature, StringComparison.Ordinal)
+            && _ctx.CombatSession.LiveSkillBarRotation is { Count: > 0 })
+            return false;
+
+        var profile = ResolveActiveProfile();
+        var ch = profile is not null ? BuildCurrentCharacterSnapshot(profile, null, null) : null;
+        BuildStage? stage = null;
+        if (profile is not null && ch is not null)
+            (stage, _) = ResolveStage(profile, ch.Level, ch.AreaCode);
+
+        var liveRules = CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch?.Level ?? _player.level(), liveBar);
+        if (liveRules.Count == 0)
+            return false;
+
+        _ctx.CombatSession.LiveSkillBarRotation = liveRules;
+        _ctx.CombatHub.SetLiveSkillBarRotation(liveRules, sig);
+        _lastSyncedSkillBarSignature = sig;
+        var summary = string.Join(", ", liveRules.Select(r => $"{r.Key}={r.Name}({r.Role})"));
+        _ctx.Log($"[BUILD][SKILLBAR-SYNC] 自动将已装备技能同步至战斗循环: {summary}");
+        return true;
     }
 
     public object getProgressionPlan(IDictionary<string, object?>? opts = null)

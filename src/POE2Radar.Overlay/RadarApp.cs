@@ -465,6 +465,7 @@ public sealed class RadarApp : IDisposable
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState);
                 _progressionUi = _live.ReadProgressionUi(inGameState);
+                SyncLiveSkillBarToCombatHub(_progressionUi.SkillBar, 1);
                 _inventoryUi = _live.ReadInventoryUi(inGameState);
                 _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
@@ -1074,6 +1075,29 @@ public sealed class RadarApp : IDisposable
         public void ClearClipboard() => SendInputNative.TryClearClipboard();
         public string? ReadClipboardText() => SendInputNative.TryGetClipboardText();
         public void SetClipboardText(string text) => SendInputNative.TrySetClipboardText(text);
+    }
+
+    private string _lastHubSkillBarSig = "";
+    private void SyncLiveSkillBarToCombatHub(Poe2Live.SkillBarUiInfo? skillBar, int playerLevel)
+    {
+        var sig = POE2Radar.Core.BuildEngine.CombatPrepPlanner.ComputeSkillBarSignature(skillBar);
+        if (string.IsNullOrEmpty(sig) || string.Equals(sig, _lastHubSkillBarSig, StringComparison.Ordinal))
+            return;
+
+        var profileId = _combatHub.ActiveCharacterBuildProfileId;
+        var profile = !string.IsNullOrWhiteSpace(profileId)
+            ? _combatHub.Builds.GetProfile(profileId)
+            : _combatHub.Builds.ListProfiles().FirstOrDefault();
+        var rules = POE2Radar.Core.BuildEngine.CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, null, Math.Max(1, playerLevel), skillBar);
+        if (rules.Count == 0)
+            return;
+
+        _lastHubSkillBarSig = sig;
+        if (_combatHub.SetLiveSkillBarRotation(rules, sig))
+        {
+            var summary = string.Join(", ", rules.Select(r => $"{r.Key}={r.Name}({r.Role})"));
+            Console.WriteLine($"[COMBAT][SKILLBAR-SYNC] 检测到技能栏变更，已同步战斗循环: {summary}");
+        }
     }
 
     public void Dispose()

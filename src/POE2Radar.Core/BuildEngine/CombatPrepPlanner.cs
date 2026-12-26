@@ -95,6 +95,39 @@ public static class SkillAliasCatalog
         new("skeletal_frost_mage", "Skeletal Frost Mage", "burst",
             ["Skeletal Frost Mage", "骷髏寒冰法師", "骷髅寒冰法师"],
             ["WitchFrostMageSkeleton", "SkeletalFrostMage"], IsCommandSkill: true),
+        new("skeletal_storm_mage", "Skeletal Storm Mage", "burst",
+            ["Skeletal Storm Mage", "骷髏風暴法師", "骷髅风暴法师"],
+            ["WitchStormMageSkeleton", "SkeletalStormMage"], IsCommandSkill: true),
+        new("skeletal_reaver", "Skeletal Reaver", "burst",
+            ["Skeletal Reaver", "骷髏掠奪者", "骷髅掠夺者"],
+            ["WitchReaverSkeleton", "SkeletalReaver"], IsCommandSkill: true),
+        new("skeletal_brute", "Skeletal Brute", "burst",
+            ["Skeletal Brute", "骷髏巨獸", "骷髅巨兽"],
+            ["WitchBruteSkeleton", "SkeletalBrute"], IsCommandSkill: true),
+        new("bonestorm", "Bonestorm", "burst",
+            ["Bonestorm", "骸骨風暴", "骸骨风暴", "骨風暴"],
+            ["Bonestorm", "WitchBonestorm"]),
+        new("bone_cage", "Bone Cage", "combo",
+            ["Bone Cage", "骸骨之牢", "骨牢"],
+            ["BoneCage", "WitchBoneCage"]),
+        new("detonate_dead", "Detonate Dead", "burst",
+            ["Detonate Dead", "屍體爆破", "尸体爆破", "引爆屍體"],
+            ["DetonateDead"]),
+        new("soul_offering", "Soul Offering", "buff",
+            ["Soul Offering", "靈魂奉獻", "灵魂奉献"],
+            ["SoulOffering"]),
+        new("enfeeble", "Enfeeble", "combo",
+            ["Enfeeble", "衰弱"],
+            ["Enfeeble"]),
+        new("despair", "Despair", "combo",
+            ["Despair", "絕望", "绝望"],
+            ["Despair"]),
+        new("spark", "Spark", "clear",
+            ["Spark", "電球", "电球"],
+            ["Spark"]),
+        new("fireball", "Fireball", "clear",
+            ["Fireball", "火球"],
+            ["Fireball"]),
         new("flame_wall", "Flame Wall", "combo",
             ["Flame Wall", "烈焰之牆", "烈焰之墙", "火焰之牆", "火焰之墙", "烈焰墙", "烈焰牆"],
             ["FlameWall", "FireWall"]),
@@ -919,24 +952,43 @@ public static class CombatPrepPlanner
         return null;
     }
 
+    public static string ComputeSkillBarSignature(Poe2Live.SkillBarUiInfo? skillBar)
+    {
+        if (skillBar is null || skillBar.Slots.Count == 0) return "";
+        var parts = new List<string>(6);
+        string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
+        for (int i = 0; i < scanOrder.Length; i++)
+        {
+            var key = scanOrder[i];
+            var slot = skillBar.Slots.FirstOrDefault(s => string.Equals(s.KeyName, key, StringComparison.OrdinalIgnoreCase));
+            if (slot is null || !slot.IsBound || string.IsNullOrEmpty(slot.IconPath)) continue;
+            var stem = SkillAliasCatalog.ExtractIconStem(slot.IconPath);
+            if (!string.IsNullOrEmpty(stem))
+                parts.Add($"{key}:{stem}");
+        }
+        return string.Join("|", parts);
+    }
+
     /// <summary>
     /// Builds a live-synchronized <see cref="CombatSkillRule"/> rotation directly from the ACTUAL bound
     /// <c>RMB/Q/W/E/R/T</c> slots on the player's HUD skill bar so combat NEVER presses empty/unbound keys.
     /// </summary>
     public static List<CombatSkillRule> BuildLiveSyncedCombatRotation(
-        BuildProfile profile,
-        BuildStage stage,
+        BuildProfile? profile,
+        BuildStage? stage,
         int charLevel,
         Poe2Live.SkillBarUiInfo? skillBar)
     {
+        _ = stage;
+        _ = charLevel;
         var rules = new List<CombatSkillRule>();
         if (skillBar is null || skillBar.Slots.Count == 0) return rules;
 
-        var isRanged = AutoProgressionPlanner.IsRangedProfile(profile);
+        var isRanged = profile is null || AutoProgressionPlanner.IsRangedProfile(profile);
         var defaultRange = isRanged ? 44f : 24f;
         var hasClear = false;
 
-        // Evaluate non-LMB/MMB active slots in deterministic priority: Q/W/E/R/T + RMB
+        // Evaluate non-LMB/MMB active slots in deterministic priority: RMB + Q/W/E/R/T
         string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
         foreach (var key in scanOrder)
         {
@@ -950,14 +1002,16 @@ public static class CombatPrepPlanner
                 continue;
 
             var alias = SkillAliasCatalog.FindByIconPath(slot.IconPath);
-            var gemSpec = alias is not null ? profile.FindGem(alias.SkillId) : null;
+            var gemSpec = alias is not null ? profile?.FindGem(alias.SkillId) : null;
             var displayName = gemSpec?.Name ?? alias?.CanonicalName ?? stem;
             var role = alias?.Role ?? (key == "RMB" ? "clear" : "combo");
             if (role == "clear") hasClear = true;
 
             var isCommand = alias?.IsCommandSkill == true;
+            var isUnearth = string.Equals(alias?.SkillId, "unearth", StringComparison.OrdinalIgnoreCase);
             var isCurse = gemSpec?.Tags.Any(t => t.Equals("Curse", StringComparison.OrdinalIgnoreCase)) == true;
-            var isOffering = gemSpec?.Tags.Any(t => t.Equals("Offering", StringComparison.OrdinalIgnoreCase)) == true;
+            var isOffering = gemSpec?.Tags.Any(t => t.Equals("Offering", StringComparison.OrdinalIgnoreCase)) == true
+                || string.Equals(alias?.SkillId, "soul_offering", StringComparison.OrdinalIgnoreCase);
             var isDefaultBasic = stem.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
                 || stem.Contains("Default", StringComparison.OrdinalIgnoreCase);
 
@@ -969,20 +1023,22 @@ public static class CombatPrepPlanner
                 CooldownMs = isCommand ? 3800
                     : isOffering ? 5500
                     : isCurse ? 5000
+                    : isUnearth ? 1400
                     : role switch
                     {
                         "buff" => 6000,
-                        "burst" => 3800,
+                        "burst" => 3600,
                         "combo" => 1800,
                         _ => 0,
                     },
-                MinManaPct = role == "clear" ? 0f : 10f,
+                MinManaPct = role == "clear" ? 0f : (isUnearth ? 8f : 10f),
                 MinTargets = 1,
-                MaxRange = defaultRange,
+                MaxRange = isCommand ? MathF.Max(defaultRange, 46f) : defaultRange,
                 HoldMs = 80,
                 Priority = isCommand ? 86
                     : isOffering ? 90
                     : isCurse ? 84
+                    : isUnearth ? 74
                     : role switch
                     {
                         "burst" => 80,
@@ -994,7 +1050,8 @@ public static class CombatPrepPlanner
                 AimMode = isCommand || isCurse ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
                 RequiresCorpse = false,
                 RequiresMinionSacrifice = isOffering,
-                MinAliveMinions = isCommand || isOffering ? 1 : 0,
+                MinAliveMinions = isOffering ? 1 : 0,
+                SkillCategory = isOffering ? "Offering" : isCurse ? "Curse" : "",
             });
         }
 

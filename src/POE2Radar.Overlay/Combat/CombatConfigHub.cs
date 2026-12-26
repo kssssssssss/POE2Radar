@@ -34,6 +34,8 @@ public sealed class CombatConfigHub
     private string _activeBuildProfileId = "";
     private CharacterState? _importedCharacter;
     private CharacterState? _previousImportedCharacter;
+    private IReadOnlyList<CombatSkillRule>? _liveSkillBarRotation;
+    private string _liveSkillBarSignature = "";
     private readonly Dictionary<(uint AreaHash, uint HazardId), DateTime> _handledHazards = new();
 
     public CombatProfileStore Profiles { get; }
@@ -251,9 +253,68 @@ public sealed class CombatConfigHub
                 p.CustomPluginName = "";
             else if (!string.IsNullOrWhiteSpace(_manualPluginName))
                 p.CustomPluginName = _manualPluginName;
+            if (_liveSkillBarRotation is { Count: > 0 })
+                p.Rotation = _liveSkillBarRotation.Select(CloneSkillRule).ToList();
             return p;
         }
     }
+
+    public bool SetLiveSkillBarRotation(IReadOnlyList<CombatSkillRule>? rotation, string signature)
+    {
+        signature ??= "";
+        lock (_lock)
+        {
+            if (rotation is null || rotation.Count == 0)
+            {
+                if (_liveSkillBarRotation is null) return false;
+                _liveSkillBarRotation = null;
+                _liveSkillBarSignature = "";
+                _configVersion++;
+                return true;
+            }
+            if (string.Equals(_liveSkillBarSignature, signature, StringComparison.Ordinal)
+                && _liveSkillBarRotation is { Count: > 0 })
+                return false;
+
+            _liveSkillBarRotation = rotation.Select(CloneSkillRule).ToList();
+            _liveSkillBarSignature = signature;
+            _configVersion++;
+            return true;
+        }
+    }
+
+    private static CombatSkillRule CloneSkillRule(CombatSkillRule r) => new()
+    {
+        Name = r.Name,
+        Key = r.Key,
+        Role = r.Role,
+        CooldownMs = r.CooldownMs,
+        MinManaPct = r.MinManaPct,
+        MinTargets = r.MinTargets,
+        MaxRange = r.MaxRange,
+        HoldMs = r.HoldMs,
+        Priority = r.Priority,
+        BossOrRareOnly = r.BossOrRareOnly,
+        CastWhileMoving = r.CastWhileMoving,
+        Enabled = r.Enabled,
+        DeliveryKind = r.DeliveryKind,
+        AimMode = r.AimMode,
+        ProjectileSpeed = r.ProjectileSpeed,
+        SynergyGroup = r.SynergyGroup,
+        SynergyRole = r.SynergyRole,
+        SynergyMinSetups = r.SynergyMinSetups,
+        SynergyMaxSetups = r.SynergyMaxSetups,
+        SynergyExpiryMs = r.SynergyExpiryMs,
+        SynergyMinDist = r.SynergyMinDist,
+        SynergyMaxDist = r.SynergyMaxDist,
+        RequiresTargetFrozen = r.RequiresTargetFrozen,
+        SynergyFallbackKey = r.SynergyFallbackKey,
+        SkillCategory = r.SkillCategory,
+        RequiresMinionSacrifice = r.RequiresMinionSacrifice,
+        RequiresCorpse = r.RequiresCorpse,
+        MinAliveMinions = r.MinAliveMinions,
+        DoNotRecastWhilePersistentActive = r.DoNotRecastWhilePersistentActive,
+    };
 
     public bool SetMode(CombatConfigMode mode)
     {

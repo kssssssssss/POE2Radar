@@ -15492,6 +15492,16 @@ internal static class ScriptSelfTest
             Assert(liveMinRange >= 25f && liveKeys.Contains("RMB") && liveKeys.Contains("Q") && liveKeys.Contains("W") && liveKeys.Contains("E") && !liveKeys.Contains("R"),
                 $"Part 3d2: ManualOverride witch_minion_safe must keep safe minRange ({liveMinRange}) while syncing Rotation to live bound keys (got {string.Join(",", liveKeys)})");
 
+            // Verify newly bound skill added to bar later (e.g. FlameWall on R) is auto-synced into combat rotation on next RunMission / Sync!
+            barIcons["R"] = "Art/2DArt/SkillIcons/FlameWall.dds";
+            var syncedNew = api.Build.SyncLiveSkillBarRotationIfChanged();
+            var profAfterNew = api.Combat.getProfile();
+            var rotAfterNew = profAfterNew.GetType().GetProperty("rotation")?.GetValue(profAfterNew) as IEnumerable<object>;
+            var keysAfterNew = rotAfterNew?.Select(r => r.GetType().GetProperty("key")?.GetValue(r)?.ToString() ?? "").ToArray() ?? Array.Empty<string>();
+            Assert(syncedNew && keysAfterNew.Contains("R") && keysAfterNew.Contains("Q") && keysAfterNew.Contains("W") && keysAfterNew.Contains("E"),
+                $"Part 3d3: Newly bound skill FlameWall on R must auto-sync into live combat rotation (synced={syncedNew}, keys={string.Join(",", keysAfterNew)})");
+            barIcons["R"] = "";
+
             // Idempotency check: second call converges with zero extra actions!
             var prepRes2 = api.Mission.prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {

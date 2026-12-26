@@ -145,6 +145,7 @@ public sealed class MissionApi
 
         _ctx.SetStep($"[Mission] 击杀首领: {bossPattern}");
         _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 启动");
+        _build.SyncLiveSkillBarRotationIfChanged();
 
         while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
         {
@@ -3009,6 +3010,7 @@ public sealed class MissionApi
             EnsureAliveAndCleanModal("RunMission");
 
             var areaCode = _game.areaCode();
+            _build.SyncLiveSkillBarRotationIfChanged();
             if (autoPassivesInTown && (_build.hasUnspentPassives() || HasLightweightCombatPrepNeed()))
             {
                 TryAllocatePassivesIfSafe($"RunMission:{areaCode}");
