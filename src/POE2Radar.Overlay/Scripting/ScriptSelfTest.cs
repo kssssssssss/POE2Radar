@@ -14526,6 +14526,67 @@ internal static class ScriptSelfTest
             var alAlready2 = (bool)(alRes2.GetType().GetProperty("alreadyInGame")?.GetValue(alRes2) ?? false);
             Assert(alOk1 && alTrig1 && autoLoginCalls4l7d9 == 1 && alAlready2,
                 $"Part 4l7d9: game.ensureLoggedIn must trigger AutoLogin once when disconnected and skip when already InGame (ok={alOk1}, trig={alTrig1}, calls={autoLoginCalls4l7d9}, already={alAlready2})");
+
+            // 4l7d10: When Phase B 'I' key fails to open Inventory, Phase C's open Vendor window MUST trigger
+            //         in-vendor Ctrl+C fallback scan and sell unwanted gear (while still protecting Divine Orb)!
+            var d10VendorOpen = false;
+            var d10DlgOpen = false;
+            var d10CtrlDown = false;
+            var d10SoldPts = new List<(int X, int Y)>();
+            var d10HoverX = 0;
+            T73DynamicRuntime? d10Rt = null;
+            var d10Items = new Poe2Live.InventorySlotItem[]
+            {
+                new(0xE1, Col: 0, Row: 0, CellsW: 1, CellsH: 1, AbsX: 1884f, AbsY: 886f, Width: 78f, Height: 78f, Text: "1"),
+                new(0xE2, Col: 3, Row: 0, CellsW: 2, CellsH: 3, AbsX: 2118f, AbsY: 886f, Width: 156f, Height: 234f, Text: ""),
+            };
+            var d10Input = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x43 && d10CtrlDown && d10Rt is not null) // Ctrl+C
+                        d10Rt.ClipboardText = d10HoverX < 1350 ? divineOrbRaw : offClassMaceRaw;
+                    else if (vk == 0x1B) { d10VendorOpen = false; d10DlgOpen = false; }
+                    // Note: intentionally ignore 0x49 ('I') to simulate Phase B inventory hotkey miss!
+                },
+                onMouseMove: (x, _) => { d10HoverX = x; },
+                onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    if (btn != MouseButton.Left) return;
+                    if (!d10DlgOpen && !d10VendorOpen) { d10DlgOpen = true; return; }
+                    if (d10DlgOpen && !d10VendorOpen) { d10DlgOpen = false; d10VendorOpen = true; return; }
+                    if (d10VendorOpen && d10CtrlDown) d10SoldPts.Add((x, y));
+                },
+                onKeyDown: vk => { if (vk == 0xA2) d10CtrlDown = true; },
+                onKeyUp: vk => { if (vk == 0xA2) d10CtrlDown = false; });
+            ScriptGameSnapshot MakeD10Snap() => MakeL7cSnap() with
+            {
+                Entities =
+                [
+                    new(7720, 0x7720, new NumVec2(43f, 40f),
+                        new Vector3 { X = 43f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                        Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una",
+                        0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                ],
+                NpcDialog = d10DlgOpen
+                    ? new Poe2Live.NpcDialogInfo(true, "烏娜", [new Poe2Live.UiNode(0xD9, "購買或出售物品", 400f, 500f, 220f, 42f, true, 2)], 2844f, 1600f)
+                    : Poe2Live.NpcDialogInfo.Closed,
+                InventoryUi = new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: d10VendorOpen, IsVendorWindowOpen: d10VendorOpen, Gold: 120,
+                    GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                    Items: d10VendorOpen ? d10Items : Array.Empty<Poe2Live.InventorySlotItem>(),
+                    OccupiedCells: 58, TotalCells: 60, CanvasHeight: 1600f),
+            };
+            d10Rt = new T73DynamicRuntime(MakeD10Snap, d10Input, new VirtualClock(t0));
+            var d10Api = new ScriptHostApi(d10Rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var d10Res = d10Api.Mission.sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["returnToField"] = false,
+                ["buyUpgrades"] = false,
+            });
+            var d10Sold = (int)(d10Res.GetType().GetProperty("sold")?.GetValue(d10Res) ?? 0);
+            Assert(d10Sold == 1 && d10SoldPts.Count == 1 && d10SoldPts[0].X >= 1350,
+                $"Part 4l7d10: Phase C in-vendor fallback Ctrl+C scan must sell the 1 unwanted mace and protect Divine Orb when Phase B 'I' missed (sold={d10Sold}, pts={d10SoldPts.Count})");
         }
         finally
         {

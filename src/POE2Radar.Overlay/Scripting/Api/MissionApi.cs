@@ -53,6 +53,7 @@ public sealed class MissionApi
     private readonly HashSet<uint> _activatedWaypoints = new();
     private DateTime _lastEnRouteLootUtc = DateTime.MinValue;
     private DateTime _lastAutoSellUtc = DateTime.MinValue;
+    private DateTime _autoSellBlockedUntilUtc = DateTime.MinValue;
 
     private static readonly string[] EnRouteExcludeKeywords =
     [
@@ -862,7 +863,7 @@ public sealed class MissionApi
         int? goldAfterOpen = null;
         var vendorOpened = false;
         var scanVendorShop = ScriptHostContext.OptBool(opts, "buyUpgrades", true);
-        var needVendorVisit = (scannedSellTargets is { Count: > 0 }) || (scanVendorShop && goldBefore >= 60);
+        var needVendorVisit = (scannedSellTargets is null || scannedSellTargets.Count > 0) || (scanVendorShop && goldBefore >= 60);
 
         if (needVendorVisit)
         {
@@ -908,6 +909,20 @@ public sealed class MissionApi
                 // QuestItems/Charms/Waystones/Uniques). NEVER blind-sweep inventory columns when Ctrl+C scan fails!
                 if (vendorOpened)
                 {
+                    // Fallback: if Phase B ('I' hotkey) missed opening Inventory, PoE2's Vendor window HAS opened
+                    // the right-hand Inventory grid now — perform in-vendor Ctrl+C scan & Scroll ID right here!
+                    if (scannedSellTargets is null && !_ctx.DryRun)
+                    {
+                        var waitItemsUntil = _ctx.Clock.UtcNow.AddMilliseconds(450);
+                        while (_ctx.Clock.UtcNow < waitItemsUntil && (_ctx.Snap().InventoryUi?.Items.Count ?? 0) == 0)
+                            _ctx.Sleep(75);
+                        TryIdentifyAndEquipInTown(
+                            out var cId, out _, out var cCons, out _, out scannedSellTargets,
+                            allowEquipAndCraft: false);
+                        identifiedCount += cId;
+                        consumedCount += cCons;
+                    }
+
                     var snapNow = _ctx.Snap();
                     var invUi = snapNow.InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
                     goldBefore = invUi.Gold;
@@ -971,11 +986,8 @@ public sealed class MissionApi
                     // Close vendor & inventory panels cleanly
                     for (int c = 0; c < 2 && (IsVendorOrInventoryOpen() || _ui.isDialogOpen()); c++)
                     {
-                        if (_ctx.EnsureInputReady("mission.sellInTown.close_vendor", needsMouse: false, allowModalOverlay: true))
-                        {
-                            _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                        if (TapUiKey(EscapeVk, 35, "mission.sellInTown.close_vendor"))
                             _ctx.Sleep(200);
-                        }
                     }
                 }
                 else if (_ui.isDialogOpen())
@@ -1097,6 +1109,18 @@ public sealed class MissionApi
     private bool UseNativeModifierKeys()
         => _ctx.IsLiveNativeInput && _ctx.Arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
 
+    private bool TapUiKey(ushort vk, int holdMs, string desc)
+    {
+        var useNative = UseNativeModifierKeys();
+        if (!_ctx.EnsureInputReady(desc, needsMouse: useNative, allowModalOverlay: true))
+            return false;
+        if (useNative)
+            SendInputNative.Tap(vk, holdMs, _ctx.CancellationToken);
+        else
+            _ctx.EffectiveInput.Tap(vk, holdMs, _ctx.CancellationToken);
+        return true;
+    }
+
     private string? TryCopyItemTextAt(int screenX, int screenY)
     {
         if (!_ctx.EnsureInputReady($"mission.inspect_item({screenX},{screenY})", needsMouse: true, allowModalOverlay: true))
@@ -1142,7 +1166,8 @@ public sealed class MissionApi
         out int equippedCount,
         out int consumedCount,
         out int craftedCount,
-        out List<(int ScreenX, int ScreenY)>? scannedSellTargets)
+        out List<(int ScreenX, int ScreenY)>? scannedSellTargets,
+        bool allowEquipAndCraft = true)
     {
         identifiedCount = 0;
         equippedCount = 0;
@@ -1150,28 +1175,33 @@ public sealed class MissionApi
         craftedCount = 0;
         scannedSellTargets = null;
 
-        // 1) Free mass-identification via The Hooded One when available in town
-        var usedHoodedOne = TryIdentifyAllWithHoodedOne();
+        // 1) Free mass-identification via The Hooded One when available in town (only before opening Vendor)
+        var usedHoodedOne = allowEquipAndCraft && TryIdentifyAllWithHoodedOne();
 
         // 2) Open Inventory panel ('I') so we can inspect items via Ctrl+C, fallback-ID with Scrolls of Wisdom, and equip upgrades
         var openedByUs = false;
-        if (!(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+        if (allowEquipAndCraft && !IsVendorOrInventoryOpen())
         {
-            if (!_ctx.EnsureInputReady("mission.sellInTown.open_inventory", needsMouse: false, allowModalOverlay: true))
-                return;
-            _ctx.EffectiveInput.Tap(InventoryKeyVk, 40, _ctx.CancellationToken);
-            openedByUs = true;
-            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(900);
-            while (_ctx.Clock.UtcNow < waitOpen && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
-                _ctx.Sleep(90);
+            for (int openTry = 0; openTry < 2 && !IsVendorOrInventoryOpen(); openTry++)
+            {
+                if (!TapUiKey(InventoryKeyVk, 45, "mission.sellInTown.open_inventory"))
+                    return;
+                openedByUs = true;
+                var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(950);
+                while (_ctx.Clock.UtcNow < waitOpen && !IsVendorOrInventoryOpen())
+                    _ctx.Sleep(90);
+            }
         }
 
         try
         {
             var snap = _ctx.Snap();
             var inv = snap.InventoryUi;
-            if (inv is not { IsInventoryOpen: true } || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            if (inv is null || (!inv.IsInventoryOpen && !inv.IsVendorWindowOpen) || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            {
+                _ctx.Log($"[MISSION][SELL] {(allowEquipAndCraft ? "PhaseB" : "PhaseC")} 背包未就绪 (invOpen={inv?.IsInventoryOpen ?? false}, vendorOpen={inv?.IsVendorWindowOpen ?? false}, items={inv?.Items.Count ?? 0})");
                 return;
+            }
 
             var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
             var winW = Math.Max(800, snap.WindowWidth);
@@ -1200,7 +1230,10 @@ public sealed class MissionApi
 
             // If clipboard copy returned nothing (e.g. headless/offline mock without clipboard), let Phase C fall back cleanly
             if (parsedCount == 0)
+            {
+                _ctx.Log($"[MISSION][SELL] {(allowEquipAndCraft ? "PhaseB" : "PhaseC")} Ctrl+C 扫描 0/{inv.Items.Count} 件成功");
                 return;
+            }
 
             if (usedHoodedOne)
                 identifiedCount += entries.Count(e => e.Parsed is { Category: Poe2ItemCategory.Equipment, IsUnidentified: false });
@@ -1282,9 +1315,9 @@ public sealed class MissionApi
                 }
             }
 
-            // 4) Build-aware upgrade evaluation & safe closed-loop 3-click equip
+            // 4) Build-aware upgrade evaluation & safe closed-loop 3-click equip (only when full Inventory, not Vendor panel)
             var (profile, baseChar) = _build.GetActiveBuildContext();
-            if (profile is not null && baseChar is not null && inv.EquipmentSlots is { Count: > 0 } equipSlots)
+            if (allowEquipAndCraft && profile is not null && baseChar is not null && inv.EquipmentSlots is { Count: > 0 } equipSlots)
             {
                 var equippedCache = new Dictionary<EquipmentSlot, ParsedPoe2Item?>();
 
@@ -1421,11 +1454,8 @@ public sealed class MissionApi
         {
             if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
             {
-                if (_ctx.EnsureInputReady("mission.sellInTown.close_inventory", needsMouse: false, allowModalOverlay: true))
-                {
-                    _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                if (TapUiKey(EscapeVk, 35, "mission.sellInTown.close_inventory"))
                     _ctx.Sleep(180);
-                }
             }
         }
     }
@@ -2155,9 +2185,13 @@ public sealed class MissionApi
             }
 
             // 1.5) Full-Bag Auto-Sell in Town: when backpack is full, TP to town, vendor bulky gear, and return!
+            //      Never interrupt an active Boss approach/fight (boss within 140 cells), and apply 5-minute backoff if
+            //      a town trip freed 0 slots so the character can NEVER enter an infinite town-portal loop!
             if (!_ctx.DryRun
                 && _loot.isInventoryFull()
-                && (_ctx.Clock.UtcNow - _lastAutoSellUtc).TotalSeconds >= 45.0)
+                && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc
+                && (_ctx.Clock.UtcNow - _lastAutoSellUtc).TotalSeconds >= 45.0
+                && _world.findBosses(140.0).Length == 0)
             {
                 _lastAutoSellUtc = _ctx.Clock.UtcNow;
                 _ctx.Log($"[MISSION][SELL] 沿途检测到背包已满 ({caller})，自动回城出售装备并继续任务");
@@ -2166,6 +2200,14 @@ public sealed class MissionApi
                     ["combatRadius"] = combatRadius,
                     ["returnToField"] = true,
                 });
+                var soldCnt = ReadIntProp(sellRes, "sold");
+                var eqCnt = ReadIntProp(sellRes, "equipped");
+                var consCnt = ReadIntProp(sellRes, "consumed");
+                if (soldCnt == 0 && eqCnt == 0 && consCnt == 0 && _loot.isInventoryFull())
+                {
+                    _autoSellBlockedUntilUtc = _ctx.Clock.UtcNow.AddSeconds(300);
+                    _ctx.Log("[MISSION][SELL] 本次回城未释放背包空间（可能均为受保护物品），5 分钟内暂停自动回城防止死循环");
+                }
                 if (ReadBoolProp(sellRes, "ok"))
                     didAction = true;
             }
