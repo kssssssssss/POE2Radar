@@ -3063,6 +3063,7 @@ public sealed class Poe2Live
         UiRect? allGemsTab = null;
         UiRect? allValidTab = null;
         UiRect? engraveBtn = null;
+        UiRect? engraveBtnAnyY = null;
         var textNodes = CollectUiTextNodesIncludingHidden(openEl, maxNodes: 140, maxDepth: 7, maxVisit: 900);
         for (int i = 0; i < textNodes.Count; i++)
         {
@@ -3072,12 +3073,18 @@ public sealed class Poe2Live
                 allGemsTab = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
             else if (allValidTab is null && ContainsAnyKeyword(n.Text, GemCutAllValidKeywords))
                 allValidTab = new UiRect(n.X, n.Y, Math.Max(n.Width, 140f), Math.Max(n.Height, 36f));
-            else if (engraveBtn is null && ContainsAnyKeyword(n.Text, GemCutEngraveKeywords)
+            else if (ContainsAnyKeyword(n.Text, GemCutEngraveKeywords)
                      && !n.Text.Contains("寶石切割", StringComparison.Ordinal)
                      && !n.Text.Contains("宝石切割", StringComparison.Ordinal)
                      && !n.Text.Contains("Gemcutting", StringComparison.OrdinalIgnoreCase))
-                engraveBtn = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
+            {
+                var r = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
+                if (engraveBtn is null && n.Y >= gy + 900f)
+                    engraveBtn = r;
+                engraveBtnAnyY ??= r;
+            }
         }
+        engraveBtn ??= engraveBtnAnyY;
 
         // Fallback Engrave bar: g.0 becomes visible when a gem card is selected
         if (engraveBtn is null && kids.Count > 0 && IsVisible(kids[0]))

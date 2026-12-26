@@ -150,7 +150,7 @@ public static class SkillAliasCatalog
             ["Fireball", "火球"],
             ["Fireball"]),
         new("flame_wall", "Flame Wall", "combo",
-            ["Flame Wall", "烈炎之牆", "烈焰之牆", "烈焰之墙", "火焰之牆", "火焰之墙", "烈焰墙", "烈焰牆"],
+            ["Flame Wall", "烈焰之牆", "烈焰之墙", "烈炎之牆", "火焰之牆", "火焰之墙", "烈焰墙", "烈焰牆"],
             ["FlameWall", "FireWall"]),
         new("explosive_spear", "Explosive Spear", "burst",
             ["Explosive Spear", "爆炸長矛", "爆炸长矛", "爆破战矛", "爆破戰矛", "爆裂長矛"],

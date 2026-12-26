@@ -1283,7 +1283,27 @@ public sealed class MissionApi
 
         if (needVendorVisit)
         {
-            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
+            static bool IsStoryVariantNpc(ScriptEntity n)
+            {
+                var meta = n.metadata ?? "";
+                var sn = n.shortName ?? "";
+                return meta.Contains("Injured", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Intro", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("AfterIronCount", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("AfterHeal", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("VisitedAct", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Kneeling", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Summon", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("Injured", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("Intro", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("AfterIronCount", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("AfterHeal", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("VisitedAct", StringComparison.OrdinalIgnoreCase);
+            }
+
+            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
+                ?? _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
+                ?? _world.findNpcs().FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
                 ?? _world.findNpcs().FirstOrDefault(n => n.targetable);
             if (vendor is not null)
             {
@@ -3275,8 +3295,19 @@ public sealed class MissionApi
                     }
 
                     var (qx, qy) = CanvasRectToScreenPixel(gcSnap, searchRect, gc.CanvasHeight);
-                    foreach (var query in queries)
+                    var (qClearX, qClearY) = CanvasRectToScreenPixel(
+                        gcSnap,
+                        new Poe2Live.UiRect(searchRect.AbsX + MathF.Max(0f, searchRect.Width - 26f), searchRect.AbsY, 22f, searchRect.Height),
+                        gc.CanvasHeight);
+                    for (int qi = 0; qi < queries.Count; qi++)
                     {
+                        var query = queries[qi];
+                        if (qi > 0)
+                        {
+                            // Click the built-in clear (X) icon on the right side of PoE2's GemCutting search bar
+                            _ctx.EffectiveInput.MouseClick(qClearX, qClearY, MouseButton.Left, 35, _ctx.CancellationToken);
+                            _ctx.Sleep(70);
+                        }
                         _ctx.EffectiveInput.MouseClick(qx, qy, MouseButton.Left, 35, _ctx.CancellationToken);
                         _ctx.Sleep(60);
                         PasteTextIntoFocusedInput(query);
@@ -3301,7 +3332,7 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseMove(cx, cy);
                     _ctx.Sleep(35);
                     _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
-                    _ctx.Sleep(220);
+                    _ctx.Sleep(240);
 
                     gcSnap = _ctx.Snap();
                     gc = gcSnap.ProgressionUi?.GemCutting;
@@ -3310,10 +3341,14 @@ public sealed class MissionApi
                         if (gc.EngraveButtonRect is { IsValid: true } engRect)
                         {
                             var (ex, ey) = CanvasRectToScreenPixel(gcSnap, engRect, gc.CanvasHeight);
-                            _ctx.EffectiveInput.MouseClick(ex, ey, MouseButton.Left, 45, _ctx.CancellationToken);
+                            _ctx.Log($"[MISSION][GEM-CUT] 选中卡片 \"{card.Name}\" @({cx},{cy}) -> 点击铭刻按钮 @({ex},{ey})");
+                            _ctx.EffectiveInput.MouseMove(ex, ey);
+                            _ctx.Sleep(35);
+                            _ctx.EffectiveInput.MouseClick(ex, ey, MouseButton.Left, 55, _ctx.CancellationToken);
                         }
                         else
                         {
+                            _ctx.Log($"[MISSION][GEM-CUT] 选中卡片 \"{card.Name}\" @({cx},{cy}) (未检出铭刻按钮，尝试双击卡片)");
                             // Double-click fallback on selected card
                             _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
                         }
