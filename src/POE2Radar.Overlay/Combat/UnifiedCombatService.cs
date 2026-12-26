@@ -149,6 +149,8 @@ public sealed class CombatSessionState
     public uint? TrackedTargetId { get; set; }
     public string TrackedTargetName { get; set; } = "";
     public NumVec2? LastKnownBossGrid { get; set; }
+    public NumVec2? BossArenaOriginGrid { get; set; }
+    public uint BossArenaOriginBossId { get; set; }
     public CombatStrategyProfile? SessionOverrideProfile { get; set; }
     public CombatConfigSource SessionOverrideSource { get; set; } = CombatConfigSource.DefaultFallback;
     public IReadOnlyList<CombatSkillRule>? LiveSkillBarRotation { get; set; }
@@ -1168,6 +1170,7 @@ public sealed class UnifiedCombatService
             : MathF.Max(spec.EngageRadius + 16f, 64f);
         var hostileMonsters = world.FindHostileMonsters(hostileScanRadius);
         var monsterCoords = hostileMonsters.Select(m => m.Grid).ToArray();
+        var wideHostiles = spec.IsBossEncounter ? world.FindHostileMonsters(135f) : Array.Empty<Poe2Live.EntityDot>();
         var keepoutPoints = ExtractKeepoutPoints(snap, 55f);
         var hasBossNearby = hostileMonsters.Any(m => m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique);
         var nearestMobDist = hostileMonsters.Count > 0 ? hostileMonsters.Min(m => (m.Grid - snap.PlayerGrid).Length()) : 999f;
@@ -1286,6 +1289,11 @@ public sealed class UnifiedCombatService
             {
                 bossAnchorGrid = preBoss.Grid;
                 session.LastKnownBossGrid = preBoss.Grid;
+                if (session.BossArenaOriginBossId != preBoss.Id || session.BossArenaOriginGrid is null)
+                {
+                    session.BossArenaOriginBossId = preBoss.Id;
+                    session.BossArenaOriginGrid = preBoss.Grid;
+                }
             }
             else if (session.LastKnownBossGrid is { } savedAnchor)
             {
@@ -1301,6 +1309,19 @@ public sealed class UnifiedCombatService
             if (nearBoss.Id != 0)
                 bossAnchorGrid = nearBoss.Grid;
         }
+        var arenaOriginGrid = spec.IsBossEncounter ? session.BossArenaOriginGrid : null;
+        // Memory-wide unpulled wild map pack scan (46..135 cells from player AND >50 cells from Boss):
+        // excludes Boss's own active adds while preventing outward kiting from pulling wild map packs!
+        var unpulledMapMobs = spec.IsBossEncounter && wideHostiles.Count > 0
+            ? wideHostiles
+                .Where(m => !m.IsBoss
+                    && m.Rarity != Poe2Live.Rarity.Unique
+                    && !(m.Metadata ?? "").Contains("Boss", StringComparison.OrdinalIgnoreCase)
+                    && (m.Grid - snap.PlayerGrid).Length() > 46f
+                    && (!bossAnchorGrid.HasValue || (m.Grid - bossAnchorGrid.Value).Length() > 50f))
+                .Select(m => m.Grid)
+                .ToArray()
+            : Array.Empty<NumVec2>();
 
         // ── BUCKET 2: HAZARD EVASION (per-hazard dedup + roll-in-flight guard + closed-loop confirmation!) ──
         var canRoll = session.LastHazardDodgeUtc == DateTime.MinValue
@@ -1350,7 +1371,8 @@ public sealed class UnifiedCombatService
                 snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
                 profile.Range, evasionPolicy, canRoll, checkRollLanding: checkForecastLanding,
                 keepoutPoints: keepoutPoints, bossAnchorPos: bossAnchorGrid,
-                forceRollEscalation: session.ConsecutiveStalledWalkEscapes >= 1);
+                forceRollEscalation: session.ConsecutiveStalledWalkEscapes >= 1,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
 
             if (escape.Kind == PositioningMoveKind.NoSafeEscape
                 && snap.Terrain is not null
@@ -1358,7 +1380,8 @@ public sealed class UnifiedCombatService
             {
                 var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
-                    profile.Range, evasionPolicy, canRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid);
+                    profile.Range, evasionPolicy, canRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
                 if (cornerEscape.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
                     escape = cornerEscape;
             }
@@ -1652,7 +1675,9 @@ public sealed class UnifiedCombatService
             canDodgeRoll: canRoll,
             keepoutPoints: keepoutPoints,
             kiteOrbitSign: session.OrbitSign,
-            bossAnchorPos: bossAnchorGrid);
+            bossAnchorPos: bossAnchorGrid,
+            unpulledMobPositions: unpulledMapMobs,
+            arenaOriginPos: arenaOriginGrid);
 
         var isBossOrRare = primary.IsBoss || primary.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique;
         var hasLos = snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
@@ -1757,7 +1782,8 @@ public sealed class UnifiedCombatService
             {
                 var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                    session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
+                    session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
                 session.OrbitSign = -session.OrbitSign;
                 if (orb.Kind == PositioningMoveKind.OrbitStrafe)
                 {
@@ -1790,7 +1816,8 @@ public sealed class UnifiedCombatService
             var allowBreakoutRoll = canRoll && (nearestMobDist < 15f || hpPct < 35f || kitePlan.Kind == PositioningMoveKind.NoSafeEscape);
             var breakout = TacticalPositioningEngine.PlanCornerBreakout(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                effRangePolicy, profile.Evasion, allowBreakoutRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid);
+                effRangePolicy, profile.Evasion, allowBreakoutRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
             if (breakout.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
             {
                 var (bx, by) = NavigatorService.ComputeSafeScreenPoint(snap, breakout.TargetGrid.X, breakout.TargetGrid.Y);
@@ -1879,7 +1906,8 @@ public sealed class UnifiedCombatService
         {
             var losPlan = TacticalPositioningEngine.PlanLosReposition(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints);
+                effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
             if (losPlan.Kind == PositioningMoveKind.WalkKite)
             {
                 var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, losPlan.TargetGrid.X, losPlan.TargetGrid.Y);
@@ -1988,7 +2016,8 @@ public sealed class UnifiedCombatService
         {
             var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
             session.OrbitSign = -session.OrbitSign;
             if (orb.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -2036,7 +2065,8 @@ public sealed class UnifiedCombatService
         {
             var stutter = TacticalPositioningEngine.PlanPerpendicularStutterStep(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints);
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
             if (stutter.Kind == PositioningMoveKind.OrbitStrafe)
             {
                 var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, stutter.TargetGrid.X, stutter.TargetGrid.Y);
@@ -2208,11 +2238,18 @@ public sealed class UnifiedCombatService
                     && s.State is not (SkillBindingState.Empty or SkillBindingState.MovementSkill or SkillBindingState.Unknown)
                     && !string.Equals(s.Reason, "masked_zero_effect_slot", StringComparison.Ordinal))
                 .ToList();
-            var anyOutOfRange = applicableOffensive.Any(s => s.State == SkillBindingState.OutOfRange);
-            var maxApplicableRange = applicableOffensive.Count > 0 ? applicableOffensive.Max(s => s.EffectiveRange) : 0f;
-            var allOffensiveOutOfRange = anyOutOfRange && primaryDist > maxApplicableRange;
+            var readyOutOfRangeRange = applicableOffensive
+                .Where(s => s.State == SkillBindingState.OutOfRange)
+                .Select(s => s.EffectiveRange)
+                .DefaultIfEmpty(0f)
+                .Max();
+            var needApproachForReadySkill = readyOutOfRangeRange > 0f && primaryDist > readyOutOfRangeRange;
+            var holdMinionBackline = isMinionSummoner
+                && minionsActivelyEngaging
+                && (hpPct < effKiteHp || nearestMobDist < 14f)
+                && primaryDist <= MathF.Max(readyOutOfRangeRange + 6f, 52f);
 
-            if (allOffensiveOutOfRange && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(maxApplicableRange + 6f, 52f)))
+            if (needApproachForReadySkill && !holdMinionBackline)
             {
                 if (!spec.AllowChase)
                 {
@@ -2222,8 +2259,8 @@ public sealed class UnifiedCombatService
                 }
 
                 var reachStop = MathF.Min(
-                    MathF.Max(effMinRange + 2f, maxApplicableRange * 0.85f),
-                    MathF.Max(6f, maxApplicableRange - 3f));
+                    MathF.Max(effMinRange + 2f, readyOutOfRangeRange * 0.82f),
+                    MathF.Max(6f, readyOutOfRangeRange - 4f));
                 var reachStep = MathF.Min(16f, MathF.Max(4f, primaryDist - reachStop));
                 var reachGoal = TryComputeSafeApproachGoal(
                     snap, primary.Grid, reachStop, reachStep, hazards, effHazardMargin, session, keepoutPoints,
@@ -3751,6 +3788,7 @@ public sealed class UnifiedCombatService
         CombatSessionState session,
         DateTime now)
     {
+        float maxSpammableUnmasked = 0f;
         float maxUnmasked = 0f;
         float maxFallback = 0f;
         for (int i = 0; i < profile.Rotation.Count; i++)
@@ -3762,6 +3800,8 @@ public sealed class UnifiedCombatService
                 || r.Role.Equals("movement", StringComparison.OrdinalIgnoreCase)
                 || r.DeliveryKind == SkillDeliveryKind.Movement)
                 continue;
+
+            var isSpammable = r.CooldownMs <= 1500 || r.Role.Equals("clear", StringComparison.OrdinalIgnoreCase);
 
             if (r.MaxRange > maxFallback)
                 maxFallback = r.MaxRange;
@@ -3777,6 +3817,8 @@ public sealed class UnifiedCombatService
                 var effRange = slot.Range > 0f ? slot.Range : r.MaxRange;
                 if (effRange > maxUnmasked)
                     maxUnmasked = effRange;
+                if (isSpammable && effRange > maxSpammableUnmasked)
+                    maxSpammableUnmasked = effRange;
             }
             else
             {
@@ -3784,9 +3826,15 @@ public sealed class UnifiedCombatService
                     continue;
                 if (r.MaxRange > maxUnmasked)
                     maxUnmasked = r.MaxRange;
+                if (isSpammable && r.MaxRange > maxSpammableUnmasked)
+                    maxSpammableUnmasked = r.MaxRange;
             }
         }
 
+        // Prefer spammable primary-attack range when ranged (>= 34 cells) so a long-cooldown command skill
+        // (e.g. Skeletal Sniper 54 range, 8s CD) never creates a 44..54 dead-zone where Chaos Bolt (44 range) sits out-of-range!
+        if (maxSpammableUnmasked >= 34f)
+            return maxSpammableUnmasked;
         if (maxUnmasked > 0f)
             return maxUnmasked;
         return maxFallback > 0f ? maxFallback : 46f;

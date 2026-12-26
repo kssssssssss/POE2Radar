@@ -750,12 +750,23 @@ public sealed class WorldModel
                         var shape = hazard.Shape;
                         var length = hazard.Length;
                         var radius = hazard.Radius;
+                        var threatWeight = hazard.ThreatWeight;
                         var looksLikeProjectile = !string.IsNullOrEmpty(hazard.Metadata)
                             && ContainsAnyIgnoreCase(hazard.Metadata, ProjectileHazardKeywords);
-                        if (speed >= 18f)
+                        if (looksLikeProjectile && speed >= 10f)
+                        {
+                            // Proactive Boss/hostile projectile corridor warning (~0.95s advance corridor so fast volleys
+                            // like RustKingShards trigger perpendicular dodge BEFORE impact instead of 46ms after!)
+                            var maxLineLen = speed >= 80f ? 60f : 54f;
+                            shape = HazardShapeKind.Line;
+                            length = Math.Clamp(speed * 0.95f, 22f, maxLineLen);
+                            radius = MathF.Max(hazard.Radius, 6.5f);
+                            threatWeight = MathF.Max(hazard.ThreatWeight, 3.6f);
+                        }
+                        else if (speed >= 18f)
                         {
                             var maxLineLen = speed >= 80f ? 48f : 36f;
-                            if (shape == HazardShapeKind.Circle && (looksLikeProjectile || speed >= 22f))
+                            if (shape == HazardShapeKind.Circle && speed >= 22f)
                             {
                                 shape = HazardShapeKind.Line;
                                 length = Math.Clamp(speed * 0.65f, 14f, maxLineLen);
@@ -776,6 +787,7 @@ public sealed class WorldModel
                         {
                             Grid = shiftedGrid,
                             Radius = radius,
+                            ThreatWeight = threatWeight,
                             DistanceFromPlayer = Vector2.Distance(playerGrid, shiftedGrid),
                             Shape = shape,
                             Direction = direction,
@@ -941,9 +953,26 @@ public sealed class WorldModel
 
         // Generic Effect Instancing (Metadata/Effects/Effect, id >= 0xC0000000, reaction == 0, excluding PermanentEffect):
         // During active Boss fights, promote dynamic generic effects spawned in the close-range danger zone
-        // or concurrent with a Boss cast into multi-shape (Line / Cone / Circle) evasion hazards.
+        // or concurrent with a Boss cast (or clustered post-cast Boss volley) into multi-shape evasion hazards.
         if (activeBosses is { Count: > 0 })
         {
+            // Count clustered dynamic effects around active Bosses (catches post-cast sword/ground barrages
+            // whose visual bursts detonate right after Boss.Action transitions back to idle/null).
+            int clusteredBossEffects = 0;
+            for (var ci = 0; ci < entities.Count; ci++)
+            {
+                var ce = entities[ci];
+                if (!IsDynamicGenericEffect(ce) || ce.Grid.LengthSquared() < 1f) continue;
+                for (var bIdx = 0; bIdx < activeBosses.Count; bIdx++)
+                {
+                    if (Vector2.Distance(ce.Grid, activeBosses[bIdx].Grid) <= 28f)
+                    {
+                        clusteredBossEffects++;
+                        break;
+                    }
+                }
+            }
+
             for (var i = 0; i < entities.Count; i++)
             {
                 var e = entities[i];
@@ -979,15 +1008,16 @@ public sealed class WorldModel
                     && Vector2.Dot(effectVel / effectSpeed, Vector2.Normalize(toPlayerFromEff)) >= 0.45f;
 
                 // IFF threat attribution gate (reduces FAR on friendly/minion/ambient Metadata/Effects/Effect):
-                // Require causal Boss attribution (Boss casting, within 22 cells of Boss, or fast incoming projectile)
+                // Require causal Boss attribution (Boss casting, within 22 cells of Boss, clustered Boss barrage, or fast incoming projectile)
                 // so player cast flashes, minion sparks, and footstep particles at dp<=6.5 while Boss is far & idle
                 // NEVER trigger self-dodge Space roll loops.
                 var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
                 var directImpactZone = distToPlayer <= 6.5f && bossCausalLink;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
+                var clusteredBossBarrage = clusteredBossEffects >= 3 && minBossDist <= 26f && distToPlayer <= 22f;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
-                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
+                if (!directImpactZone && !nearBossOrigin && !clusteredBossBarrage && !concurrentWithBossCast && !incomingFastProjectile)
                     continue;
 
                 var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
@@ -1177,8 +1207,9 @@ public sealed class WorldModel
         }
         else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
         {
+            var isBossShardVolley = ContainsAnyIgnoreCase(meta, ["Shard", "RustKing", "Boss", "Barrage", "Volley"]);
             baseRadius = 7.5f;
-            threatWeight = 2.5f;
+            threatWeight = isBossShardVolley ? 3.2f : 2.5f;
         }
         else if (isOther && meta.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase))
         {

@@ -12037,6 +12037,52 @@ internal static class ScriptSelfTest
             Assert(!session5c3.CurrentlyMaskedSkillKeys.Contains("RMB"),
                 $"Part 5c3b: Proven-working RMB must remain unmasked after misses, masked=[{string.Join(",", session5c3.CurrentlyMaskedSkillKeys)}]");
 
+            // 5c4: 44-54 cell dead-zone regression — when 54-range W (Skeletal Sniper, 8s CD) is OnCooldown and
+            //      44-range RMB (Chaos Bolt, 0 CD) is OutOfRange at dist=46, UnifiedCombatService MUST Approach instead of WaitCooldownOrMana!
+            var dzBase = rotHub.Profiles.Get("witch_minion_safe")!;
+            var dzProfile = new POE2Radar.Core.Combat.CombatStrategyProfile
+            {
+                Id = "t73_deadzone_range",
+                NameZh = "死区回归测试",
+                Archetype = dzBase.Archetype,
+                Range = dzBase.Range,
+                Evasion = dzBase.Evasion,
+                Rotation =
+                [
+                    new POE2Radar.Core.Combat.CombatSkillRule { Name = "Skeletal Sniper", Key = "W", Role = "burst", CooldownMs = 8000, MinManaPct = 0f, MaxRange = 54f, HoldMs = 40, Priority = 90 },
+                    new POE2Radar.Core.Combat.CombatSkillRule { Name = "Chaos Bolt", Key = "RMB", Role = "clear", CooldownMs = 0, MinManaPct = 0f, MaxRange = 44f, HoldMs = 40, Priority = 60 },
+                ],
+            };
+            rotHub.Profiles.Save(dzProfile);
+            rotHub.SetManualProfile(dzProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+            var session5c4 = new POE2Radar.Overlay.Combat.CombatSessionState(7415, vClock);
+            var bossAt46 = beiraIdle with { Grid = new NumVec2(snap5c.PlayerGrid.X + 46f, snap5c.PlayerGrid.Y) };
+            var snapDz = snap5c with { Entities = [bossAt46], CapturedAtUtc = vClock.UtcNow };
+            var rtDz = new T73DynamicRuntime(() => snapDz, mockInput, vClock);
+            world.Update(new WorldFrameInput(true, new AreaIdentity("G1_5", 0x7415), 2, snapDz.PlayerGrid, snapDz.Vitals, snapDz.Entities, snapDz.Landmarks, snapDz.Terrain, null, null, null));
+            // Tick 1 casts W (54 range) and puts W on 8000ms cooldown; Tick 2 at dist=46 must Approach into 44-range RMB!
+            rotSvc.EvaluateSingleTick(snapDz, world, arbiter, spec, session5c4, rtDz, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(250));
+            snapDz = snapDz with { CapturedAtUtc = vClock.UtcNow };
+            var tkDz = rotSvc.EvaluateSingleTick(snapDz, world, arbiter, spec, session5c4, rtDz, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(tkDz.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach,
+                $"Part 5c4: Must Approach into 44-range Chaos Bolt when 54-range W is OnCooldown at dist=46, got {tkDz.Trace.ChosenKind}: {tkDz.Trace.ChosenReason}");
+
+            // 5c5: Memory-wide Anti-Aggro + Boss Arena Leash regression — when an unpulled wild pack sits to the North (+Y)
+            //      at dist=40 in memory while South (-Y) is clear inside the Boss Arena, PlanRangedKite MUST steer South away from the pack!
+            var arenaOrigin5c5 = new NumVec2(80f, 80f);
+            var player5c5 = new NumVec2(80f, 80f);
+            var boss5c5 = new NumVec2(92f, 80f); // Boss to the East at d=12 -> perpendicular choices are North (+Y) vs South (-Y)
+            NumVec2[] unpulledNorthPack = [new(80f, 118f), new(84f, 116f), new(76f, 117f)];
+            var antiAggroPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
+                player5c5, snap5c.Terrain, Array.Empty<GroundHazard>(), [boss5c5], boss5c5,
+                dzProfile.Range, dzProfile.Evasion, emergencyLowHp: false, canDodgeRoll: false,
+                kiteOrbitSign: 1, bossAnchorPos: boss5c5,
+                unpulledMobPositions: unpulledNorthPack, arenaOriginPos: arenaOrigin5c5);
+            Assert(antiAggroPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && antiAggroPlan.TargetGrid.Y < player5c5.Y,
+                $"Part 5c5: Must kite South away from memory-visible unpulled North pack, got {antiAggroPlan.Kind} target=({antiAggroPlan.TargetGrid.X:F1},{antiAggroPlan.TargetGrid.Y:F1})");
+            rotHub.SetManualProfile(rotProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+
             // 5d: approach_to_range A* obstacle detour around solid wall at x=112..116, y=48..72
             var wallCells = Act1CombatBenchmark.CreateOpenArena(180, 140);
             for (int y = 48; y <= 72; y++)

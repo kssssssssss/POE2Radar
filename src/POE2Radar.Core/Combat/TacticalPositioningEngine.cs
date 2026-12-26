@@ -127,7 +127,9 @@ public static class TacticalPositioningEngine
         bool checkRollLanding = false,
         IReadOnlyList<Vector2>? keepoutPoints = null,
         Vector2? bossAnchorPos = null,
-        bool forceRollEscalation = false)
+        bool forceRollEscalation = false,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
         var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 5f, 12f);
@@ -153,7 +155,9 @@ public static class TacticalPositioningEngine
             currentMinMonsterDist: currentMinMob,
             keepoutPoints: keepoutPoints,
             preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f,
-            bossAnchorPos: bossAnchorPos);
+            bossAnchorPos: bossAnchorPos,
+            unpulledMobPositions: unpulledMobPositions,
+            arenaOriginPos: arenaOriginPos);
 
         if (checkRollLanding && canDodgeRoll && (best == null || !best.Value.IsMonsterSafe))
         {
@@ -173,7 +177,9 @@ public static class TacticalPositioningEngine
                 currentMinMonsterDist: currentMinMob,
                 keepoutPoints: keepoutPoints,
                 preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f,
-                bossAnchorPos: bossAnchorPos);
+                bossAnchorPos: bossAnchorPos,
+                unpulledMobPositions: unpulledMobPositions,
+                arenaOriginPos: arenaOriginPos);
         }
 
         if (best is null)
@@ -329,7 +335,9 @@ public static class TacticalPositioningEngine
         bool canDodgeRoll = false,
         IReadOnlyList<Vector2>? keepoutPoints = null,
         int kiteOrbitSign = 1,
-        Vector2? bossAnchorPos = null)
+        Vector2? bossAnchorPos = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         if (monsterPositions.Count == 0)
             return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, true, true, 999f, 0, 0f, "no_monsters");
@@ -396,7 +404,9 @@ public static class TacticalPositioningEngine
                         preferRetreatFromMonsters: true,
                         preferredDirWeight: 42f,
                         penalizeCollinearRetreat: true,
-                        bossAnchorPos: bossAnchorPos);
+                        bossAnchorPos: bossAnchorPos,
+                        unpulledMobPositions: unpulledMobPositions,
+                        arenaOriginPos: arenaOriginPos);
 
                     if (cand is not { } c)
                         continue;
@@ -441,7 +451,9 @@ public static class TacticalPositioningEngine
                     currentMinMonsterDist: currentMinMob,
                     keepoutPoints: keepoutPoints,
                     preferRetreatFromMonsters: true,
-                    bossAnchorPos: bossAnchorPos);
+                    bossAnchorPos: bossAnchorPos,
+                    unpulledMobPositions: unpulledMobPositions,
+                    arenaOriginPos: arenaOriginPos);
             }
         }
         else
@@ -465,7 +477,9 @@ public static class TacticalPositioningEngine
                 currentMinMonsterDist: currentMinMob,
                 keepoutPoints: keepoutPoints,
                 preferRetreatFromMonsters: true,
-                bossAnchorPos: bossAnchorPos);
+                bossAnchorPos: bossAnchorPos,
+                unpulledMobPositions: unpulledMobPositions,
+                arenaOriginPos: arenaOriginPos);
         }
 
         if (best is null)
@@ -579,7 +593,9 @@ public static class TacticalPositioningEngine
         int orbitSign,
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
-        IReadOnlyList<Vector2>? keepoutPoints = null)
+        IReadOnlyList<Vector2>? keepoutPoints = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         var toBoss = bossPos - playerGrid;
         var len = toBoss.Length();
@@ -607,7 +623,9 @@ public static class TacticalPositioningEngine
             requireExitHazards: true,
             primaryTargetPos: bossPos,
             currentMinMonsterDist: MinMonsterDist(playerGrid, monsterPositions),
-            keepoutPoints: keepoutPoints);
+            keepoutPoints: keepoutPoints,
+            unpulledMobPositions: unpulledMobPositions,
+            arenaOriginPos: arenaOriginPos);
 
         if (best is null || (rangePolicy.ForbidRollIntoMonsters && !best.Value.IsMonsterSafe))
             return new TacticalMovePlan(PositioningMoveKind.None, playerGrid, false, false, MinMonsterDist(playerGrid, monsterPositions), 0, 0f, "orbit_blocked_by_pack_or_hazard");
@@ -643,7 +661,9 @@ public static class TacticalPositioningEngine
         int strafeSign,
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
-        IReadOnlyList<Vector2>? keepoutPoints = null)
+        IReadOnlyList<Vector2>? keepoutPoints = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         var toBoss = bossPos - playerGrid;
         var len = toBoss.Length();
@@ -681,7 +701,9 @@ public static class TacticalPositioningEngine
                 currentMinMonsterDist: curMinMob,
                 keepoutPoints: keepoutPoints,
                 preferRetreatFromMonsters: true,
-                preferredDirWeight: 65f);
+                preferredDirWeight: 65f,
+                unpulledMobPositions: unpulledMobPositions,
+                arenaOriginPos: arenaOriginPos);
 
             if (best is null)
                 continue;
@@ -867,7 +889,9 @@ public static class TacticalPositioningEngine
         CombatEvasionPolicy evasionPolicy,
         bool canDodgeRoll,
         IReadOnlyList<Vector2>? keepoutPoints = null,
-        Vector2? bossAnchorPos = null)
+        Vector2? bossAnchorPos = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         var curMinMob = MinMonsterDist(playerGrid, monsterPositions);
         if (terrain is null)
@@ -1032,6 +1056,23 @@ public static class TacticalPositioningEngine
                     }
                 }
 
+                if (unpulledMobPositions is { Count: > 0 })
+                {
+                    var curU = MinMonsterDist(playerGrid, unpulledMobPositions);
+                    var candU = MinMonsterDist(cand, unpulledMobPositions);
+                    if (candU < 48f && candU < curU - 0.5f)
+                        score -= (48f - candU) * 18f + (curU - candU) * 45f;
+                }
+                if (arenaOriginPos is { } breakoutArena && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                {
+                    var curA = Vector2.Distance(playerGrid, breakoutArena);
+                    var candA = Vector2.Distance(cand, breakoutArena);
+                    if (candA > 85f && candA > curA + 0.5f)
+                        score -= (candA - 85f) * 20f + (candA - curA) * 45f;
+                    else if (curA > 85f && candA < curA - 0.5f)
+                        score += 110f + MathF.Min(curA - candA, 16f) * 18f;
+                }
+
                 if (canDodgeRoll && stepDist <= rollDist + 0.5f)
                     score += 35f;
 
@@ -1127,7 +1168,9 @@ public static class TacticalPositioningEngine
         bool preferRetreatFromMonsters = false,
         float preferredDirWeight = 12f,
         bool penalizeCollinearRetreat = false,
-        Vector2? bossAnchorPos = null)
+        Vector2? bossAnchorPos = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         ScoredCandidate? best = null;
         var minClearance = MathF.Max(4f, rangePolicy.MinLandingMonsterClearance);
@@ -1564,6 +1607,55 @@ public static class TacticalPositioningEngine
                     }
                 }
 
+                // 7) Memory-Wide Anti-Aggro Repulsion (never kite a Boss into unpulled wild map packs visible in memory!)
+                if (unpulledMobPositions is { Count: > 0 })
+                {
+                    const float aggroGuardRadius = 48f;
+                    const float hardAggroRadius = 42f;
+                    var curUnpulledMin = MinMonsterDist(playerGrid, unpulledMobPositions);
+                    var candUnpulledMin = MinMonsterDist(cand, unpulledMobPositions);
+                    var curInAggro = CountMonstersWithin(playerGrid, unpulledMobPositions, hardAggroRadius);
+                    var candInAggro = CountMonstersWithin(cand, unpulledMobPositions, hardAggroRadius);
+                    if (candUnpulledMin < aggroGuardRadius && candUnpulledMin < curUnpulledMin - 0.5f)
+                    {
+                        var deficit = aggroGuardRadius - candUnpulledMin;
+                        var approachDelta = curUnpulledMin - candUnpulledMin;
+                        score -= deficit * 18f + approachDelta * 50f;
+                        slotDanger += Math.Clamp((deficit / aggroGuardRadius) * 0.75f, 0f, 0.75f);
+                    }
+                    else if (curUnpulledMin < aggroGuardRadius && candUnpulledMin > curUnpulledMin + 1.0f)
+                    {
+                        score += MathF.Min(candUnpulledMin - curUnpulledMin, 14f) * 14f;
+                    }
+                    if (candInAggro > curInAggro)
+                    {
+                        score -= (candInAggro - curInAggro) * 420f;
+                        slotDanger += 0.55f;
+                    }
+                }
+
+                // 8) Fixed Boss Arena Leash (keep Boss combat anchored inside the already-cleared arena instead of dragging 500 cells,
+                //    while NEVER pulling the player back into a Boss/monster melee envelope < 20 cells!)
+                if (arenaOriginPos is { } arenaCenter && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                {
+                    const float arenaSoftRadius = 85f;
+                    const float arenaHardRadius = 115f;
+                    var curArenaDist = Vector2.Distance(playerGrid, arenaCenter);
+                    var candArenaDist = Vector2.Distance(cand, arenaCenter);
+                    if (candArenaDist > arenaSoftRadius && candArenaDist > curArenaDist + 0.5f)
+                    {
+                        var outwardDelta = candArenaDist - curArenaDist;
+                        var outwardWeight = candArenaDist > arenaHardRadius ? 150f : 48f;
+                        score -= (candArenaDist - arenaSoftRadius) * 20f + outwardDelta * outwardWeight;
+                        slotDanger += candArenaDist > arenaHardRadius ? 0.65f : 0.30f;
+                    }
+                    else if (curArenaDist > arenaSoftRadius && candArenaDist < curArenaDist - 0.5f)
+                    {
+                        score += 120f + MathF.Min(curArenaDist - candArenaDist, 16f) * 18f;
+                        slotInterest += 0.30f;
+                    }
+                }
+
                 // 8-direction dual-ring Obstacle Clearance openness score (heavily penalizes wall-hugging & corner alcoves)
                 if (terrain is not null)
                 {
@@ -1649,7 +1741,9 @@ public static class TacticalPositioningEngine
         CombatRangePolicy rangePolicy,
         CombatEvasionPolicy evasionPolicy,
         int preferredSign = 1,
-        IReadOnlyList<Vector2>? keepoutPoints = null)
+        IReadOnlyList<Vector2>? keepoutPoints = null,
+        IReadOnlyList<Vector2>? unpulledMobPositions = null,
+        Vector2? arenaOriginPos = null)
     {
         if (terrain is null)
             return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, 0f, 0, 0f, "no_terrain_for_los");
@@ -1727,6 +1821,23 @@ public static class TacticalPositioningEngine
                         if (kpDist < KeepoutRadiusCells)
                             score -= (KeepoutRadiusCells - kpDist) * KeepoutPenaltyWeight;
                     }
+                }
+
+                if (unpulledMobPositions is { Count: > 0 })
+                {
+                    var curU = MinMonsterDist(playerGrid, unpulledMobPositions);
+                    var candU = MinMonsterDist(cand, unpulledMobPositions);
+                    if (candU < 48f && candU < curU - 0.5f)
+                        score -= (48f - candU) * 18f + (curU - candU) * 45f;
+                }
+                if (arenaOriginPos is { } breakoutArena && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange, 20f))
+                {
+                    var curA = Vector2.Distance(playerGrid, breakoutArena);
+                    var candA = Vector2.Distance(cand, breakoutArena);
+                    if (candA > 85f && candA > curA + 0.5f)
+                        score -= (candA - 85f) * 20f + (candA - curA) * 45f;
+                    else if (curA > 85f && candA < curA - 0.5f)
+                        score += 110f + MathF.Min(curA - candA, 16f) * 18f;
                 }
 
                 score += Vector2.Dot(d, perp) * 18f;
