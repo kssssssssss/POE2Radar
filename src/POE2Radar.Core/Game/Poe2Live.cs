@@ -203,7 +203,13 @@ public sealed class Poe2Live
         string Kind,
         int RootChildIndex = -1,
         UiRect? RespawnCheckpointButton = null,
-        float CanvasHeight = 1600f)
+        float CanvasHeight = 1600f,
+        UiRect? ConfirmButton = null,
+        string SignatureKey = "",
+        UiOverlayActionKind LearnedAction = UiOverlayActionKind.Unknown,
+        IReadOnlyList<UiDetectedButton>? DetectedButtons = null,
+        UiRect? ActionButton = null,
+        string ActionButtonText = "")
     {
         public static readonly ModalOverlayInfo Closed = new(false, "", "");
     }
@@ -1984,10 +1990,34 @@ public sealed class Poe2Live
         "請問要摧毀", "请问要摧毁", "Would you like to destroy", "destroy this item"
     ];
 
+    private static readonly string[] ModalRespawnConfirmKeywords =
+    [
+        "你確定要在上一個儲存點復活嗎", "你确定要在上一个储存点复活吗",
+        "respawn at the last checkpoint", "區域進度將會重置", "区域进度将会重置"
+    ];
+
+    /// <summary>
+    /// Optional persistent self-learning registry for unfamiliar UI overlays discovered during live scans.
+    /// </summary>
+    public UiOverlayKnowledgeBase? UiKnowledge { get; set; }
+
     private static readonly string[] ModalRespawnCheckpointButtonKeywords =
     [
         "在記錄點重生", "在记录点重生", "Respawn at Checkpoint"
     ];
+
+    private static bool IsModalConfirmButtonText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var t = text.Trim();
+        return t.Equals("確認", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("确认", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("確定", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("确定", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Confirm", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("OK", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Accept", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static readonly string[] ModalPauseMenuKeywords =
     [
@@ -2056,6 +2086,14 @@ public sealed class Poe2Live
                 return new ModalOverlayInfo(true, labelName, "ConfirmDialog", rootChildIndex);
         }
 
+        if (ContainsAnyKeyword(name, ModalRespawnConfirmKeywords))
+            return new ModalOverlayInfo(true, labelName, "RespawnConfirmDialog", rootChildIndex);
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            if (ContainsAnyKeyword(visibleTexts[i], ModalRespawnConfirmKeywords))
+                return new ModalOverlayInfo(true, labelName, "RespawnConfirmDialog", rootChildIndex);
+        }
+
         if (ContainsAnyKeyword(name, ModalPauseMenuKeywords))
             return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
         for (var i = 0; i < visibleTexts.Count; i++)
@@ -2096,7 +2134,7 @@ public sealed class Poe2Live
     /// Waypoint/WorldMap, Pause/Escape menu) so combat can dismiss them via closed-loop Esc instead of
     /// clicking blindly into modal-captured UI.
     /// </summary>
-    public ModalOverlayInfo ReadModalOverlay(nint inGameState)
+    public ModalOverlayInfo ReadModalOverlay(nint inGameState, string areaCode = "")
     {
         if (inGameState == 0 || Poe2.UiElementTextAndRect.TextStdWString <= 0)
             return ModalOverlayInfo.Closed;
@@ -2120,11 +2158,25 @@ public sealed class Poe2Live
         var vendorIdx = Poe2.UiElementTextAndRect.NpcBuyWindowIndex;
         var worldScreenIdx = Poe2.UiElementTextAndRect.WorldScreenPanelIndex;
         var hudIdx = Poe2.UiElementTextAndRect.HudPanelIndex;
+        var treeIdx = Poe2.UiElementTextAndRect.PassiveTreePanelIndex;
+        var skillsIdx = Poe2.UiElementTextAndRect.SkillsPanelIndex;
+        var gemSkillIdx = Poe2.UiElementTextAndRect.GemCutSkillPanelIndex;
+        var gemSupportIdx = Poe2.UiElementTextAndRect.GemCutSupportPanelIndex;
+        var gemSpiritIdx = Poe2.UiElementTextAndRect.GemCutSpiritPanelIndex;
+
+        var canvasW = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Width);
+        if (canvasW is < 400f or > 12000f) canvasW = 2560f;
+        var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
+        if (canvasH is < 200f or > 8000f) canvasH = 1600f;
+
+        (int Idx, string Name, List<UiNode> Nodes)? unknownCandidate = null;
 
         for (var i = 0; i < limit; i++)
         {
-            // Skip known non-modal HUD/ground-label/quest/NPC/death/inventory/vendor indices
-            if (i == 8 || i == 103 || i == hudIdx || i == npcIdx || i == questIdx || i == resIdx || i == invIdx || i == vendorIdx)
+            // Skip known non-modal HUD/ground-label/quest/NPC/death/inventory/vendor/progression indices
+            if (i == 8 || i == 103 || i == hudIdx || i == npcIdx || i == questIdx || i == resIdx
+                || i == invIdx || i == vendorIdx || i == treeIdx || i == skillsIdx
+                || i == gemSkillIdx || i == gemSupportIdx || i == gemSpiritIdx)
                 continue;
 
             var child = Ptr(first + (nint)(i * 8));
@@ -2134,7 +2186,7 @@ public sealed class Poe2Live
             if (ContainsAnyKeyword(elName, ModalSkipElementNames))
                 continue;
 
-            var nodes = CollectVisibleUiTextNodes(child, maxNodes: 48, maxDepth: 5);
+            var nodes = CollectVisibleUiTextNodes(child, maxNodes: 64, maxDepth: 7);
             if (nodes.Count == 0 && elName.Length == 0 && i != worldScreenIdx)
                 continue;
 
@@ -2142,27 +2194,34 @@ public sealed class Poe2Live
             for (var n = 0; n < nodes.Count; n++)
                 texts[n] = nodes[n].Text;
 
-            var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : "");
+            var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : $"ui_{i}");
             var classified = ClassifyModalOverlayCandidate(candidateName, texts, i);
             if (classified.IsOpen)
             {
-                if (string.Equals(classified.Kind, "PauseMenu", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(classified.Kind, "PauseMenu", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(classified.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(classified.Kind, "RespawnConfirmDialog", StringComparison.OrdinalIgnoreCase))
                 {
                     UiRect? respawnBtn = null;
+                    UiRect? confirmBtn = null;
                     for (var n = 0; n < nodes.Count; n++)
                     {
-                        if (ContainsAnyKeyword(nodes[n].Text, ModalRespawnCheckpointButtonKeywords)
-                            && nodes[n].Width > 10f && nodes[n].Height > 8f)
-                        {
+                        if (nodes[n].Width <= 10f || nodes[n].Height <= 8f)
+                            continue;
+                        if (respawnBtn is null && ContainsAnyKeyword(nodes[n].Text, ModalRespawnCheckpointButtonKeywords))
                             respawnBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
-                            break;
-                        }
+                        if (confirmBtn is null && IsModalConfirmButtonText(nodes[n].Text))
+                            confirmBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
                     }
-                    var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
-                    if (canvasH is < 200f or > 8000f) canvasH = 1600f;
-                    return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH };
+                    return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn };
                 }
                 return classified;
+            }
+
+            if (unknownCandidate is null && UiKnowledge is not null && i != worldScreenIdx
+                && UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(i, candidateName, nodes, canvasW, canvasH))
+            {
+                unknownCandidate = (i, candidateName, nodes);
             }
         }
 
@@ -2172,11 +2231,28 @@ public sealed class Poe2Live
         if (hudIdx >= 0 && hudIdx < count)
         {
             var hudChild = Ptr(first + (nint)(hudIdx * 8));
-            var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
-            if (canvasH is < 200f or > 8000f) canvasH = 1600f;
             var hudPause = ReadHudPauseOverlay(hudChild, hudIdx, canvasH);
             if (hudPause.IsOpen)
                 return hudPause;
+        }
+
+        if (unknownCandidate is { } unk && UiKnowledge is not null)
+        {
+            var match = UiKnowledge.ObserveAndMatch(unk.Idx, unk.Name, unk.Nodes, canvasW, canvasH, areaCode);
+            if (match.ShouldEmitModal)
+            {
+                return new ModalOverlayInfo(
+                    IsOpen: true,
+                    PanelName: unk.Name,
+                    Kind: match.LearnedAction == UiOverlayActionKind.Unknown ? "UnknownModal" : "LearnedModal",
+                    RootChildIndex: unk.Idx,
+                    CanvasHeight: canvasH,
+                    SignatureKey: match.SignatureKey,
+                    LearnedAction: match.LearnedAction,
+                    DetectedButtons: match.DetectedButtons,
+                    ActionButton: match.ResolvedActionButton,
+                    ActionButtonText: match.ResolvedActionButtonText);
+            }
         }
 
         return ModalOverlayInfo.Closed;
@@ -2193,12 +2269,13 @@ public sealed class Poe2Live
 
         var texts = new List<string>(64);
         UiRect? respawnBtn = null;
+        UiRect? confirmBtn = null;
         var queue = new Queue<(nint Addr, int Depth, float ParentAbsX, float ParentAbsY)>();
         var visited = new HashSet<nint>();
         queue.Enqueue((hudChild, 0, 0f, 0f));
 
-        const int maxVisited = 1280;
-        const int maxDepth = 6;
+        const int maxVisited = 1536;
+        const int maxDepth = 7;
 
         while (queue.Count > 0 && visited.Count < maxVisited)
         {
@@ -2219,6 +2296,13 @@ public sealed class Poe2Live
                     var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
                     if (w > 10f && h > 8f)
                         respawnBtn = new UiRect(absX, absY, w, h);
+                }
+                if (confirmBtn is null && IsModalConfirmButtonText(text))
+                {
+                    var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
+                    var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
+                    if (w > 10f && h > 8f)
+                        confirmBtn = new UiRect(absX, absY, w, h);
                 }
             }
 
@@ -2251,7 +2335,7 @@ public sealed class Poe2Live
             return ModalOverlayInfo.Closed;
         var res = ClassifyHudPauseOverlay(texts, rootChildIndex);
         return res.IsOpen
-            ? res with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH }
+            ? res with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn }
             : res;
     }
 

@@ -40,6 +40,7 @@ internal sealed class ScriptHostContext
     public CombatSessionState CombatSession { get; }
     public DryRunInputGuard? DryRunGuard { get; }
     public ScriptStorage Storage { get; }
+    public UiOverlayKnowledgeBase UiKnowledge { get; }
     public IClock Clock { get; }
     public CancellationToken CancellationToken { get; }
     public bool DryRun { get; }
@@ -80,10 +81,12 @@ internal sealed class ScriptHostContext
         InputArbiter? sharedArbiter = null,
         long sessionId = 0,
         Func<bool, (bool Ok, string? Error)>? triggerAutoLogin = null,
-        Func<bool>? isAutoLoginRunning = null)
+        Func<bool>? isAutoLoginRunning = null,
+        UiOverlayKnowledgeBase? uiKnowledge = null)
     {
         Runtime = runtime;
         Storage = storage;
+        UiKnowledge = uiKnowledge ?? UiOverlayKnowledgeBase.Shared;
         _log = log;
         _setStep = setStep;
         _triggerAutoLogin = triggerAutoLogin;
@@ -232,8 +235,10 @@ internal sealed class ScriptHostContext
 
     /// <summary>
     /// Global Supervisory Modal Guard: closes unexpected non-combat blocking modal panels
-    /// (Checkpoint travel, Waypoint, World Map, Pause Menu) with a verified single Esc tap.
-    /// Never blind-presses Esc when no modal panel is detected open.
+    /// (Checkpoint travel, Waypoint, World Map, Pause Menu), executes previously learned
+    /// strategies for LearnedModal panels, and runs a safe non-destructive closed-loop trial
+    /// ladder (Esc -> SendInputEsc -> safe close button -> auto-Ignore) to learn unfamiliar
+    /// UnknownModal panels automatically.
     /// </summary>
     public bool DismissBlockingModalIfOpen(string caller)
     {
@@ -247,6 +252,21 @@ internal sealed class ScriptHostContext
             return false;
 
         _lastModalEscUtc = now;
+
+        // 1) Self-learned UI overlay: replay verified strategy directly, reinforce on success or re-learn on repeated failure.
+        if (string.Equals(modal.Kind, "LearnedModal", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(modal.SignatureKey))
+        {
+            return TryExecuteLearnedModalStrategy(s, modal, caller);
+        }
+
+        // 2) Brand-new unfamiliar UI overlay: record and safely explore non-destructive dismissal strategies closed-loop.
+        if (string.Equals(modal.Kind, "UnknownModal", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(modal.SignatureKey))
+        {
+            return TryLearnAndDismissUnknownModal(s, modal, caller);
+        }
+
         var dRes = Arbiter.ExecuteDetailed(
             InputPriority.Survival,
             inp => inp.Tap(EscapeVk, 35, CancellationToken),
@@ -290,6 +310,7 @@ internal sealed class ScriptHostContext
         // PoE2's ConfirmDialog ("請問要摧毀它嗎？" / "Would you like to destroy") ONLY appears when an item is stuck
         // on the mouse cursor during a ground LMB click. Pressing Esc cancels destroy, leaving the item stuck on the
         // cursor; immediately park it safely into a free backpack rectangle so it is never lost or re-triggered.
+        // Note: RespawnConfirmDialog is handled separately and never implies a stuck cursor item.
         if (closed && string.Equals(modal.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase))
         {
             TryParkStuckCursorItemInBag($"modal:{caller}", keepInventoryOpen: false, allowSwapPark: true);
@@ -297,6 +318,175 @@ internal sealed class ScriptHostContext
 
         return true;
     }
+
+    private bool TryExecuteLearnedModalStrategy(ScriptGameSnapshot snap, Poe2Live.ModalOverlayInfo modal, string caller)
+    {
+        var sig = modal.SignatureKey;
+        var closed = false;
+        var btnText = modal.ActionButtonText ?? "";
+        double rx = 0, ry = 0;
+
+        switch (modal.LearnedAction)
+        {
+            case UiOverlayActionKind.Esc:
+            {
+                var r = Arbiter.ExecuteDetailed(InputPriority.Survival, inp => inp.Tap(EscapeVk, 35, CancellationToken), CancellationToken, requiresMouse: false);
+                if (!r.Accepted) return false;
+                GlobalModalDismissCount++;
+                Sleep(140);
+                closed = IsModalSignatureCleared(Snap().ModalOverlay, sig);
+                break;
+            }
+            case UiOverlayActionKind.SendInputEsc:
+            {
+                if (IsLiveNativeInput)
+                {
+                    if (!snap.IsFocused && IsAutoRefocusEnabled() && !SendInputNative.IsUserMouseYielding(Clock.UtcNow))
+                    {
+                        TryFocusGameWindow(skipIfMinimized: true);
+                        Sleep(80);
+                    }
+                    SendInputNative.Tap(EscapeVk, 40, CancellationToken);
+                }
+                else
+                {
+                    Arbiter.ExecuteDetailed(InputPriority.Survival, inp => inp.Tap(EscapeVk, 40, CancellationToken), CancellationToken, requiresMouse: false);
+                }
+                GlobalModalDismissCount++;
+                Sleep(160);
+                closed = IsModalSignatureCleared(Snap().ModalOverlay, sig);
+                break;
+            }
+            case UiOverlayActionKind.ClickButton:
+            {
+                if (UiOverlayKnowledgeBase.IsDestructiveButtonText(btnText))
+                    return false;
+                if (modal.ActionButton is { IsValid: true } rect && TryClickModalCanvasRect(snap, rect, modal.CanvasHeight, out rx, out ry))
+                {
+                    GlobalModalDismissCount++;
+                    Sleep(170);
+                    closed = IsModalSignatureCleared(Snap().ModalOverlay, sig);
+                }
+                break;
+            }
+            default:
+                return false;
+        }
+
+        var updated = UiKnowledge.RecordTrialResult(sig, modal.LearnedAction, closed, btnText, rx, ry, $"learned_replay:{caller}");
+        Log($"[UI-LEARN] 复用已学策略关闭界面 {sig} (action={modal.LearnedAction}, btn='{btnText}') [caller={caller}] -> closed={closed}, next={updated}");
+        return true;
+    }
+
+    private bool TryLearnAndDismissUnknownModal(ScriptGameSnapshot snap, Poe2Live.ModalOverlayInfo modal, string caller)
+    {
+        var sig = modal.SignatureKey;
+        var btnSummary = modal.DetectedButtons is { Count: > 0 }
+            ? string.Join(", ", modal.DetectedButtons.Take(4).Select(b => b.IsDestructive ? $"{b.Text}[禁]" : b.Text))
+            : "无按钮";
+        Log($"[UI-LEARN] 感知到陌生界面 sig={sig} (root[{modal.RootChildIndex}] {modal.PanelName}, buttons=[{btnSummary}]) [caller={caller}] -> 开始闭环安全试探");
+
+        // Trial 1: Standard Esc
+        var escRes = Arbiter.ExecuteDetailed(InputPriority.Survival, inp => inp.Tap(EscapeVk, 35, CancellationToken), CancellationToken, requiresMouse: false);
+        if (!escRes.Accepted)
+            return false;
+        GlobalModalDismissCount++;
+        Sleep(140);
+        var after = Snap();
+        if (IsModalSignatureCleared(after.ModalOverlay, sig))
+        {
+            UiKnowledge.RecordTrialResult(sig, UiOverlayActionKind.Esc, closedPanel: true, note: $"auto_learned:{caller}");
+            Log($"[UI-LEARN] 已学会陌生界面处理策略: {sig} -> Esc (已持久化)");
+            return true;
+        }
+
+        // Trial 2: Native SendInput Esc when Hybrid background Esc is ignored
+        if (IsLiveNativeInput && Arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys)
+        {
+            if (!after.IsFocused && IsAutoRefocusEnabled() && !SendInputNative.IsUserMouseYielding(Clock.UtcNow) && TryFocusGameWindow(skipIfMinimized: true))
+            {
+                Sleep(80);
+                after = Snap();
+            }
+            if (after.IsFocused)
+            {
+                SendInputNative.Tap(EscapeVk, 40, CancellationToken);
+                Sleep(160);
+                after = Snap();
+                if (IsModalSignatureCleared(after.ModalOverlay, sig))
+                {
+                    UiKnowledge.RecordTrialResult(sig, UiOverlayActionKind.SendInputEsc, closedPanel: true, note: $"auto_learned:{caller}");
+                    Log($"[UI-LEARN] 已学会陌生界面处理策略: {sig} -> SendInputEsc (已持久化)");
+                    return true;
+                }
+            }
+        }
+
+        // Trial 3: Click safest non-destructive close/cancel/back/ok button discovered in UI memory
+        var entry = UiKnowledge.GetEntry(sig);
+        var safeBtn = UiOverlayKnowledgeBase.PickSafestDismissButton(
+            after.ModalOverlay?.DetectedButtons ?? modal.DetectedButtons,
+            entry?.SampleTexts);
+        if (safeBtn is not null)
+        {
+            var rect = new Poe2Live.UiRect(safeBtn.AbsX, safeBtn.AbsY, safeBtn.Width, safeBtn.Height);
+            if (TryClickModalCanvasRect(after, rect, after.ModalOverlay?.CanvasHeight ?? modal.CanvasHeight, out var rx, out var ry))
+            {
+                Sleep(180);
+                after = Snap();
+                if (IsModalSignatureCleared(after.ModalOverlay, sig))
+                {
+                    UiKnowledge.RecordTrialResult(sig, UiOverlayActionKind.ClickButton, closedPanel: true,
+                        buttonText: safeBtn.Text, buttonRatioX: rx, buttonRatioY: ry, note: $"auto_learned:{caller}");
+                    Log($"[UI-LEARN] 已学会陌生界面处理策略: {sig} -> ClickButton('{safeBtn.Text}', {rx:F3},{ry:F3}) (已持久化)");
+                    return true;
+                }
+            }
+        }
+
+        // Trial 4: All safe strategies failed — record failure; after 2 failures auto-promote to Ignore (non-blocking HUD)
+        var afterFail = UiKnowledge.RecordTrialResult(sig, UiOverlayActionKind.Ignore, closedPanel: false,
+            note: $"safe_trials_exhausted:{caller}");
+        Log($"[UI-LEARN] 陌生界面 {sig} 经安全试探未关闭，已记录样本 (currentPolicy={afterFail})");
+        return true;
+    }
+
+    private bool TryClickModalCanvasRect(
+        ScriptGameSnapshot snap,
+        Poe2Live.UiRect rect,
+        float canvasHeight,
+        out double ratioX,
+        out double ratioY)
+    {
+        ratioX = 0;
+        ratioY = 0;
+        if (!rect.IsValid) return false;
+        var winW = Math.Max(800, snap.WindowWidth);
+        var winH = Math.Max(600, snap.WindowHeight);
+        var scale = winH / Math.Max(1.0, canvasHeight > 100f ? canvasHeight : 1600.0);
+        var localX = Math.Clamp((int)Math.Round((rect.AbsX + rect.Width * 0.5) * scale), 12, winW - 12);
+        var localY = Math.Clamp((int)Math.Round((rect.AbsY + rect.Height * 0.5) * scale), 12, winH - 12);
+        var screenX = snap.WindowX + localX;
+        var screenY = snap.WindowY + localY;
+        ratioX = Math.Round(localX / (double)winW, 4);
+        ratioY = Math.Round(localY / (double)winH, 4);
+
+        var clickRes = Arbiter.ExecuteDetailed(
+            InputPriority.Survival,
+            inp =>
+            {
+                inp.MouseMove(screenX, screenY);
+                Sleep(40);
+                inp.MouseClick(screenX, screenY, MouseButton.Left, 45, CancellationToken);
+            },
+            CancellationToken,
+            requiresMouse: true);
+        return clickRes.Accepted;
+    }
+
+    private static bool IsModalSignatureCleared(Poe2Live.ModalOverlayInfo? after, string sig)
+        => after is not { IsOpen: true }
+           || !string.Equals(after.SignatureKey, sig, StringComparison.Ordinal);
 
     /// <summary>
     /// Safely parks an item accidentally held on the mouse cursor back into the largest fitting free rectangle

@@ -930,6 +930,56 @@ public sealed class ApiServer : IDisposable
                 break;
             }
 
+            case "/api/ui-knowledge":
+            {
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, UiOverlayKnowledgeBase.Shared.GetStatusSnapshot());
+                    break;
+                }
+                if (string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sig = q["signatureKey"] ?? "";
+                    var ok = UiOverlayKnowledgeBase.Shared.Forget(sig);
+                    WriteJson(ctx, new { ok, signatureKey = sig });
+                    break;
+                }
+                WriteJson(ctx, new { error = "GET or DELETE required" }, 405);
+                break;
+            }
+
+            case "/api/ui-knowledge/teach":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { error = "POST required" }, 405);
+                    break;
+                }
+                try
+                {
+                    var body = ReadBody(ctx);
+                    using var doc = JsonDocument.Parse(body);
+                    var root = doc.RootElement;
+                    var sig = root.TryGetProperty("signatureKey", out var sp) ? (sp.GetString() ?? "") : "";
+                    var actionStr = root.TryGetProperty("action", out var ap) ? (ap.GetString() ?? "") : "";
+                    if (!Enum.TryParse<UiOverlayActionKind>(actionStr, ignoreCase: true, out var act))
+                    {
+                        WriteJson(ctx, new { ok = false, error = $"invalid action '{actionStr}'" }, 400);
+                        break;
+                    }
+                    var btnText = root.TryGetProperty("buttonText", out var bp) ? bp.GetString() : null;
+                    double? rx = root.TryGetProperty("ratioX", out var rxp) && rxp.TryGetDouble(out var rxv) ? rxv : null;
+                    double? ry = root.TryGetProperty("ratioY", out var ryp) && ryp.TryGetDouble(out var ryv) ? ryv : null;
+                    var ok = UiOverlayKnowledgeBase.Shared.Teach(sig, act, btnText, rx, ry);
+                    WriteJson(ctx, new { ok, signatureKey = sig, action = act.ToString() }, ok ? 200 : 400);
+                }
+                catch (Exception ex)
+                {
+                    WriteJson(ctx, new { ok = false, error = ex.Message }, 400);
+                }
+                break;
+            }
+
             default:
                 WriteJson(ctx, new { error = "not found", path }, 404);
                 break;

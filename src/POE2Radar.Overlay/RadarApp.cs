@@ -220,6 +220,7 @@ public sealed class RadarApp : IDisposable
             ? (Path.GetDirectoryName(qaOptions.ScriptsDir.TrimEnd('\\', '/')) ?? Path.Combine(defaultBaseDir, "config"))
             : Path.Combine(defaultBaseDir, "config");
         Directory.CreateDirectory(configDir);
+        _live.UiKnowledge = UiOverlayKnowledgeBase.InitializeShared(Path.Combine(configDir, "ui_overlay_knowledge.json"));
         _radarSettings = RadarSettings.Load(Path.Combine(configDir, "radar_settings.json"));
         _watched = new WatchedEntities(Path.Combine(configDir, "watched_entities.json"));
         _pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
@@ -463,7 +464,7 @@ public sealed class RadarApp : IDisposable
                 _tilePaths = _live.TilePaths(areaInstance);
                 _npcDialog = _live.ReadNpcDialog(inGameState);
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
-                _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState);
+                _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState, _areaCode);
                 _progressionUi = _live.ReadProgressionUi(inGameState);
                 SyncLiveSkillBarToCombatHub(_progressionUi.SkillBar, 1);
                 _inventoryUi = _live.ReadInventoryUi(inGameState);

@@ -789,59 +789,111 @@ public sealed class MissionApi
         var startGrid = startSnap.PlayerGrid;
         var startHash = startSnap.AreaHash;
 
-        // 1) Open Escape Pause Menu cleanly
+        // 1) Open Escape Pause Menu cleanly (or handle already-open Respawn ConfirmDialog)
         for (int attempt = 0; attempt < 3; attempt++)
         {
             var cur = _ctx.Snap();
-            if (cur.ModalOverlay is { IsOpen: true, Kind: "PauseMenu" })
+            if (cur.ModalOverlay is { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" })
                 break;
             if (!TapUiKey(EscapeVk, 45, "mission.respawnCheckpoint.open_pause"))
                 return new { ok = false, respawned = false, reason = "input_blocked" };
             var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(900);
-            while (_ctx.Clock.UtcNow < waitOpen && _ctx.Snap().ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" })
+            while (_ctx.Clock.UtcNow < waitOpen && _ctx.Snap().ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" })
                 _ctx.Sleep(80);
         }
 
         var pauseSnap = _ctx.Snap();
         var modal = pauseSnap.ModalOverlay;
-        if (modal is not { IsOpen: true, Kind: "PauseMenu" })
+        if (modal is not { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" })
             return new { ok = false, respawned = false, reason = "pause_menu_not_open" };
-
-        int btnX, btnY;
-        if (modal.RespawnCheckpointButton is { IsValid: true } r)
-        {
-            var scale = pauseSnap.WindowHeight / Math.Max(1.0, modal.CanvasHeight > 100f ? modal.CanvasHeight : 1600.0);
-            var winW = Math.Max(800, pauseSnap.WindowWidth);
-            var winH = Math.Max(600, pauseSnap.WindowHeight);
-            btnX = pauseSnap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
-            btnY = pauseSnap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
-        }
-        else
-        {
-            TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_no_btn");
-            return new { ok = false, respawned = false, reason = "respawn_button_not_found" };
-        }
 
         if (!_ctx.EnsureInputReady("mission.respawnCheckpoint.click", needsMouse: true, allowModalOverlay: true))
             return new { ok = false, respawned = false, reason = "input_blocked" };
 
-        _ctx.Log($"[MISSION][CHECKPOINT-RESET] 点击暂停菜单 \"在記錄點重生\" -> ({btnX},{btnY})");
-        _ctx.EffectiveInput.MouseMove(btnX, btnY);
-        _ctx.Sleep(45);
-        _ctx.EffectiveInput.MouseClick(btnX, btnY, MouseButton.Left, 50, _ctx.CancellationToken);
+        if (modal.Kind == "PauseMenu")
+        {
+            int btnX, btnY;
+            if (modal.RespawnCheckpointButton is { IsValid: true } r)
+            {
+                var scale = pauseSnap.WindowHeight / Math.Max(1.0, modal.CanvasHeight > 100f ? modal.CanvasHeight : 1600.0);
+                var winW = Math.Max(800, pauseSnap.WindowWidth);
+                var winH = Math.Max(600, pauseSnap.WindowHeight);
+                btnX = pauseSnap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
+                btnY = pauseSnap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
+            }
+            else
+            {
+                TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_no_btn");
+                return new { ok = false, respawned = false, reason = "respawn_button_not_found" };
+            }
 
-        var deadline = _ctx.Clock.UtcNow.AddMilliseconds(Math.Max(3000, timeoutMs));
+            _ctx.Log($"[MISSION][CHECKPOINT-RESET] 点击暂停菜单 \"在記錄點重生\" -> ({btnX},{btnY})");
+            _ctx.EffectiveInput.MouseMove(btnX, btnY);
+            _ctx.Sleep(45);
+            _ctx.EffectiveInput.MouseClick(btnX, btnY, MouseButton.Left, 50, _ctx.CancellationToken);
+        }
+
+        // 2) PoE2 shows a secondary confirmation dialog ("你確定要在上一個儲存點復活嗎？" -> 返回 / 確認).
+        //    Wait briefly for it and click the live memory-read ConfirmButton (or verified ratio fallback).
+        var confirmWaitDeadline = _ctx.Clock.UtcNow.AddMilliseconds(950);
+        var confirmClicked = false;
+        while (_ctx.Clock.UtcNow < confirmWaitDeadline)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            _ctx.Sleep(120);
+            var cur = _ctx.Snap();
+            if (!cur.InGame || cur.ModalOverlay is not { IsOpen: true })
+                break;
+            if (cur.ModalOverlay.ConfirmButton is { IsValid: true } cr)
+            {
+                var scale = cur.WindowHeight / Math.Max(1.0, cur.ModalOverlay.CanvasHeight > 100f ? cur.ModalOverlay.CanvasHeight : 1600.0);
+                var winW = Math.Max(800, cur.WindowWidth);
+                var winH = Math.Max(600, cur.WindowHeight);
+                var cx = cur.WindowX + Math.Clamp((int)Math.Round((cr.AbsX + cr.Width * 0.5) * scale), 12, winW - 12);
+                var cy = cur.WindowY + Math.Clamp((int)Math.Round((cr.AbsY + cr.Height * 0.5) * scale), 12, winH - 12);
+                _ctx.Log($"[MISSION][CHECKPOINT-RESET] 点击确认弹窗 \"確認\" (UI-Mem) -> ({cx},{cy})");
+                _ctx.EffectiveInput.MouseMove(cx, cy);
+                _ctx.Sleep(45);
+                _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 50, _ctx.CancellationToken);
+                confirmClicked = true;
+                break;
+            }
+        }
+
+        if (!confirmClicked)
+        {
+            var cur = _ctx.Snap();
+            if (cur.InGame && cur.ModalOverlay is { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" })
+            {
+                var winW = Math.Max(800, cur.WindowWidth);
+                var winH = Math.Max(600, cur.WindowHeight);
+                var cx = cur.WindowX + (int)Math.Round(winW * 0.575);
+                var cy = cur.WindowY + (int)Math.Round(winH * 0.547);
+                _ctx.Log($"[MISSION][CHECKPOINT-RESET] 点击确认弹窗 \"確認\" (Ratio) -> ({cx},{cy})");
+                _ctx.EffectiveInput.MouseMove(cx, cy);
+                _ctx.Sleep(45);
+                _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 50, _ctx.CancellationToken);
+                confirmClicked = true;
+            }
+        }
+
+        var confirmSentAt = _ctx.Clock.UtcNow;
+        var deadline = confirmSentAt.AddMilliseconds(Math.Max(3000, timeoutMs));
         var respawned = false;
+        var sawLoadingScreen = false;
         while (_ctx.Clock.UtcNow < deadline)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             _ctx.Sleep(180);
             var cur = _ctx.Snap();
             if (!cur.InGame)
+            {
+                sawLoadingScreen = true;
                 continue;
+            }
             var movedDist = (cur.PlayerGrid - startGrid).Length();
-            if (cur.ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" }
-                && (movedDist >= 8f || (startHash != 0 && cur.AreaHash != startHash) || _ctx.Clock.UtcNow > deadline.AddMilliseconds(-timeoutMs + 1800)))
+            if (cur.ModalOverlay is not { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" }
+                && (sawLoadingScreen || movedDist >= 8f || (startHash != 0 && cur.AreaHash != startHash) || (_ctx.Clock.UtcNow - confirmSentAt).TotalMilliseconds >= 1600))
             {
                 respawned = true;
                 break;
@@ -853,12 +905,16 @@ public sealed class MissionApi
             _enRouteInteractedIds.Clear();
             _enRoutePoiCooldowns.Clear();
             _lastKnownBossByArea.Clear();
-            _ctx.Sleep(600);
+            _ctx.Sleep(700);
             _ctx.Log("[MISSION][CHECKPOINT-RESET] 已在记录点重生并重置首领/区域进度");
         }
-        else if (_ctx.Snap().ModalOverlay is { IsOpen: true, Kind: "PauseMenu" })
+        else
         {
-            TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_timeout");
+            for (int esc = 0; esc < 2 && _ctx.Snap().ModalOverlay is { IsOpen: true, Kind: "PauseMenu" or "RespawnConfirmDialog" or "ConfirmDialog" }; esc++)
+            {
+                TapUiKey(EscapeVk, 40, "mission.respawnCheckpoint.close_timeout");
+                _ctx.Sleep(180);
+            }
         }
 
         return new { ok = respawned, respawned, reason = respawned ? "respawned" : "timeout" };

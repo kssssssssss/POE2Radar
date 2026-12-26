@@ -16093,8 +16093,107 @@ internal static class ScriptSelfTest
             };
             var g14PoiPick = MissionApi.FindNearbyQuestInteractable(g14TreeSnap, new HashSet<uint>(), maxDist: 48.0);
             var pauseModal = Poe2Live.ClassifyHudPauseOverlay(["遊戲已暫停", "繼續遊戲", "在記錄點重生", "離開遊戲"], 103);
-            Assert(g14PoiPick is { Id: 181 } && pauseModal.IsOpen && pauseModal.Kind == "PauseMenu",
-                $"Part 3i2: TreeOfSoulsRoots/Bodies must be excluded while TreeOfSoulsNailStake3 (#181) is picked (got #{g14PoiPick?.Id}), and PauseMenu must classify cleanly");
+            var respawnConfirmModal = Poe2Live.ClassifyModalOverlayCandidate(
+                "popup", ["在記錄點重生", "你確定要在上一個儲存點復活嗎？區域進度將會重置。", "返回", "確認"], 118);
+            Assert(g14PoiPick is { Id: 181 } && pauseModal.IsOpen && pauseModal.Kind == "PauseMenu"
+                && respawnConfirmModal.IsOpen && respawnConfirmModal.Kind == "RespawnConfirmDialog",
+                $"Part 3i2: TreeOfSoulsRoots/Bodies must be excluded while TreeOfSoulsNailStake3 (#181) is picked (got #{g14PoiPick?.Id}), PauseMenu and RespawnConfirmDialog must classify cleanly (got {respawnConfirmModal.Kind})");
+
+            // Part 3i4: Unknown UI Perception & Self-Learning Registry (discover -> safe trial -> persist -> replay -> auto-Ignore)
+            {
+                var kbPath = Path.Combine(tmpDir, "ui_overlay_knowledge_test.json");
+                var kb = new UiOverlayKnowledgeBase(kbPath);
+
+                // 1) Dynamic numbers collapse to identical signature
+                var sig1 = UiOverlayKnowledgeBase.ComputeSignatureKey(77, "tutorial_popup", ["教學提示 12 / 100", "關閉"]);
+                var sig2 = UiOverlayKnowledgeBase.ComputeSignatureKey(77, "tutorial_popup", ["教學提示 99 / 100", "關閉"]);
+                Assert(sig1 == sig2, $"Part 3i4: Dynamic numeric UI text must normalize to same signature ({sig1} != {sig2})");
+
+                // 2) Destructive buttons are strictly excluded; safe close button is selected
+                var mixedButtons = new List<UiDetectedButton>
+                {
+                    new("離開遊戲", 900f, 700f, 180f, 44f, 0.5, 0.5, IsDestructive: true),
+                    new("摧毀", 1100f, 700f, 180f, 44f, 0.55, 0.5, IsDestructive: true),
+                    new("關閉", 1300f, 700f, 180f, 44f, 0.60, 0.5, IsDestructive: false),
+                };
+                var safePick = UiOverlayKnowledgeBase.PickSafestDismissButton(mixedButtons, ["系統提示", "離開遊戲", "關閉"]);
+                Assert(safePick is { Text: "關閉" }, $"Part 3i4: PickSafestDismissButton must pick safe '關閉' and reject destructive buttons (got {safePick?.Text})");
+
+                // 3) Closed-loop learning: Unknown UI that ignores Esc but closes on safe '關閉' click -> learns ClickButton -> replays directly!
+                var unkNodes = new List<Poe2Live.UiNode>
+                {
+                    new(0x201, "陌生教學弹窗 3", 960f, 520f, 420f, 40f, true, 1),
+                    new(0x202, "關閉", 1120f, 740f, 160f, 48f, true, 1),
+                };
+                Assert(UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(79, "unknown_hint_panel", unkNodes, 2560f, 1600f),
+                    "Part 3i4: Centered unknown dialog with button must pass blocking-modal gate");
+                var obs1 = kb.ObserveAndMatch(79, "unknown_hint_panel", unkNodes, 2560f, 1600f, "G1_5");
+                Assert(obs1.ShouldEmitModal && obs1.IsNewlyDiscovered && obs1.LearnedAction == UiOverlayActionKind.Unknown,
+                    "Part 3i4: First sighting must discover and emit UnknownModal");
+
+                bool unkOpen = true;
+                int unkEscTaps = 0;
+                int unkClicks = 0;
+                var unkInput = new T77PassiveCanvasMockInput(
+                    onTap: vk => { if (vk == 0x1B) unkEscTaps++; }, // Esc ignored by this panel
+                    onMouseMove: (_, _) => { },
+                    onMouseDown: _ => { },
+                    onMouseUp: _ => { },
+                    onMouseClick: (_, _, btn) => { if (btn == MouseButton.Left) { unkClicks++; unkOpen = false; } });
+                var unkRt = new T73DynamicRuntime(
+                    () => MakePrepSnap() with
+                    {
+                        ModalOverlay = unkOpen
+                            ? new Poe2Live.ModalOverlayInfo(
+                                true, "unknown_hint_panel",
+                                kb.GetEntry(obs1.SignatureKey)?.LearnedAction == UiOverlayActionKind.Unknown ? "UnknownModal" : "LearnedModal",
+                                79, CanvasHeight: 1600f, SignatureKey: obs1.SignatureKey,
+                                LearnedAction: kb.GetEntry(obs1.SignatureKey)?.LearnedAction ?? UiOverlayActionKind.Unknown,
+                                DetectedButtons: obs1.DetectedButtons,
+                                ActionButton: new Poe2Live.UiRect(1120f, 740f, 160f, 48f),
+                                ActionButtonText: "關閉")
+                            : Poe2Live.ModalOverlayInfo.Closed,
+                    },
+                    unkInput, vClock);
+                var unkCtx = new ScriptHostContext(unkRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None, uiKnowledge: kb);
+                Assert(unkCtx.DismissBlockingModalIfOpen("test_discover"), "Part 3i4: First encounter must execute trial ladder");
+                Assert(!unkOpen && unkEscTaps == 1 && unkClicks == 1,
+                    $"Part 3i4: Trial ladder must try Esc (1) then safe click (1) and close modal (open={unkOpen}, esc={unkEscTaps}, clicks={unkClicks})");
+
+                // Reload fresh from disk and verify learned ClickButton persists & replays directly WITHOUT trying Esc again!
+                var kbReloaded = new UiOverlayKnowledgeBase(kbPath);
+                var obs2 = kbReloaded.ObserveAndMatch(79, "unknown_hint_panel", unkNodes, 2560f, 1600f, "G1_6");
+                Assert(obs2.ShouldEmitModal && !obs2.IsNewlyDiscovered
+                    && obs2.LearnedAction == UiOverlayActionKind.ClickButton && obs2.ResolvedActionButtonText == "關閉",
+                    $"Part 3i4: Reloaded KB must retain ClickButton('關閉') (action={obs2.LearnedAction}, btn={obs2.ResolvedActionButtonText})");
+
+                unkOpen = true;
+                vClock.Sleep(600, CancellationToken.None);
+                var escBeforeReplay = unkEscTaps;
+                Assert(unkCtx.DismissBlockingModalIfOpen("test_replay"), "Part 3i4: Second encounter must replay learned ClickButton");
+                Assert(!unkOpen && unkEscTaps == escBeforeReplay && unkClicks == 2,
+                    $"Part 3i4: Learned replay must click directly without Esc (escDelta={unkEscTaps - escBeforeReplay}, clicks={unkClicks})");
+
+                // 4) Non-closable persistent HUD overlay auto-promotes to Ignore after 2 failed cycles
+                var hudNodes = new List<Poe2Live.UiNode>
+                {
+                    new(0x301, "賽季倒數計時 12", 1100f, 300f, 300f, 32f, true, 1),
+                    new(0x302, "狀態進行中", 1100f, 340f, 240f, 32f, true, 1),
+                };
+                var hudObs = kbReloaded.ObserveAndMatch(88, "season_banner", hudNodes, 2560f, 1600f, "G1_6");
+                kbReloaded.RecordTrialResult(hudObs.SignatureKey, UiOverlayActionKind.Ignore, closedPanel: false, note: "fail1");
+                var after2 = kbReloaded.RecordTrialResult(hudObs.SignatureKey, UiOverlayActionKind.Ignore, closedPanel: false, note: "fail2");
+                var hudObsAfter = kbReloaded.ObserveAndMatch(88, "season_banner", hudNodes, 2560f, 1600f, "G1_6");
+                Assert(after2 == UiOverlayActionKind.Ignore && !hudObsAfter.ShouldEmitModal,
+                    $"Part 3i4: Non-dismissible overlay must auto-promote to Ignore and stop emitting (policy={after2}, emit={hudObsAfter.ShouldEmitModal})");
+
+                // 5) Manual Teach rejects destructive buttons and accepts safe override
+                Assert(!kbReloaded.Teach(obs1.SignatureKey, UiOverlayActionKind.ClickButton, "離開遊戲"),
+                    "Part 3i4: Teach must reject destructive button '離開遊戲'");
+                Assert(kbReloaded.Teach(obs1.SignatureKey, UiOverlayActionKind.Esc)
+                    && kbReloaded.GetEntry(obs1.SignatureKey)?.LearnedAction == UiOverlayActionKind.Esc,
+                    "Part 3i4: Teach must update strategy cleanly");
+            }
 
             // Part 3i3: Flask tier parsing, upgrade decision, and Vendor flask purchase (EN + Traditional ZH)
             const string lesserFlaskZh = """
