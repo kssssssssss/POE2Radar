@@ -14466,6 +14466,65 @@ internal static class ScriptSelfTest
             Assert(destroyModal.IsOpen && destroyModal.Kind == "ConfirmDialog",
                 $"Part 4l7d4: UiRoot[135] destroy-item confirmation popup must classify as Open/ConfirmDialog, got {destroyModal}");
 
+            // 4l7d4b: InventoryUiInfo.TryFindEmptySlotCenter + IsCellOccupied + ConfirmDialog cursor-item auto-park!
+            var fragBag = new Poe2Live.InventoryUiInfo(
+                IsInventoryOpen: true, IsVendorWindowOpen: false, Gold: 500,
+                GridAbsX: 1600f, GridAbsY: 800f, GridWidth: 600f, GridHeight: 250f,
+                Items: [new Poe2Live.InventorySlotItem(1, 0, 0, 10, 5, 1600f, 800f, 500f, 250f)],
+                OccupiedCells: 50, TotalCells: 60, CanvasHeight: 1600f);
+            var hole2x3 = fragBag.TryFindEmptySlotCenter(2, 3);
+            Assert(fragBag.IsCellOccupied(0, 0) && !fragBag.IsCellOccupied(10, 0)
+                && hole2x3 is { Col: 10, Row: 0 }
+                && fragBag.TryFindEmptySlotCenter(3, 3) is null,
+                $"Part 4l7d4b: TryFindEmptySlotCenter must find exact (10,0) 2x3 hole and reject 3x3, got hole={hole2x3}");
+
+            var parkClock = new VirtualClock(t0);
+            var parkModalOpen = true;
+            var parkInvOpen = false;
+            var parkParked = false;
+            var parkClicks = new List<(int X, int Y)>();
+            var parkInput = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x1B) parkModalOpen = false;
+                    if (vk == 0x49) parkInvOpen = !parkInvOpen;
+                },
+                onMouseMove: (_, _) => { },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    if (btn == MouseButton.Left && parkInvOpen)
+                    {
+                        parkClicks.Add((x, y));
+                        parkParked = true;
+                    }
+                });
+            ScriptGameSnapshot MakeParkSnap() => new(
+                InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 1, AreaHash: 0x4701u,
+                MapVisible: false, PlayerGrid: new NumVec2(300f, 250f), PlayerWorld: default,
+                PlayerName: "TestWitch", PlayerLevel: 7,
+                Vitals: new Poe2Live.Vitals(135, 135, 128, 128, 10, 10),
+                Entities: Array.Empty<Poe2Live.EntityDot>(), Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: null,
+                ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                ModalOverlay: parkModalOpen ? destroyModal : Poe2Live.ModalOverlayInfo.Closed,
+                InventoryUi: new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: parkInvOpen, IsVendorWindowOpen: false, Gold: 500,
+                    GridAbsX: 1600f, GridAbsY: 800f, GridWidth: 600f, GridHeight: 250f,
+                    Items: parkParked
+                        ? [new Poe2Live.InventorySlotItem(1, 0, 0, 10, 5, 1600f, 800f, 500f, 250f),
+                           new Poe2Live.InventorySlotItem(2, 10, 0, 2, 4, 2100f, 800f, 100f, 200f)]
+                        : [new Poe2Live.InventorySlotItem(1, 0, 0, 10, 5, 1600f, 800f, 500f, 250f)],
+                    OccupiedCells: parkParked ? 58 : 50, TotalCells: 60, CanvasHeight: 1600f),
+                CapturedAtUtc: parkClock.UtcNow);
+            var parkRt = new T73DynamicRuntime(MakeParkSnap, parkInput, parkClock);
+            var parkCtx = new ScriptHostContext(parkRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            parkClock.Advance(TimeSpan.FromSeconds(1));
+            var parkDismissed = parkCtx.DismissBlockingModalIfOpen("test_confirm_park");
+            Assert(parkDismissed && !parkModalOpen && parkParked && parkClicks.Count == 1 && !parkInvOpen,
+                $"Part 4l7d4b: ConfirmDialog guard must Esc, open bag, click free 2x4/2x3 slot, verify occ grew, and close bag (dismissed={parkDismissed}, parked={parkParked}, clicks={parkClicks.Count}, invOpen={parkInvOpen})");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

@@ -56,7 +56,10 @@ internal sealed class ScriptHostContext
     public int GlobalModalDismissCount { get; private set; }
     private DateTime _lastRefocusAttemptUtc = DateTime.MinValue;
     private DateTime _lastModalEscUtc = DateTime.MinValue;
+    private DateTime _lastCursorParkUtc = DateTime.MinValue;
+    private bool _inCursorParkRecovery;
     private const ushort EscapeVk = 0x1B;
+    private const ushort InventoryKeyVk = 0x49;
 
     public bool HasAutoLogin => _triggerAutoLogin is not null;
     public bool IsAutoLoginRunning => _isAutoLoginRunning?.Invoke() ?? false;
@@ -283,7 +286,128 @@ internal sealed class ScriptHostContext
 
         var via = usedNativeFallback ? " [via=SendInput]" : "";
         Log($"[MODAL-GUARD] 自动关闭阻塞弹窗 {modal.Kind} ({modal.PanelName}) [caller={caller}]{via} -> closed={closed}");
+
+        // PoE2's ConfirmDialog ("請問要摧毀它嗎？" / "Would you like to destroy") ONLY appears when an item is stuck
+        // on the mouse cursor during a ground LMB click. Pressing Esc cancels destroy, leaving the item stuck on the
+        // cursor; immediately park it safely into a free backpack rectangle so it is never lost or re-triggered.
+        if (closed && string.Equals(modal.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase))
+        {
+            TryParkStuckCursorItemInBag($"modal:{caller}", keepInventoryOpen: false);
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// Safely parks an item accidentally held on the mouse cursor back into the largest fitting free rectangle
+    /// of the 12x5 backpack grid, verified closed-loop via OccupiedCells / Items.Count growth. Never destroys items.
+    /// </summary>
+    public bool TryParkStuckCursorItemInBag(string caller, bool keepInventoryOpen = false)
+    {
+        if (DryRun || _inCursorParkRecovery)
+            return false;
+
+        var now = Clock.UtcNow;
+        if (caller.StartsWith("modal:", StringComparison.Ordinal)
+            && (now - _lastCursorParkUtc).TotalMilliseconds < 1500.0)
+            return false;
+
+        _inCursorParkRecovery = true;
+        _lastCursorParkUtc = now;
+        var openedInv = false;
+        try
+        {
+            var s = Snap();
+            if (!s.InGame || (s.Vitals?.IsDead ?? false))
+                return false;
+
+            if (IsLiveNativeInput && !s.IsFocused && IsAutoRefocusEnabled() && !SendInputNative.IsUserMouseYielding(Clock.UtcNow))
+            {
+                if (TryFocusGameWindow(skipIfMinimized: true))
+                {
+                    Sleep(80);
+                    s = Snap();
+                }
+            }
+            if (IsLiveNativeInput && !s.IsFocused)
+                return false;
+
+            if (s.InventoryUi?.IsInventoryOpen != true)
+            {
+                var openRes = Arbiter.ExecuteDetailed(
+                    InputPriority.Survival,
+                    inp => inp.Tap(InventoryKeyVk, 45, CancellationToken),
+                    CancellationToken,
+                    requiresMouse: false);
+                if (!openRes.Accepted)
+                    return false;
+                openedInv = true;
+                var waitUntil = Clock.UtcNow.AddMilliseconds(900);
+                while (Clock.UtcNow < waitUntil && Snap().InventoryUi?.IsInventoryOpen != true)
+                    Sleep(80);
+                s = Snap();
+            }
+
+            var inv = s.InventoryUi;
+            if (inv is not { IsInventoryOpen: true } || inv.GridWidth < 24f || inv.GridHeight < 10f
+                || s.WindowWidth <= 0 || s.WindowHeight <= 0)
+                return false;
+
+            var beforeOcc = inv.OccupiedCells;
+            var beforeCount = inv.Items.Count;
+            var scale = s.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+            var winW = Math.Max(800, s.WindowWidth);
+            var winH = Math.Max(600, s.WindowHeight);
+
+            (int W, int H)[] sizes = [(2, 4), (2, 3), (2, 2), (1, 4), (1, 3), (1, 2), (1, 1)];
+            var triedPixels = new HashSet<(int Sx, int Sy)>();
+            foreach (var (w, h) in sizes)
+            {
+                CancellationToken.ThrowIfCancellationRequested();
+                var curSnap = Snap();
+                var curInv = curSnap.InventoryUi;
+                if (curInv is not { IsInventoryOpen: true })
+                    break;
+
+                var slot = curInv.TryFindEmptySlotCenter(w, h);
+                if (slot is null)
+                    continue;
+
+                var sx = curSnap.WindowX + Math.Clamp((int)Math.Round(slot.Value.CenterAbsX * scale), 12, winW - 12);
+                var sy = curSnap.WindowY + Math.Clamp((int)Math.Round(slot.Value.CenterAbsY * scale), 12, winH - 12);
+                if (!triedPixels.Add((sx, sy)))
+                    continue;
+
+                EffectiveInput.MouseMove(sx, sy);
+                Sleep(30);
+                EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, CancellationToken);
+                Sleep(170);
+
+                var afterInv = Snap().InventoryUi;
+                if (afterInv is { IsInventoryOpen: true }
+                    && (afterInv.OccupiedCells > beforeOcc || afterInv.Items.Count > beforeCount))
+                {
+                    Log($"[CURSOR-GUARD] 检测到鼠标吸附道具，已安全放回背包空格 ({slot.Value.Col},{slot.Value.Row}) [size={w}x{h}, occ={beforeOcc}->{afterInv.OccupiedCells}, caller={caller}]");
+                    return true;
+                }
+            }
+
+            Log($"[CURSOR-GUARD] 尝试放回鼠标道具未观察到背包增量 (occ={beforeOcc}/{inv.TotalCells}, caller={caller})");
+            return false;
+        }
+        finally
+        {
+            if (openedInv && !keepInventoryOpen && Snap().InventoryUi?.IsInventoryOpen == true)
+            {
+                Arbiter.ExecuteDetailed(
+                    InputPriority.Survival,
+                    inp => inp.Tap(InventoryKeyVk, 45, CancellationToken),
+                    CancellationToken,
+                    requiresMouse: false);
+                Sleep(150);
+            }
+            _inCursorParkRecovery = false;
+        }
     }
 
     private bool IsAutoRefocusEnabled()

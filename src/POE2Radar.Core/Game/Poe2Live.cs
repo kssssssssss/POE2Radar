@@ -396,6 +396,31 @@ public sealed class Poe2Live
         {
             if (rectW <= 0 || rectH <= 0 || rectW > 12 || rectH > 5) return false;
             if (!HasItemScan) return FreeCells >= rectW * rectH;
+            return TryFindEmptySlotCenter(rectW, rectH).HasValue;
+        }
+
+        public bool IsCellOccupied(int col, int row)
+        {
+            if (col < 0 || col >= 12 || row < 0 || row >= 5) return false;
+            for (int i = 0; i < Items.Count; i++)
+            {
+                var it = Items[i];
+                if (col >= it.Col && col < it.Col + Math.Max(1, it.CellsW)
+                    && row >= it.Row && row < it.Row + Math.Max(1, it.CellsH))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Finds the first contiguous empty <paramref name="rectW"/>x<paramref name="rectH"/> slot on the 12x5 backpack
+        /// grid and returns its top-left (Col, Row) plus exact canvas center pixel for safe cursor-item parking.
+        /// </summary>
+        public (int Col, int Row, float CenterAbsX, float CenterAbsY)? TryFindEmptySlotCenter(int rectW, int rectH)
+        {
+            if (rectW <= 0 || rectH <= 0 || rectW > 12 || rectH > 5) return null;
+            if (!IsInventoryOpen || GridWidth < 24f || GridHeight < 10f) return null;
+
             var grid = new bool[60];
             for (int i = 0; i < Items.Count; i++)
             {
@@ -408,6 +433,9 @@ public sealed class Poe2Live
                     }
                 }
             }
+
+            var cellW = GridWidth / 12f;
+            var cellH = GridHeight / 5f;
             for (int r = 0; r <= 5 - rectH; r++)
             {
                 for (int c = 0; c <= 12 - rectW; c++)
@@ -420,10 +448,15 @@ public sealed class Poe2Live
                             if (grid[(r + dr) * 12 + (c + dc)]) { fits = false; break; }
                         }
                     }
-                    if (fits) return true;
+                    if (fits)
+                    {
+                        var cx = GridAbsX + (c + rectW * 0.5f) * cellW;
+                        var cy = GridAbsY + (r + rectH * 0.5f) * cellH;
+                        return (c, r, cx, cy);
+                    }
                 }
             }
-            return false;
+            return null;
         }
     }
 

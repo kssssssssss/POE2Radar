@@ -1445,6 +1445,7 @@ public sealed class MissionApi
             var entries = new List<ScannedBagEntry>(inv.Items.Count);
             int parsedCount = 0;
             (int Sx, int Sy)? wisdomScrollPt = null;
+            ScannedBagEntry? wisdomScrollEntry = null;
 
             for (int i = 0; i < inv.Items.Count; i++)
             {
@@ -1454,13 +1455,17 @@ public sealed class MissionApi
                 var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
                 var raw = TryCopyItemTextAt(sx, sy);
                 var parsed = Poe2ItemTextParser.Parse(raw);
+                var entryObj = new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed };
                 if (parsed is not null)
                 {
                     parsedCount++;
                     if (parsed.IsScrollOfWisdom && wisdomScrollPt is null)
+                    {
                         wisdomScrollPt = (sx, sy);
+                        wisdomScrollEntry = entryObj;
+                    }
                 }
-                entries.Add(new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed });
+                entries.Add(entryObj);
             }
 
             // If clipboard copy returned nothing (e.g. headless/offline mock without clipboard), let Phase C fall back cleanly
@@ -1519,30 +1524,37 @@ public sealed class MissionApi
                 _ctx.Log($"[MISSION][IDENTIFY] 使用背包内知识卷轴鉴定 {unidEntries.Count} 件未鉴定装备");
                 if (_ctx.EnsureInputReady("mission.sellInTown.scroll_id", needsMouse: true, allowModalOverlay: true))
                 {
-                    _ctx.EffectiveInput.MouseMove(scrollPt.Sx, scrollPt.Sy);
-                    _ctx.Sleep(35);
-                    _ctx.EffectiveInput.MouseClick(scrollPt.Sx, scrollPt.Sy, MouseButton.Right, 45, _ctx.CancellationToken);
-                    _ctx.Sleep(70);
-
-                    var useNativeShift = UseNativeModifierKeys();
-                    if (useNativeShift) SendInputNative.KeyDown(LeftShiftVk);
-                    else _ctx.EffectiveInput.KeyDown(LeftShiftVk);
-                    try
+                    // Identify one-by-one (RMB Scroll -> LMB Item) and verify the scroll cell is still occupied before each
+                    // item so running out of scrolls mid-batch NEVER LMB-lifts the next item onto the mouse cursor.
+                    foreach (var ue in unidEntries)
                     {
-                        _ctx.Sleep(25);
-                        foreach (var ue in unidEntries)
+                        _ctx.CancellationToken.ThrowIfCancellationRequested();
+                        var preInv = _ctx.Snap().InventoryUi;
+                        if (wisdomScrollEntry is not null
+                            && preInv is { IsInventoryOpen: true }
+                            && !preInv.IsCellOccupied(wisdomScrollEntry.Slot.Col, wisdomScrollEntry.Slot.Row))
                         {
-                            _ctx.CancellationToken.ThrowIfCancellationRequested();
-                            _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
-                            _ctx.Sleep(25);
-                            _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
-                            _ctx.Sleep(85);
+                            _ctx.Log("[MISSION][IDENTIFY] 知识卷轴已用尽，停止继续鉴定以防误拾装备");
+                            break;
                         }
-                    }
-                    finally
-                    {
-                        if (useNativeShift) SendInputNative.KeyUp(LeftShiftVk);
-                        else _ctx.EffectiveInput.KeyUp(LeftShiftVk);
+                        var beforeItems = preInv?.Items.Count ?? 0;
+
+                        _ctx.EffectiveInput.MouseMove(scrollPt.Sx, scrollPt.Sy);
+                        _ctx.Sleep(35);
+                        _ctx.EffectiveInput.MouseClick(scrollPt.Sx, scrollPt.Sy, MouseButton.Right, 45, _ctx.CancellationToken);
+                        _ctx.Sleep(70);
+
+                        _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
+                        _ctx.Sleep(30);
+                        _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(110);
+
+                        var postInv = _ctx.Snap().InventoryUi;
+                        if (beforeItems > 0 && postInv is { IsInventoryOpen: true } && postInv.Items.Count < beforeItems - 1)
+                        {
+                            _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true);
+                            break;
+                        }
                     }
 
                     // Cancel Scroll-of-Wisdom cursor mode safely by right-clicking the panel header area (never closes Inventory)
@@ -1592,6 +1604,12 @@ public sealed class MissionApi
                     }
                     var raw = TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy);
                     var parsed = Poe2ItemTextParser.Parse(raw);
+                    if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
+                    {
+                        _ctx.Sleep(70);
+                        raw = TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy);
+                        parsed = Poe2ItemTextParser.Parse(raw);
+                    }
                     equippedCache[slot] = parsed;
                     return parsed;
                 }
@@ -1637,6 +1655,7 @@ public sealed class MissionApi
                         break;
 
                     var oldName = (decision.TargetSlot == EquipmentSlot.Ring2 ? eqSecondary : eqPrimary)?.Name ?? "空";
+                    var preEquipItems = _ctx.Snap().InventoryUi?.Items.Count ?? 0;
 
                     // 3-click atomic safe swap: pick up bag item -> click equip slot -> click original bag cell
                     // (drops replaced old item back into bag OR safely returns candidate if game rejected equip!)
@@ -1660,6 +1679,16 @@ public sealed class MissionApi
                     var swapConfirmed = afterEquip is not null
                         && (string.Equals(afterEquip.Name, cand.Name, StringComparison.OrdinalIgnoreCase)
                             || string.Equals(afterEquip.BaseType, cand.BaseType, StringComparison.OrdinalIgnoreCase));
+
+                    // If swapped-out old gear (or rejected candidate) had a larger footprint than entry's original cell,
+                    // Click #3 could fail to drop it -> detect missing bag item count and park cursor item safely!
+                    var postSwapInv = _ctx.Snap().InventoryUi;
+                    if (preEquipItems > 0 && postSwapInv is { IsInventoryOpen: true }
+                        && postSwapInv.Items.Count < preEquipItems
+                        && (oldName != "空" || !swapConfirmed))
+                    {
+                        _ctx.TryParkStuckCursorItemInBag($"mission.equip.park({oldName})", keepInventoryOpen: true);
+                    }
 
                     if (swapConfirmed)
                     {
