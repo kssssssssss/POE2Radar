@@ -1666,6 +1666,8 @@ public sealed class MissionApi
             //    - scannedSellTargets: ONLY unwanted Normal/Magic/Rare equipment & flasks (strictly protects all valuables/Uniques/QuestItems)
             scannedSellTargets = new List<(int ScreenX, int ScreenY)>();
             scannedStashTargets = new List<(int ScreenX, int ScreenY)>();
+            int unkCount = 0, keepCount = 0;
+            var unkSamples = new List<string>();
             foreach (var entry in entries)
             {
                 if (entry.IsNowEmpty || entry.Parsed is null) continue;
@@ -1675,7 +1677,18 @@ public sealed class MissionApi
                     scannedStashTargets.Add((entry.ScreenX, entry.ScreenY));
                 else if (entry.Parsed.IsSellableGear)
                     scannedSellTargets.Add((entry.ScreenX, entry.ScreenY));
+                else if (entry.Parsed.Category == Poe2ItemCategory.Unknown)
+                {
+                    unkCount++;
+                    if (unkSamples.Count < 4) unkSamples.Add($"{entry.Parsed.ItemClass}:{entry.Parsed.Name}");
+                }
+                else
+                {
+                    keepCount++;
+                }
             }
+            var unkNote = unkSamples.Count > 0 ? $" unk=[{string.Join(", ", unkSamples)}]" : "";
+            _ctx.Log($"[MISSION][BAG-SCAN] 扫描 {parsedCount}/{entries.Count} 件 ({inv.OccupiedCells}/{inv.TotalCells}格): sell={scannedSellTargets.Count}, stash={scannedStashTargets.Count}, keep={keepCount}, unk={unkCount}{unkNote}");
         }
         finally
         {
@@ -3818,16 +3831,16 @@ public sealed class MissionApi
         var inv0 = s0.InventoryUi;
         if (inv0 is { IsInventoryOpen: true, HasItemScan: true })
         {
-            if (inv0.OccupiedCells < 48)
+            if (inv0.OccupiedCells < 48 && inv0.CanFitRect(2, 3))
             {
                 _loot.resetInventoryFullLatch();
-                _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv0.OccupiedCells}/{inv0.TotalCells} 格（空余 {inv0.FreeCells} 格），取消误报回城 ({caller})");
+                _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv0.OccupiedCells}/{inv0.TotalCells} 格（空余 {inv0.FreeCells} 格且可放 2x3），取消误报回城 ({caller})");
                 return false;
             }
             return true;
         }
 
-        // Briefly open Inventory ('I') while safe to confirm true OccupiedCells before spending a Town Portal trip.
+        // Briefly open Inventory ('I') while safe to confirm true OccupiedCells & 2x3 packing before spending a Town Portal trip.
         var openedByUs = false;
         try
         {
@@ -3841,13 +3854,14 @@ public sealed class MissionApi
             var inv = _ctx.Snap().InventoryUi;
             if (inv is { IsInventoryOpen: true, HasItemScan: true })
             {
-                if (inv.OccupiedCells < 48)
+                var fits2x3 = inv.CanFitRect(2, 3);
+                if (inv.OccupiedCells < 48 && fits2x3)
                 {
                     _loot.resetInventoryFullLatch();
-                    _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv.OccupiedCells}/{inv.TotalCells} 格（空余 {inv.FreeCells} 格），取消误报回城 ({caller})");
+                    _ctx.Log($"[MISSION][SELL] 实测背包仅占 {inv.OccupiedCells}/{inv.TotalCells} 格（空余 {inv.FreeCells} 格且可放 2x3），取消误报回城 ({caller})");
                     return false;
                 }
-                _ctx.Log($"[MISSION][SELL] 实测背包已占 {inv.OccupiedCells}/{inv.TotalCells} 格，确认回城整理 ({caller})");
+                _ctx.Log($"[MISSION][SELL] 实测背包已占 {inv.OccupiedCells}/{inv.TotalCells} 格 (fits2x3={fits2x3})，确认回城整理 ({caller})");
                 return true;
             }
             return true;

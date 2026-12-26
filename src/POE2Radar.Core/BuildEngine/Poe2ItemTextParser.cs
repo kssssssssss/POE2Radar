@@ -164,7 +164,7 @@ public static partial class Poe2ItemTextParser
         var isScrollOfWisdom = ContainsAny(name, ["Scroll of Wisdom", "知識卷軸", "知识卷轴"])
             || ContainsAny(baseType, ["Scroll of Wisdom", "知識卷軸", "知识卷轴"]);
 
-        var (category, slot, canonicalType, isTwoHanded) = ClassifyItemClass(itemClass, rarity, name, baseType);
+        var (category, slot, canonicalType, isTwoHanded) = ClassifyItemClass(itemClass, rarity, name, baseType, normalized);
         var (gemKind, gemLevel, gemReqStr, gemReqDex, gemReqInt) = ClassifyGem(category, itemClass, name, baseType, sections);
         if (gemKind != Poe2GemKind.None)
             category = Poe2ItemCategory.Gem;
@@ -859,7 +859,7 @@ public static partial class Poe2ItemTextParser
     }
 
     private static (Poe2ItemCategory Category, EquipmentSlot? Slot, string CanonicalType, bool IsTwoHanded) ClassifyItemClass(
-        string itemClass, string rarity, string name, string baseType)
+        string itemClass, string rarity, string name, string baseType, string rawText = "")
     {
         var combined = $"{itemClass} {name} {baseType}";
 
@@ -875,7 +875,14 @@ public static partial class Poe2ItemTextParser
             return (Poe2ItemCategory.Currency, null, "Currency", false);
         if (ContainsAny(itemClass, ["Waystone", "換界石", "换界石", "Tablet", "碑牌", "Map", "地圖", "地图"]))
             return (Poe2ItemCategory.Waystone, null, "Waystone", false);
-        if (ContainsAny(itemClass, ["Charm", "護符", "护符", "魔符"]))
+        if (ContainsAny(itemClass, ["Talisman", "魔符"]))
+        {
+            var isWeaponTalisman = ContainsAny(rawText, ["Physical Damage:", "物理傷害:", "物理伤害:", "Attacks per Second:", "每秒攻擊次數:", "每秒攻击次数:"]);
+            return isWeaponTalisman
+                ? (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "TalismanWeapon", true)
+                : (Poe2ItemCategory.Charm, null, "Charm", false);
+        }
+        if (ContainsAny(itemClass, ["Charm", "護符", "护符"]))
             return (Poe2ItemCategory.Charm, null, "Charm", false);
         if (ContainsAny(itemClass, ["Life Flask", "生命藥劑", "生命药剂"]))
             return (Poe2ItemCategory.Flask, EquipmentSlot.LifeFlask, "LifeFlask", false);
@@ -884,10 +891,10 @@ public static partial class Poe2ItemTextParser
         if (ContainsAny(itemClass, ["Flask", "藥劑", "药剂"]))
             return (Poe2ItemCategory.Flask, null, "Flask", false);
 
-        // Equipment slots
+        // Equipment slots (EN + Traditional ZH + Simplified ZH PoE2 client Item Class names)
         if (ContainsAny(itemClass, ["Quiver", "箭袋"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.OffHand, "Quiver", false);
-        if (ContainsAny(itemClass, ["Crossbow", "弩"]))
+        if (ContainsAny(itemClass, ["Crossbow", "十字弓", "弩"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Crossbow", true);
         if (ContainsAny(itemClass, ["Bow", "弓"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Bow", true);
@@ -895,7 +902,7 @@ public static partial class Poe2ItemTextParser
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Sceptre", false);
         if (ContainsAny(itemClass, ["Wand", "法杖"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Wand", false);
-        if (ContainsAny(itemClass, ["Quarterstaff", "Quarterstaves", "細杖", "细杖", "長棍", "长棍"]))
+        if (ContainsAny(itemClass, ["Quarterstaff", "Quarterstaves", "細杖", "细杖", "長棍", "长棍", "戰杖", "战杖"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Quarterstaff", true);
         if (ContainsAny(itemClass, ["Staff", "Staves", "長杖", "长杖"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Staff", true);
@@ -903,31 +910,43 @@ public static partial class Poe2ItemTextParser
             return (Poe2ItemCategory.Equipment, EquipmentSlot.OffHand, "Shield", false);
         if (ContainsAny(itemClass, ["Focus", "Foci", "法器", "聚能器"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.OffHand, "Focus", false);
+        if (ContainsAny(itemClass, ["Trap", "陷阱"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Trap", false);
         if (ContainsAny(itemClass, ["Spear", "長矛", "长矛", "矛"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "Spear", false);
         if (ContainsAny(itemClass, ["Two Hand", "雙手", "双手"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "TwoHandWeapon", true);
-        if (ContainsAny(itemClass, ["One Hand", "單手", "单手", "Mace", "Sword", "Axe", "Dagger", "Claw", "Flail", "錘", "锤", "劍", "剑", "斧", "匕首", "爪"]))
+        if (ContainsAny(itemClass, ["One Hand", "單手", "单手", "Mace", "Sword", "Axe", "Dagger", "Claw", "Flail", "錘", "鎚", "锤", "劍", "剑", "斧", "匕首", "爪", "連枷", "连枷"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "OneHandWeapon", false);
 
-        if (ContainsAny(itemClass, ["Helmet", "頭盔", "头盔"]))
+        if (ContainsAny(itemClass, ["Helmet", "頭部", "头部", "頭盔", "头盔", "頭環", "头环"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Helm, "Helm", false);
-        if (ContainsAny(itemClass, ["Body Armour", "胸甲"]))
+        if (ContainsAny(itemClass, ["Body Armour", "身體護甲", "身体护甲", "胸甲", "護甲", "护甲"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.BodyArmour, "BodyArmour", false);
-        if (ContainsAny(itemClass, ["Glove", "手套"]))
+        if (ContainsAny(itemClass, ["Glove", "手套", "護手", "护手"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Gloves, "Gloves", false);
-        if (ContainsAny(itemClass, ["Boot", "鞋子", "長靴", "长靴"]))
+        if (ContainsAny(itemClass, ["Boot", "鞋子", "靴子", "長靴", "长靴"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Boots, "Boots", false);
         if (ContainsAny(itemClass, ["Belt", "腰帶", "腰带"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Belt, "Belt", false);
-        if (ContainsAny(itemClass, ["Amulet", "項鍊", "项链"]))
+        if (ContainsAny(itemClass, ["Amulet", "項鍊", "项链", "護身符", "护身符"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Amulet, "Amulet", false);
-        if (ContainsAny(itemClass, ["Ring", "戒指"]))
+        if (ContainsAny(itemClass, ["Ring", "戒指", "指環", "指环"]))
             return (Poe2ItemCategory.Equipment, EquipmentSlot.Ring1, "Ring", false);
 
         // Fallback if Item Class was empty or localized differently
         if (ContainsAny(combined, ["Scroll of Wisdom", "知識卷軸", "知识卷轴"]))
             return (Poe2ItemCategory.Currency, null, "Currency", false);
+        if (ContainsAny(combined, ["兜帽", "頭盔", "头盔", "頭環", "头环", "巨盔"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.Helm, "Helm", false);
+        if (ContainsAny(combined, ["便鞋", "長靴", "长靴", "鞋子", "護脛", "护胫"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.Boots, "Boots", false);
+        if (ContainsAny(combined, ["手套", "護手", "护手", "腕甲"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.Gloves, "Gloves", false);
+        if (ContainsAny(combined, ["長袍", "长袍", "胸甲", "外套", "鎖甲", "锁甲"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.BodyArmour, "BodyArmour", false);
+        if (ContainsAny(combined, ["巨錘", "巨鎚", "鍛造錘", "鍛造鎚", "闊劍", "短弓", "十字弓", "細杖", "陷阱"]))
+            return (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "OneHandWeapon", false);
 
         return (Poe2ItemCategory.Unknown, null, "Unknown", false);
     }

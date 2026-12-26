@@ -15703,6 +15703,30 @@ internal static class ScriptSelfTest
             Assert(cancelFalseTrip && approveRealFull && !vBagOpen,
                 $"Part 3l: Real bag verification must cancel 36/60 ({cancelFalseTrip}), approve 52/60 ({approveRealFull}), and close I (open={vBagOpen})");
 
+            // Part 3m: Live-captured PoE2 TW Item Classes (頭部, 陷阱, 魔力藥劑 with 稀有度: 中) must classify as sellable gear,
+            //          and fragmented 40/60 12x5 inventory with zero 2x3 space must report CanFitRect(2,3) == false!
+            var twHelm = Poe2ItemTextParser.Parse("物品種類: 頭部\n稀有度: 中\n破舊兜帽\n--------\n能量護盾: 12\n--------\n物品等級: 5");
+            var twTrap = Poe2ItemTextParser.Parse("物品種類: 陷阱\n稀有度: 中\n陶泥陷阱\n--------\n物品等級: 5");
+            var twFlask = Poe2ItemTextParser.Parse("物品種類: 魔力藥劑\n稀有度: 中\n中型魔力藥劑\n--------\n物品等級: 5");
+            Assert(twHelm is { IsSellableGear: true, Slot: EquipmentSlot.Helm }
+                && twTrap is { IsSellableGear: true }
+                && twFlask is { IsSellableGear: true, Category: Poe2ItemCategory.Flask },
+                $"Part 3m1: PoE2 TW 頭部/陷阱/魔力藥劑 must be sellable (helm={twHelm?.IsSellableGear}, trap={twTrap?.IsSellableGear}, flask={twFlask?.IsSellableGear})");
+
+            var fragInv = new Poe2Live.InventoryUiInfo(
+                true, false, 956, 1884f, 875f, 936f, 390f,
+                [
+                    new(1, 7, 0, 2, 2, 0, 0, 0, 0, ""), new(2, 0, 3, 1, 1, 0, 0, 0, 0, "2"),
+                    new(3, 2, 0, 2, 2, 0, 0, 0, 0, ""), new(4, 9, 0, 2, 2, 0, 0, 0, 0, ""),
+                    new(5, 6, 2, 2, 2, 0, 0, 0, 0, ""), new(6, 0, 0, 1, 1, 0, 0, 0, 0, "1"),
+                    new(7, 10, 2, 2, 2, 0, 0, 0, 0, ""), new(8, 1, 3, 2, 2, 0, 0, 0, 0, ""),
+                    new(9, 8, 3, 2, 2, 0, 0, 0, 0, ""), new(10, 0, 1, 2, 2, 0, 0, 0, 0, ""),
+                    new(11, 4, 0, 2, 1, 0, 0, 0, 0, ""), new(12, 3, 2, 2, 2, 0, 0, 0, 0, ""),
+                ],
+                40, 60, 1600f);
+            Assert(!fragInv.CanFitRect(2, 2) && !fragInv.CanFitRect(2, 3) && fragInv.CanFitRect(1, 2),
+                "Part 3m2: Fragmented 40/60 12x5 bag must detect zero 2x2/2x3 rectangles while still fitting 1x2");
+
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);

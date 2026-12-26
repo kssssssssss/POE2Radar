@@ -486,7 +486,7 @@ public sealed class LootApi
                 var key = $"lbl:{lb.Address:X}";
                 if (!seenKeys.Add(key)) continue;
                 var display = !string.IsNullOrWhiteSpace(lb.Text) ? lb.Text : ScriptHostContext.ShortName(lb.Metadata);
-                var stableKey = $"lbltxt:{display.Trim()}@{(int)Math.Round(cx / 32.0)}:{(int)Math.Round(cy / 32.0)}";
+                var stableKey = $"lblgrid:{display.Trim()}@{(int)MathF.Round(s.PlayerGrid.X / 24f)}:{(int)MathF.Round(s.PlayerGrid.Y / 24f)}";
                 var screenCenterDist = MathF.Sqrt((cx - winW * 0.5f) * (cx - winW * 0.5f) + (cy - winH * 0.45f) * (cy - winH * 0.45f)) / 40f;
                 list.Add(new LootCandidate(key, stableKey, "label", cls, display, true, s.WindowX + cx, s.WindowY + cy, s.PlayerGrid.X, s.PlayerGrid.Y, screenCenterDist));
             }

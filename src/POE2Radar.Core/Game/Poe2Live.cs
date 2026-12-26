@@ -387,6 +387,44 @@ public sealed class Poe2Live
 
         public bool HasItemScan => IsInventoryOpen && Items.Count > 0;
         public int FreeCells => Math.Max(0, TotalCells - OccupiedCells);
+
+        /// <summary>
+        /// Checks whether at least one contiguous <paramref name="rectW"/>x<paramref name="rectH"/> rectangle
+        /// is currently free on the 12x5 backpack grid (detects fragmented 40/60 bags that cannot fit 2x2/2x3 loot).
+        /// </summary>
+        public bool CanFitRect(int rectW, int rectH)
+        {
+            if (rectW <= 0 || rectH <= 0 || rectW > 12 || rectH > 5) return false;
+            if (!HasItemScan) return FreeCells >= rectW * rectH;
+            var grid = new bool[60];
+            for (int i = 0; i < Items.Count; i++)
+            {
+                var it = Items[i];
+                for (int r = it.Row; r < Math.Min(5, it.Row + Math.Max(1, it.CellsH)); r++)
+                {
+                    for (int c = it.Col; c < Math.Min(12, it.Col + Math.Max(1, it.CellsW)); c++)
+                    {
+                        if (r >= 0 && c >= 0) grid[r * 12 + c] = true;
+                    }
+                }
+            }
+            for (int r = 0; r <= 5 - rectH; r++)
+            {
+                for (int c = 0; c <= 12 - rectW; c++)
+                {
+                    var fits = true;
+                    for (int dr = 0; dr < rectH && fits; dr++)
+                    {
+                        for (int dc = 0; dc < rectW; dc++)
+                        {
+                            if (grid[(r + dr) * 12 + (c + dc)]) { fits = false; break; }
+                        }
+                    }
+                    if (fits) return true;
+                }
+            }
+            return false;
+        }
     }
 
     public sealed record LoginUiSnapshot(
