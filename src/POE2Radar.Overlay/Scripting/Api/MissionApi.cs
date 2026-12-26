@@ -2138,6 +2138,7 @@ public sealed class MissionApi
         ];
 
         int applied = 0;
+        var orbActivationFailed = false;
         var cancelX = snap.WindowX + Math.Clamp((int)Math.Round((inv.GridAbsX + inv.GridWidth * 0.5) * scale), 12, winW - 12);
         var cancelY = snap.WindowY + Math.Clamp((int)Math.Round(Math.Max(40.0, inv.GridAbsY - 30.0) * scale), 12, winH - 12);
 
@@ -2176,6 +2177,7 @@ public sealed class MissionApi
             // onto the cursor instead of crafting it -> immediately re-click eqPt to restore the equipped item!
             if (_ctx.IsLiveNativeInput && _ctx.Snap().InventoryUi?.HasCursorItem == true)
             {
+                orbActivationFailed = true;
                 _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
                 _ctx.Sleep(35);
                 _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
@@ -2195,7 +2197,7 @@ public sealed class MissionApi
             return updated is not null;
         }
 
-        for (int sIdx = 0; sIdx < craftPriority.Length && applied < 4; sIdx++)
+        for (int sIdx = 0; sIdx < craftPriority.Length && applied < 4 && !orbActivationFailed; sIdx++)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             var slot = craftPriority[sIdx];

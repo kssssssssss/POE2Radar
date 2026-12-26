@@ -86,7 +86,7 @@ public static class SkillAliasCatalog
         new("power_siphon", "Power Siphon", "clear",
             ["Power Siphon", "力量抽取", "吸取力量"],
             ["PowerSiphonWeaponSkill", "PowerSiphon"]),
-        new("mana_drain", "Mana Drain", "clear",
+        new("mana_drain", "Mana Drain", "utility",
             ["Mana Drain", "魔力吸取", "法力吸取", "魔力虹吸"],
             ["ManaDrainWeaponSkill", "ManaDrain"]),
         new("lightning_bolt", "Lightning Bolt", "clear",
@@ -858,17 +858,18 @@ public static class CombatPrepPlanner
             return false;
         }
 
-        static bool IsReplaceableUnarmedSlot(string? iconPath) =>
+        static bool IsReplaceableUtilityOrUnarmedSlot(string? iconPath) =>
             !string.IsNullOrWhiteSpace(iconPath)
             && (iconPath.Contains("UnarmedDefaultSkill", StringComparison.OrdinalIgnoreCase)
-                || iconPath.Contains("Unarmed", StringComparison.OrdinalIgnoreCase));
+                || iconPath.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
+                || iconPath.Contains("ManaDrain", StringComparison.OrdinalIgnoreCase));
 
-        // Free non-LMB slots in preferred binding order (also allow overwriting bare-hand UnarmedDefaultSkill!)
+        // Free non-LMB slots in preferred binding order (also allow overwriting bare-hand UnarmedDefaultSkill or zero-DPS ManaDrain!)
         var availableKeys = new Queue<string>();
         foreach (var k in PreferredActiveKeys)
         {
             if (slotByKey.TryGetValue(k, out var slot) && slot.Rect.IsValid
-                && (!slot.IsBound || IsReplaceableUnarmedSlot(slot.IconPath)))
+                && (!slot.IsBound || IsReplaceableUtilityOrUnarmedSlot(slot.IconPath)))
             {
                 availableKeys.Enqueue(k);
             }
@@ -917,7 +918,10 @@ public static class CombatPrepPlanner
                     || rowTitle.Equals("普通攻擊", StringComparison.Ordinal)
                     || rowTitle.Equals("普通攻击", StringComparison.Ordinal)
                     || rowTitle.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
-                    || rowTitle.Contains("Default Attack", StringComparison.OrdinalIgnoreCase))
+                    || rowTitle.Contains("Default Attack", StringComparison.OrdinalIgnoreCase)
+                    || rowTitle.Equals("魔力吸取", StringComparison.Ordinal)
+                    || rowTitle.Equals("法力吸取", StringComparison.Ordinal)
+                    || rowTitle.Contains("Mana Drain", StringComparison.OrdinalIgnoreCase))
                     continue;
                 var entry = SkillAliasCatalog.FindByLocalizedName(rowTitle);
                 var id = entry?.SkillId ?? $"row_{row.RowIndex}";
@@ -1077,7 +1081,8 @@ public static class CombatPrepPlanner
             && !s.IconPath.Contains("MoveOnly", StringComparison.OrdinalIgnoreCase)
             && !s.IconPath.Contains("Portal", StringComparison.OrdinalIgnoreCase)
             && !s.IconPath.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
-            && !s.IconPath.Contains("DefaultSkill", StringComparison.OrdinalIgnoreCase));
+            && !s.IconPath.Contains("DefaultSkill", StringComparison.OrdinalIgnoreCase)
+            && !s.IconPath.Contains("ManaDrain", StringComparison.OrdinalIgnoreCase));
 
         string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
         foreach (var key in scanOrder)
@@ -1089,6 +1094,8 @@ public static class CombatPrepPlanner
             if (string.IsNullOrEmpty(stem)
                 || stem.Contains("MoveOnly", StringComparison.OrdinalIgnoreCase)
                 || stem.Contains("Portal", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (hasRealNonUnarmedSkill && stem.Contains("ManaDrain", StringComparison.OrdinalIgnoreCase))
                 continue;
             if (isRanged && hasRealNonUnarmedSkill
                 && (stem.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
