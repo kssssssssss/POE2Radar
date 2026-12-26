@@ -14743,6 +14743,11 @@ internal static class ScriptSelfTest
             Assert(rmbBindPlan.Count == 1 && rmbBindPlan[0].TargetKey == "RMB" && rmbBindPlan[0].DesiredSkillId == "mana_drain",
                 $"Part 4l7d4h: UnarmedDefaultSkill on RMB must be replaceable by unbound Wand skill Mana Drain (count={rmbBindPlan.Count}, key={rmbBindPlan.FirstOrDefault()?.TargetKey}, id={rmbBindPlan.FirstOrDefault()?.DesiredSkillId})");
 
+            // 4l7d4i: When Sceptre sits in MainHand with empty OffHand (PoE2 auto-snap), 1H Wand must be approved as MainHand upgrade (Sceptre slides to OffHand)
+            var wandSlidesSceptre = Poe2ItemTextParser.DecideUpgrade(witchBuild, witchChar, pWand4c, pSceptre4c, null, pSceptre4c, null);
+            Assert(wandSlidesSceptre.ShouldEquip && wandSlidesSceptre.TargetSlot == EquipmentSlot.MainHand && wandSlidesSceptre.ScoreDelta >= 100.0,
+                $"Part 4l7d4i: 1H Wand must equip into MainHand while MainHand Sceptre slides to empty OffHand (ok={wandSlidesSceptre.ShouldEquip}, slot={wandSlidesSceptre.TargetSlot}, delta={wandSlidesSceptre.ScoreDelta})");
+
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
                 Item Class: Socketable

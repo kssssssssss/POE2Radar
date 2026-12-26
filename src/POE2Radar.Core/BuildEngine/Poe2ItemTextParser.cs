@@ -1046,6 +1046,23 @@ public static partial class Poe2ItemTextParser
                 $"Replacing off-class {curMhEq.ItemType} with class weapon {candItem.ItemType} ({candidate.Name})", 120.0);
         }
 
+        // PoE2 Sceptre-in-MainHand pairing: when caller explicitly inspected both weapon slots
+        // (equippedMainHandContext != null) and confirmed MainHand holds a Sceptre while OffHand is empty,
+        // equipping a class-matching 1H Wand slides the Sceptre straight into OffHand (keeping +100 Spirit!).
+        if (targetSlot == EquipmentSlot.MainHand
+            && isSceptreProfile
+            && !candItem.IsTwoHanded
+            && !candItem.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase)
+            && !IsOffClassMainWeapon(classAffinity, candItem.ItemType)
+            && equippedMainHandContext?.Equipment is { } mhCtxEq
+            && string.Equals(mhCtxEq.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+            && equippedOffHandContext?.Equipment is null)
+        {
+            return new TownGearUpgradeDecision(true, targetSlot, SwapVerdict.Upgrade,
+                $"装备主手法杖 {candidate.Name} 并同步将原主手权杖滑入空副手",
+                $"Equipping 1H {candItem.ItemType} ({candidate.Name}) while sliding MainHand Sceptre to empty OffHand", 150.0);
+        }
+
         // Empty equipment slot (for any valid class-matching piece) -> immediate upgrade, ranked by class & build fit
         if (equippedPrimary?.Equipment is null)
         {

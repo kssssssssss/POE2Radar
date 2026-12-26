@@ -1717,7 +1717,13 @@ public sealed class MissionApi
                     }
                 }
 
-                foreach (var (_, (entry, decision)) in bestBySlot)
+                // Equip MainHand FIRST, then OffHand, then remaining slots so a 1H Wand always seats in MainHand
+                // before a Sceptre seats in OffHand (PoE2 snaps a lone Sceptre into MainHand if MainHand is empty).
+                var orderedUpgrades = bestBySlot
+                    .OrderBy(kv => kv.Key == EquipmentSlot.MainHand ? 0 : kv.Key == EquipmentSlot.OffHand ? 1 : 2)
+                    .ToList();
+
+                foreach (var (_, (entry, decision)) in orderedUpgrades)
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
                     if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
@@ -1737,13 +1743,21 @@ public sealed class MissionApi
                     if (!_ctx.EnsureInputReady($"mission.equip({cand.Name}->{decision.TargetSlot})", needsMouse: true, allowModalOverlay: true))
                         break;
 
-                    var oldName = GetEquippedSlot(decision.TargetSlot)?.Name ?? "空";
+                    var oldEquipped = GetEquippedSlot(decision.TargetSlot);
+                    var oldName = oldEquipped?.Name ?? "空";
+                    var slideSceptreToEmptyOffHand = decision.TargetSlot == EquipmentSlot.MainHand
+                        && cand.Equipment?.IsTwoHanded != true
+                        && !string.Equals(cand.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(oldEquipped?.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+                        && GetEquippedSlot(EquipmentSlot.OffHand) is null
+                        && !IsSlotOccupiedButUnreadable(EquipmentSlot.OffHand);
+                    var slideOffHandPt = slideSceptreToEmptyOffHand ? GetEquipSlotScreenCenter(EquipmentSlot.OffHand) : null;
                     var preInvSnap = _ctx.Snap().InventoryUi;
                     var preEquipItems = preInvSnap?.Items.Count ?? 0;
                     var preEquipOcc = preInvSnap?.OccupiedCells ?? 0;
 
-                    // 3-click atomic safe swap: pick up bag item -> verify cursor lifted item -> click equip slot -> click original bag cell
-                    // (never click an equipment slot with an empty cursor, which would unequip the player's current weapon!).
+                    // 3-click atomic safe swap: pick up bag item -> verify cursor lifted item -> click equip slot ->
+                    // slide displaced MainHand Sceptre into empty OffHand (if applicable) OR drop old item into original bag cell.
                     _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
                     _ctx.Sleep(30);
                     _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
@@ -1764,12 +1778,28 @@ public sealed class MissionApi
                     }
 
                     _ctx.EffectiveInput.MouseClick(targetPt.Value.Sx, targetPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-                    _ctx.Sleep(115);
+                    _ctx.Sleep(140);
 
-                    _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
-                    _ctx.Sleep(30);
-                    _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
-                    _ctx.Sleep(115);
+                    if (slideOffHandPt is { } ohSlidePt)
+                    {
+                        _ctx.EffectiveInput.MouseMove(ohSlidePt.Sx, ohSlidePt.Sy);
+                        _ctx.Sleep(35);
+                        _ctx.EffectiveInput.MouseClick(ohSlidePt.Sx, ohSlidePt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(140);
+                        var slidOh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(ohSlidePt.Sx, ohSlidePt.Sy));
+                        if (slidOh is not null)
+                        {
+                            equippedCache[EquipmentSlot.OffHand] = slidOh;
+                            _ctx.Log($"[MISSION][EQUIP] 主手换上 \"{cand.Name}\" 时，原主手权杖 \"{oldName}\" 已同步滑入空副手 [OffHand]（保留 +100 精魂）");
+                        }
+                    }
+                    else
+                    {
+                        _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
+                        _ctx.Sleep(30);
+                        _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(115);
+                    }
 
                     // Closed-loop verification: confirm the target equipment slot now holds the new item.
                     // In PoE2, dropping a Sceptre onto OffHand while MainHand is empty auto-snaps it into MainHand;
@@ -1841,8 +1871,10 @@ public sealed class MissionApi
 
                 // 4.5) Low-tier safe crafting on equipped gear (Transmutation / Augmentation / Alchemy / Regal / Quality orbs ONLY;
                 //      strictly protects Mirror, Divine, Chaos, Exalted, Annul, Vaal, Chance!).
-                //      NEVER run currency crafting while an item is stuck on the cursor!
-                if (_ctx.Snap().InventoryUi?.HasCursorItem != true)
+                //      NEVER run currency crafting while a Vendor shop window is open (PoE2 disables right-click currency
+                //      use while Vendor is open, so LMB would unequip the weapon!) or while an item is stuck on the cursor!
+                var preCraftInv = _ctx.Snap().InventoryUi;
+                if (preCraftInv?.IsVendorWindowOpen != true && preCraftInv?.HasCursorItem != true)
                     craftedCount = TryCraftEquippedWithLowTierOrbs(snap, inv, entries, equippedCache, GetEquipSlotScreenCenter, GetEquippedSlot, scale, winW, winH);
             }
 
@@ -2114,7 +2146,8 @@ public sealed class MissionApi
             updated = null;
             if (!_ctx.EnsureInputReady($"mission.craft({orbLabel}->{targetSlot})", needsMouse: true, allowModalOverlay: true))
                 return false;
-            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+            var curCraftInv = _ctx.Snap().InventoryUi;
+            if (curCraftInv?.HasCursorItem == true || curCraftInv?.IsVendorWindowOpen == true)
                 return false;
 
             // Live guard: re-verify the orb still resides at orbEntry before right-clicking so we never
@@ -2133,20 +2166,20 @@ public sealed class MissionApi
             _ctx.EffectiveInput.MouseMove(orbEntry.ScreenX, orbEntry.ScreenY);
             _ctx.Sleep(35);
             _ctx.EffectiveInput.MouseClick(orbEntry.ScreenX, orbEntry.ScreenY, MouseButton.Right, 40, _ctx.CancellationToken);
-            _ctx.Sleep(85);
+            _ctx.Sleep(95);
             _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
             _ctx.Sleep(35);
             _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-            _ctx.Sleep(130);
+            _ctx.Sleep(_ctx.IsLiveNativeInput ? 260 : 120);
 
             // Closed-loop cursor recovery: if currency mode failed to activate, LMB picked up the equipped item
             // onto the cursor instead of crafting it -> immediately re-click eqPt to restore the equipped item!
             if (_ctx.IsLiveNativeInput && _ctx.Snap().InventoryUi?.HasCursorItem == true)
             {
                 _ctx.EffectiveInput.MouseMove(eqPt.Sx, eqPt.Sy);
-                _ctx.Sleep(30);
+                _ctx.Sleep(35);
                 _ctx.EffectiveInput.MouseClick(eqPt.Sx, eqPt.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
-                _ctx.Sleep(130);
+                _ctx.Sleep(240);
                 _ctx.Log($"[MISSION][CRAFT] 检测到通货模式未激活导致取下 [{targetSlot}]，已立即放回原装备槽保护武器");
                 return false;
             }
@@ -2415,9 +2448,31 @@ public sealed class MissionApi
 
                 if (lifted)
                 {
-                    _ctx.EffectiveInput.MouseClick(targetEqPt.Value.Sx, targetEqPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
-                    _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
-                    _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+                    var prevMhEquipped = GetEquipped(cand.Decision.TargetSlot);
+                    var slideShopSceptreToOh = cand.Decision.TargetSlot == EquipmentSlot.MainHand
+                        && cand.Item.Equipment?.IsTwoHanded != true
+                        && !string.Equals(cand.Item.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(prevMhEquipped?.Equipment?.ItemType, "Sceptre", StringComparison.OrdinalIgnoreCase)
+                        && GetEquipped(EquipmentSlot.OffHand) is null;
+                    var ohShopPt = slideShopSceptreToOh ? GetEquipCenter(EquipmentSlot.OffHand) : null;
+
+                    _ctx.EffectiveInput.MouseClick(targetEqPt.Value.Sx, targetEqPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(140);
+                    if (ohShopPt is { } ohP)
+                    {
+                        _ctx.EffectiveInput.MouseMove(ohP.Sx, ohP.Sy); _ctx.Sleep(35);
+                        _ctx.EffectiveInput.MouseClick(ohP.Sx, ohP.Sy, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(140);
+                        var slidShopOh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(ohP.Sx, ohP.Sy));
+                        if (slidShopOh is not null)
+                        {
+                            equippedCache[EquipmentSlot.OffHand] = slidShopOh;
+                            _ctx.Log($"[MISSION][SHOP-EQUIP] 购入主手 \"{cand.Item.Name}\" 时，原主手权杖 \"{prevMhEquipped!.Name}\" 已同步滑入空副手 [OffHand]");
+                        }
+                    }
+                    else
+                    {
+                        _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
+                        _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(115);
+                    }
 
                     var verifyEq = Poe2ItemTextParser.Parse(TryCopyItemTextAt(targetEqPt.Value.Sx, targetEqPt.Value.Sy));
                     var shopSwapOk = verifyEq is not null && (string.Equals(verifyEq.Name, cand.Item.Name, StringComparison.OrdinalIgnoreCase)
@@ -2426,10 +2481,11 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseMove(snap.WindowX + 40, snap.WindowY + 40);
                     _ctx.Sleep(160);
                     var postShopSwapInv = _ctx.Snap().InventoryUi;
-                    if (preShopItems > 0 && postShopSwapInv is { IsInventoryOpen: true }
-                        && postShopSwapInv.Items.Count < preShopItems)
+                    if ((postShopSwapInv?.HasCursorItem == true)
+                        || (preShopItems > 0 && postShopSwapInv is { IsInventoryOpen: true }
+                            && postShopSwapInv.Items.Count < preShopItems))
                     {
-                        _ctx.TryParkStuckCursorItemInBag($"mission.shop_equip.park({cand.Item.Name})", keepInventoryOpen: true, allowSwapPark: hadPrevEquipped || !shopSwapOk);
+                        _ctx.TryParkStuckCursorItemInBag($"mission.shop_equip.park({cand.Item.Name})", keepInventoryOpen: true, allowSwapPark: (postShopSwapInv?.HasCursorItem == true) || hadPrevEquipped || !shopSwapOk);
                     }
 
                     if (shopSwapOk)
@@ -2453,58 +2509,10 @@ public sealed class MissionApi
         int neutralX,
         int neutralY)
     {
-        var hasSceptre = profile.PrimaryWeaponTypes.Any(w => w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase));
-        var hasOneHandMain = profile.PrimaryWeaponTypes.Any(w =>
-            w.Contains("Wand", StringComparison.OrdinalIgnoreCase)
-            || w.Contains("Spear", StringComparison.OrdinalIgnoreCase));
-        if (!hasSceptre || !hasOneHandMain)
-            return;
-
-        var mhPt = getEquipCenter(EquipmentSlot.MainHand);
-        var ohPt = getEquipCenter(EquipmentSlot.OffHand);
-        if (mhPt is null || ohPt is null)
-            return;
-
-        var mh = getEquipped(EquipmentSlot.MainHand);
-        if (mh?.Equipment is null || !mh.Equipment.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        var oh = getEquipped(EquipmentSlot.OffHand);
-        if (oh is not null)
-            return;
-
-        if (!_ctx.EnsureInputReady("mission.relocate_sceptre_to_offhand", needsMouse: true, allowModalOverlay: true))
-            return;
-
-        // 2-click slot move: lift Sceptre from MainHand -> drop into empty OffHand (fallback click back to MainHand if rejected)
-        _ctx.EffectiveInput.MouseMove(mhPt.Value.Sx, mhPt.Value.Sy);
-        _ctx.Sleep(35);
-        _ctx.EffectiveInput.MouseClick(mhPt.Value.Sx, mhPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
-        _ctx.Sleep(110);
-
-        _ctx.EffectiveInput.MouseMove(ohPt.Value.Sx, ohPt.Value.Sy);
-        _ctx.Sleep(35);
-        _ctx.EffectiveInput.MouseClick(ohPt.Value.Sx, ohPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
-        _ctx.Sleep(130);
-
-        var afterOh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(ohPt.Value.Sx, ohPt.Value.Sy));
-        if (afterOh?.Equipment is not null && afterOh.Equipment.ItemType.Equals("Sceptre", StringComparison.OrdinalIgnoreCase))
-        {
-            _ctx.EffectiveInput.MouseMove(neutralX, neutralY);
-            _ctx.Sleep(60);
-            var afterMh = Poe2ItemTextParser.Parse(TryCopyItemTextAt(mhPt.Value.Sx, mhPt.Value.Sy));
-            equippedCache[EquipmentSlot.OffHand] = afterOh;
-            equippedCache[EquipmentSlot.MainHand] = afterMh;
-            _ctx.Log($"[MISSION][EQUIP] 将主手权杖 \"{mh.Name}\" 自动移至空副手 [OffHand]，腾出主手 [MainHand] 装备法杖/长矛");
-        }
-        else
-        {
-            // Rollback safely to MainHand if game rejected placement
-            _ctx.EffectiveInput.MouseMove(mhPt.Value.Sx, mhPt.Value.Sy);
-            _ctx.Sleep(30);
-            _ctx.EffectiveInput.MouseClick(mhPt.Value.Sx, mhPt.Value.Sy, MouseButton.Left, 45, _ctx.CancellationToken);
-            _ctx.Sleep(100);
-        }
+        // In PoE2, dropping a Sceptre onto OffHand while MainHand is empty ALWAYS auto-snaps it back to MainHand
+        // (leaving the cursor empty — a blind rollback click on MainHand then unequipped the Sceptre!).
+        // Instead, Wand->MainHand swaps atomically slide any displaced MainHand Sceptre straight into empty OffHand.
+        _ = (profile, equippedCache, getEquipCenter, getEquipped, neutralX, neutralY);
     }
 
     private void TryUsePermanentConsumablesAfterLoot()
