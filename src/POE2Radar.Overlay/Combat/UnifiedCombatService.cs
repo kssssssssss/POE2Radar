@@ -151,6 +151,7 @@ public sealed class CombatSessionState
     public NumVec2? LastKnownBossGrid { get; set; }
     public CombatStrategyProfile? SessionOverrideProfile { get; set; }
     public CombatConfigSource SessionOverrideSource { get; set; } = CombatConfigSource.DefaultFallback;
+    public IReadOnlyList<CombatSkillRule>? LiveSkillBarRotation { get; set; }
     public string SessionPluginOverride { get; set; } = "";
     public bool SessionPluginExplicitlyCleared { get; set; }
 
@@ -505,6 +506,25 @@ public sealed class UnifiedCombatService
             activePlugin = "";
         else
             activePlugin = resolved.CustomPluginName ?? "";
+
+        if (session.LiveSkillBarRotation is { Count: > 0 } liveRot)
+        {
+            resolved = new CombatStrategyProfile
+            {
+                Id = resolved.Id,
+                Name = resolved.Name,
+                NameZh = resolved.NameZh,
+                Archetype = resolved.Archetype,
+                ClassName = resolved.ClassName,
+                BuildProfileId = resolved.BuildProfileId,
+                CustomPluginName = activePlugin,
+                Range = resolved.Range,
+                Evasion = resolved.Evasion,
+                Flasks = resolved.Flasks,
+                Progression = resolved.Progression,
+                Rotation = liveRot.ToList(),
+            };
+        }
 
         return resolved;
     }

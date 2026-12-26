@@ -431,8 +431,14 @@ public static class Poe2
         public const int PassiveCanvasPivotYOff        = 0x10C; // ✓ live validated 2026-12-21 (float 18575.045 == Height/2, world (0,0) canvas anchor Y)
         public const int PassiveCanvasZoomOff          = 0x118; // ✓ live validated 2026-12-21 (float 0.160 at default zoom)
         public const int InventoryPanelIndex           = 36;    // ✓ live validated 2026-12-24 (UiRoot[36], "背包", client_area=[36.2], 12x5 grid=[36.5.39], gold=[36.5.6.1])
+        public const int SkillsPanelIndex              = 50;    // ✓ live validated 2026-12-26 (UiRoot[50], "技能", support cap=[50.2.0.0], rows=[50.2.0.1.1.0])
+        public const int GemCutSkillPanelIndex         = 57;    // ✓ live validated 2026-12-26 (UiRoot[57], "寶石切割 / 技能寶石")
+        public const int GemCutSupportPanelIndex       = 58;    // ✓ live validated 2026-12-26 (UiRoot[58], "寶石切割 / 輔助寶石")
+        public const int GemCutSpiritPanelIndex        = 59;    // ✓ live validated 2026-12-26 (UiRoot[59], "寶石切割 / 精魂技能寶石")
         public const int NpcBuyWindowIndex             = 86;    // ✓ live validated 2026-12-24 (UiRoot[86], "NPCBuyWindow" vendor buy/sell panel)
-        public const int HudPanelIndex          = 103;   // ✓ live validated 2026-12-21 (UiRoot[103] -> available_points_button / num_points)
+        public const int HudPanelIndex          = 103;   // ✓ live validated 2026-12-21 (UiRoot[103] -> available_points_button / num_points / HUDRight)
+        public const int UiImageIconHolderOff   = 0x240; // ✓ live validated 2026-12-26 (ptr to icon path struct on skills_bar, skills_list, GemCut cards)
+        public const int UiImagePathPtrOff      = 0x08;  // ✓ live validated 2026-12-26 (UTF-16 Art/...dds path inside *(el + 0x240))
         public const int QuestTrackerPanelIndex = 7;     // ✓ live validated (rootChildIndex=7 quests_display_pages_root)
         public const int ResurrectPanelIndex    = -1;    // dynamic visible UiRoot scan when dead; set >= 0 if pinned
     }

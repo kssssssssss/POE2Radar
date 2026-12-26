@@ -1073,6 +1073,7 @@ public sealed class RadarApp : IDisposable
         }
         public void ClearClipboard() => SendInputNative.TryClearClipboard();
         public string? ReadClipboardText() => SendInputNative.TryGetClipboardText();
+        public void SetClipboardText(string text) => SendInputNative.TrySetClipboardText(text);
     }
 
     public void Dispose()

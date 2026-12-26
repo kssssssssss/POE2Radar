@@ -87,6 +87,7 @@ public sealed class CombatApi
         _ctx.CombatHub.SetManualProfile(found.Id);
         _ctx.CombatSession.SessionOverrideProfile = found;
         _ctx.CombatSession.SessionOverrideSource = CombatConfigSource.ManualOverride;
+        _ctx.CombatSession.LiveSkillBarRotation = null;
         _ctx.Log($"[COMBAT] 已切换职业战斗策略 [{found.NameZh}] ({found.Archetype}, 射程={found.Range.PreferredMinRange:F0}-{found.Range.PreferredMaxRange:F0}, 防滚入怪堆={found.Range.ForbidRollIntoMonsters})");
         return new { ok = true, id = found.Id, nameZh = found.NameZh, archetype = found.Archetype.ToString(), configVersion = _ctx.CombatHub.ConfigVersion };
     }
@@ -312,6 +313,7 @@ public sealed class CombatApi
             rot = cur.Rotation.Select(r => new CombatSkillSpec(r.Name, r.Key, r.Role, r.CooldownMs, r.MinManaPct, r.MinTargets, r.MaxRange, r.HoldMs, r.Priority, r.BossOrRareOnly, r.DeliveryKind, r.ProjectileSpeed)).ToList();
         }
 
+        _ctx.CombatSession.LiveSkillBarRotation = null;
         ApplyRotationProfile(name, rot, minR, maxR, kiteHp, kiteCd, CombatConfigSource.ManualOverride);
         _ctx.Log($"[COMBAT] 已加载战斗配置 [{name}]: 技能数={rot.Count}, 射程={minR:F0}-{maxR:F0}, 风筝血线={kiteHp:F0}%");
         return getProfile();

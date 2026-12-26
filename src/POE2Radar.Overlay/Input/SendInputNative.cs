@@ -609,6 +609,17 @@ internal static class SendInputNative
     [DllImport("user32.dll", SetLastError = true)]
     private static extern nint GetClipboardData(uint uFormat);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetClipboardData(uint uFormat, nint hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalAlloc(uint uFlags, nuint dwBytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GlobalFree(nint hMem);
+
+    private const uint GmemMoveable = 0x0002;
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern nint GlobalLock(nint hMem);
 
@@ -671,6 +682,57 @@ internal static class SendInputNative
             Thread.Sleep(8);
         }
         return null;
+    }
+
+    /// <summary>
+    /// MTA-safe Win32 UTF-16 clipboard text write (used to paste localized gem names into PoE2's search box).
+    /// </summary>
+    public static bool TrySetClipboardText(string text)
+    {
+        text ??= "";
+        var chars = (text + "\0").ToCharArray();
+        var bytes = (nuint)(chars.Length * sizeof(char));
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (OpenClipboard(0))
+            {
+                nint hGlobal = 0;
+                try
+                {
+                    if (!EmptyClipboard()) return false;
+                    hGlobal = GlobalAlloc(GmemMoveable, bytes);
+                    if (hGlobal == 0) return false;
+                    var ptr = GlobalLock(hGlobal);
+                    if (ptr == 0)
+                    {
+                        GlobalFree(hGlobal);
+                        return false;
+                    }
+                    try
+                    {
+                        Marshal.Copy(chars, 0, ptr, chars.Length);
+                    }
+                    finally
+                    {
+                        GlobalUnlock(hGlobal);
+                    }
+                    if (SetClipboardData(CfUnicodeText, hGlobal) == 0)
+                    {
+                        GlobalFree(hGlobal);
+                        return false;
+                    }
+                    hGlobal = 0; // Ownership transferred to Windows clipboard
+                    return true;
+                }
+                finally
+                {
+                    if (hGlobal != 0) GlobalFree(hGlobal);
+                    CloseClipboard();
+                }
+            }
+            Thread.Sleep(8);
+        }
+        return false;
     }
 }
 

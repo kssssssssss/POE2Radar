@@ -17,7 +17,7 @@ internal static class BuiltInScripts
 
     private const string Act1DeclarativeMissionScript = """
 // 第一章声明式极简任务脚本（魔兽兄弟风格）：只需写明目标，导航/已知内存地图/战斗/拾取/自动回城清包/记忆点激活/天赋/防卡弹窗/掉线自动登录全部交由底层引擎执行
-// 支持顶层直呼：EnsureLoggedIn() / KillBoss("...") / NavTo("...") / TalkTo("...") / Interact("...") / EnterZone("...") / LootNearby() / SellInTown() / AllocatePassives()
+// 支持顶层直呼：EnsureLoggedIn() / KillBoss("...") / NavTo("...") / TalkTo("...") / Interact("...") / EnterZone("...") / LootNearby() / SellInTown() / PrepareCombat() / AllocatePassives()
 
 const ACT1_MISSION = [
   // ── 河岸 (G1_1)：击杀浮肿米勒 -> 自动拾取 -> 进营地 ──

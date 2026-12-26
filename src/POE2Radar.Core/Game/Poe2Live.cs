@@ -237,6 +237,95 @@ public sealed class Poe2Live
         public static readonly PassiveTreeViewportInfo Empty = new(false, 0f, 0f, 0f, 0f, 0f, "", 0f, 0f, 0f);
     }
 
+    public readonly record struct UiRect(float AbsX, float AbsY, float Width, float Height)
+    {
+        public bool IsValid => Width > 1f && Height > 1f;
+        public float CenterX => AbsX + Width * 0.5f;
+        public float CenterY => AbsY + Height * 0.5f;
+    }
+
+    public sealed record SupportSocketUiInfo(
+        int SocketIndex,
+        UiRect Rect,
+        bool IsOccupied);
+
+    public sealed record SkillPanelRowInfo(
+        int RowIndex,
+        string Title,
+        int GemLevel,
+        string CommandSubSkillTitle,
+        bool IsItemGranted,
+        bool IsMinionRow,
+        int MinionCount,
+        UiRect? PlusButtonRect,
+        UiRect? MinusButtonRect,
+        UiRect MainGemSocketRect,
+        IReadOnlyList<SupportSocketUiInfo> SupportSockets);
+
+    public sealed record SkillsPanelUiInfo(
+        bool IsOpen,
+        int SpiritAvailable,
+        int SpiritMax,
+        int SupportCapStrUsed,
+        int SupportCapStrMax,
+        int SupportCapDexUsed,
+        int SupportCapDexMax,
+        int SupportCapIntUsed,
+        int SupportCapIntMax,
+        IReadOnlyList<SkillPanelRowInfo> Rows,
+        IReadOnlyList<UiRect> EmptySkillGemSlots,
+        float CanvasHeight = 1600f)
+    {
+        public static readonly SkillsPanelUiInfo Empty = new(
+            false, 0, 0, 0, 0, 0, 0, 0, 0,
+            Array.Empty<SkillPanelRowInfo>(), Array.Empty<UiRect>(), 1600f);
+    }
+
+    public sealed record SkillBarSlotInfo(
+        int SlotIndex,
+        string KeyName,
+        UiRect Rect,
+        string IconPath,
+        bool IsBound);
+
+    public sealed record SkillPickerTileInfo(
+        string SectionName,
+        UiRect Rect,
+        string IconPath,
+        bool IsAlreadyBound);
+
+    public sealed record SkillBarUiInfo(
+        IReadOnlyList<SkillBarSlotInfo> Slots,
+        bool IsPickerOpen,
+        IReadOnlyList<SkillPickerTileInfo> PickerTiles,
+        float CanvasHeight = 1600f)
+    {
+        public static readonly SkillBarUiInfo Empty = new(
+            Array.Empty<SkillBarSlotInfo>(), false, Array.Empty<SkillPickerTileInfo>(), 1600f);
+    }
+
+    public sealed record GemCutCardInfo(
+        int Tier,
+        string Name,
+        UiRect Rect,
+        bool IsSelected,
+        bool IsUpgrade);
+
+    public sealed record GemCuttingUiInfo(
+        bool IsOpen,
+        int PanelIndex,
+        string PanelKind,
+        UiRect? SearchBoxRect,
+        UiRect? AllGemsTabRect,
+        UiRect? AllValidTabRect,
+        UiRect? EngraveButtonRect,
+        IReadOnlyList<GemCutCardInfo> Cards,
+        float CanvasHeight = 1600f)
+    {
+        public static readonly GemCuttingUiInfo Empty = new(
+            false, -1, "", null, null, null, null, Array.Empty<GemCutCardInfo>(), 1600f);
+    }
+
     public sealed record ProgressionUiInfo(
         bool HasUnspentPassiveIndicator,
         bool IsPassiveTreeOpen,
@@ -247,7 +336,10 @@ public sealed class Poe2Live
         UiNode? PassiveApplyButton = null,
         UiNode? PassiveHudButton = null,
         float CanvasHeight = 1600f,
-        PassiveTreeViewportInfo? PassiveViewport = null)
+        PassiveTreeViewportInfo? PassiveViewport = null,
+        SkillsPanelUiInfo? SkillsPanel = null,
+        SkillBarUiInfo? SkillBar = null,
+        GemCuttingUiInfo? GemCutting = null)
     {
         public static readonly ProgressionUiInfo Empty = new(false, false, 0, 0, false, false);
     }
@@ -331,6 +423,17 @@ public sealed class Poe2Live
         var scale = clientHeight / (double)ch;
         var cx = (node.X + node.Width * 0.5) * scale;
         var cy = (node.Y + node.Height * 0.5) * scale;
+        var px = Math.Clamp((int)Math.Round(cx), 1, Math.Max(1, clientWidth - 1));
+        var py = Math.Clamp((int)Math.Round(cy), 1, Math.Max(1, clientHeight - 1));
+        return (px, py);
+    }
+
+    public static (int X, int Y) UiRectToClientPixel(UiRect rect, int clientWidth, int clientHeight, float canvasHeight = 1600f)
+    {
+        var ch = canvasHeight > 100f ? canvasHeight : 1600f;
+        var scale = clientHeight / (double)ch;
+        var cx = rect.CenterX * scale;
+        var cy = rect.CenterY * scale;
         var px = Math.Clamp((int)Math.Round(cx), 1, Math.Max(1, clientWidth - 1));
         var py = Math.Clamp((int)Math.Round(cy), 1, Math.Max(1, clientHeight - 1));
         return (px, py);
@@ -2038,37 +2141,34 @@ public sealed class Poe2Live
             }
         }
 
-        // UiRoot[50] / [51] = Skills panel (G); UiRoot[57] / [59] = Gemcutting panels.
-        if (count > 51)
+        // UiRoot[50] = Skills panel (G); UiRoot[57/58/59] = Gemcutting panels (Skill/Support/Spirit).
+        nint skillsPanelEl = 0;
+        if (count > Poe2.UiElementTextAndRect.SkillsPanelIndex)
         {
-            var sk50 = Ptr(first + 50 * 8);
-            var sk51 = Ptr(first + 51 * 8);
-            skillsOpen = (sk50 != 0 && IsVisible(sk50)) || (sk51 != 0 && IsVisible(sk51));
+            skillsPanelEl = Ptr(first + Poe2.UiElementTextAndRect.SkillsPanelIndex * 8);
+            skillsOpen = skillsPanelEl != 0 && IsVisible(skillsPanelEl);
         }
-        if (count > 59)
+        if (!skillsOpen && count > 51)
         {
-            var g57 = Ptr(first + 57 * 8);
-            var g59 = Ptr(first + 59 * 8);
-            gemCutOpen = (g57 != 0 && IsVisible(g57)) || (g59 != 0 && IsVisible(g59));
+            var sk51 = Ptr(first + 51 * 8);
+            skillsOpen = sk51 != 0 && IsVisible(sk51);
         }
 
-        // UiRoot[103] = HUD: live-verified primary indicator is "available_points_button" (effVis=true)
-        // with child "num_points" holding the exact unspent integer string (e.g. "1").
-        // Fallback: "passiveButton" child "num_points" (only counts when num_points > 0, never treats
-        // the permanent menu button alone as unspent points).
+        // UiRoot[103] = HUD: available_points_button / num_points, Spirit counter, and HUDRight skills_bar/skills_list.
+        nint hudEl = 0;
         if (count > Poe2.UiElementTextAndRect.HudPanelIndex)
         {
-            var hud = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
-            if (hud != 0 && IsVisible(hud))
+            hudEl = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
+            if (hudEl != 0 && IsVisible(hudEl))
             {
-                if (TryFindVisibleElementByName(hud, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
+                if (TryFindVisibleElementByName(hudEl, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
                 {
                     hasUnspentHud = true;
                     passiveHudBtn = availBtn;
                     if (TryReadChildNumPoints(availBtn.Address, out var availPts))
                         hudUnspentPoints = Math.Max(hudUnspentPoints, availPts);
                 }
-                else if (TryFindVisibleElementByName(hud, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
+                else if (TryFindVisibleElementByName(hudEl, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
                 {
                     if (TryReadChildNumPoints(menuBtn.Address, out var menuPts) && menuPts > 0)
                     {
@@ -2079,6 +2179,11 @@ public sealed class Poe2Live
                 }
             }
         }
+
+        var skillsPanelUi = ReadSkillsPanelUi(skillsPanelEl, hudEl, canvasH);
+        var skillBarUi = ReadSkillBarUi(hudEl, canvasH);
+        var gemCuttingUi = ReadGemCuttingUi(first, count, canvasH);
+        gemCutOpen = gemCuttingUi.IsOpen;
 
         var unspentPoints = Math.Max(treeUnspentPoints, hudUnspentPoints);
         return new ProgressionUiInfo(
@@ -2091,7 +2196,568 @@ public sealed class Poe2Live
             PassiveApplyButton: applyBtn,
             PassiveHudButton: passiveHudBtn,
             CanvasHeight: canvasH,
-            PassiveViewport: viewportInfo);
+            PassiveViewport: viewportInfo,
+            SkillsPanel: skillsPanelUi,
+            SkillBar: skillBarUi,
+            GemCutting: gemCuttingUi);
+    }
+
+    private string ReadUiImagePath(nint el)
+    {
+        if (el == 0) return "";
+        if (!_reader.TryReadStruct<nint>(el + Poe2.UiElementTextAndRect.UiImageIconHolderOff, out var pHolder)
+            || pHolder < 0x10000 || pHolder > 0x7FFFFFFFFFFF)
+            return "";
+        if (!_reader.TryReadStruct<nint>(pHolder + Poe2.UiElementTextAndRect.UiImagePathPtrOff, out var strPtr)
+            || strPtr < 0x10000 || strPtr > 0x7FFFFFFFFFFF)
+            return "";
+        var path = _reader.ReadStringUtf16(strPtr, 120);
+        if (string.IsNullOrEmpty(path)) return "";
+        var pipe = path.IndexOf('|');
+        return pipe > 0 ? path[..pipe] : path;
+    }
+
+    private UiRect ReadUiElementRect(nint el, float parentAbsX, float parentAbsY)
+    {
+        var px = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosX);
+        var py = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosY);
+        var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
+        var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
+        return new UiRect(parentAbsX + px, parentAbsY + py, w, h);
+    }
+
+    private (int Available, int Max) ReadHudSpiritCounter(nint hudEl)
+    {
+        if (hudEl == 0) return (0, 0);
+        // Live-verified path: UiRoot[103].5.0.0.5 -> [.0="精魂"/"Spirit", .1="10/100"].
+        var hudKids = ReadUiChildPtrs(hudEl, 16);
+        if (hudKids.Count <= 5) return (0, 0);
+        var c5 = hudKids[5];
+        var c50 = ReadUiChildPtrs(c5, 4);
+        if (c50.Count == 0) return (0, 0);
+        var c500 = ReadUiChildPtrs(c50[0], 4);
+        if (c500.Count == 0) return (0, 0);
+        var meters = ReadUiChildPtrs(c500[0], 12);
+        for (int i = 0; i < meters.Count; i++)
+        {
+            var pair = ReadUiChildPtrs(meters[i], 4);
+            if (pair.Count < 2) continue;
+            var label = ReadUiStdWString(pair[0] + Poe2.UiElementTextAndRect.TextStdWString);
+            if (!label.Contains("精魂", StringComparison.Ordinal)
+                && !label.Contains("Spirit", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var valTxt = ReadUiStdWString(pair[1] + Poe2.UiElementTextAndRect.TextStdWString);
+            if (TryParseSlashPair(valTxt, out var avail, out var max))
+                return (avail, max);
+        }
+        // Index fallback if label localization differs
+        if (meters.Count > 5)
+        {
+            var pair = ReadUiChildPtrs(meters[5], 4);
+            if (pair.Count >= 2
+                && TryParseSlashPair(ReadUiStdWString(pair[1] + Poe2.UiElementTextAndRect.TextStdWString), out var avail, out var max))
+                return (avail, max);
+        }
+        return (0, 0);
+    }
+
+    private static bool TryParseSlashPair(string text, out int first, out int second)
+    {
+        first = 0;
+        second = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var slash = text.IndexOf('/');
+        if (slash <= 0 || slash >= text.Length - 1) return false;
+        var left = new string(text[..slash].Where(char.IsDigit).ToArray());
+        var right = new string(text[(slash + 1)..].Where(char.IsDigit).ToArray());
+        return int.TryParse(left, out first) && int.TryParse(right, out second);
+    }
+
+    private static void ParseSupportCapacityText(
+        string text,
+        out int strUsed, out int strMax,
+        out int dexUsed, out int dexMax,
+        out int intUsed, out int intMax)
+    {
+        strUsed = strMax = dexUsed = dexMax = intUsed = intMax = 0;
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        // Example: "輔助寶石容量：\n<valuedefault>{力量} <bracketvalues>{(0/1)}、<valuedefault>{敏捷} <bracketvalues>{(0/1)}、<valuedefault>{智慧} <bracketvalues>{(0/7)}"
+        var matches = System.Text.RegularExpressions.Regex.Matches(text, @"\((\d+)\s*/\s*(\d+)\)");
+        if (matches.Count >= 3)
+        {
+            int.TryParse(matches[0].Groups[1].Value, out strUsed);
+            int.TryParse(matches[0].Groups[2].Value, out strMax);
+            int.TryParse(matches[1].Groups[1].Value, out dexUsed);
+            int.TryParse(matches[1].Groups[2].Value, out dexMax);
+            int.TryParse(matches[2].Groups[1].Value, out intUsed);
+            int.TryParse(matches[2].Groups[2].Value, out intMax);
+        }
+    }
+
+    /// <summary>
+    /// Reads live PoE2 Skills panel (<c>UiRoot[50]</c>) rows, support sockets, minion spirit +/- buttons,
+    /// empty skill gem slots, support attribute capacity, and live Spirit counter (<c>UiRoot[103].5.0.0.5.1</c>).
+    /// </summary>
+    private SkillsPanelUiInfo ReadSkillsPanelUi(nint skillsEl, nint hudEl, float canvasH)
+    {
+        var (spiritAvail, spiritMax) = ReadHudSpiritCounter(hudEl);
+        if (skillsEl == 0)
+            return new SkillsPanelUiInfo(false, spiritAvail, spiritMax, 0, 0, 0, 0, 0, 0, Array.Empty<SkillPanelRowInfo>(), Array.Empty<UiRect>(), canvasH);
+
+        var isOpen = IsVisible(skillsEl);
+        var sx = ReadFiniteFloat(skillsEl + Poe2.UiElementTextAndRect.PosX);
+        var sy = ReadFiniteFloat(skillsEl + Poe2.UiElementTextAndRect.PosY);
+        var k50 = ReadUiChildPtrs(skillsEl, 12);
+        if (k50.Count <= 2)
+            return new SkillsPanelUiInfo(isOpen, spiritAvail, spiritMax, 0, 0, 0, 0, 0, 0, Array.Empty<SkillPanelRowInfo>(), Array.Empty<UiRect>(), canvasH);
+
+        var c2 = k50[2];
+        var c2x = sx + ReadFiniteFloat(c2 + Poe2.UiElementTextAndRect.PosX);
+        var c2y = sy + ReadFiniteFloat(c2 + Poe2.UiElementTextAndRect.PosY);
+        var k2 = ReadUiChildPtrs(c2, 8);
+        if (k2.Count == 0)
+            return new SkillsPanelUiInfo(isOpen, spiritAvail, spiritMax, 0, 0, 0, 0, 0, 0, Array.Empty<SkillPanelRowInfo>(), Array.Empty<UiRect>(), canvasH);
+
+        var c20 = k2[0];
+        var c20x = c2x + ReadFiniteFloat(c20 + Poe2.UiElementTextAndRect.PosX);
+        var c20y = c2y + ReadFiniteFloat(c20 + Poe2.UiElementTextAndRect.PosY);
+        var k20 = ReadUiChildPtrs(c20, 8);
+
+        int strU = 0, strM = 0, dexU = 0, dexM = 0, intU = 0, intM = 0;
+        if (k20.Count > 0)
+        {
+            var capTxt = ReadUiStdWString(k20[0] + Poe2.UiElementTextAndRect.TextStdWString);
+            ParseSupportCapacityText(capTxt, out strU, out strM, out dexU, out dexM, out intU, out intM);
+        }
+
+        var rows = new List<SkillPanelRowInfo>();
+        var emptySlots = new List<UiRect>();
+
+        if (k20.Count > 1)
+        {
+            var c201 = k20[1];
+            var c201x = c20x + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosX);
+            var c201y = c20y + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosY);
+            var k201 = ReadUiChildPtrs(c201, 6);
+            if (k201.Count > 1)
+            {
+                var c2011 = k201[1];
+                var c2011x = c201x + ReadFiniteFloat(c2011 + Poe2.UiElementTextAndRect.PosX);
+                var c2011y = c201y + ReadFiniteFloat(c2011 + Poe2.UiElementTextAndRect.PosY);
+                var k2011 = ReadUiChildPtrs(c2011, 4);
+                if (k2011.Count > 0)
+                {
+                    var rowContainer = k2011[0];
+                    var rcx = c2011x + ReadFiniteFloat(rowContainer + Poe2.UiElementTextAndRect.PosX);
+                    var rcy = c2011y + ReadFiniteFloat(rowContainer + Poe2.UiElementTextAndRect.PosY);
+                    var allRows = ReadUiChildPtrs(rowContainer, 200);
+
+                    for (int ri = 0; ri < allRows.Count; ri++)
+                    {
+                        var rEl = allRows[ri];
+                        if (!IsVisible(rEl)) continue;
+
+                        var rRect = ReadUiElementRect(rEl, rcx, rcy);
+                        var rKids = ReadUiChildPtrs(rEl, 10);
+                        if (rKids.Count < 2) continue;
+
+                        var headerEl = rKids[0];
+                        var hx = rRect.AbsX + ReadFiniteFloat(headerEl + Poe2.UiElementTextAndRect.PosX);
+                        var hy = rRect.AbsY + ReadFiniteFloat(headerEl + Poe2.UiElementTextAndRect.PosY);
+                        var hKids = ReadUiChildPtrs(headerEl, 12);
+
+                        var title = hKids.Count > 5 && IsVisible(hKids[5])
+                            ? ReadUiStdWString(hKids[5] + Poe2.UiElementTextAndRect.TextStdWString).Trim()
+                            : "";
+
+                        var mainSocketEl = rKids[1];
+                        var mainSocketRect = ReadUiElementRect(mainSocketEl, rRect.AbsX, rRect.AbsY);
+
+                        if (string.IsNullOrEmpty(title))
+                        {
+                            // Empty skill gem row (row.0.5 hidden, row.1 visible, row.1.5 has 1 child instead of 2)
+                            if (IsVisible(mainSocketEl) && mainSocketRect.IsValid)
+                                emptySlots.Add(mainSocketRect);
+                            continue;
+                        }
+
+                        var gemLevel = 1;
+                        if (hKids.Count > 7)
+                        {
+                            var lvTxt = ReadUiStdWString(hKids[7] + Poe2.UiElementTextAndRect.TextStdWString);
+                            if (TryExtractFirstInt(lvTxt, out var parsedLv) && parsedLv >= 1)
+                                gemLevel = parsedLv;
+                        }
+
+                        // Optional command sub-skill (e.g. Skeletal Sniper -> "號令：毒氣箭矢") at row.0.1.0.1
+                        var subSkillTitle = "";
+                        if (hKids.Count > 1)
+                        {
+                            var subWrap = ReadUiChildPtrs(hKids[1], 4);
+                            if (subWrap.Count > 0)
+                            {
+                                var subFields = ReadUiChildPtrs(subWrap[0], 4);
+                                if (subFields.Count > 1 && IsVisible(subFields[1]))
+                                    subSkillTitle = ReadUiStdWString(subFields[1] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                            }
+                        }
+
+                        // Weapon/item granted skills have row.1.3 ("collapsed") visible and no row.1.5 item container
+                        var mainKids = ReadUiChildPtrs(mainSocketEl, 8);
+                        var isItemGranted = mainKids.Count < 6 || (mainKids.Count > 3 && IsVisible(mainKids[3]));
+
+                        // Persistent minion Spirit +/- bar at row.0.9 (.2 = count text, .3 = '+' btn, .4 = '-' btn)
+                        bool isMinionRow = false;
+                        int minionCount = 0;
+                        UiRect? plusRect = null;
+                        UiRect? minusRect = null;
+                        if (hKids.Count > 9 && IsVisible(hKids[9]))
+                        {
+                            var barEl = hKids[9];
+                            var bx = hx + ReadFiniteFloat(barEl + Poe2.UiElementTextAndRect.PosX);
+                            var by = hy + ReadFiniteFloat(barEl + Poe2.UiElementTextAndRect.PosY);
+                            var bKids = ReadUiChildPtrs(barEl, 8);
+                            if (bKids.Count > 4 && IsVisible(bKids[3]))
+                            {
+                                isMinionRow = true;
+                                plusRect = ReadUiElementRect(bKids[3], bx, by);
+                                if (IsVisible(bKids[4]))
+                                    minusRect = ReadUiElementRect(bKids[4], bx, by);
+                                var cntTxt = ReadUiStdWString(bKids[2] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                                if (int.TryParse(cntTxt, out var parsedCnt))
+                                    minionCount = parsedCnt;
+                            }
+                        }
+
+                        // Support Gem sockets at row.2..6 (unlocked sockets are visible; occupied sockets add item child / visible overlay)
+                        var supports = new List<SupportSocketUiInfo>();
+                        for (int si = 2; si < Math.Min(7, rKids.Count); si++)
+                        {
+                            var sockEl = rKids[si];
+                            if (!IsVisible(sockEl)) continue;
+                            var sockRect = ReadUiElementRect(sockEl, rRect.AbsX, rRect.AbsY);
+                            if (!sockRect.IsValid) continue;
+
+                            var sKids = ReadUiChildPtrs(sockEl, 8);
+                            var sOccupied = sKids.Count >= 5;
+                            if (!sOccupied && sKids.Count > 2 && IsVisible(sKids[2])
+                                && ReadFiniteFloat(sKids[2] + Poe2.UiElementTextAndRect.Width) > 10f)
+                            {
+                                sOccupied = true;
+                            }
+                            if (!sOccupied && sKids.Count > 1 && ReadUiChildPtrs(sKids[1], 4).Count >= 2)
+                            {
+                                sOccupied = true;
+                            }
+                            supports.Add(new SupportSocketUiInfo(si - 2, sockRect, sOccupied));
+                        }
+
+                        rows.Add(new SkillPanelRowInfo(
+                            RowIndex: ri,
+                            Title: title,
+                            GemLevel: gemLevel,
+                            CommandSubSkillTitle: subSkillTitle,
+                            IsItemGranted: isItemGranted,
+                            IsMinionRow: isMinionRow,
+                            MinionCount: minionCount,
+                            PlusButtonRect: plusRect,
+                            MinusButtonRect: minusRect,
+                            MainGemSocketRect: mainSocketRect,
+                            SupportSockets: supports));
+                    }
+                }
+            }
+        }
+
+        return new SkillsPanelUiInfo(
+            IsOpen: isOpen,
+            SpiritAvailable: spiritAvail,
+            SpiritMax: spiritMax,
+            SupportCapStrUsed: strU,
+            SupportCapStrMax: strM,
+            SupportCapDexUsed: dexU,
+            SupportCapDexMax: dexM,
+            SupportCapIntUsed: intU,
+            SupportCapIntMax: intM,
+            Rows: rows,
+            EmptySkillGemSlots: emptySlots,
+            CanvasHeight: canvasH);
+    }
+
+    private static readonly string[] SkillBarKeyNames = ["LMB", "MMB", "RMB", "Q", "W", "E", "R", "T"];
+
+    /// <summary>
+    /// Reads live PoE2 HUD skill bar (<c>UiRoot[103].10 -> skills_bar</c>) slots and, when open,
+    /// the skill binding picker popup (<c>ElementName == "skills_list"</c>) tiles with language-independent
+    /// <c>Art/2DArt/SkillIcons/*.dds</c> icon paths at <c>+0x240 -> +0x08</c>.
+    /// </summary>
+    private SkillBarUiInfo ReadSkillBarUi(nint hudEl, float canvasH)
+    {
+        if (hudEl == 0 || !IsVisible(hudEl)) return SkillBarUiInfo.Empty;
+        var hx = ReadFiniteFloat(hudEl + Poe2.UiElementTextAndRect.PosX);
+        var hy = ReadFiniteFloat(hudEl + Poe2.UiElementTextAndRect.PosY);
+        var hudKids = ReadUiChildPtrs(hudEl, 24);
+        if (hudKids.Count <= 10) return SkillBarUiInfo.Empty;
+
+        // Locate HUDRight (live index 10; fallback by ElementName)
+        nint hudRight = hudKids[10];
+        if (!string.Equals(ReadUiStdWString(hudRight + Poe2.UiElement.ElementName), "HUDRight", StringComparison.OrdinalIgnoreCase))
+        {
+            hudRight = 0;
+            for (int i = 0; i < hudKids.Count; i++)
+            {
+                if (string.Equals(ReadUiStdWString(hudKids[i] + Poe2.UiElement.ElementName), "HUDRight", StringComparison.OrdinalIgnoreCase))
+                {
+                    hudRight = hudKids[i];
+                    break;
+                }
+            }
+        }
+        if (hudRight == 0) return SkillBarUiInfo.Empty;
+
+        var rx = hx + ReadFiniteFloat(hudRight + Poe2.UiElementTextAndRect.PosX);
+        var ry = hy + ReadFiniteFloat(hudRight + Poe2.UiElementTextAndRect.PosY);
+        var rKids = ReadUiChildPtrs(hudRight, 32);
+
+        nint skillsBarEl = 0;
+        nint skillsListEl = 0;
+        for (int i = 0; i < rKids.Count; i++)
+        {
+            var nm = ReadUiStdWString(rKids[i] + Poe2.UiElement.ElementName);
+            if (string.Equals(nm, "skills_bar", StringComparison.OrdinalIgnoreCase))
+                skillsBarEl = rKids[i];
+            else if (string.Equals(nm, "skills_list", StringComparison.OrdinalIgnoreCase))
+                skillsListEl = rKids[i];
+        }
+
+        var slots = new List<SkillBarSlotInfo>(8);
+        if (skillsBarEl != 0)
+        {
+            var bx = rx + ReadFiniteFloat(skillsBarEl + Poe2.UiElementTextAndRect.PosX);
+            var by = ry + ReadFiniteFloat(skillsBarEl + Poe2.UiElementTextAndRect.PosY);
+            var barKids = ReadUiChildPtrs(skillsBarEl, 16);
+            for (int si = 0; si < Math.Min(SkillBarKeyNames.Length, barKids.Count); si++)
+            {
+                var sEl = barKids[si];
+                var rect = ReadUiElementRect(sEl, bx, by);
+                var iconPath = ReadUiImagePath(sEl);
+                var isBound = iconPath.Contains("SkillIcons/", StringComparison.OrdinalIgnoreCase)
+                    && !iconPath.Contains("Empty", StringComparison.OrdinalIgnoreCase);
+                slots.Add(new SkillBarSlotInfo(si, SkillBarKeyNames[si], rect, isBound ? iconPath : "", isBound));
+            }
+        }
+
+        var pickerOpen = skillsListEl != 0 && IsVisible(skillsListEl);
+        var pickerTiles = new List<SkillPickerTileInfo>();
+        if (pickerOpen)
+        {
+            var lx = rx + ReadFiniteFloat(skillsListEl + Poe2.UiElementTextAndRect.PosX);
+            var ly = ry + ReadFiniteFloat(skillsListEl + Poe2.UiElementTextAndRect.PosY);
+            var lKids = ReadUiChildPtrs(skillsListEl, 4);
+            if (lKids.Count > 0)
+            {
+                var body = lKids[0];
+                var bodyX = lx + ReadFiniteFloat(body + Poe2.UiElementTextAndRect.PosX);
+                var bodyY = ly + ReadFiniteFloat(body + Poe2.UiElementTextAndRect.PosY);
+                var sections = ReadUiChildPtrs(body, 8);
+                for (int secIdx = 0; secIdx < sections.Count; secIdx++)
+                {
+                    var sec = sections[secIdx];
+                    if (!IsVisible(sec)) continue;
+                    var secX = bodyX + ReadFiniteFloat(sec + Poe2.UiElementTextAndRect.PosX);
+                    var secY = bodyY + ReadFiniteFloat(sec + Poe2.UiElementTextAndRect.PosY);
+                    var secKids = ReadUiChildPtrs(sec, 4);
+                    if (secKids.Count < 2) continue;
+
+                    var secName = ReadUiStdWString(secKids[0] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                    var grid = secKids[1];
+                    var gx = secX + ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.PosX);
+                    var gy = secY + ReadFiniteFloat(grid + Poe2.UiElementTextAndRect.PosY);
+                    var tiles = ReadUiChildPtrs(grid, 64);
+                    for (int ti = 0; ti < tiles.Count; ti++)
+                    {
+                        var tEl = tiles[ti];
+                        if (!IsVisible(tEl)) continue;
+                        var tRect = ReadUiElementRect(tEl, gx, gy);
+                        if (!tRect.IsValid) continue;
+                        var icon = ReadUiImagePath(tEl);
+                        var tKids = ReadUiChildPtrs(tEl, 20);
+                        var alreadyBound = false;
+                        if (tKids.Count > 16 && IsVisible(tKids[16]))
+                        {
+                            var badgeKids = ReadUiChildPtrs(tKids[16], 4);
+                            if (badgeKids.Count > 0 && IsVisible(badgeKids[0]))
+                                alreadyBound = true;
+                        }
+                        pickerTiles.Add(new SkillPickerTileInfo(secName, tRect, icon, alreadyBound));
+                    }
+                }
+            }
+        }
+
+        return new SkillBarUiInfo(slots, pickerOpen, pickerTiles, canvasH);
+    }
+
+    private static readonly string[] GemCutEngraveKeywords = ["銘刻", "铭刻", "切割", "Engrave", "Cut Gem", "升級", "升级", "Upgrade"];
+    private static readonly string[] GemCutAllGemsKeywords = ["所有寶石", "所有宝石", "All Gems"];
+    private static readonly string[] GemCutAllValidKeywords = ["全部有效", "All Valid", "全部可用"];
+
+    /// <summary>
+    /// Reads open PoE2 Gemcutting UI (<c>UiRoot[57]</c> Skill, <c>UiRoot[58]</c> Support, <c>UiRoot[59]</c> Spirit).
+    /// Zero work when all three panels are closed.
+    /// </summary>
+    private GemCuttingUiInfo ReadGemCuttingUi(nint firstRootChild, long rootCount, float canvasH)
+    {
+        ReadOnlySpan<(int Idx, string Kind)> panels =
+        [
+            (Poe2.UiElementTextAndRect.GemCutSkillPanelIndex, "Skill"),
+            (Poe2.UiElementTextAndRect.GemCutSupportPanelIndex, "Support"),
+            (Poe2.UiElementTextAndRect.GemCutSpiritPanelIndex, "Spirit"),
+        ];
+
+        nint openEl = 0;
+        int openIdx = -1;
+        string openKind = "";
+        for (int p = 0; p < panels.Length; p++)
+        {
+            var (idx, kind) = panels[p];
+            if (idx >= rootCount) continue;
+            var el = Ptr(firstRootChild + idx * 8);
+            if (el != 0 && IsVisible(el))
+            {
+                openEl = el;
+                openIdx = idx;
+                openKind = kind;
+                break;
+            }
+        }
+        if (openEl == 0) return GemCuttingUiInfo.Empty;
+
+        var gx = ReadFiniteFloat(openEl + Poe2.UiElementTextAndRect.PosX);
+        var gy = ReadFiniteFloat(openEl + Poe2.UiElementTextAndRect.PosY);
+        var kids = ReadUiChildPtrs(openEl, 12);
+
+        // Search input box at [g.7.1]
+        UiRect? searchBox = null;
+        if (kids.Count > 7)
+        {
+            var k7 = kids[7];
+            var k7x = gx + ReadFiniteFloat(k7 + Poe2.UiElementTextAndRect.PosX);
+            var k7y = gy + ReadFiniteFloat(k7 + Poe2.UiElementTextAndRect.PosY);
+            var k7Kids = ReadUiChildPtrs(k7, 4);
+            if (k7Kids.Count > 1 && IsVisible(k7Kids[1]))
+            {
+                var r = ReadUiElementRect(k7Kids[1], k7x, k7y);
+                if (r.IsValid) searchBox = r;
+            }
+        }
+
+        // Dynamic scan of visible text controls inside panel for "All Gems", "All Valid", and "Engrave/Cut" confirm button
+        UiRect? allGemsTab = null;
+        UiRect? allValidTab = null;
+        UiRect? engraveBtn = null;
+        var textNodes = CollectUiTextNodesIncludingHidden(openEl, maxNodes: 140, maxDepth: 7, maxVisit: 900);
+        for (int i = 0; i < textNodes.Count; i++)
+        {
+            var n = textNodes[i];
+            if (!n.Visible || n.Width < 12f || n.Height < 12f) continue;
+            if (allGemsTab is null && ContainsAnyKeyword(n.Text, GemCutAllGemsKeywords))
+                allGemsTab = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
+            else if (allValidTab is null && ContainsAnyKeyword(n.Text, GemCutAllValidKeywords))
+                allValidTab = new UiRect(n.X, n.Y, Math.Max(n.Width, 140f), Math.Max(n.Height, 36f));
+            else if (engraveBtn is null && ContainsAnyKeyword(n.Text, GemCutEngraveKeywords)
+                     && !n.Text.Contains("寶石切割", StringComparison.Ordinal)
+                     && !n.Text.Contains("宝石切割", StringComparison.Ordinal)
+                     && !n.Text.Contains("Gemcutting", StringComparison.OrdinalIgnoreCase))
+                engraveBtn = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
+        }
+
+        // Fallback Engrave bar: g.0 becomes visible when a gem card is selected
+        if (engraveBtn is null && kids.Count > 0 && IsVisible(kids[0]))
+        {
+            var k0Rect = ReadUiElementRect(kids[0], gx, gy);
+            if (k0Rect.Height >= 30f)
+                engraveBtn = new UiRect(k0Rect.AbsX - 90f, k0Rect.AbsY, 180f, k0Rect.Height);
+        }
+
+        // Gem cards live under g.3.1.0.2 -> tiers[] -> tier.2 -> cards[] -> card.0.1.0 (localized gem name)
+        var cards = new List<GemCutCardInfo>();
+        if (kids.Count > 3)
+        {
+            var g3 = kids[3];
+            var g3x = gx + ReadFiniteFloat(g3 + Poe2.UiElementTextAndRect.PosX);
+            var g3y = gy + ReadFiniteFloat(g3 + Poe2.UiElementTextAndRect.PosY);
+            var g3Kids = ReadUiChildPtrs(g3, 4);
+            if (g3Kids.Count > 1)
+            {
+                var g31 = g3Kids[1];
+                var g31x = g3x + ReadFiniteFloat(g31 + Poe2.UiElementTextAndRect.PosX);
+                var g31y = g3y + ReadFiniteFloat(g31 + Poe2.UiElementTextAndRect.PosY);
+                var g31Kids = ReadUiChildPtrs(g31, 4);
+                if (g31Kids.Count > 0)
+                {
+                    var g310 = g31Kids[0];
+                    var g310x = g31x + ReadFiniteFloat(g310 + Poe2.UiElementTextAndRect.PosX);
+                    var g310y = g31y + ReadFiniteFloat(g310 + Poe2.UiElementTextAndRect.PosY);
+                    var g310Kids = ReadUiChildPtrs(g310, 6);
+                    if (g310Kids.Count > 2)
+                    {
+                        var tiersHolder = g310Kids[2];
+                        var thx = g310x + ReadFiniteFloat(tiersHolder + Poe2.UiElementTextAndRect.PosX);
+                        var thy = g310y + ReadFiniteFloat(tiersHolder + Poe2.UiElementTextAndRect.PosY);
+                        var tiers = ReadUiChildPtrs(tiersHolder, 24);
+                        for (int ti = 0; ti < tiers.Count; ti++)
+                        {
+                            var tier = tiers[ti];
+                            if (!IsVisible(tier)) continue;
+                            var tx = thx + ReadFiniteFloat(tier + Poe2.UiElementTextAndRect.PosX);
+                            var ty = thy + ReadFiniteFloat(tier + Poe2.UiElementTextAndRect.PosY);
+                            var tierKids = ReadUiChildPtrs(tier, 6);
+                            if (tierKids.Count <= 2) continue;
+                            var cardGrid = tierKids[2];
+                            var cgx = tx + ReadFiniteFloat(cardGrid + Poe2.UiElementTextAndRect.PosX);
+                            var cgy = ty + ReadFiniteFloat(cardGrid + Poe2.UiElementTextAndRect.PosY);
+                            var cardEls = ReadUiChildPtrs(cardGrid, 160);
+                            for (int ci = 0; ci < cardEls.Count; ci++)
+                            {
+                                var card = cardEls[ci];
+                                if (!IsVisible(card)) continue;
+                                var cRect = ReadUiElementRect(card, cgx, cgy);
+                                if (!cRect.IsValid) continue;
+                                var cKids = ReadUiChildPtrs(card, 6);
+                                if (cKids.Count == 0) continue;
+
+                                var name = "";
+                                var c0Kids = ReadUiChildPtrs(cKids[0], 4);
+                                if (c0Kids.Count > 1)
+                                {
+                                    var c01Kids = ReadUiChildPtrs(c0Kids[1], 3);
+                                    if (c01Kids.Count > 0)
+                                        name = ReadUiStdWString(c01Kids[0] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
+                                }
+                                if (string.IsNullOrEmpty(name)) continue;
+
+                                var isSelected = cKids.Count > 1 && IsVisible(cKids[1]);
+                                var isUpgrade = cKids.Count > 4 && IsVisible(cKids[4]);
+                                cards.Add(new GemCutCardInfo(ti, name, cRect, isSelected, isUpgrade));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return new GemCuttingUiInfo(
+            IsOpen: true,
+            PanelIndex: openIdx,
+            PanelKind: openKind,
+            SearchBoxRect: searchBox,
+            AllGemsTabRect: allGemsTab,
+            AllValidTabRect: allValidTab,
+            EngraveButtonRect: engraveBtn,
+            Cards: cards,
+            CanvasHeight: canvasH);
     }
 
     /// <summary>

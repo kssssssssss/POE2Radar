@@ -163,6 +163,7 @@ internal static class ScriptSelfTest
         RunTest("75. LOS Visibility Footprint, Frontier Commitment Hysteresis, Blacklisting & Anti-Backtracking Corridor Sweep", Test75_LosVisibilityFootprintFrontierCommitmentAndAntiOscillation);
         RunTest("76. Known-Map AOI Coverage/Rare-Tile Prior, Global Modal Guard, Pack-Safe Dodge & Declarative Mission DSL", Test76_KnownMapCoverageGlobalModalPackSafeRollAndDeclarativeMissionDsl);
         RunTest("77. Passive Tree 2D Viewport Projection, Pan-to-Center, BFS Frontier & Closed-Loop Draft/Apply Transaction", Test77_PassiveTreeViewportPanBfsAndClosedLoopTransaction);
+        RunTest("78. Combat Prep: Uncut Gem Engraving, Cut Skill Equip, Support Socketing, Spirit Minions & Skill Bar Binding", Test78_CombatPrepGemsSupportsSpiritAndSkillBarBinding);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -11384,6 +11385,7 @@ internal static class ScriptSelfTest
         public string? ClipboardText { get; set; }
         public void ClearClipboard() => ClipboardText = null;
         public string? ReadClipboardText() => ClipboardText;
+        public void SetClipboardText(string text) => ClipboardText = text;
         public void RequestTerrainRefresh()
         {
             TerrainRefreshRequests++;
@@ -15076,6 +15078,438 @@ internal static class ScriptSelfTest
             var executed = Convert.ToInt32(mRes?.GetType().GetProperty("executed")?.GetValue(mRes) ?? 99);
             Assert(executed <= 1,
                 $"Part 3b: MissionApi Passives step must run at most once per (zone,level,unspent) state, executed={executed}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Test 78: Verifies the full combat-preparation pipeline end-to-end:
+    /// 1) Bilingual gem classification (EN / Traditional ZH / Simplified ZH) for Uncut &amp; Cut Skill/Support/Spirit gems.
+    /// 2) Pure CombatPrepPlanner rules: duplicate skill guard, support Str/Dex/Int capacity guard, Spirit >= 20 guard, never touching LMB.
+    /// 3) Full closed-loop mocked MissionApi.prepareCombat(): uncut gem engraving -> cut skill equip -> support socketing
+    ///    -> unused Spirit '+' minion allocation -> skill bar binding (Q/W/E) -> live combat rotation sync -> idempotent 2nd pass!
+    /// </summary>
+    private static void Test78_CombatPrepGemsSupportsSpiritAndSkillBarBinding()
+    {
+        // =========================================================================
+        // Part 1: Bilingual Gem Parsing (EN / Traditional ZH / Simplified ZH)
+        // =========================================================================
+        const string uncutSkillZhTw = """
+            物品種類: 未切割技能寶石
+            稀有度: 通貨
+            未切割技能寶石
+            --------
+            等級: 3
+            """;
+        const string uncutSupportZhCn = """
+            物品类别: 未铭刻辅助宝石
+            稀有度: 宝石
+            未铭刻辅助宝石
+            --------
+            等级: 1
+            """;
+        const string uncutSpiritEn = """
+            Item Class: Uncut Spirit Gems
+            Rarity: Currency
+            Uncut Spirit Gem
+            --------
+            Level: 4
+            """;
+        const string cutUnearthZhTw = """
+            物品種類: 技能寶石
+            稀有度: 寶石
+            屍術矢
+            --------
+            等級: 1
+            插槽: G G
+            """;
+        const string cutContagionZhTw = """
+            物品種類: 技能寶石
+            稀有度: 寶石
+            瘟疫
+            --------
+            等級: 1
+            插槽: G G
+            """;
+        const string cutSwiftAfflictionZhTw = """
+            物品種類: 輔助寶石
+            稀有度: 寶石
+            極速苦痛 I
+            --------
+            智慧輔助
+            """;
+        const string cutMeatShieldZhTw = """
+            物品種類: 輔助寶石
+            稀有度: 寶石
+            肉盾
+            --------
+            力量輔助
+            """;
+
+        var pUncutSkill = Poe2ItemTextParser.Parse(uncutSkillZhTw);
+        var pUncutSup = Poe2ItemTextParser.Parse(uncutSupportZhCn);
+        var pUncutSpirit = Poe2ItemTextParser.Parse(uncutSpiritEn);
+        var pCutUnearth = Poe2ItemTextParser.Parse(cutUnearthZhTw);
+        var pCutSwift = Poe2ItemTextParser.Parse(cutSwiftAfflictionZhTw);
+        var pCutMeat = Poe2ItemTextParser.Parse(cutMeatShieldZhTw);
+
+        Assert(pUncutSkill is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.UncutSkill, GemLevel: 3, IsUncutGem: true, IsProtectedFromSale: true },
+            $"Part 1a: Traditional ZH Uncut Skill Gem parse failed: {pUncutSkill}");
+        Assert(pUncutSup is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.UncutSupport, IsUncutGem: true },
+            $"Part 1b: Simplified ZH Uncut Support Gem parse failed: {pUncutSup}");
+        Assert(pUncutSpirit is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.UncutSpirit, GemLevel: 4, IsUncutGem: true },
+            $"Part 1c: EN Uncut Spirit Gem parse failed: {pUncutSpirit}");
+        Assert(pCutUnearth is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.CutSkill, IsCutGem: true, Name: "屍術矢" },
+            $"Part 1d: Live-format Traditional ZH Cut Skill Gem parse failed: {pCutUnearth}");
+        Assert(pCutSwift is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.CutSupport, GemRequiredInt: > 0 },
+            $"Part 1e: Cut Int Support Gem parse failed: {pCutSwift}");
+        Assert(pCutMeat is { Category: Poe2ItemCategory.Gem, GemKind: Poe2GemKind.CutSupport, GemRequiredStr: > 0 },
+            $"Part 1f: Cut Str Support Gem parse failed: {pCutMeat}");
+
+        // =========================================================================
+        // Part 2: Pure CombatPrepPlanner Guards (duplicate, support cap, Spirit, LMB)
+        // =========================================================================
+        var reg = new BuildProfileRegistry(Path.Combine(Path.GetTempPath(), $"poe2_t78_reg_{Guid.NewGuid():N}"), loadEmbedded: true);
+        var witchProfile = reg.GetProfile("witch_minion_leveling")!;
+        var stageEd = witchProfile.Stages.First(s => s.Id == "witch_act1_ed_contagion");
+
+        var baseSkillsPanel = new Poe2Live.SkillsPanelUiInfo(
+            IsOpen: true, SpiritAvailable: 10, SpiritMax: 100,
+            SupportCapStrUsed: 1, SupportCapStrMax: 1,
+            SupportCapDexUsed: 0, SupportCapDexMax: 1,
+            SupportCapIntUsed: 0, SupportCapIntMax: 7,
+            Rows:
+            [
+                new(9, "混沌弩箭", 1, "", true, false, 0, null, null, new(122, 111, 98, 98),
+                    [new(0, new(273, 124, 72, 72), false)]),
+                new(73, "骷髏戰士", 2, "", true, true, 2, new(754, 273, 24, 24), new(692, 273, 24, 24), new(122, 331, 98, 98),
+                    [new(0, new(273, 344, 72, 72), false)]),
+                new(137, "骷髏狙擊手", 1, "號令：毒氣箭矢", false, true, 1, new(754, 493, 24, 24), new(692, 493, 24, 24), new(122, 619, 98, 98),
+                    [new(0, new(273, 632, 72, 72), false)]),
+                new(138, "屍術矢", 1, "", false, false, 0, null, null, new(122, 839, 98, 98),
+                    [new(0, new(273, 852, 72, 72), false)]),
+            ],
+            EmptySkillGemSlots: [new(122, 1059, 98, 98)],
+            CanvasHeight: 1600f);
+
+        // Duplicate 屍術矢 in bag MUST NOT be re-equipped!
+        var dupEquipPlan = CombatPrepPlanner.PlanCutSkillEquipping(witchProfile, stageEd, baseSkillsPanel,
+            [new(0, 1200, 600, pCutUnearth!)]);
+        Assert(dupEquipPlan.Count == 0,
+            $"Part 2a: Duplicate CutSkill 屍術矢 must NOT be planned for equipping when already present in G (count={dupEquipPlan.Count})");
+
+        // Str support capacity is full (1/1) -> Meat Shield skipped; Int support (0/7) -> Swift Affliction planned!
+        var capSupPlan = CombatPrepPlanner.PlanSupportSocketing(witchProfile, stageEd, baseSkillsPanel,
+            [new(0, 1200, 600, pCutMeat!), new(1, 1260, 600, pCutSwift!)]);
+        Assert(capSupPlan.Count == 1 && capSupPlan[0].BagIndex == 1,
+            $"Part 2b: Str cap full (1/1) must skip Meat Shield and socket Int Swift Affliction (count={capSupPlan.Count})");
+
+        // Spirit 10/100 (<20) -> 0 spirit clicks; Spirit 60/100 -> plans 骷髏戰士 first then 骷髏狙擊手!
+        Assert(CombatPrepPlanner.PlanSpiritAllocation(witchProfile, stageEd, baseSkillsPanel).Count == 0,
+            "Part 2c: SpiritAvailable=10 (<20) must NOT plan any minion '+' clicks");
+        var spiritPlan60 = CombatPrepPlanner.PlanSpiritAllocation(witchProfile, stageEd, baseSkillsPanel with { SpiritAvailable = 60 });
+        Assert(spiritPlan60.Count == 2 && spiritPlan60[0].SkillTitle == "骷髏戰士" && spiritPlan60[1].SkillTitle == "骷髏狙擊手",
+            $"Part 2d: SpiritAvailable=60 must order 骷髏戰士 -> 骷髏狙擊手 per stage SpiritOrderDefault (got {string.Join(",", spiritPlan60.Select(x => x.SkillTitle))})");
+
+        // =========================================================================
+        // Part 3: Full Closed-Loop Mocked MissionApi.prepareCombat() + Idempotency
+        // =========================================================================
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"poe2_t78_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var storage = new ScriptStorage(tmpDir);
+            var vClock = new VirtualClock(new DateTime(2026, 12, 26, 12, 0, 0, DateTimeKind.Utc));
+
+            var invOpen = false;
+            var skillsOpen = false;
+            var gemCutOpen = false;
+            var gemCardSelected = false;
+            var pickerOpen = false;
+            string pickerTargetKey = "";
+            var ctrlDown = false;
+            var hoverX = 0;
+            var hoverY = 0;
+            int? cursorHeldBag = null;
+
+            // Mutable game state mutated ONLY by valid mock UI interactions
+            string? bag0Text = uncutSkillZhTw;
+            string? bag1Text = cutSwiftAfflictionZhTw;
+            var contagionEquipped = false;
+            var contagionSupportOccupied = false;
+            var warriorCount = 2;
+            var spiritAvail = 60;
+            var barIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["LMB"] = "Art/2DArt/SkillIcons/MoveOnly.dds",
+                ["MMB"] = "",
+                ["RMB"] = "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds",
+                ["Q"] = "",
+                ["W"] = "",
+                ["E"] = "",
+                ["R"] = "",
+                ["T"] = "",
+            };
+
+            // Window 1600x1600 virtual 1:1 scale (WindowWidth=2844, WindowHeight=1600, WindowX=0, WindowY=0)
+            var slotRects = new Dictionary<string, Poe2Live.UiRect>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["LMB"] = new(2123, 1414, 64, 64),
+                ["MMB"] = new(2195, 1414, 64, 64),
+                ["RMB"] = new(2267, 1414, 64, 64),
+                ["Q"] = new(2123, 1490, 64, 64),
+                ["W"] = new(2195, 1490, 64, 64),
+                ["E"] = new(2267, 1490, 64, 64),
+                ["R"] = new(2339, 1490, 64, 64),
+                ["T"] = new(2411, 1490, 64, 64),
+            };
+            var pickerTilesDef = new (string Sec, Poe2Live.UiRect Rect, string Icon)[]
+            {
+                ("寶石技能", new(2100, 1200, 80, 80), "Art/2DArt/SkillIcons/Contagion.dds"),
+                ("寶石技能", new(2190, 1200, 80, 80), "Art/2DArt/SkillIcons/WitchUnearth.dds"),
+                ("寶石技能", new(2280, 1200, 80, 80), "Art/2DArt/SkillIcons/WitchArcherSkeleton.dds"),
+            };
+            var contagionCardRect = new Poe2Live.UiRect(980, 300, 236, 156);
+            var engraveBtnRect = new Poe2Live.UiRect(1300, 1360, 180, 64);
+            var emptySkillSlotRect = new Poe2Live.UiRect(122, 1059, 98, 98);
+            var contagionSupSockRect = new Poe2Live.UiRect(273, 1072, 72, 72);
+            var warriorPlusRect = new Poe2Live.UiRect(754, 273, 24, 24);
+
+            static bool Hit(Poe2Live.UiRect r, int x, int y) =>
+                x >= r.AbsX - 6 && x <= r.AbsX + r.Width + 6 && y >= r.AbsY - 6 && y <= r.AbsY + r.Height + 6;
+
+            T73DynamicRuntime? rt = null;
+            var mockInput = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x49) invOpen = !invOpen;
+                    else if (vk == 0x47) skillsOpen = !skillsOpen;
+                    else if (vk == 0x1B) { invOpen = false; skillsOpen = false; gemCutOpen = false; pickerOpen = false; }
+                    else if (vk == 0x43 && ctrlDown && rt is not null)
+                    {
+                        if (invOpen && hoverX >= 1880 && hoverX <= 1965 && hoverY >= 880 && hoverY <= 970)
+                            rt.ClipboardText = bag0Text;
+                        else if (invOpen && hoverX >= 1970 && hoverX <= 2055 && hoverY >= 880 && hoverY <= 970)
+                            rt.ClipboardText = bag1Text;
+                        else
+                            rt.ClipboardText = null;
+                    }
+                },
+                onMouseMove: (x, y) => { hoverX = x; hoverY = y; },
+                onMouseDown: _ => { }, onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    if (btn == MouseButton.Right && invOpen && x >= 1880 && x <= 1965 && y >= 880 && y <= 970 && bag0Text == uncutSkillZhTw)
+                    {
+                        gemCutOpen = true;
+                        gemCardSelected = false;
+                        return;
+                    }
+                    if (btn != MouseButton.Left) return;
+
+                    if (gemCutOpen)
+                    {
+                        if (Hit(contagionCardRect, x, y)) { gemCardSelected = true; return; }
+                        if (gemCardSelected && Hit(engraveBtnRect, x, y))
+                        {
+                            gemCutOpen = false;
+                            bag0Text = cutContagionZhTw;
+                            return;
+                        }
+                    }
+
+                    if (invOpen && skillsOpen)
+                    {
+                        // Bag cell pick up / return
+                        if (x >= 1880 && x <= 1965 && y >= 880 && y <= 970 && bag0Text is not null)
+                        {
+                            cursorHeldBag = cursorHeldBag == 0 ? null : 0;
+                            return;
+                        }
+                        if (x >= 1970 && x <= 2055 && y >= 880 && y <= 970 && bag1Text is not null)
+                        {
+                            cursorHeldBag = cursorHeldBag == 1 ? null : 1;
+                            return;
+                        }
+                        if (cursorHeldBag == 0 && Hit(emptySkillSlotRect, x, y))
+                        {
+                            contagionEquipped = true;
+                            bag0Text = null;
+                            cursorHeldBag = null;
+                            return;
+                        }
+                        if (cursorHeldBag == 1 && contagionEquipped && Hit(contagionSupSockRect, x, y))
+                        {
+                            contagionSupportOccupied = true;
+                            bag1Text = null;
+                            cursorHeldBag = null;
+                            return;
+                        }
+                    }
+
+                    if (skillsOpen && Hit(warriorPlusRect, x, y))
+                    {
+                        if (spiritAvail >= 30)
+                        {
+                            spiritAvail -= 30;
+                            warriorCount++;
+                        }
+                        return;
+                    }
+
+                    if (pickerOpen)
+                    {
+                        foreach (var tile in pickerTilesDef)
+                        {
+                            if (Hit(tile.Rect, x, y))
+                            {
+                                barIcons[pickerTargetKey] = tile.Icon;
+                                pickerOpen = false;
+                                return;
+                            }
+                        }
+                    }
+
+                    foreach (var (k, r) in slotRects)
+                    {
+                        if (Hit(r, x, y))
+                        {
+                            pickerOpen = true;
+                            pickerTargetKey = k;
+                            return;
+                        }
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) ctrlDown = true; },
+                onKeyUp: vk => { if (vk == 0xA2) ctrlDown = false; });
+
+            ScriptGameSnapshot MakePrepSnap()
+            {
+                var bagItems = new List<Poe2Live.InventorySlotItem>();
+                if (bag0Text is not null)
+                    bagItems.Add(new(0x7801, 0, 0, 1, 1, 1884f, 886f, 78f, 78f, ""));
+                if (bag1Text is not null)
+                    bagItems.Add(new(0x7802, 1, 0, 1, 1, 1972f, 886f, 78f, 78f, ""));
+
+                var rows = new List<Poe2Live.SkillPanelRowInfo>
+                {
+                    new(9, "混沌弩箭", 1, "", true, false, 0, null, null, new(122, 111, 98, 98),
+                        [new(0, new(273, 124, 72, 72), false)]),
+                    new(73, "骷髏戰士", 2, "", true, true, warriorCount, warriorPlusRect, new(692, 273, 24, 24), new(122, 331, 98, 98),
+                        [new(0, new(273, 344, 72, 72), false)]),
+                    new(137, "骷髏狙擊手", 1, "號令：毒氣箭矢", false, true, 1, new(754, 493, 24, 24), new(692, 493, 24, 24), new(122, 619, 98, 98),
+                        [new(0, new(273, 632, 72, 72), false)]),
+                    new(138, "屍術矢", 1, "", false, false, 0, null, null, new(122, 839, 98, 98),
+                        [new(0, new(273, 852, 72, 72), false)]),
+                };
+                if (contagionEquipped)
+                {
+                    rows.Add(new(139, "瘟疫", 1, "", false, false, 0, null, null, emptySkillSlotRect,
+                        [new(0, contagionSupSockRect, contagionSupportOccupied)]));
+                }
+
+                var skPanel = new Poe2Live.SkillsPanelUiInfo(
+                    IsOpen: skillsOpen, SpiritAvailable: spiritAvail, SpiritMax: 100,
+                    SupportCapStrUsed: 0, SupportCapStrMax: 1,
+                    SupportCapDexUsed: 0, SupportCapDexMax: 1,
+                    SupportCapIntUsed: contagionSupportOccupied ? 1 : 0, SupportCapIntMax: 7,
+                    Rows: rows,
+                    EmptySkillGemSlots: contagionEquipped ? Array.Empty<Poe2Live.UiRect>() : [emptySkillSlotRect],
+                    CanvasHeight: 1600f);
+
+                var slots = slotRects.Select((kv, idx) =>
+                    new Poe2Live.SkillBarSlotInfo(idx, kv.Key, kv.Value, barIcons[kv.Key], !string.IsNullOrEmpty(barIcons[kv.Key]))).ToList();
+                var pTiles = pickerOpen
+                    ? pickerTilesDef.Select(t => new Poe2Live.SkillPickerTileInfo(t.Sec, t.Rect, t.Icon,
+                        barIcons.Values.Any(v => v.Equals(t.Icon, StringComparison.OrdinalIgnoreCase)))).ToList()
+                    : new List<Poe2Live.SkillPickerTileInfo>();
+                var skillBar = new Poe2Live.SkillBarUiInfo(slots, pickerOpen, pTiles, 1600f);
+
+                var gemCut = gemCutOpen
+                    ? new Poe2Live.GemCuttingUiInfo(
+                        IsOpen: true, PanelIndex: 57, PanelKind: "Skill",
+                        SearchBoxRect: new(1270, 1379, 328, 49),
+                        AllGemsTabRect: new(1025, 1188, 120, 40),
+                        AllValidTabRect: null,
+                        EngraveButtonRect: gemCardSelected ? engraveBtnRect : null,
+                        Cards: [new(1, "瘟疫", contagionCardRect, gemCardSelected, false)],
+                        CanvasHeight: 1600f)
+                    : Poe2Live.GemCuttingUiInfo.Empty;
+
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 1, AreaHash: 7801,
+                    MapVisible: false, PlayerGrid: new NumVec2(40f, 40f), PlayerWorld: default,
+                    PlayerName: "WitchPrepTest", PlayerLevel: 5,
+                    Vitals: new Poe2Live.Vitals(100, 100, 100, 100, 20, 20),
+                    Entities: Array.Empty<Poe2Live.EntityDot>(),
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: null, ExploredCount: 0, IsCellExplored: (_, _) => false,
+                    CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 2844, WindowHeight: 1600,
+                    ProgressionUi: new Poe2Live.ProgressionUiInfo(
+                        false, false, 0, 0, skillsOpen, gemCutOpen, null, null, 1600f, null, skPanel, skillBar, gemCut),
+                    InventoryUi: new Poe2Live.InventoryUiInfo(
+                        invOpen, false, 500, 1884f, 886f, 936f, 390f,
+                        invOpen ? bagItems : Array.Empty<Poe2Live.InventorySlotItem>(),
+                        bagItems.Count, 60, 1600f));
+            }
+
+            rt = new T73DynamicRuntime(MakePrepSnap, mockInput, vClock);
+            var api = new ScriptHostApi(rt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            api.Build.setProfile("witch_minion_leveling");
+            // Simulate a ManualOverride strategy profile (like witch_minion_safe in live config) to verify
+            // live skill bar sync updates active Rotation keys while preserving manual safe positioning range!
+            api.Combat.useStrategy("witch_minion_safe");
+
+            var prepRes = api.Mission.prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = false,
+            });
+            var ok1 = prepRes.GetType().GetProperty("ok")?.GetValue(prepRes) is true;
+            var engraved1 = Convert.ToInt32(prepRes.GetType().GetProperty("gemsEngraved")?.GetValue(prepRes) ?? 0);
+            var equipped1 = Convert.ToInt32(prepRes.GetType().GetProperty("skillsEquipped")?.GetValue(prepRes) ?? 0);
+            var supported1 = Convert.ToInt32(prepRes.GetType().GetProperty("supportsSocketed")?.GetValue(prepRes) ?? 0);
+            var spirit1 = Convert.ToInt32(prepRes.GetType().GetProperty("spiritAllocated")?.GetValue(prepRes) ?? 0);
+            var bound1 = Convert.ToInt32(prepRes.GetType().GetProperty("skillsBound")?.GetValue(prepRes) ?? 0);
+
+            Assert(ok1 && engraved1 == 1 && equipped1 == 1 && supported1 == 1 && spirit1 == 2 && bound1 == 3,
+                $"Part 3a: prepareCombat must engrave 1 uncut gem ({engraved1}), equip 1 cut skill ({equipped1}), socket 1 support ({supported1}), allocate 2 spirit minions ({spirit1}), and bind 3 bar skills ({bound1})");
+            Assert(contagionEquipped && contagionSupportOccupied && warriorCount == 4 && spiritAvail == 0,
+                $"Part 3b: Real state must reflect Contagion equipped+supported, Warriors=4 ({warriorCount}), Spirit=0 ({spiritAvail})");
+            Assert(barIcons["LMB"].Contains("MoveOnly") && barIcons["RMB"].Contains("ChaosBolt")
+                   && !string.IsNullOrEmpty(barIcons["Q"]) && !string.IsNullOrEmpty(barIcons["W"]) && !string.IsNullOrEmpty(barIcons["E"]),
+                $"Part 3c: LMB MoveOnly and RMB ChaosBolt must stay intact while Q/W/E are bound (Q={barIcons["Q"]}, W={barIcons["W"]}, E={barIcons["E"]})");
+            Assert(!invOpen && !skillsOpen && !gemCutOpen && !pickerOpen,
+                "Part 3d: All UI panels (I, G, GemCut, skills_list) must be cleanly closed after prepareCombat");
+
+            // Verify combat.getProfile() now has live bound keys RMB/Q/W/E while preserving witch_minion_safe positioning range!
+            var liveCombatProf = api.Combat.getProfile();
+            var liveMinRange = Convert.ToSingle(liveCombatProf.GetType().GetProperty("preferredMinRange")?.GetValue(liveCombatProf) ?? 0f);
+            var liveRotObj = liveCombatProf.GetType().GetProperty("rotation")?.GetValue(liveCombatProf) as IEnumerable<object>;
+            var liveKeys = liveRotObj?.Select(r => r.GetType().GetProperty("key")?.GetValue(r)?.ToString() ?? "").ToArray() ?? Array.Empty<string>();
+            Assert(liveMinRange >= 25f && liveKeys.Contains("RMB") && liveKeys.Contains("Q") && liveKeys.Contains("W") && liveKeys.Contains("E") && !liveKeys.Contains("R"),
+                $"Part 3d2: ManualOverride witch_minion_safe must keep safe minRange ({liveMinRange}) while syncing Rotation to live bound keys (got {string.Join(",", liveKeys)})");
+
+            // Idempotency check: second call converges with zero extra actions!
+            var prepRes2 = api.Mission.prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = false,
+            });
+            var engraved2 = Convert.ToInt32(prepRes2.GetType().GetProperty("gemsEngraved")?.GetValue(prepRes2) ?? 99);
+            var equipped2 = Convert.ToInt32(prepRes2.GetType().GetProperty("skillsEquipped")?.GetValue(prepRes2) ?? 99);
+            var supported2 = Convert.ToInt32(prepRes2.GetType().GetProperty("supportsSocketed")?.GetValue(prepRes2) ?? 99);
+            var spirit2 = Convert.ToInt32(prepRes2.GetType().GetProperty("spiritAllocated")?.GetValue(prepRes2) ?? 99);
+            var bound2 = Convert.ToInt32(prepRes2.GetType().GetProperty("skillsBound")?.GetValue(prepRes2) ?? 99);
+            Assert(engraved2 == 0 && equipped2 == 0 && supported2 == 0 && spirit2 == 0 && bound2 == 0,
+                $"Part 3e: Second prepareCombat call must be idempotent (got cut={engraved2}, eq={equipped2}, sup={supported2}, sp={spirit2}, bind={bound2})");
+
+            // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
+            using var eng = new ScriptEngine(rt, storage);
+            eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);
+            Assert(eng.WaitForExit(5000) && eng.GetStatus().LastError is null,
+                $"Part 4: Top-level JS verb PrepareCombat() must execute cleanly (err={eng.GetStatus().LastError})");
         }
         finally
         {

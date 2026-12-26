@@ -27,6 +27,17 @@ public enum SafeCraftOrbKind
     ArcanistEtcher,
 }
 
+public enum Poe2GemKind
+{
+    None,
+    UncutSkill,
+    UncutSupport,
+    UncutSpirit,
+    CutSkill,
+    CutSupport,
+    CutSpirit,
+}
+
 public sealed record ParsedPoe2Item(
     string RawText,
     string Name,
@@ -43,10 +54,21 @@ public sealed record ParsedPoe2Item(
     SafeCraftOrbKind CraftOrbKind = SafeCraftOrbKind.None,
     bool IsHighValueProtectedCurrency = false,
     int ModLineCount = 0,
-    int QualityPct = 0)
+    int QualityPct = 0,
+    Poe2GemKind GemKind = Poe2GemKind.None,
+    int GemLevel = 0,
+    int GemRequiredStr = 0,
+    int GemRequiredDex = 0,
+    int GemRequiredInt = 0)
 {
     public bool IsSellableGear =>
         !IsProtectedFromSale && !IsPermanentStatConsumable && Category is Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask;
+
+    public bool IsUncutGem =>
+        GemKind is Poe2GemKind.UncutSkill or Poe2GemKind.UncutSupport or Poe2GemKind.UncutSpirit;
+
+    public bool IsCutGem =>
+        GemKind is Poe2GemKind.CutSkill or Poe2GemKind.CutSupport or Poe2GemKind.CutSpirit;
 
     /// <summary>
     /// Valuable or non-immediately-usable items that should be deposited into the player's town Stash
@@ -143,6 +165,9 @@ public static partial class Poe2ItemTextParser
             || ContainsAny(baseType, ["Scroll of Wisdom", "知識卷軸", "知识卷轴"]);
 
         var (category, slot, canonicalType, isTwoHanded) = ClassifyItemClass(itemClass, rarity, name, baseType);
+        var (gemKind, gemLevel, gemReqStr, gemReqDex, gemReqInt) = ClassifyGem(category, itemClass, name, baseType, sections);
+        if (gemKind != Poe2GemKind.None)
+            category = Poe2ItemCategory.Gem;
         var isPermanentStatConsumable = DetectPermanentStatConsumable(category, name, baseType, normalized);
         var (craftOrbKind, isHighValueCurrency) = ClassifyCraftingCurrency(category, name, baseType);
 
@@ -164,7 +189,12 @@ public static partial class Poe2ItemTextParser
                 isUnidentified, isScrollOfWisdom, isProtected, Equipment: null,
                 IsPermanentStatConsumable: isPermanentStatConsumable,
                 CraftOrbKind: craftOrbKind,
-                IsHighValueProtectedCurrency: isHighValueCurrency);
+                IsHighValueProtectedCurrency: isHighValueCurrency,
+                GemKind: gemKind,
+                GemLevel: gemLevel,
+                GemRequiredStr: gemReqStr,
+                GemRequiredDex: gemReqDex,
+                GemRequiredInt: gemReqInt);
         }
 
         // Parse numeric properties, requirements, granted skills, and explicit/implicit mods
@@ -423,6 +453,107 @@ public static partial class Poe2ItemTextParser
             IsHighValueProtectedCurrency: false,
             ModLineCount: modLineCount,
             QualityPct: qualityPct);
+    }
+
+    private static (Poe2GemKind Kind, int GemLevel, int ReqStr, int ReqDex, int ReqInt) ClassifyGem(
+        Poe2ItemCategory category,
+        string itemClass,
+        string name,
+        string baseType,
+        List<string[]> sections)
+    {
+        var combinedHeader = $"{itemClass} {name} {baseType}";
+        var looksUncut = ContainsAny(combinedHeader, [
+            "Uncut Skill Gem", "Uncut Support Gem", "Uncut Spirit Gem", "Uncut Buff Gem",
+            "未切割", "未銘刻", "未铭刻"
+        ]);
+        if (category != Poe2ItemCategory.Gem && !looksUncut)
+            return (Poe2GemKind.None, 0, 0, 0, 0);
+
+        Poe2GemKind kind;
+        if (looksUncut)
+        {
+            if (ContainsAny(combinedHeader, ["Support", "輔助", "辅助"]))
+                kind = Poe2GemKind.UncutSupport;
+            else if (ContainsAny(combinedHeader, ["Spirit", "Buff", "精魂", "增益"]))
+                kind = Poe2GemKind.UncutSpirit;
+            else
+                kind = Poe2GemKind.UncutSkill;
+        }
+        else if (ContainsAny(itemClass, ["Support", "輔助", "辅助"]) || ContainsAny(name, ["Support Gem", "輔助寶石", "辅助宝石"]))
+        {
+            kind = Poe2GemKind.CutSupport;
+        }
+        else if (ContainsAny(itemClass, ["Spirit", "Buff", "精魂", "增益"]))
+        {
+            kind = Poe2GemKind.CutSpirit;
+        }
+        else
+        {
+            kind = Poe2GemKind.CutSkill;
+        }
+
+        int gemLevel = 1;
+        int reqStr = 0, reqDex = 0, reqInt = 0;
+        for (int sIdx = 1; sIdx < sections.Count; sIdx++)
+        {
+            var sec = sections[sIdx];
+            var isReqSection = sec.Length > 0
+                && (sec[0].StartsWith("Requirements", StringComparison.OrdinalIgnoreCase)
+                    || sec[0].StartsWith("需求", StringComparison.Ordinal));
+            foreach (var rawLine in sec)
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+
+                // Gem level / uncut level ("Level: 1", "等級: 3", "Skill Gem Level: 5", "技能寶石等級: 3")
+                if (!isReqSection
+                    && TryReadPrefixedValue(line, [
+                        "Level:", "等級:", "等級：", "等级:", "等级：",
+                        "Skill Gem Level:", "技能寶石等級:", "技能寶石等級：", "技能宝石等级:", "技能宝石等级：",
+                        "Support Gem Level:", "輔助寶石等級:", "輔助寶石等級：", "辅助宝石等级:", "辅助宝石等级：",
+                        "Spirit Gem Level:", "精魂寶石等級:", "精魂寶石等級：", "精魂宝石等级:", "精魂宝石等级："
+                    ], out var lvStr)
+                    && TryReadFirstNumber(lvStr, out var lvVal))
+                {
+                    gemLevel = Math.Max(1, (int)Math.Round(lvVal));
+                }
+                else if (isReqSection)
+                {
+                    if (TryReadPrefixedValue(line, ["Str:", "Strength:", "力量:", "力量："], out var sStr) && TryReadFirstNumber(sStr, out var sv))
+                        reqStr = Math.Max(reqStr, (int)Math.Round(sv));
+                    else if (TryReadPrefixedValue(line, ["Dex:", "Dexterity:", "敏捷:", "敏捷："], out var dStr) && TryReadFirstNumber(dStr, out var dv))
+                        reqDex = Math.Max(reqDex, (int)Math.Round(dv));
+                    else if (TryReadPrefixedValue(line, ["Int:", "Intelligence:", "智慧:", "智慧：", "智力:", "智力："], out var iStr) && TryReadFirstNumber(iStr, out var iv))
+                        reqInt = Math.Max(reqInt, (int)Math.Round(iv));
+                }
+                else if (ContainsAny(line, ["Reservation:", "保留:", "保留：", "精魂保留", "Spirit:"])
+                         && kind == Poe2GemKind.CutSkill)
+                {
+                    kind = Poe2GemKind.CutSpirit;
+                }
+                else if (ContainsAny(line, ["Requires:", "需求:"]) || line.StartsWith("Requires ", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ContainsAny(line, ["Str", "Strength", "力量"]) && TryReadNumberAfter(line, ["Str", "Strength", "力量"], out var rvS))
+                        reqStr = Math.Max(reqStr, (int)Math.Round(rvS));
+                    if (ContainsAny(line, ["Dex", "Dexterity", "敏捷"]) && TryReadNumberAfter(line, ["Dex", "Dexterity", "敏捷"], out var rvD))
+                        reqDex = Math.Max(reqDex, (int)Math.Round(rvD));
+                    if (ContainsAny(line, ["Int", "Intelligence", "智慧", "智力"]) && TryReadNumberAfter(line, ["Int", "Intelligence", "智慧", "智力"], out var rvI))
+                        reqInt = Math.Max(reqInt, (int)Math.Round(rvI));
+                }
+            }
+        }
+
+        // Support gem attribute color hint ("+5 Strength" / "力量輔助" / "智慧輔助" / "敏捷輔助")
+        if (kind == Poe2GemKind.CutSupport && reqStr == 0 && reqDex == 0 && reqInt == 0)
+        {
+            var full = string.Join("\n", sections.SelectMany(s => s));
+            if (ContainsAny(full, ["Strength Support", "力量輔助", "力量辅助"])) reqStr = 5;
+            else if (ContainsAny(full, ["Dexterity Support", "敏捷輔助", "敏捷辅助"])) reqDex = 5;
+            else if (ContainsAny(full, ["Intelligence Support", "智慧輔助", "智力辅助"])) reqInt = 5;
+        }
+
+        return (kind, gemLevel, reqStr, reqDex, reqInt);
     }
 
     private static bool DetectPermanentStatConsumable(Poe2ItemCategory category, string name, string baseType, string rawText)
@@ -734,12 +865,14 @@ public static partial class Poe2ItemTextParser
 
         if (ContainsAny(itemClass, ["Quest", "任務物品", "任务物品"]))
             return (Poe2ItemCategory.QuestItem, null, "QuestItem", false);
+        // Check Gem/Uncut BEFORE Currency because PoE2 Uncut Skill/Support/Spirit Gems carry Rarity: Currency!
+        if (ContainsAny(itemClass, ["Gem", "寶石", "宝石", "Uncut", "未切割", "未銘刻", "未铭刻"])
+            || ContainsAny(combined, ["Uncut Skill Gem", "Uncut Support Gem", "Uncut Spirit Gem", "未切割技能", "未銘刻技能", "未切割輔助", "未銘刻輔助", "未切割精魂", "未銘刻精魂"])
+            || string.Equals(rarity, "Gem", StringComparison.OrdinalIgnoreCase))
+            return (Poe2ItemCategory.Gem, null, "Gem", false);
         if (ContainsAny(itemClass, ["Currency", "通貨", "通货", "Rune", "符文", "Soul Core", "靈魂核心", "灵魂核心", "Essence", "精髓", "Omen", "預兆", "预兆"])
             || string.Equals(rarity, "Currency", StringComparison.OrdinalIgnoreCase))
             return (Poe2ItemCategory.Currency, null, "Currency", false);
-        if (ContainsAny(itemClass, ["Gem", "寶石", "宝石", "Uncut", "未切割"])
-            || string.Equals(rarity, "Gem", StringComparison.OrdinalIgnoreCase))
-            return (Poe2ItemCategory.Gem, null, "Gem", false);
         if (ContainsAny(itemClass, ["Waystone", "換界石", "换界石", "Tablet", "碑牌", "Map", "地圖", "地图"]))
             return (Poe2ItemCategory.Waystone, null, "Waystone", false);
         if (ContainsAny(itemClass, ["Charm", "護符", "护符", "魔符"]))

@@ -131,6 +131,15 @@ public sealed class BuildApi
         return (profile, BuildCurrentCharacterSnapshot(profile, null, null));
     }
 
+    internal (BuildProfile? Profile, BuildStage? Stage, CharacterState? Character) GetActiveStageContext()
+    {
+        var profile = ResolveActiveProfile();
+        if (profile is null) return (null, null, null);
+        var ch = BuildCurrentCharacterSnapshot(profile, null, null);
+        var (stage, _) = ResolveStage(profile, ch.Level, ch.AreaCode);
+        return (profile, stage, ch);
+    }
+
     public bool setProfile(string profileId)
     {
         if (string.IsNullOrWhiteSpace(profileId)) return false;
@@ -268,10 +277,25 @@ public sealed class BuildApi
         var finalKiteHp = (float)ScriptHostContext.OptDouble(overrides, "kiteHpPct", minRange > 0 ? 40 : 32);
         var finalKiteCd = ScriptHostContext.OptInt(overrides, "kiteCooldownMs", 1400);
 
-        _combat.ApplySkillRules($"{profile.Id}:{plan.StageId}", plan.GeneratedRotation, finalMin, finalMax, finalKiteHp, finalKiteCd);
+        // If live HUD skill bar has bound active slots, synchronize rules to the ACTUAL bound keys
+        // so combat never presses empty/unbound slots.
+        var (stage, _) = ResolveStage(profile, ch.Level, ch.AreaCode);
+        var liveBar = _ctx.Snap().ProgressionUi?.SkillBar;
+        var liveRules = liveBar is { Slots.Count: > 0 }
+            ? CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch.Level, liveBar)
+            : null;
+        var effectiveRotation = liveRules is { Count: > 0 }
+            ? liveRules
+            : plan.GeneratedRotation;
 
-        var bindingSummary = string.Join(", ", plan.GeneratedRotation.Select(r => $"{r.Key}={r.Name}({r.Role})"));
-        _ctx.Log($"[BUILD] 已同步战斗技能循环 [{profile.NameZh} / {plan.StageNameZh} Lv{ch.Level}]: {bindingSummary}");
+        if (liveRules is { Count: > 0 })
+            _ctx.CombatSession.LiveSkillBarRotation = liveRules;
+
+        _combat.ApplySkillRules($"{profile.Id}:{plan.StageId}", effectiveRotation, finalMin, finalMax, finalKiteHp, finalKiteCd);
+
+        var bindingSummary = string.Join(", ", effectiveRotation.Select(r => $"{r.Key}={r.Name}({r.Role})"));
+        var syncSrc = liveRules is { Count: > 0 } ? "实机技能栏同步" : "构筑默认";
+        _ctx.Log($"[BUILD] 已同步战斗技能循环 ({syncSrc}) [{profile.NameZh} / {plan.StageNameZh} Lv{ch.Level}]: {bindingSummary}");
         return _combat.getProfile();
     }
 

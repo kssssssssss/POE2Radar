@@ -105,4 +105,5 @@ public interface IScriptRuntime
     void RequestTerrainRefresh() { }
     void ClearClipboard() { }
     string? ReadClipboardText() => null;
+    void SetClipboardText(string text) { }
 }

@@ -93,6 +93,12 @@ if (HasFlag(args, "--probe-passives"))
 if (HasFlag(args, "--probe-inventory"))
     return RunProbeInventory(process, reader);
 
+if (HasFlag(args, "--probe-skills"))
+    return RunProbeSkills(process, reader, TryGetIntArg(args, "--root"));
+
+if (HasFlag(args, "--probe-skills-live"))
+    return RunProbeSkillsLive(process, reader);
+
 if (HasFlag(args, "--probe-boss-diff"))
 {
     var duration = TryGetOptionInt(args, "--duration") ?? 10;
@@ -2929,6 +2935,616 @@ static int RunProbeInventory(ProcessHandle process, MemoryReader reader)
                 for (int i = 0; i < kids.Count; i++)
                     if (hseen.Add(kids[i]))
                         hq.Enqueue((kids[i], d + 1, $"{path}.{i}", curAx, curAy));
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int RunProbeSkills(ProcessHandle process, MemoryReader reader, int? explicitRootIdx)
+{
+    Console.WriteLine("--- Probe Skills Panel (G), Skill Bar HUD, Spirit & Gemcutting UI (read-only) ---");
+    var (slot, igs, ai, lp) = ResolveChain(process, reader);
+    if (slot == 0 || igs == 0) { Console.WriteLine("Not in-game."); return 1; }
+    var live = new Poe2Live(reader, slot);
+    var pName = live.PlayerName(lp);
+    var pLevel = live.PlayerLevel(lp);
+    var area = live.AreaCode(ai);
+    Console.WriteLine($"Player=\"{pName}\" Lv={pLevel} Area={area}");
+
+    if (!reader.TryReadStruct<nint>(igs + Poe2.InGameState.UiRoot, out var uiRoot) || uiRoot == 0) return 1;
+    if (!reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children, out var first)
+        || !reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last)
+        || first == 0 || last <= first) return 1;
+
+    var count = (long)(last - first) / 8;
+    Console.WriteLine($"UiRoot=0x{uiRoot:X16} children={count}");
+
+    string ReadStdW(nint addr)
+    {
+        if (addr == 0) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x10, out var len) || len <= 0 || len > 256) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x18, out var cap) || cap < len || cap > 2048) return "";
+        nint strPtr = cap >= 8 ? (reader.TryReadStruct<nint>(addr, out var p) ? p : 0) : addr;
+        if (strPtr == 0) return "";
+        var s = reader.ReadStringUtf16(strPtr, (int)len);
+        return s.Length > (int)len ? s[..(int)len] : s;
+    }
+    bool IsVis(nint el) => reader.TryReadStruct<uint>(el + Poe2.UiElement.Flags, out var fl) && (fl & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+    List<nint> Children(nint el)
+    {
+        var list = new List<nint>();
+        if (!reader.TryReadStruct<nint>(el + Poe2.UiElement.Children, out var cf)
+            || !reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var cl)
+            || cf == 0 || cl <= cf) return list;
+        var n = (long)(cl - cf) / 8;
+        if (n <= 0 || n > 512) return list;
+        for (long i = 0; i < n; i++)
+            if (reader.TryReadStruct<nint>(cf + (nint)(i * 8), out var c) && c != 0)
+                list.Add(c);
+        return list;
+    }
+
+    void DumpTree(nint root, string rootTag, int maxDepth, int maxNodes, bool visibleOnly, float minAbsY = -99999f)
+    {
+        Console.WriteLine($"\n=== {rootTag} (0x{root:X16}, vis={IsVis(root)}) ===");
+        var q = new Queue<(nint El, int D, string Path, float AbsX, float AbsY, bool AncVis)>();
+        var seen = new HashSet<nint> { root };
+        reader.TryReadStruct<float>(root + Poe2.UiElementTextAndRect.PosX, out var rpx);
+        reader.TryReadStruct<float>(root + Poe2.UiElementTextAndRect.PosY, out var rpy);
+        q.Enqueue((root, 0, rootTag, rpx, rpy, IsVis(root)));
+        int printed = 0;
+        while (q.Count > 0 && printed < maxNodes)
+        {
+            var (el, d, path, ax, ay, ancVis) = q.Dequeue();
+            var vis = IsVis(el);
+            var effVis = ancVis && vis;
+            if (visibleOnly && d > 0 && !vis) continue;
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+            reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+            var curAx = d == 0 ? px : ax + px;
+            var curAy = d == 0 ? py : ay + py;
+            var name = ReadStdW(el + Poe2.UiElement.ElementName);
+            var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+            var kids = Children(el);
+            var yOk = curAy + h >= minAbsY || d <= 2;
+            if (yOk && (d <= 3 || !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(text) || (w >= 20 && h >= 20 && kids.Count == 0)))
+            {
+                Console.WriteLine($"  [{path}] d={d} vis={vis}(eff={effVis}) kids={kids.Count} rel=({px:F0},{py:F0}) abs=({curAx:F0},{curAy:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\" @0x{el:X}");
+                printed++;
+            }
+            if (d < maxDepth)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (seen.Add(kids[i]))
+                        q.Enqueue((kids[i], d + 1, $"{path}.{i}", curAx, curAy, effVis));
+            }
+        }
+    }
+
+    if (explicitRootIdx is { } idx && idx >= 0 && idx < count)
+    {
+        if (reader.TryReadStruct<nint>(first + (nint)(idx * 8), out var targetEl) && targetEl != 0)
+            DumpTree(targetEl, $"UiRoot[{idx}]", maxDepth: 10, maxNodes: 650, visibleOnly: false);
+        return 0;
+    }
+
+    var nearbyHostiles = live.Entities(ai).Count(e => e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && !e.IsFriendly
+        && System.Numerics.Vector2.Distance(e.Grid, live.PlayerGrid(lp) ?? default) <= 65f);
+    var pGrid = live.PlayerGrid(lp) ?? default;
+    var vitals = live.PlayerVitals(lp);
+    Console.WriteLine($"PlayerGrid=({pGrid.X:F1},{pGrid.Y:F1}) Vitals={vitals} NearbyHostiles(65)={nearbyHostiles}");
+
+    // Deep inspect skills_bar (UiRoot[103].10.11) including hidden children (popup skill picker + bound skill flags!)
+    if (count > 103 && reader.TryReadStruct<nint>(first + 103 * 8, out var hudRoot2) && hudRoot2 != 0)
+    {
+        var hKids = Children(hudRoot2);
+        if (hKids.Count > 10)
+        {
+            var hrKids = Children(hKids[10]);
+            // Print all children of HUDRight (103.10) to find Spirit counter / skill bar / popups
+            Console.WriteLine("\n=== UiRoot[103].10 HUDRight direct children ===");
+            for (int hi = 0; hi < hrKids.Count; hi++)
+            {
+                var c = hrKids[hi];
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.PosX, out var cx);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.PosY, out var cy);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.Width, out var cw);
+                reader.TryReadStruct<float>(c + Poe2.UiElementTextAndRect.Height, out var ch);
+                Console.WriteLine($"  [103.10.{hi}] vis={IsVis(c)} kids={Children(c).Count} rel=({cx:F0},{cy:F0}) sz=({cw:F0},{ch:F0}) name=\"{ReadStdW(c + Poe2.UiElement.ElementName)}\" text=\"{ReadStdW(c + Poe2.UiElementTextAndRect.TextStdWString)}\"");
+            }
+            if (hrKids.Count > 11)
+            {
+                var sb = hrKids[11];
+                var sbKids = Children(sb);
+                Console.WriteLine($"\n=== UiRoot[103].10.11 skills_bar (kids={sbKids.Count}) ===");
+                for (int si = 0; si < sbKids.Count; si++)
+                {
+                    var sEl = sbKids[si];
+                    reader.TryReadStruct<float>(sEl + Poe2.UiElementTextAndRect.PosX, out var sx);
+                    reader.TryReadStruct<float>(sEl + Poe2.UiElementTextAndRect.PosY, out var sy);
+                    reader.TryReadStruct<float>(sEl + Poe2.UiElementTextAndRect.Width, out var sw);
+                    reader.TryReadStruct<float>(sEl + Poe2.UiElementTextAndRect.Height, out var sh);
+                    var sk = Children(sEl);
+                    var visBits = string.Join(",", sk.Select((k, ki) => $"{ki}:{(IsVis(k) ? "1" : "0")}"));
+                    // Also read any text inside slot subtree
+                    var slotTexts = new List<string>();
+                    var sq = new Queue<(nint E, int D)>();
+                    sq.Enqueue((sEl, 0));
+                    while (sq.Count > 0 && slotTexts.Count < 8)
+                    {
+                        var (ce, cd) = sq.Dequeue();
+                        var ct = ReadStdW(ce + Poe2.UiElementTextAndRect.TextStdWString);
+                        if (!string.IsNullOrEmpty(ct)) slotTexts.Add($"d{cd}:{ct}");
+                        if (cd < 5) foreach (var ck in Children(ce)) sq.Enqueue((ck, cd + 1));
+                    }
+                    // Scan skill-id / metadata hints on sEl [0x200..0x420]
+                    var ptrHints = new List<string>();
+                    for (int off = 0x200; off <= 0x420; off += 8)
+                    {
+                        if (reader.TryReadStruct<nint>(sEl + off, out var pv) && pv > 0x10000 && pv < 0x7FFFFFFFFFFF)
+                        {
+                            var st = ReadStdW(pv);
+                            if (st.Length is >= 2 and <= 64 && !st.Contains('\0')) ptrHints.Add($"+0x{off:X}->\"{st}\"");
+                        }
+                    }
+                    Console.WriteLine($"  slot[{si,2}] vis={IsVis(sEl)} pos=({sx:F0},{sy:F0}) sz=({sw:F0},{sh:F0}) kids={sk.Count} kidVis=[{visBits}] texts=[{string.Join("|", slotTexts)}] hints=[{string.Join(",", ptrHints.Take(4))}] @0x{sEl:X}");
+                }
+            }
+        }
+    }
+
+    Console.WriteLine("\n=== UiRoot Summary (visible OR skill/gem/spirit/bar/stash related) ===");
+    for (long i = 0; i < count && i < 200; i++)
+    {
+        if (!reader.TryReadStruct<nint>(first + (nint)(i * 8), out var el) || el == 0) continue;
+        var vis = IsVis(el);
+        var name = ReadStdW(el + Poe2.UiElement.ElementName);
+        var text = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString);
+        var kids = Children(el);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+        var interesting = vis
+            || i is >= 45 and <= 65
+            || i is 36 or 37 or 38 or 103
+            || name.Contains("skill", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("gem", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("spirit", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("bar", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("stash", StringComparison.OrdinalIgnoreCase);
+        if (interesting)
+            Console.WriteLine($"  UiRoot[{i,3}] vis={vis} kids={kids.Count} pos=({px:F0},{py:F0}) sz=({w:F0},{h:F0}) name=\"{name}\" text=\"{text}\"");
+    }
+
+    // Dump Skills panels [50], [51] and Gemcut panels [57], [59] if visible (or shallow if hidden)
+    int[] keyPanels = [50, 51, 57, 59];
+    foreach (var pi in keyPanels)
+    {
+        if (pi < count && reader.TryReadStruct<nint>(first + pi * 8, out var pel) && pel != 0)
+        {
+            var vis = IsVis(pel);
+            DumpTree(pel, $"UiRoot[{pi}]", maxDepth: vis ? 8 : 4, maxNodes: vis ? 420 : 80, visibleOnly: vis);
+        }
+    }
+
+    // Dump HUD UiRoot[103] lower skill bar & spirit globe region (absY >= 1100 on 1600p canvas)
+    if (count > 103 && reader.TryReadStruct<nint>(first + 103 * 8, out var hudEl) && hudEl != 0)
+    {
+        DumpTree(hudEl, "UiRoot[103]_SkillBar", maxDepth: 7, maxNodes: 350, visibleOnly: true, minAbsY: 1100f);
+    }
+
+    // Also inspect LocalPlayer Actor component skill list / Spirit vitals if present!
+    var inv = live.ReadInventoryUi(igs);
+    Console.WriteLine($"\n[Inventory] Open={inv.IsInventoryOpen} Gold={inv.Gold} Items={inv.Items.Count} Occupied={inv.OccupiedCells}/{inv.TotalCells}");
+    return 0;
+}
+
+static int RunProbeSkillsLive(ProcessHandle process, MemoryReader reader)
+{
+    Console.WriteLine("--- Probe Skills Panel Rows, Spirit Counter, Skill Picker & Gemcut Controls (read-only) ---");
+    var (slot, igs, ai, lp) = ResolveChain(process, reader);
+    if (slot == 0 || igs == 0) { Console.WriteLine("Not in-game."); return 1; }
+    if (!reader.TryReadStruct<nint>(igs + Poe2.InGameState.UiRoot, out var uiRoot) || uiRoot == 0) return 1;
+    if (!reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children, out var first)
+        || !reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last)
+        || first == 0 || last <= first) return 1;
+    var count = (long)(last - first) / 8;
+
+    string ReadStdW(nint addr)
+    {
+        if (addr == 0) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x10, out var len) || len <= 0 || len > 256) return "";
+        if (!reader.TryReadStruct<long>(addr + 0x18, out var cap) || cap < len || cap > 2048) return "";
+        nint strPtr = cap >= 8 ? (reader.TryReadStruct<nint>(addr, out var p) ? p : 0) : addr;
+        if (strPtr == 0) return "";
+        var s = reader.ReadStringUtf16(strPtr, (int)len);
+        return s.Length > (int)len ? s[..(int)len] : s;
+    }
+    bool IsVis(nint el) => reader.TryReadStruct<uint>(el + Poe2.UiElement.Flags, out var fl) && (fl & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+    List<nint> Children(nint el)
+    {
+        var list = new List<nint>();
+        if (!reader.TryReadStruct<nint>(el + Poe2.UiElement.Children, out var cf)
+            || !reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var cl)
+            || cf == 0 || cl <= cf) return list;
+        var n = (long)(cl - cf) / 8;
+        if (n <= 0 || n > 512) return list;
+        for (long i = 0; i < n; i++)
+            if (reader.TryReadStruct<nint>(cf + (nint)(i * 8), out var c) && c != 0)
+                list.Add(c);
+        return list;
+    }
+    (float X, float Y, float W, float H) Rect(nint el)
+    {
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var px);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var py);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var w);
+        reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var h);
+        return (px, py, w, h);
+    }
+
+    void DumpAllRecursive(nint el, string path, float ax, float ay, int depth, int maxDepth, ref int budget, bool skipInvisible)
+    {
+        if (budget <= 0) return;
+        var vis = IsVis(el);
+        if (skipInvisible && depth > 0 && !vis) return;
+        var (px, py, w, h) = Rect(el);
+        var curAx = depth == 0 ? px : ax + px;
+        var curAy = depth == 0 ? py : ay + py;
+        var nm = ReadStdW(el + Poe2.UiElement.ElementName);
+        var tx = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString).Replace("\r", "").Replace("\n", "\\n");
+        var kids = Children(el);
+        Console.WriteLine($"  [{path}] d={depth} vis={vis} kids={kids.Count} rel=({px:F0},{py:F0}) abs=({curAx:F0},{curAy:F0}) sz=({w:F0},{h:F0}) name=\"{nm}\" text=\"{tx}\"");
+        budget--;
+        if (depth >= maxDepth) return;
+        for (int i = 0; i < kids.Count && budget > 0; i++)
+            DumpAllRecursive(kids[i], $"{path}.{i}", curAx, curAy, depth + 1, maxDepth, ref budget, skipInvisible);
+    }
+
+    // 1) Skills Panel UiRoot[50]: find all VISIBLE rows or rows with a real skill name
+    if (count > 50 && reader.TryReadStruct<nint>(first + 50 * 8, out var p50) && p50 != 0)
+    {
+        Console.WriteLine($"\n=== UiRoot[50] Skills Panel (vis={IsVis(p50)}) ===");
+        var p50r = Rect(p50);
+        // Walk to UiRoot[50].2.0.1.1.0 (row list) and also print all non-row children of [50].2.0
+        var c2 = Children(p50).ElementAtOrDefault(2);
+        var c2r = c2 != 0 ? Rect(c2) : default;
+        var c20 = c2 != 0 ? Children(c2).ElementAtOrDefault(0) : 0;
+        var c20r = c20 != 0 ? Rect(c20) : default;
+        float ax20 = p50r.X + c2r.X + c20r.X, ay20 = p50r.Y + c2r.Y + c20r.Y;
+        var c20Kids = c20 != 0 ? Children(c20) : [];
+        for (int i = 0; i < c20Kids.Count; i++)
+        {
+            var r = Rect(c20Kids[i]);
+            var tx = ReadStdW(c20Kids[i] + Poe2.UiElementTextAndRect.TextStdWString).Replace("\n", "\\n");
+            Console.WriteLine($"  [50.2.0.{i}] vis={IsVis(c20Kids[i])} kids={Children(c20Kids[i]).Count} abs=({ax20 + r.X:F0},{ay20 + r.Y:F0}) sz=({r.W:F0},{r.H:F0}) name=\"{ReadStdW(c20Kids[i] + Poe2.UiElement.ElementName)}\" text=\"{tx}\"");
+        }
+        if (c20Kids.Count > 1)
+        {
+            var scroller = c20Kids[1];
+            var sr = Rect(scroller);
+            float sax = ax20 + sr.X, say = ay20 + sr.Y;
+            var sKids = Children(scroller);
+            for (int si = 0; si < sKids.Count; si++)
+            {
+                var r = Rect(sKids[si]);
+                Console.WriteLine($"  [50.2.0.1.{si}] vis={IsVis(sKids[si])} kids={Children(sKids[si]).Count} abs=({sax + r.X:F0},{say + r.Y:F0}) sz=({r.W:F0},{r.H:F0}) name=\"{ReadStdW(sKids[si] + Poe2.UiElement.ElementName)}\"");
+            }
+            if (sKids.Count > 1)
+            {
+                var k1 = sKids[1];
+                var k1r = Rect(k1);
+                var k1Kids = Children(k1);
+                if (k1Kids.Count > 0)
+                {
+                    var rowContainer = k1Kids[0];
+                    var rcr = Rect(rowContainer);
+                    float baseAx = sax + k1r.X + rcr.X;
+                    float baseAy = say + k1r.Y + rcr.Y;
+                    var rows = Children(rowContainer);
+                    Console.WriteLine($"  RowContainer [50.2.0.1.1.0] vis={IsVis(rowContainer)} abs=({baseAx:F0},{baseAy:F0}) sz=({rcr.W:F0},{rcr.H:F0}) totalRows={rows.Count}");
+                    for (int ri = 0; ri < rows.Count; ri++)
+                    {
+                        var row = rows[ri];
+                        var rVis = IsVis(row);
+                        var rr = Rect(row);
+                        // Check if row is visible OR has a non-empty title at row.0.5
+                        var rk0 = Children(row).ElementAtOrDefault(0);
+                        var titleEl = rk0 != 0 ? Children(rk0).ElementAtOrDefault(5) : 0;
+                        var titleTxt = titleEl != 0 ? ReadStdW(titleEl + Poe2.UiElementTextAndRect.TextStdWString) : "";
+                        if (!rVis && string.IsNullOrEmpty(titleTxt)) continue;
+                        string FindArtPath(nint rootNode)
+                        {
+                            var found = new List<string>();
+                            var q = new Queue<(nint E, int D)>();
+                            q.Enqueue((rootNode, 0));
+                            while (q.Count > 0 && found.Count < 8)
+                            {
+                                var (e, d) = q.Dequeue();
+                                if (reader.TryReadStruct<nint>(e + 0x240, out var p240) && p240 > 0x10000 && p240 < 0x7FFFFFFFFFFF
+                                    && reader.TryReadStruct<nint>(p240 + 0x08, out var sp) && sp > 0x10000 && sp < 0x7FFFFFFFFFFF)
+                                {
+                                    var w = reader.ReadStringUtf16(sp, 96);
+                                    if (w.Contains("Art/", StringComparison.OrdinalIgnoreCase)) found.Add(w);
+                                }
+                                if (d < 4) foreach (var k in Children(e)) q.Enqueue((k, d + 1));
+                            }
+                            return string.Join(" ; ", found);
+                        }
+                        var icon8 = rk0 != 0 ? Children(rk0).ElementAtOrDefault(8) : 0;
+                        var subRow = rk0 != 0 ? Children(Children(rk0).ElementAtOrDefault(1)).ElementAtOrDefault(0) : 0;
+                        var subTitle = subRow != 0 ? ReadStdW(Children(subRow).ElementAtOrDefault(1) + Poe2.UiElementTextAndRect.TextStdWString) : "";
+                        Console.WriteLine($"  [ROW-ICON] row[{ri}] title=\"{titleTxt}\" icon=\"{(icon8 != 0 ? FindArtPath(icon8) : "")}\" | subTitle=\"{subTitle}\" subIcon=\"{(subRow != 0 ? FindArtPath(subRow) : "")}\"");
+                    }
+                    // Also inspect ONE GemCut card in UiRoot[57] and UiRoot[58] completely!
+                    foreach (var gi in new[] { 57, 58, 59 })
+                    {
+                        if (gi >= count || !reader.TryReadStruct<nint>(first + gi * 8, out var gRoot) || gRoot == 0) continue;
+                        var gKids = Children(gRoot);
+                        Console.WriteLine($"\n=== GemCut[{gi}] detailed controls (kids={gKids.Count}) ===");
+                        for (int ci = 0; ci < Math.Min(3, gKids.Count); ci++)
+                        {
+                            int gb = 25;
+                            DumpAllRecursive(gKids[ci], $"g{gi}.{ci}", 0, 0, 0, 4, ref gb, skipInvisible: false);
+                        }
+                        var g3 = gKids.ElementAtOrDefault(3);
+                        var g31 = g3 != 0 ? Children(g3).ElementAtOrDefault(1) : 0;
+                        var g310 = g31 != 0 ? Children(g31).ElementAtOrDefault(0) : 0;
+                        var g3102 = g310 != 0 ? Children(g310).ElementAtOrDefault(2) : 0;
+                        var tiers = g3102 != 0 ? Children(g3102) : [];
+                        Console.WriteLine($"  GemCut[{gi}] tiers={tiers.Count}");
+                        for (int ti = 0; ti < Math.Min(3, tiers.Count); ti++)
+                        {
+                            var tGrid = Children(tiers[ti]).ElementAtOrDefault(2);
+                            var cards = tGrid != 0 ? Children(tGrid) : [];
+                            Console.WriteLine($"    tier[{ti}] vis={IsVis(tiers[ti])} cards={cards.Count}");
+                            if (cards.Count > 0)
+                            {
+                                int cb = 30;
+                                DumpAllRecursive(cards[0], $"g{gi}.t{ti}.c0", 0, 0, 0, 4, ref cb, skipInvisible: false);
+                                // Check icon path on card[0] children
+                                var cKids = Children(cards[0]);
+                                for (int ck = 0; ck < cKids.Count; ck++)
+                                {
+                                    if (reader.TryReadStruct<nint>(cKids[ck] + 0x240, out var p240) && p240 > 0x10000 && p240 < 0x7FFFFFFFFFFF
+                                        && reader.TryReadStruct<nint>(p240 + 0x08, out var sp) && sp > 0x10000 && sp < 0x7FFFFFFFFFFF)
+                                        Console.WriteLine($"      card[0].{ck} icon=\"{reader.ReadStringUtf16(sp, 96)}\"");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Spirit counter & skills_list popup under UiRoot[103]
+    if (count > 103 && reader.TryReadStruct<nint>(first + 103 * 8, out var hud) && hud != 0)
+    {
+        Console.WriteLine("\n=== UiRoot[103] Spirit & Text Elements ===");
+        var q = new Queue<(nint El, string P, float Ax, float Ay, int D)>();
+        var seen = new HashSet<nint> { hud };
+        q.Enqueue((hud, "103", 0, 0, 0));
+        while (q.Count > 0 && seen.Count < 2500)
+        {
+            var (el, p, ax, ay, d) = q.Dequeue();
+            var (px, py, w, h) = Rect(el);
+            var cax = d == 0 ? px : ax + px;
+            var cay = d == 0 ? py : ay + py;
+            var nm = ReadStdW(el + Poe2.UiElement.ElementName);
+            var tx = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString).Replace("\n", "\\n");
+            if (nm.Contains("spirit", StringComparison.OrdinalIgnoreCase)
+                || nm.Contains("skills_list", StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(tx) && (tx.Contains('/') || tx.Contains("精魂") || tx.Contains("Spirit", StringComparison.OrdinalIgnoreCase))))
+            {
+                Console.WriteLine($"  [{p}] vis={IsVis(el)} kids={Children(el).Count} abs=({cax:F0},{cay:F0}) sz=({w:F0},{h:F0}) name=\"{nm}\" text=\"{tx}\"");
+            }
+            if (d < 8)
+            {
+                var ks = Children(el);
+                for (int i = 0; i < ks.Count; i++)
+                    if (seen.Add(ks[i])) q.Enqueue((ks[i], $"{p}.{i}", cax, cay, d + 1));
+            }
+        }
+
+        // Deep dump skills_list (find by name under HUDRight since PoE2 brings it to front z-order when open!)
+        var hr = Children(hud).ElementAtOrDefault(10);
+        if (hr != 0)
+        {
+            var hrr = Rect(hr);
+            nint sl = 0;
+            foreach (var hc in Children(hr))
+            {
+                if (string.Equals(ReadStdW(hc + Poe2.UiElement.ElementName), "skills_list", StringComparison.OrdinalIgnoreCase))
+                {
+                    sl = hc;
+                    break;
+                }
+            }
+            if (sl != 0)
+            {
+                Console.WriteLine($"\n=== HUDRight -> skills_list (vis={IsVis(sl)}) ===");
+                int b = 260;
+                DumpAllRecursive(sl, "skills_list", hrr.X, hrr.Y, 0, 7, ref b, skipInvisible: false);
+            }
+
+            // Scan skills_bar slots [0..7] and skills_list tiles for SkillId / IconPath / Tooltip UiElement pointer!
+            void InspectSkillSlotElement(string tag, nint el)
+            {
+                var buf = new byte[0x580];
+                var got = reader.TryReadBytes(el, buf);
+                if (got < 0x200) return;
+                var findings = new List<string>();
+                // Read key badge text from child 16 if present
+                var kids17 = Children(el);
+                if (kids17.Count > 16)
+                {
+                    var badgeTexts = new List<string>();
+                    var bq = new Queue<(nint E, int D)>();
+                    bq.Enqueue((kids17[16], 0));
+                    while (bq.Count > 0 && badgeTexts.Count < 4)
+                    {
+                        var (ce, cd) = bq.Dequeue();
+                        if (!IsVis(ce)) continue;
+                        var t = ReadStdW(ce + Poe2.UiElementTextAndRect.TextStdWString);
+                        if (!string.IsNullOrEmpty(t)) badgeTexts.Add(t);
+                        if (cd < 4) foreach (var ck in Children(ce)) bq.Enqueue((ck, cd + 1));
+                    }
+                    if (badgeTexts.Count > 0) findings.Add($"badge=\"{string.Join("/", badgeTexts)}\"");
+                }
+                for (int off = 0x180; off + 8 <= got; off += 8)
+                {
+                    var pv = (nint)BitConverter.ToInt64(buf, off);
+                    if (pv < 0x10000 || pv > 0x7FFFFFFFFFFF) continue;
+                    // Check if pv is a Tooltip UiElement (self-ptr at +0x08 == pv)
+                    if (reader.TryReadStruct<nint>(pv + Poe2.UiElement.Self, out var selfP) && selfP == pv && pv != el)
+                    {
+                        var tTexts = new List<string>();
+                        var tq = new Queue<(nint E, int D)>();
+                        var tseen = new HashSet<nint> { pv };
+                        tq.Enqueue((pv, 0));
+                        while (tq.Count > 0 && tseen.Count < 160 && tTexts.Count < 6)
+                        {
+                            var (te, td) = tq.Dequeue();
+                            var tx = ReadStdW(te + Poe2.UiElementTextAndRect.TextStdWString).Replace("\n", "\\n");
+                            if (!string.IsNullOrEmpty(tx) && tx != "Noto Sans CJK TC") tTexts.Add(tx);
+                            if (td < 6) foreach (var tk in Children(te)) if (tseen.Add(tk)) tq.Enqueue((tk, td + 1));
+                        }
+                        if (tTexts.Count > 0)
+                            findings.Add($"Ui@+0x{off:X3}[{string.Join(" | ", tTexts.Take(3))}]");
+                        continue;
+                    }
+                    // Check if pv points directly to a UTF-16 string or a struct with UTF-16 string ptr at +0x00/+0x08/+0x10/+0x18/+0x20
+                    var directW = ReadStdW(el + off);
+                    if (directW.Length >= 3 && !directW.Contains("Noto Sans", StringComparison.Ordinal))
+                        findings.Add($"WStr@+0x{off:X3}=\"{directW}\"");
+                    else
+                    {
+                        var rawW = reader.ReadStringUtf16(pv, 48);
+                        if (rawW.Length >= 4 && rawW.All(ch => ch >= 0x20 && ch < 0xFFFE))
+                            findings.Add($"PtrW@+0x{off:X3}=\"{rawW}\"");
+                        else
+                        {
+                            // Dereference 1 level for Skill / GrantedEffectsPerLevel / Icon DDS path!
+                            for (int sub = 0; sub <= 0x40; sub += 8)
+                            {
+                                if (!reader.TryReadStruct<nint>(pv + sub, out var sp) || sp < 0x10000 || sp > 0x7FFFFFFFFFFF) continue;
+                                var sw = reader.ReadStringUtf16(sp, 48);
+                                if (sw.Length >= 4 && sw.All(ch => ch >= 0x20 && ch < 0xFFFE)
+                                    && (sw.Contains("Art/", StringComparison.OrdinalIgnoreCase) || sw.Contains("Skill", StringComparison.OrdinalIgnoreCase) || sw.Any(c => c > 0x4E00)))
+                                {
+                                    findings.Add($"Deref@+0x{off:X3}+0x{sub:X2}=\"{sw}\"");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Also dump u16/u32 non-zero scalar values at +0x380..+0x4B0
+                var scalars = new List<string>();
+                for (int off = 0x380; off + 4 <= Math.Min(got, 0x4D0); off += 4)
+                {
+                    var v = BitConverter.ToUInt32(buf, off);
+                    if (v is > 0 and < 65536) scalars.Add($"+0x{off:X3}={v}");
+                }
+                Console.WriteLine($"  {tag}: {string.Join("; ", findings.Take(10))} | u32=[{string.Join(",", scalars.Take(12))}]");
+            }
+
+            Console.WriteLine("\n=== SkillBar & SkillsList Internal Struct Inspection ===");
+            var sb = Children(hr).FirstOrDefault(c => string.Equals(ReadStdW(c + Poe2.UiElement.ElementName), "skills_bar", StringComparison.OrdinalIgnoreCase));
+            if (sb != 0)
+            {
+                var sbKids = Children(sb);
+                string[] slotNames = ["LMB", "MMB", "RMB", "Q", "W", "E", "R", "T"];
+                for (int si = 0; si < Math.Min(8, sbKids.Count); si++)
+                    InspectSkillSlotElement($"Bar[{slotNames[si]}]", sbKids[si]);
+            }
+            if (sl != 0)
+            {
+                var sl0 = Children(sl).ElementAtOrDefault(0);
+                var secs = sl0 != 0 ? Children(sl0) : [];
+                for (int sIdx = 0; sIdx < secs.Count; sIdx++)
+                {
+                    var secTitle = ReadStdW(Children(secs[sIdx]).ElementAtOrDefault(0) + Poe2.UiElementTextAndRect.TextStdWString);
+                    var grid = Children(secs[sIdx]).ElementAtOrDefault(1);
+                    var tiles = grid != 0 ? Children(grid) : [];
+                    for (int ti = 0; ti < tiles.Count; ti++)
+                        InspectSkillSlotElement($"List[{secTitle}][{ti}]", tiles[ti]);
+                }
+            }
+        }
+    }
+
+    // 2.5) Dump any visible tooltip text across UiRoot[105..135] (to see skill hover tooltip!)
+    Console.WriteLine("\n=== Visible Tooltips / Popups in UiRoot[105..end] ===");
+    for (long ti = 105; ti < count; ti++)
+    {
+        if (!reader.TryReadStruct<nint>(first + (nint)(ti * 8), out var tel) || tel == 0 || !IsVis(tel)) continue;
+        var tq = new Queue<(nint El, string P, int D)>();
+        var tseen = new HashSet<nint> { tel };
+        tq.Enqueue((tel, $"UiRoot[{ti}]", 0));
+        int tHits = 0;
+        while (tq.Count > 0 && tseen.Count < 400 && tHits < 12)
+        {
+            var (el, p, d) = tq.Dequeue();
+            if (d > 0 && !IsVis(el)) continue;
+            var tx = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString).Replace("\n", "\\n");
+            if (!string.IsNullOrEmpty(tx))
+            {
+                Console.WriteLine($"  [{p}] name=\"{ReadStdW(el + Poe2.UiElement.ElementName)}\" text=\"{tx}\"");
+                tHits++;
+            }
+            if (d < 8)
+            {
+                var ks = Children(el);
+                for (int k = 0; k < ks.Count; k++)
+                    if (tseen.Add(ks[k])) tq.Enqueue((ks[k], $"{p}.{k}", d + 1));
+            }
+        }
+    }
+
+    // 3) Check any newly visible UiRoot panels (tooltips, popups, gemcut)
+    Console.WriteLine("\n=== Visible UiRoot Panels (non-standard) ===");
+    for (long i = 0; i < count && i < 160; i++)
+    {
+        if (!reader.TryReadStruct<nint>(first + (nint)(i * 8), out var el) || el == 0 || !IsVis(el)) continue;
+        if (i is <= 20 or 56 or 103 or 104 or 105 or 108 or 109 or 132 or 135) continue;
+        var (px, py, w, h) = Rect(el);
+        Console.WriteLine($"  UiRoot[{i}] vis=True kids={Children(el).Count} abs=({px:F0},{py:F0}) sz=({w:F0},{h:F0}) name=\"{ReadStdW(el + Poe2.UiElement.ElementName)}\"");
+    }
+
+    // 4) Check UiRoot[57] / [58] / [59] Engrave button or action buttons (search for texts like 銘刻 / 切割 / Engrave)
+    foreach (var gi in new[] { 57, 58, 59 })
+    {
+        if (gi >= count || !reader.TryReadStruct<nint>(first + gi * 8, out var gel) || gel == 0) continue;
+        Console.WriteLine($"\n=== GemCut UiRoot[{gi}] text nodes (vis={IsVis(gel)}) ===");
+        var gq = new Queue<(nint El, string P, float Ax, float Ay, int D)>();
+        var gseen = new HashSet<nint> { gel };
+        gq.Enqueue((gel, $"UiRoot[{gi}]", 0, 0, 0));
+        int hits = 0;
+        while (gq.Count > 0 && gseen.Count < 4000 && hits < 45)
+        {
+            var (el, p, ax, ay, d) = gq.Dequeue();
+            var (px, py, w, h) = Rect(el);
+            var cax = d == 0 ? px : ax + px;
+            var cay = d == 0 ? py : ay + py;
+            var nm = ReadStdW(el + Poe2.UiElement.ElementName);
+            var tx = ReadStdW(el + Poe2.UiElementTextAndRect.TextStdWString).Replace("\n", "\\n");
+            if (!string.IsNullOrEmpty(tx) && tx.Length <= 40 && !tx.StartsWith("I") && !tx.StartsWith("V") && !tx.StartsWith("X"))
+            {
+                Console.WriteLine($"  [{p}] vis={IsVis(el)} abs=({cax:F0},{cay:F0}) sz=({w:F0},{h:F0}) name=\"{nm}\" text=\"{tx}\"");
+                hits++;
+            }
+            if (d < 8)
+            {
+                var ks = Children(el);
+                for (int i = 0; i < ks.Count; i++)
+                    if (gseen.Add(ks[i])) gq.Enqueue((ks[i], $"{p}.{i}", cax, cay, d + 1));
             }
         }
     }

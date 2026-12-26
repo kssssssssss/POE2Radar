@@ -33,7 +33,10 @@ public sealed class MissionApi
         "Identify Items|Identify|鑑定物品|鉴定物品|鑑定|鉴定";
     private const ushort TownPortalVk = 0x54; // 'T' (hotkey fallback when HUD button unavailable)
     private const ushort InventoryKeyVk = 0x49; // 'I'
+    private const ushort SkillsKeyVk = 0x47; // 'G'
+    private const ushort KeyA = 0x41; // 'A'
     private const ushort CopyKeyVk = 0x43; // 'C'
+    private const ushort PasteKeyVk = 0x56; // 'V'
     private const ushort LeftShiftVk = 0xA0; // VK_LSHIFT
     private const ushort LeftControlVk = 0xA2; // VK_LCONTROL
     private const ushort EscapeVk = 0x1B; // VK_ESCAPE
@@ -873,16 +876,40 @@ public sealed class MissionApi
         int? occupiedCellsWhileOpen = null;
         List<(int ScreenX, int ScreenY)>? scannedSellTargets = null;
         List<(int ScreenX, int ScreenY)>? scannedStashTargets = null;
+        var phaseBSawGems = false;
         if (identifyAndEquip && !_ctx.DryRun)
         {
             TryIdentifyAndEquipInTown(
                 out identifiedCount, out equippedCount, out consumedCount, out craftedCount,
-                out scannedSellTargets, out scannedStashTargets, out var phaseBOccupied, out var needsScrollBuyInPhaseC);
+                out scannedSellTargets, out scannedStashTargets, out var phaseBOccupied, out var needsScrollBuyInPhaseC,
+                out phaseBSawGems);
             if (phaseBOccupied.HasValue)
                 occupiedCellsWhileOpen = phaseBOccupied;
             if (needsScrollBuyInPhaseC)
             {
                 scannedSellTargets = null; // Defer selling until Phase C buys Scrolls of Wisdom from vendor, identifies & equips!
+                scannedStashTargets = null;
+            }
+        }
+
+        // ── Phase B.2: Engrave uncut gems, equip cut skills & socket supports BEFORE stashing spare gems ──
+        var prepareCombatInTown = ScriptHostContext.OptBool(opts, "prepareCombat", true);
+        if (prepareCombatInTown && phaseBSawGems && !_ctx.DryRun)
+        {
+            var prepGemRes = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = false,
+                ["manageGems"] = true,
+                ["allocateSpirit"] = false,
+                ["bindSkillBar"] = false,
+                ["syncCombat"] = false,
+                ["requireSafe"] = false,
+            });
+            if (ReadIntProp(prepGemRes, "gemsEngraved") > 0
+                || ReadIntProp(prepGemRes, "skillsEquipped") > 0
+                || ReadIntProp(prepGemRes, "supportsSocketed") > 0)
+            {
+                // Re-filter stash targets so slots consumed by gem engraving/socketing are not clicked blindly
                 scannedStashTargets = null;
             }
         }
@@ -957,7 +984,7 @@ public sealed class MissionApi
                             _ctx.Sleep(75);
                         TryIdentifyAndEquipInTown(
                             out var cId, out var cEq, out var cCons, out var cCraft, out scannedSellTargets,
-                            out var phaseCStashTargets, out var phaseCOccupied, out _,
+                            out var phaseCStashTargets, out var phaseCOccupied, out _, out _,
                             allowEquipAndCraft: true,
                             allowVendorScrollBuy: true);
                         identifiedCount += cId;
@@ -1077,9 +1104,24 @@ public sealed class MissionApi
             _loot.clearBlacklist();
         }
 
-        // Opportunity check: allocate unspent passives while safely in town
-        if (ShouldAttemptPassivesNow())
+        // Opportunity check: allocate passives, unused Spirit (e.g. from newly equipped Sceptre),
+        // and bind any newly unlocked/equipped skills onto the skill bar while safely in town!
+        if (prepareCombatInTown && !_ctx.DryRun)
+        {
+            prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = ShouldAttemptPassivesNow(),
+                ["manageGems"] = false,
+                ["allocateSpirit"] = true,
+                ["bindSkillBar"] = true,
+                ["syncCombat"] = true,
+                ["requireSafe"] = false,
+            });
+        }
+        else if (ShouldAttemptPassivesNow())
+        {
             TryRunPassivesOncePerState();
+        }
 
         // ── Phase D: Return to the field zone via own Town Portal ──
         var returned = startedInTown;
@@ -1286,6 +1328,7 @@ public sealed class MissionApi
         out List<(int ScreenX, int ScreenY)>? scannedStashTargets,
         out int? observedOccupiedCells,
         out bool needsScrollBuyInPhaseC,
+        out bool hasBagGems,
         bool allowEquipAndCraft = true,
         bool allowVendorScrollBuy = false)
     {
@@ -1297,6 +1340,7 @@ public sealed class MissionApi
         scannedStashTargets = null;
         observedOccupiedCells = null;
         needsScrollBuyInPhaseC = false;
+        hasBagGems = false;
 
         // 1) Free mass-identification via The Hooded One when available in town (only before opening Vendor)
         var usedHoodedOne = !allowVendorScrollBuy && allowEquipAndCraft && TryIdentifyAllWithHoodedOne();
@@ -1592,6 +1636,8 @@ public sealed class MissionApi
             foreach (var entry in entries)
             {
                 if (entry.IsNowEmpty || entry.Parsed is null) continue;
+                if (entry.Parsed.Category == Poe2ItemCategory.Gem)
+                    hasBagGems = true;
                 if (entry.KeepForStash || entry.Parsed.IsStashCandidate)
                     scannedStashTargets.Add((entry.ScreenX, entry.ScreenY));
                 else if (entry.Parsed.IsSellableGear)
@@ -2156,13 +2202,677 @@ public sealed class MissionApi
     {
         if (_ctx.DryRun || _player.isDead() || _world.inHazard())
             return;
-        if (!_build.hasUnspentPassives())
-            return;
         var inTown = _game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
         if (!inTown && _world.findMonsters(38.0).Length > 0)
             return;
-        _ctx.Log($"[MISSION][LEVEL-UP] 检测到未分配天赋点 ({caller})，安全自动加点");
-        TryRunPassivesOncePerState();
+
+        if (_build.hasUnspentPassives())
+        {
+            _ctx.Log($"[MISSION][LEVEL-UP] 检测到未分配天赋点 ({caller})，安全自动加点");
+            TryRunPassivesOncePerState();
+        }
+
+        // Also check lightweight memory-only combat readiness (unused Spirit >= 20 or unbound skill bar)
+        if (HasLightweightCombatPrepNeed())
+        {
+            _ctx.Log($"[MISSION][PREP] 检测到未分配精魂或未上栏技能 ({caller})，执行战备同步");
+            prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = false,
+                ["manageGems"] = inTown,
+                ["allocateSpirit"] = true,
+                ["bindSkillBar"] = true,
+                ["syncCombat"] = true,
+                ["requireSafe"] = !inTown,
+            });
+        }
+    }
+
+    private bool HasLightweightCombatPrepNeed()
+    {
+        var (profile, stage, ch) = _build.GetActiveStageContext();
+        if (profile is null || stage is null || ch is null) return false;
+        var prog = _ctx.Snap().ProgressionUi;
+        if (prog is null) return false;
+        if (CombatPrepPlanner.PlanSpiritAllocation(profile, stage, prog.SkillsPanel).Count > 0)
+            return true;
+        if (CombatPrepPlanner.PlanSkillBarBindings(profile, stage, ch.Level, prog.SkillsPanel, prog.SkillBar).Count > 0)
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Idempotent closed-loop combat preparation pipeline:
+    /// (1) allocate available passives,
+    /// (2) engrave Uncut Skill/Spirit/Support Gems via UiRoot[57/58/59] and socket cut Skill/Support Gems into UiRoot[50],
+    /// (3) allocate unused Spirit to persistent minions via UiRoot[50] '+' buttons,
+    /// (4) bind usable equipped active/command skills onto HUD skill bar Q/W/E/R/T/RMB (never touching LMB),
+    /// (5) synchronize UnifiedCombatService skill rules with the live bound skill bar.
+    /// </summary>
+    public object prepareCombat(IDictionary<string, object?>? opts = null)
+    {
+        if (!_ctx.AllowSideEffect("mission.prepareCombat", "passives + gem cut/socket + spirit + skill bar bind"))
+            return new { ok = true, passivesAllocated = 0, gemsEngraved = 0, skillsEquipped = 0, supportsSocketed = 0, spiritAllocated = 0, skillsBound = 0, reason = "dry_run_preview" };
+
+        _ctx.SetStep("[Mission] 战备整理 (天赋/宝石/精魂/技能栏)");
+
+        var requireSafe = ScriptHostContext.OptBool(opts, "requireSafe", true);
+        var doPassives = ScriptHostContext.OptBool(opts, "allocatePassives", true);
+        var doGems = ScriptHostContext.OptBool(opts, "manageGems", true);
+        var doSpirit = ScriptHostContext.OptBool(opts, "allocateSpirit", true);
+        var doBindBar = ScriptHostContext.OptBool(opts, "bindSkillBar", true);
+        var doSyncCombat = ScriptHostContext.OptBool(opts, "syncCombat", true);
+
+        if (_player.isDead() || _world.inHazard())
+            return new { ok = false, passivesAllocated = 0, gemsEngraved = 0, skillsEquipped = 0, supportsSocketed = 0, spiritAllocated = 0, skillsBound = 0, reason = "unsafe_state" };
+
+        var inTown = _game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+        if (requireSafe && !inTown && _world.findMonsters(32.0).Length > 0)
+            return new { ok = false, passivesAllocated = 0, gemsEngraved = 0, skillsEquipped = 0, supportsSocketed = 0, spiritAllocated = 0, skillsBound = 0, reason = "hostiles_nearby" };
+
+        var (profile, stage, baseChar) = _build.GetActiveStageContext();
+        if (profile is null || stage is null || baseChar is null)
+            return new { ok = false, passivesAllocated = 0, gemsEngraved = 0, skillsEquipped = 0, supportsSocketed = 0, spiritAllocated = 0, skillsBound = 0, reason = "no_build_profile" };
+
+        int passivesAllocated = 0;
+        int gemsEngraved = 0;
+        int skillsEquipped = 0;
+        int supportsSocketed = 0;
+        int spiritAllocated = 0;
+        int skillsBound = 0;
+
+        // ── 1) Passives ──
+        if (doPassives && _build.hasUnspentPassives())
+        {
+            var pRes = TryRunPassivesOncePerState();
+            passivesAllocated = ReadIntProp(pRes, "allocatedCount");
+        }
+
+        // ── 2) Bag Gem Engraving + Cut Skill Equipping + Cut Support Socketing ──
+        if (doGems)
+        {
+            TryManageBagGemsClosedLoop(profile, stage, baseChar.Level, ref gemsEngraved, ref skillsEquipped, ref supportsSocketed);
+        }
+
+        // ── 3) Unused Spirit -> Persistent Minion '+' Allocation ──
+        if (doSpirit)
+        {
+            spiritAllocated = TryAllocateUnusedSpiritClosedLoop(profile, stage);
+        }
+
+        // Ensure all modal panels (G / I / GemCut) are cleanly closed before clicking the HUD skill bar
+        CloseCombatPrepPanelsCleanly();
+
+        // ── 4) Skill Bar Binding (Q/W/E/R/T/RMB, NEVER LMB) ──
+        if (doBindBar)
+        {
+            skillsBound = TryBindSkillBarClosedLoop(profile, stage, baseChar.Level);
+        }
+
+        // ── 5) Sync UnifiedCombatService to actual live bound skill bar ──
+        if (doSyncCombat)
+        {
+            _build.applyRecommendedCombat();
+        }
+
+        var finalProg = _ctx.Snap().ProgressionUi;
+        var spiritAvail = finalProg?.SkillsPanel?.SpiritAvailable ?? 0;
+        var spiritMax = finalProg?.SkillsPanel?.SpiritMax ?? 0;
+        var boundSummary = finalProg?.SkillBar is { Slots.Count: > 0 } sb
+            ? string.Join(", ", sb.Slots.Where(s => s.IsBound && !string.Equals(s.KeyName, "LMB", StringComparison.OrdinalIgnoreCase))
+                .Select(s => $"{s.KeyName}={SkillAliasCatalog.ExtractIconStem(s.IconPath)}"))
+            : "";
+
+        _ctx.Log($"[MISSION][PREP] 战备完成: 天赋+{passivesAllocated}, 铭刻+{gemsEngraved}, 装备技能+{skillsEquipped}, 嵌入辅助+{supportsSocketed}, 精魂召唤+{spiritAllocated} (剩{spiritAvail}/{spiritMax}), 绑定技能栏+{skillsBound} [{boundSummary}]");
+        return new
+        {
+            ok = true,
+            passivesAllocated,
+            gemsEngraved,
+            skillsEquipped,
+            supportsSocketed,
+            spiritAllocated,
+            skillsBound,
+            spiritAvailable = spiritAvail,
+            spiritMax,
+            boundSummary,
+            reason = "completed",
+        };
+    }
+
+    private (int Sx, int Sy) CanvasRectToScreenPixel(ScriptGameSnapshot snap, Poe2Live.UiRect rect, float canvasHeight)
+    {
+        var winW = Math.Max(800, snap.WindowWidth);
+        var winH = Math.Max(600, snap.WindowHeight);
+        var (px, py) = Poe2Live.UiRectToClientPixel(rect, winW, winH, canvasHeight);
+        return (snap.WindowX + px, snap.WindowY + py);
+    }
+
+    private void CloseCombatPrepPanelsCleanly()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            var snap = _ctx.Snap();
+            var prog = snap.ProgressionUi;
+            var invOpen = snap.InventoryUi?.IsInventoryOpen == true;
+            var skOpen = prog?.IsSkillsPanelOpen == true || prog?.SkillsPanel?.IsOpen == true;
+            var gcOpen = prog?.IsGemCutPanelOpen == true || prog?.GemCutting?.IsOpen == true;
+            var pickerOpen = prog?.SkillBar?.IsPickerOpen == true;
+            if (!invOpen && !skOpen && !gcOpen && !pickerOpen)
+                break;
+            if (TapUiKey(EscapeVk, 35, "mission.prepareCombat.close_panels"))
+                _ctx.Sleep(180);
+        }
+    }
+
+    private List<BagGemCandidate> ScanBagGemsWhileInventoryOpen()
+    {
+        var result = new List<BagGemCandidate>();
+        var snap = _ctx.Snap();
+        var inv = snap.InventoryUi;
+        if (inv is null || !inv.IsInventoryOpen || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            return result;
+
+        var ch = inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600f;
+        var scale = snap.WindowHeight / (double)ch;
+        var winW = Math.Max(800, snap.WindowWidth);
+        var winH = Math.Max(600, snap.WindowHeight);
+
+        for (int i = 0; i < inv.Items.Count; i++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            var it = inv.Items[i];
+            var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+            var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+            var raw = TryCopyItemTextAt(sx, sy);
+            var parsed = Poe2ItemTextParser.Parse(raw);
+            if (parsed is { Category: Poe2ItemCategory.Gem } && parsed.GemKind != Poe2GemKind.None)
+                result.Add(new BagGemCandidate(i, sx, sy, parsed));
+        }
+        return result;
+    }
+
+    private void TryManageBagGemsClosedLoop(
+        BuildProfile profile,
+        BuildStage stage,
+        int charLevel,
+        ref int gemsEngraved,
+        ref int skillsEquipped,
+        ref int supportsSocketed)
+    {
+        var openedInv = false;
+        var openedSkills = false;
+        try
+        {
+            if (_ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+            {
+                _ctx.DismissBlockingModalIfOpen("mission.prepareCombat.pre_inv");
+                if (!TapUiKey(InventoryKeyVk, 50, "mission.prepareCombat.open_inventory"))
+                    return;
+                openedInv = true;
+                var waitInv = _ctx.Clock.UtcNow.AddMilliseconds(950);
+                while (_ctx.Clock.UtcNow < waitInv && _ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+                    _ctx.Sleep(85);
+            }
+            if (_ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+                return;
+
+            var bagGems = ScanBagGemsWhileInventoryOpen();
+            if (bagGems.Count == 0)
+                return;
+
+            // 2a) Uncut Skill / Spirit / Support Gem Engraving (UiRoot[57/58/59])
+            var cutPlan = CombatPrepPlanner.PlanUncutGemEngraving(
+                profile, stage, charLevel, _ctx.Snap().ProgressionUi?.SkillsPanel, bagGems);
+            var bagByIdx = bagGems.ToDictionary(b => b.BagIndex);
+
+            foreach (var step in cutPlan)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                if (!bagByIdx.TryGetValue(step.BagIndex, out var bg)) continue;
+                if (!_ctx.EnsureInputReady($"mission.engrave({step.TargetGemId})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                _ctx.Log($"[MISSION][GEM-CUT] {step.ReasonZh}");
+                _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
+
+                var waitCut = _ctx.Clock.UtcNow.AddMilliseconds(950);
+                while (_ctx.Clock.UtcNow < waitCut && _ctx.Snap().ProgressionUi?.GemCutting?.IsOpen != true)
+                    _ctx.Sleep(75);
+
+                var gcSnap = _ctx.Snap();
+                var gc = gcSnap.ProgressionUi?.GemCutting;
+                if (gc is not { IsOpen: true })
+                {
+                    _ctx.Log($"[MISSION][GEM-CUT] 右键 \"{bg.Parsed.Name}\" 后未检测到宝石切割面板打开，跳过");
+                    continue;
+                }
+
+                // Switch to "All Gems" or "All Valid" tab if target card is not yet listed
+                var card = CombatPrepPlanner.MatchGemCutCard(gc.Cards, step);
+                if (card is null)
+                {
+                    var tabRect = gc.AllGemsTabRect ?? gc.AllValidTabRect;
+                    if (tabRect is { IsValid: true })
+                    {
+                        var (tx, ty) = CanvasRectToScreenPixel(gcSnap, tabRect.Value, gc.CanvasHeight);
+                        _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(240);
+                        gcSnap = _ctx.Snap();
+                        gc = gcSnap.ProgressionUi?.GemCutting;
+                        if (gc is { IsOpen: true })
+                            card = CombatPrepPlanner.MatchGemCutCard(gc.Cards, step);
+                    }
+                }
+
+                // Use search box to bring off-screen or hidden cards to the top of viewport
+                if (gc is { IsOpen: true, SearchBoxRect: { IsValid: true } searchRect }
+                    && (card is null || card.Rect.AbsY < 205f || card.Rect.AbsY + card.Rect.Height > 1330f))
+                {
+                    var query = card?.Name ?? step.MatchAliases.FirstOrDefault() ?? step.TargetNameEn;
+                    var (qx, qy) = CanvasRectToScreenPixel(gcSnap, searchRect, gc.CanvasHeight);
+                    _ctx.EffectiveInput.MouseClick(qx, qy, MouseButton.Left, 35, _ctx.CancellationToken);
+                    _ctx.Sleep(60);
+                    PasteTextIntoFocusedInput(query);
+                    _ctx.Sleep(240);
+                    gcSnap = _ctx.Snap();
+                    gc = gcSnap.ProgressionUi?.GemCutting;
+                    if (gc is { IsOpen: true })
+                        card = CombatPrepPlanner.MatchGemCutCard(gc.Cards, step);
+                }
+
+                if (gc is { IsOpen: true } && card is not null)
+                {
+                    var (cx, cy) = CanvasRectToScreenPixel(gcSnap, card.Rect, gc.CanvasHeight);
+                    _ctx.EffectiveInput.MouseMove(cx, cy);
+                    _ctx.Sleep(35);
+                    _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
+                    _ctx.Sleep(220);
+
+                    gcSnap = _ctx.Snap();
+                    gc = gcSnap.ProgressionUi?.GemCutting;
+                    if (gc is { IsOpen: true })
+                    {
+                        if (gc.EngraveButtonRect is { IsValid: true } engRect)
+                        {
+                            var (ex, ey) = CanvasRectToScreenPixel(gcSnap, engRect, gc.CanvasHeight);
+                            _ctx.EffectiveInput.MouseClick(ex, ey, MouseButton.Left, 45, _ctx.CancellationToken);
+                        }
+                        else
+                        {
+                            // Double-click fallback on selected card
+                            _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
+                        }
+                    }
+
+                    var waitClose = _ctx.Clock.UtcNow.AddMilliseconds(950);
+                    while (_ctx.Clock.UtcNow < waitClose && _ctx.Snap().ProgressionUi?.GemCutting?.IsOpen == true)
+                        _ctx.Sleep(80);
+                }
+
+                // Dismiss GemCut panel cleanly if still open
+                if (_ctx.Snap().ProgressionUi?.GemCutting?.IsOpen == true)
+                {
+                    TapUiKey(EscapeVk, 35, "mission.prepareCombat.close_gemcut");
+                    _ctx.Sleep(180);
+                }
+
+                // Closed-loop verify: bag slot changed from Uncut -> Cut (or consumed for upgrade)
+                if (_ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+                {
+                    TapUiKey(InventoryKeyVk, 50, "mission.prepareCombat.reopen_inv_post_cut");
+                    _ctx.Sleep(240);
+                }
+                var afterRaw = TryCopyItemTextAt(bg.ScreenX, bg.ScreenY);
+                var afterParsed = Poe2ItemTextParser.Parse(afterRaw);
+                if (afterParsed is null || !afterParsed.IsUncutGem)
+                {
+                    gemsEngraved++;
+                    _ctx.Log($"[MISSION][GEM-CUT] 铭刻成功: \"{step.TargetNameEn}\" (背包格现状: {afterParsed?.Name ?? "已消耗/升级"})");
+                }
+            }
+
+            // Re-scan bag gems after engraving so newly cut Skill/Spirit/Support gems get socketed immediately!
+            if (gemsEngraved > 0)
+                bagGems = ScanBagGemsWhileInventoryOpen();
+
+            // 2b) Check whether we need Skills panel (G) open for Cut Skill Equip or Cut Support Socketing
+            var curSkillsPanel = _ctx.Snap().ProgressionUi?.SkillsPanel;
+            var equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
+            var supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, bagGems);
+
+            if (equipPlan.Count == 0 && supportPlan.Count == 0)
+                return;
+
+            // Open Skills panel (G) on the left while Inventory (I) stays open on the right
+            if (_ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+            {
+                if (!TapUiKey(SkillsKeyVk, 50, "mission.prepareCombat.open_skills"))
+                    return;
+                openedSkills = true;
+                var waitSk = _ctx.Clock.UtcNow.AddMilliseconds(900);
+                while (_ctx.Clock.UtcNow < waitSk && _ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+                    _ctx.Sleep(80);
+            }
+            if (_ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+                return;
+
+            // Re-plan using fresh open SkillsPanel coordinates
+            var openSnap = _ctx.Snap();
+            curSkillsPanel = openSnap.ProgressionUi?.SkillsPanel;
+            bagByIdx = bagGems.ToDictionary(b => b.BagIndex);
+            equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
+
+            // Equip Cut Skill / Spirit Gems into empty G rows
+            foreach (var eq in equipPlan)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                if (!bagByIdx.TryGetValue(eq.BagIndex, out var bg)) continue;
+                if (!_ctx.EnsureInputReady($"mission.equip_gem({eq.GemName})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                var snapNow = _ctx.Snap();
+                var sp = snapNow.ProgressionUi?.SkillsPanel;
+                var rowsBefore = sp?.Rows.Count ?? 0;
+                var ch = sp?.CanvasHeight ?? 1600f;
+                var (tx, ty) = CanvasRectToScreenPixel(snapNow, eq.TargetEmptySlotRect, ch);
+
+                _ctx.Log($"[MISSION][GEM-EQUIP] {eq.ReasonZh}");
+                _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(95);
+                _ctx.EffectiveInput.MouseMove(tx, ty);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(180);
+
+                var rowsAfter = _ctx.Snap().ProgressionUi?.SkillsPanel?.Rows.Count ?? rowsBefore;
+                var bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bg.ScreenX, bg.ScreenY));
+                if (rowsAfter > rowsBefore || bagAfter is null)
+                {
+                    skillsEquipped++;
+                    bagByIdx.Remove(eq.BagIndex);
+                    _ctx.Log($"[MISSION][GEM-EQUIP] 已装备技能宝石 \"{eq.GemName}\" (技能栏行数 {rowsBefore}->{rowsAfter})");
+                }
+                else
+                {
+                    // Return gem cleanly to its bag cell if rejected (never leave item on cursor)
+                    _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                    _ctx.Sleep(100);
+                }
+            }
+
+            // Re-read SkillsPanel (includes newly equipped skills!) and socket Cut Support Gems
+            var remainingGems = bagByIdx.Values.ToList();
+            openSnap = _ctx.Snap();
+            curSkillsPanel = openSnap.ProgressionUi?.SkillsPanel;
+            supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, remainingGems);
+
+            foreach (var spStep in supportPlan)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                if (!bagByIdx.TryGetValue(spStep.BagIndex, out var bg)) continue;
+                if (!_ctx.EnsureInputReady($"mission.socket_support({spStep.SupportName})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                var snapNow = _ctx.Snap();
+                var skPanel = snapNow.ProgressionUi?.SkillsPanel;
+                var ch = skPanel?.CanvasHeight ?? 1600f;
+                var (tx, ty) = CanvasRectToScreenPixel(snapNow, spStep.TargetSocketRect, ch);
+
+                _ctx.Log($"[MISSION][SUPPORT] {spStep.ReasonZh}");
+                _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(95);
+                _ctx.EffectiveInput.MouseMove(tx, ty);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(180);
+
+                var bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bg.ScreenX, bg.ScreenY));
+                var socketNowOccupied = _ctx.Snap().ProgressionUi?.SkillsPanel?.Rows
+                    .FirstOrDefault(r => r.RowIndex == spStep.TargetRowIndex)?
+                    .SupportSockets.FirstOrDefault(s => s.SocketIndex == spStep.TargetSocketIndex)?.IsOccupied == true;
+
+                if (socketNowOccupied || bagAfter is null || !string.Equals(bagAfter.Name, bg.Parsed.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    supportsSocketed++;
+                    bagByIdx.Remove(spStep.BagIndex);
+                    _ctx.Log($"[MISSION][SUPPORT] 已嵌入辅助宝石 \"{spStep.SupportName}\" -> \"{spStep.TargetSkillTitle}\"");
+                }
+                else
+                {
+                    // Game rejected support (incompatible tags/cap) -> drop safely back in bag cell
+                    _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                    _ctx.Sleep(110);
+                    _ctx.Log($"[MISSION][SUPPORT] 辅助宝石 \"{spStep.SupportName}\" 与 \"{spStep.TargetSkillTitle}\" 不兼容或属性容量不足，已安全放回背包");
+                }
+            }
+        }
+        finally
+        {
+            if (openedSkills || openedInv)
+                CloseCombatPrepPanelsCleanly();
+        }
+    }
+
+    private int TryAllocateUnusedSpiritClosedLoop(BuildProfile profile, BuildStage stage)
+    {
+        var initialPlan = CombatPrepPlanner.PlanSpiritAllocation(profile, stage, _ctx.Snap().ProgressionUi?.SkillsPanel);
+        if (initialPlan.Count == 0)
+            return 0;
+
+        var openedSkills = false;
+        int allocated = 0;
+        try
+        {
+            if (_ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+            {
+                _ctx.DismissBlockingModalIfOpen("mission.prepareCombat.pre_spirit");
+                if (!TapUiKey(SkillsKeyVk, 50, "mission.prepareCombat.open_skills_spirit"))
+                    return 0;
+                openedSkills = true;
+                var waitSk = _ctx.Clock.UtcNow.AddMilliseconds(900);
+                while (_ctx.Clock.UtcNow < waitSk && _ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+                    _ctx.Sleep(80);
+            }
+            if (_ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+                return 0;
+
+            int totalClicks = 0;
+            const int maxClicks = 8;
+            var exhaustedRows = new HashSet<int>();
+
+            while (totalClicks < maxClicks)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var snap = _ctx.Snap();
+                var sp = snap.ProgressionUi?.SkillsPanel;
+                var steps = CombatPrepPlanner.PlanSpiritAllocation(profile, stage, sp);
+                var next = steps.FirstOrDefault(s => !exhaustedRows.Contains(s.RowIndex));
+                if (next is null || sp is null)
+                    break;
+
+                if (!_ctx.EnsureInputReady($"mission.spirit_plus({next.SkillTitle})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                var beforeCount = next.CurrentCount;
+                var beforeSpirit = sp.SpiritAvailable;
+                var (px, py) = CanvasRectToScreenPixel(snap, next.PlusButtonRect, sp.CanvasHeight);
+
+                _ctx.Log($"[MISSION][SPIRIT] {next.ReasonZh}");
+                _ctx.EffectiveInput.MouseMove(px, py);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(px, py, MouseButton.Left, 45, _ctx.CancellationToken);
+                totalClicks++;
+
+                var increased = false;
+                var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(420);
+                while (_ctx.Clock.UtcNow < waitUntil)
+                {
+                    _ctx.Sleep(70);
+                    var afterSp = _ctx.Snap().ProgressionUi?.SkillsPanel;
+                    var afterRow = afterSp?.Rows.FirstOrDefault(r => r.RowIndex == next.RowIndex);
+                    if ((afterRow is not null && afterRow.MinionCount > beforeCount)
+                        || (afterSp is not null && afterSp.SpiritAvailable < beforeSpirit))
+                    {
+                        increased = true;
+                        allocated++;
+                        _ctx.Log($"[MISSION][SPIRIT] 召唤物 \"{next.SkillTitle}\" 数量 {beforeCount}->{afterRow?.MinionCount ?? beforeCount + 1} (剩余精魂 {afterSp?.SpiritAvailable ?? 0}/{afterSp?.SpiritMax ?? sp.SpiritMax})");
+                        break;
+                    }
+                }
+
+                if (!increased)
+                {
+                    // Remaining Spirit is below this minion's unit cost; mark row exhausted and check cheaper rows
+                    exhaustedRows.Add(next.RowIndex);
+                }
+            }
+        }
+        finally
+        {
+            if (openedSkills)
+                CloseCombatPrepPanelsCleanly();
+        }
+        return allocated;
+    }
+
+    private int TryBindSkillBarClosedLoop(BuildProfile profile, BuildStage stage, int charLevel)
+    {
+        var snap = _ctx.Snap();
+        var prog = snap.ProgressionUi;
+        if (prog?.SkillBar is not { Slots.Count: >= 4 })
+            return 0;
+
+        var plan = CombatPrepPlanner.PlanSkillBarBindings(profile, stage, charLevel, prog.SkillsPanel, prog.SkillBar);
+        if (plan.Count == 0)
+            return 0;
+
+        int bound = 0;
+        foreach (var step in plan)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            if (string.Equals(step.TargetKey, "LMB", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!_ctx.EnsureInputReady($"mission.bind_skill({step.TargetKey}={step.DesiredSkillName})", needsMouse: true, allowModalOverlay: true))
+                break;
+
+            snap = _ctx.Snap();
+            var sb = snap.ProgressionUi?.SkillBar;
+            if (sb is { IsPickerOpen: true })
+            {
+                TapUiKey(EscapeVk, 35, "mission.bind_skill.close_stale_picker");
+                var waitCloseStale = _ctx.Clock.UtcNow.AddMilliseconds(450);
+                while (_ctx.Clock.UtcNow < waitCloseStale && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
+                    _ctx.Sleep(55);
+                _ctx.Sleep(90);
+                snap = _ctx.Snap();
+                sb = snap.ProgressionUi?.SkillBar;
+            }
+            var curSlot = sb?.Slots.FirstOrDefault(s => string.Equals(s.KeyName, step.TargetKey, StringComparison.OrdinalIgnoreCase));
+            if (curSlot is null || curSlot.IsBound || !curSlot.Rect.IsValid)
+                continue;
+
+            var (sx, sy) = CanvasRectToScreenPixel(snap, curSlot.Rect, sb!.CanvasHeight);
+            _ctx.Log($"[MISSION][SKILLBAR] {step.ReasonZh}");
+            _ctx.EffectiveInput.MouseMove(sx, sy);
+            _ctx.Sleep(35);
+            _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, _ctx.CancellationToken);
+
+            // Wait for skills_list picker popup to open
+            var waitPicker = _ctx.Clock.UtcNow.AddMilliseconds(800);
+            while (_ctx.Clock.UtcNow < waitPicker && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen != true)
+                _ctx.Sleep(65);
+
+            var pickerSnap = _ctx.Snap();
+            var pickerBar = pickerSnap.ProgressionUi?.SkillBar;
+            if (pickerBar is not { IsPickerOpen: true })
+            {
+                _ctx.Log($"[MISSION][SKILLBAR] 点击 {step.TargetKey} 槽位后技能选择面板未弹出，跳过");
+                continue;
+            }
+
+            var tile = CombatPrepPlanner.MatchPickerTile(pickerBar.PickerTiles, step);
+            if (tile is not null)
+            {
+                var (tx, ty) = CanvasRectToScreenPixel(pickerSnap, tile.Rect, pickerBar.CanvasHeight);
+                _ctx.EffectiveInput.MouseMove(tx, ty);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 45, _ctx.CancellationToken);
+
+                var waitBound = _ctx.Clock.UtcNow.AddMilliseconds(650);
+                var confirmed = false;
+                while (_ctx.Clock.UtcNow < waitBound)
+                {
+                    _ctx.Sleep(65);
+                    var afterSlot = _ctx.Snap().ProgressionUi?.SkillBar?.Slots
+                        .FirstOrDefault(s => string.Equals(s.KeyName, step.TargetKey, StringComparison.OrdinalIgnoreCase));
+                    if (afterSlot is { IsBound: true })
+                    {
+                        confirmed = true;
+                        bound++;
+                        _ctx.Log($"[MISSION][SKILLBAR] 已将 {step.DesiredSkillName} ({SkillAliasCatalog.ExtractIconStem(afterSlot.IconPath)}) 绑定至 {step.TargetKey}");
+                        break;
+                    }
+                }
+                // Wait for PoE2 to finish closing skills_list before clicking the next skill-bar slot
+                var waitPickerClosed = _ctx.Clock.UtcNow.AddMilliseconds(500);
+                while (_ctx.Clock.UtcNow < waitPickerClosed && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
+                    _ctx.Sleep(55);
+                if (_ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
+                {
+                    TapUiKey(EscapeVk, 35, "mission.bind_skill.close_picker_post");
+                    _ctx.Sleep(120);
+                }
+                else if (confirmed)
+                {
+                    _ctx.Sleep(130);
+                }
+            }
+            else
+            {
+                // Close picker cleanly by clicking the slot again or pressing Esc
+                _ctx.Log($"[MISSION][SKILLBAR] 技能选择列表中未找到 {step.DesiredSkillName}，关闭弹窗");
+                _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
+                _ctx.Sleep(140);
+                if (_ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
+                {
+                    TapUiKey(EscapeVk, 35, "mission.bind_skill.close_picker_esc");
+                    _ctx.Sleep(140);
+                }
+            }
+        }
+
+        return bound;
+    }
+
+    private void PasteTextIntoFocusedInput(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _ctx.Runtime.SetClipboardText(text);
+        var useNativeCtrl = UseNativeModifierKeys();
+        if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+        else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+        try
+        {
+            _ctx.Sleep(25);
+            if (useNativeCtrl) SendInputNative.Tap(KeyA, 25, _ctx.CancellationToken);
+            else _ctx.EffectiveInput.Tap(KeyA, 25, _ctx.CancellationToken);
+            _ctx.Sleep(30);
+            if (useNativeCtrl) SendInputNative.Tap(PasteKeyVk, 25, _ctx.CancellationToken);
+            else _ctx.EffectiveInput.Tap(PasteKeyVk, 25, _ctx.CancellationToken);
+            _ctx.Sleep(35);
+        }
+        finally
+        {
+            if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+            else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+        }
     }
 
     private ScriptEntity? FindNearbyTargetablePortal(double maxDist)
@@ -2299,7 +3009,7 @@ public sealed class MissionApi
             EnsureAliveAndCleanModal("RunMission");
 
             var areaCode = _game.areaCode();
-            if (autoPassivesInTown && _build.hasUnspentPassives())
+            if (autoPassivesInTown && (_build.hasUnspentPassives() || HasLightweightCombatPrepNeed()))
             {
                 TryAllocatePassivesIfSafe($"RunMission:{areaCode}");
             }
@@ -2379,6 +3089,7 @@ public sealed class MissionApi
                     "enterzone" => enterZone(targetStr, step),
                     "loot" or "lootnearby" => lootNearby(step),
                     "sell" or "sellintown" => sellInTown(step),
+                    "preparecombat" or "prepcombat" or "prep" => prepareCombat(step),
                     "passives" or "allocatepassives" or "checkandallocatepassives" or "autopassives" => TryRunPassivesOncePerState(step),
                     _ => new { ok = false, reason = $"unknown_action:{action}" },
                 };
