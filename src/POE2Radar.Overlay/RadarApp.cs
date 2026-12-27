@@ -287,7 +287,12 @@ public sealed class RadarApp : IDisposable
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
-            new ReactiveMissionMode("ReactiveAct1", POE2Radar.Core.Agent.Act1MissionCatalog.DefaultSteps, combatHub: _combatHub, runtime: scriptRuntime),
+            new ReactiveMissionMode(
+                "ReactiveAct1",
+                POE2Radar.Core.Agent.Act1MissionCatalog.DefaultSteps,
+                combatHub: _combatHub,
+                runtime: scriptRuntime,
+                onRunTownProgression: (opts, ct) => RunReactiveTownProgression(scriptRuntime, scriptStorage, opts, ct)),
             ReactiveDelegatedCombatRoutine.Instance,
             new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _autoProgression, new SessionRecorderPlugin(), _flightRecorderPlugin },
             _inputArbiter,
@@ -1077,6 +1082,39 @@ public sealed class RadarApp : IDisposable
         public void ClearClipboard() => SendInputNative.TryClearClipboard();
         public string? ReadClipboardText() => SendInputNative.TryGetClipboardText();
         public void SetClipboardText(string text) => SendInputNative.TrySetClipboardText(text);
+    }
+
+    private void RunReactiveTownProgression(
+        IScriptRuntime scriptRuntime,
+        ScriptStorage scriptStorage,
+        POE2Radar.Core.Agent.AgentAutomationOptions opts,
+        CancellationToken ct)
+    {
+        var hostApi = new ScriptHostApi(
+            scriptRuntime,
+            scriptStorage,
+            msg => Console.WriteLine($"[REACTIVE][TOWN] {msg}"),
+            _ => { },
+            dryRun: false,
+            ct: ct,
+            combatHub: _combatHub,
+            sharedArbiter: _inputArbiter);
+
+        if (opts.AutoEquipUpgrades)
+            hostApi.Mission.RunTownIdentifyAndEquipOnly(allowConsumeRewards: opts.AutoUseConsumableRewards);
+
+        if (opts.AutoAllocatePassives || opts.AutoCutAndEquipGems)
+        {
+            hostApi.Mission.prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["allocatePassives"] = opts.AutoAllocatePassives,
+                ["manageGems"] = opts.AutoCutAndEquipGems,
+                ["allocateSpirit"] = opts.AutoCutAndEquipGems,
+                ["bindSkillBar"] = opts.AutoCutAndEquipGems,
+                ["syncCombat"] = opts.AutoCutAndEquipGems,
+                ["requireSafe"] = true,
+            });
+        }
     }
 
     private string _lastHubSkillBarSig = "";

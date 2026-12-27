@@ -1785,6 +1785,16 @@ public sealed class MissionApi
         return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
+    internal void RunTownIdentifyAndEquipOnly(bool allowConsumeRewards = true)
+    {
+        TryIdentifyAndEquipInTown(
+            out _, out _, out _, out _,
+            out _, out _, out _, out _, out _,
+            allowEquipAndCraft: true,
+            allowVendorScrollBuy: false,
+            allowConsumeRewards: allowConsumeRewards);
+    }
+
     private void TryIdentifyAndEquipInTown(
         out int identifiedCount,
         out int equippedCount,
@@ -1796,7 +1806,8 @@ public sealed class MissionApi
         out bool needsScrollBuyInPhaseC,
         out bool hasBagGems,
         bool allowEquipAndCraft = true,
-        bool allowVendorScrollBuy = false)
+        bool allowVendorScrollBuy = false,
+        bool allowConsumeRewards = true)
     {
         identifiedCount = 0;
         equippedCount = 0;
@@ -1882,25 +1893,27 @@ public sealed class MissionApi
             if (usedHoodedOne)
                 identifiedCount += entries.Count(e => e.Parsed is { Category: Poe2ItemCategory.Equipment, IsUnidentified: false });
 
-            // 2.5) Auto-consume permanent stat / passive quest items (e.g. Head of the Winter Wolf +10% Cold Res, Book of Specialisation +2 Passives)
-            foreach (var entry in entries)
+            if (allowConsumeRewards)
             {
-                if (entry.IsNowEmpty || entry.Parsed is not { IsPermanentStatConsumable: true } cons)
-                    continue;
-                if (!_ctx.EnsureInputReady($"mission.consume_quest({cons.Name})", needsMouse: true, allowModalOverlay: true))
-                    break;
-                _ctx.Log($"[MISSION][CONSUME] 自动右键使用永久属性任务物品 \"{cons.Name}\"");
-                _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
-                _ctx.Sleep(35);
-                _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
-                _ctx.Sleep(240);
-                var afterCons = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
-                if (afterCons is null || !string.Equals(afterCons.Name, cons.Name, StringComparison.OrdinalIgnoreCase))
+                foreach (var entry in entries)
                 {
-                    consumedCount++;
-                    entry.Parsed = afterCons;
-                    entry.IsNowEmpty = afterCons is null;
-                    _ctx.Log($"[MISSION][CONSUME] 已成功使用 \"{cons.Name}\"，永久属性已生效！");
+                    if (entry.IsNowEmpty || entry.Parsed is not { IsPermanentStatConsumable: true } cons)
+                        continue;
+                    if (!_ctx.EnsureInputReady($"mission.consume_quest({cons.Name})", needsMouse: true, allowModalOverlay: true))
+                        break;
+                    _ctx.Log($"[MISSION][CONSUME] 自动右键使用永久属性任务物品 \"{cons.Name}\"");
+                    _ctx.EffectiveInput.MouseMove(entry.ScreenX, entry.ScreenY);
+                    _ctx.Sleep(35);
+                    _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
+                    _ctx.Sleep(240);
+                    var afterCons = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
+                    if (afterCons is null || !string.Equals(afterCons.Name, cons.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        consumedCount++;
+                        entry.Parsed = afterCons;
+                        entry.IsNowEmpty = afterCons is null;
+                        _ctx.Log($"[MISSION][CONSUME] 已成功使用 \"{cons.Name}\"，永久属性已生效！");
+                    }
                 }
             }
 

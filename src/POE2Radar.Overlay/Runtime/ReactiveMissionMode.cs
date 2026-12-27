@@ -16,6 +16,7 @@ public sealed class ReactiveMissionMode : IBotMode
     private const ushort EscapeVk = 0x1B;
     private const ushort SpaceVk = 0x20;
     private const ushort Flask1Vk = 0x31;
+    private const ushort InventoryVk = 0x49;
     private const ushort PortalVk = 0x54;
     private const ushort LeftControlVk = 0xA2;
     private const ushort KeyCVk = 0x43;
@@ -26,16 +27,19 @@ public sealed class ReactiveMissionMode : IBotMode
     private readonly ReactiveAgentKernel _kernel;
     private readonly CombatConfigHub? _combatHub;
     private readonly IScriptRuntime? _runtime;
+    private readonly Action<AgentAutomationOptions, CancellationToken>? _onRunTownProgression;
     private readonly HtnMissionPlanner _dialogPlanner = new();
     private readonly AgentBlackboard _blackboard = new();
     private readonly TargetVelocityTracker _velocityTracker = new();
     private readonly Dictionary<string, long> _skillLastCastMs = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _inspectedSellSlots = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _inspectedConsumableSlots = new(StringComparer.Ordinal);
     private readonly IClock _clock;
     private readonly DateTime _startedAtUtc;
     private uint _lastAreaHash;
     private long _lastRollMs = long.MinValue;
     private long _lastPortalClickMs = long.MinValue;
+    private int _consumableOpenAttempts;
 
     public string Name { get; }
     public AgentBlackboard Blackboard => _blackboard;
@@ -47,7 +51,8 @@ public sealed class ReactiveMissionMode : IBotMode
         ReactiveAgentKernel? kernel = null,
         IClock? clock = null,
         CombatConfigHub? combatHub = null,
-        IScriptRuntime? runtime = null)
+        IScriptRuntime? runtime = null,
+        Action<AgentAutomationOptions, CancellationToken>? onRunTownProgression = null)
     {
         Name = string.IsNullOrWhiteSpace(name) ? "ReactiveMissionMode" : name;
         _missionSteps = missionSteps;
@@ -55,6 +60,7 @@ public sealed class ReactiveMissionMode : IBotMode
         _clock = clock ?? SystemClock.Instance;
         _combatHub = combatHub;
         _runtime = runtime;
+        _onRunTownProgression = onRunTownProgression;
         _startedAtUtc = _clock.UtcNow;
     }
 
@@ -63,6 +69,8 @@ public sealed class ReactiveMissionMode : IBotMode
         _lastAreaHash = newArea.Hash;
         _velocityTracker.Clear();
         _inspectedSellSlots.Clear();
+        _inspectedConsumableSlots.Clear();
+        _consumableOpenAttempts = 0;
         _blackboard.OnZoneChanged();
     }
 
@@ -78,7 +86,8 @@ public sealed class ReactiveMissionMode : IBotMode
             BagFillRatio: fill,
             CompletedMilestones: _blackboard.CompletedMilestones,
             HasBlockingModal: false,
-            HasVisibleBoss: false);
+            HasVisibleBoss: false,
+            AllowTownFullBag: _kernel.Options.AutoTownOnFullBag);
         var plan = _dialogPlanner.BuildPlan(ws, _missionSteps);
         return plan.CurrentTask is { } task
             && (string.Equals(task.Operator, "TalkTo", StringComparison.OrdinalIgnoreCase)
@@ -109,6 +118,39 @@ public sealed class ReactiveMissionMode : IBotMode
             _velocityTracker.ObserveOne(virtualMs, e.Id, e.Grid);
         }
 
+        var activeProfile = _combatHub?.ResolveActiveProfile(out _, out _);
+        var lootFilter = _kernel.Options.AutoLootEnabled
+            ? AgentLootFilter.Default
+            : new AgentLootFilter(Enabled: false);
+        if (activeProfile is not null)
+        {
+            var auto = activeProfile.Automation ?? new CombatAutomationPolicy();
+            var prog = activeProfile.Progression ?? new AutoProgressionPolicy();
+            _kernel.PreferredMinRange = activeProfile.Range.PreferredMinRange;
+            _kernel.PreferredMaxRange = activeProfile.Range.PreferredMaxRange;
+            _kernel.EngageRadius = MathF.Max(48f, activeProfile.Range.EngageRadius);
+            _kernel.Options = new AgentAutomationOptions(
+                AutoTownOnFullBag: auto.AutoTownOnFullBag,
+                AutoSellInTown: auto.AutoSellInTown,
+                AutoDisenchantInTown: auto.AutoDisenchantInTown,
+                AutoOpenChests: auto.AutoOpenChests,
+                AutoAllocatePassives: prog.AutoAllocatePassives,
+                AutoEquipUpgrades: prog.AutoEquipUpgrades,
+                AutoCutAndEquipGems: auto.AutoCutAndEquipGems,
+                AutoUseConsumableRewards: auto.AutoUseConsumableRewards,
+                AutoLootEnabled: auto.AutoLootEnabled);
+            lootFilter = new AgentLootFilter(
+                Enabled: auto.AutoLootEnabled,
+                QuestItems: auto.LootQuestItems,
+                Currency: auto.LootCurrency,
+                Gems: auto.LootGems,
+                Gold: auto.LootGold,
+                Equipment: auto.LootEquipment,
+                Flasks: auto.LootFlasks,
+                Whitelist: auto.LootWhitelist,
+                Blacklist: auto.LootBlacklist);
+        }
+
         var frame = PerceptionProjection.Project(
             virtualMs: virtualMs,
             inGame: snap.InGame,
@@ -127,15 +169,8 @@ public sealed class ReactiveMissionMode : IBotMode
             windowX: snap.WindowX,
             windowY: snap.WindowY,
             windowWidth: snap.WindowWidth,
-            windowHeight: snap.WindowHeight);
-
-        var activeProfile = _combatHub?.ResolveActiveProfile(out _, out _);
-        if (activeProfile is not null)
-        {
-            _kernel.PreferredMinRange = activeProfile.Range.PreferredMinRange;
-            _kernel.PreferredMaxRange = activeProfile.Range.PreferredMaxRange;
-            _kernel.EngageRadius = MathF.Max(48f, activeProfile.Range.EngageRadius);
-        }
+            windowHeight: snap.WindowHeight,
+            lootFilter: lootFilter);
 
         var costmap = LayeredCostmap.Build(frame);
         var tickResult = _kernel.Step(frame, costmap, _blackboard, _missionSteps);
@@ -216,6 +251,22 @@ public sealed class ReactiveMissionMode : IBotMode
 
             case AgentIntentKind.SellBagItems:
                 return ExecuteVendorSellTick(snap, arbiter, ct);
+
+            case AgentIntentKind.DisenchantBagItems:
+                return ExecuteVendorDisenchantTick(snap, arbiter, ct);
+
+            case AgentIntentKind.UseConsumableReward:
+                return ExecuteUseConsumableRewardTick(snap, arbiter, ct);
+
+            case AgentIntentKind.RunTownProgression:
+            {
+                _blackboard.TownProgressionDoneAreaHash = snap.AreaHash;
+                _onRunTownProgression?.Invoke(_kernel.Options, ct);
+                var afterSnap = _runtime?.GetSnapshot() ?? snap;
+                if (afterSnap.ProgressionUi is { UnspentPassivePoints: > 0 } or { HasUnspentPassiveIndicator: true })
+                    _blackboard.TownPassiveCheckedAreaHash = snap.AreaHash;
+                return true;
+            }
 
             case AgentIntentKind.DodgeRoll:
             {
@@ -309,7 +360,9 @@ public sealed class ReactiveMissionMode : IBotMode
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(intent.Reason) && !string.Equals(intent.Reason, "open_vendor_window", StringComparison.Ordinal))
+                var keepDialogWindow = string.Equals(intent.Reason, "open_vendor_window", StringComparison.Ordinal)
+                    || string.Equals(intent.Reason, "open_disenchant_window", StringComparison.Ordinal);
+                if (!string.IsNullOrWhiteSpace(intent.Reason) && !keepDialogWindow)
                 {
                     _blackboard.CompletedMilestones.Add(intent.Reason);
                     storage.SetState($"mission:{intent.Reason}", true);
@@ -390,6 +443,7 @@ public sealed class ReactiveMissionMode : IBotMode
         if (_runtime is null)
             return true;
 
+        _runtime.ClearClipboard();
         arbiter.Execute(InputPriority.Dialog, b =>
         {
             b.MouseMove(sx, sy);
@@ -421,6 +475,148 @@ public sealed class ReactiveMissionMode : IBotMode
                 b.KeyUp(LeftControlVk);
             }
         }, ct, requiresMouse: true);
+    }
+
+    private bool ExecuteVendorDisenchantTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
+    {
+        var inv = snap.InventoryUi;
+        if (inv is null || !inv.IsVendorWindowOpen)
+            return false;
+
+        Poe2Live.InventorySlotItem? candidate = null;
+        for (int i = 0; i < inv.Items.Count; i++)
+        {
+            var it = inv.Items[i];
+            if (it.CellArea < 2)
+                continue;
+            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
+            if (_inspectedSellSlots.Contains(slotKey))
+                continue;
+            candidate = it;
+            _inspectedSellSlots.Add(slotKey);
+            break;
+        }
+
+        if (candidate is not { } item)
+        {
+            _blackboard.DisenchantDoneThisTrip = true;
+            _inspectedSellSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
+
+        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+        var sx = snap.WindowX + (int)Math.Round((item.AbsX + item.Width * 0.5) * scale);
+        var sy = snap.WindowY + (int)Math.Round((item.AbsY + item.Height * 0.5) * scale);
+
+        if (_runtime is null)
+            return true;
+
+        _runtime.ClearClipboard();
+        arbiter.Execute(InputPriority.Dialog, b =>
+        {
+            b.MouseMove(sx, sy);
+            _clock.Sleep(35, ct);
+            b.KeyDown(LeftControlVk);
+            try { b.Tap(KeyCVk, 30, ct); }
+            finally { b.KeyUp(LeftControlVk); }
+        }, ct, requiresMouse: true);
+
+        _clock.Sleep(45, ct);
+        var raw = _runtime.ReadClipboardText();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        var parsed = Poe2ItemTextParser.Parse(raw);
+        if (parsed is not { IsSellableGear: true } || parsed.Rarity is not ("Magic" or "Rare"))
+            return true;
+
+        return arbiter.Execute(InputPriority.Dialog, b =>
+        {
+            b.KeyDown(LeftControlVk);
+            try
+            {
+                _clock.Sleep(25, ct);
+                b.MouseClick(sx, sy, MouseButton.Left, 35, ct);
+            }
+            finally
+            {
+                b.KeyUp(LeftControlVk);
+            }
+        }, ct, requiresMouse: true);
+    }
+
+    private bool ExecuteUseConsumableRewardTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
+    {
+        var inv = snap.InventoryUi;
+        if (inv is null)
+        {
+            _blackboard.HasPendingConsumableCheck = false;
+            _inspectedConsumableSlots.Clear();
+            _consumableOpenAttempts = 0;
+            return false;
+        }
+
+        if (!inv.IsInventoryOpen)
+        {
+            _consumableOpenAttempts++;
+            if (_consumableOpenAttempts > 3)
+            {
+                _blackboard.HasPendingConsumableCheck = false;
+                _inspectedConsumableSlots.Clear();
+                _consumableOpenAttempts = 0;
+                return false;
+            }
+            return arbiter.TapWithPriority(InventoryVk, 45, InputPriority.Dialog, ct);
+        }
+
+        _consumableOpenAttempts = 0;
+        Poe2Live.InventorySlotItem? candidate = null;
+        for (int i = 0; i < inv.Items.Count; i++)
+        {
+            var it = inv.Items[i];
+            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
+            if (_inspectedConsumableSlots.Contains(slotKey))
+                continue;
+            candidate = it;
+            _inspectedConsumableSlots.Add(slotKey);
+            break;
+        }
+
+        if (candidate is not { } item)
+        {
+            _blackboard.HasPendingConsumableCheck = false;
+            _inspectedConsumableSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
+
+        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+        var sx = snap.WindowX + (int)Math.Round((item.AbsX + item.Width * 0.5) * scale);
+        var sy = snap.WindowY + (int)Math.Round((item.AbsY + item.Height * 0.5) * scale);
+
+        if (_runtime is null)
+            return true;
+
+        _runtime.ClearClipboard();
+        arbiter.Execute(InputPriority.Dialog, b =>
+        {
+            b.MouseMove(sx, sy);
+            _clock.Sleep(35, ct);
+            b.KeyDown(LeftControlVk);
+            try { b.Tap(KeyCVk, 30, ct); }
+            finally { b.KeyUp(LeftControlVk); }
+        }, ct, requiresMouse: true);
+
+        _clock.Sleep(45, ct);
+        var raw = _runtime.ReadClipboardText();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        var parsed = Poe2ItemTextParser.Parse(raw);
+        if (parsed is not { IsPermanentStatConsumable: true })
+            return true;
+
+        _blackboard.TownPassiveCheckedAreaHash = 0;
+        return arbiter.MouseClickWithPriority(sx, sy, MouseButton.Right, 45, InputPriority.Dialog, ct);
     }
 
     private bool CastConfiguredSkill(
