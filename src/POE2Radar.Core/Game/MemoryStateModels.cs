@@ -45,9 +45,16 @@ public sealed record MemoryItemSnapshot(
     int GemLevel,
     MemoryItemFlags Flags,
     IReadOnlyList<MemoryItemMod> ImplicitMods,
-    IReadOnlyList<MemoryItemMod> ExplicitMods)
+    IReadOnlyList<MemoryItemMod> ExplicitMods,
+    int CurrentCharges = 0,
+    int MaxCharges = 0,
+    int ChargesPerUse = 0)
 {
     public int CellArea => Math.Max(1, CellsW) * Math.Max(1, CellsH);
+    public int UsesRemaining => ChargesPerUse > 0 ? CurrentCharges / ChargesPerUse : 0;
+    public bool CanUseFlask => IsFlask && ChargesPerUse > 0 && CurrentCharges >= ChargesPerUse;
+    public bool IsLifeFlask => IsFlask && Metadata.Contains("Life", StringComparison.OrdinalIgnoreCase);
+    public bool IsManaFlask => IsFlask && Metadata.Contains("Mana", StringComparison.OrdinalIgnoreCase);
 
     public bool IsQuestItem => Flags.HasFlag(MemoryItemFlags.Quest)
         || Metadata.Contains("/QuestItems/", StringComparison.OrdinalIgnoreCase);
@@ -114,6 +121,22 @@ public sealed record PersistentInventorySnapshot(
     public int FreeBagCells => Math.Max(0, TotalBagCells - OccupiedBagCells);
     public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
     public bool HasCursorItem => CursorItem is not null;
+    public int LifeFlaskUsesRemaining => CountFlaskUses(isLife: true);
+    public int ManaFlaskUsesRemaining => CountFlaskUses(isLife: false);
+    public bool HasUsableLifeFlask => LifeFlaskUsesRemaining > 0;
+    public bool HasUsableManaFlask => ManaFlaskUsesRemaining > 0;
+
+    private int CountFlaskUses(bool isLife)
+    {
+        int uses = 0;
+        for (int i = 0; i < FlaskItems.Count; i++)
+        {
+            var fl = FlaskItems[i];
+            if ((isLife && fl.IsLifeFlask) || (!isLife && fl.IsManaFlask))
+                uses += fl.UsesRemaining;
+        }
+        return uses;
+    }
 
     public bool CanFitRect(int reqW, int reqH)
         => TryFindEmptyRect(reqW, reqH, out _, out _);
@@ -239,7 +262,9 @@ public sealed record CharacterMemorySnapshot(
     IReadOnlyList<MemoryBuffSnapshot> ActiveBuffs,
     byte[] QuestFlagBitset,
     byte[] WaypointBitset,
-    IReadOnlyDictionary<int, int> RawStats)
+    IReadOnlyDictionary<int, int> RawStats,
+    int DeployedObjectCount = 0,
+    IReadOnlyList<string>? ActiveActionSkills = null)
 {
     public static readonly CharacterMemorySnapshot Empty = new(
         HasData: false,

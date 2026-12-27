@@ -16,6 +16,43 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         (Poe2.InventorySlotIds.Belt,       "Belt"),
     ];
 
+    private sealed class CachedItemDecode
+    {
+        public required MemoryItemSnapshot Snapshot;
+        public nint StackComp;
+        public nint ChargesComp;
+        public nint ModsComp;
+        public int MaxCharges;
+        public int ChargesPerUse;
+    }
+
+    private sealed class CachedGridState
+    {
+        public int Width;
+        public int Height;
+        public byte[] RawPtrBytes = Array.Empty<byte>();
+        public bool[] Occupancy = Array.Empty<bool>();
+        public int OccupiedCells;
+        public List<(nint ItemEntity, int ServerSlotId, int MinX, int MinY, int CellsW, int CellsH)> Slots = new();
+    }
+
+    private readonly Dictionary<nint, Dictionary<string, int>> _detailsCompIdxCache = new();
+    private readonly Dictionary<nint, string> _buffDefNameCache = new();
+    private readonly Dictionary<nint, string> _actionTypeNameCache = new();
+    private readonly Dictionary<nint, CachedItemDecode> _itemEntityCache = new();
+    private readonly Dictionary<nint, CachedGridState> _invGridCache = new();
+
+    private nint _cachedCharPlayer;
+    private nint _cachedCharStatsComp;
+    private nint _cachedCharPlayerComp;
+    private nint _cachedCharBuffsComp;
+    private nint _cachedCharActorComp;
+    private string _cachedCharName = "";
+    private nint _cachedSkillsFirst;
+    private nint _cachedSkillsLast;
+    private IReadOnlyList<string> _cachedActiveActionSkills = Array.Empty<string>();
+    private ulong _lastQuestFlagHash;
+
     public PersistentInventorySnapshot ReadPersistentInventory(nint areaInstance)
     {
         if (areaInstance == 0)
@@ -33,8 +70,11 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (!IsValidMemoryPtr(realServerData))
             return PersistentInventorySnapshot.Empty;
 
-        var invFirst = Ptr(realServerData + Poe2.PersistentServerData.PlayerInventoriesVec);
-        var invLast = Ptr(realServerData + Poe2.PersistentServerData.PlayerInventoriesVec + 8);
+        var invVecHeader = new byte[16];
+        if (_reader.TryReadBytes(realServerData + Poe2.PersistentServerData.PlayerInventoriesVec, invVecHeader) != 16)
+            return PersistentInventorySnapshot.Empty;
+        var invFirst = (nint)BitConverter.ToInt64(invVecHeader, 0);
+        var invLast = (nint)BitConverter.ToInt64(invVecHeader, 8);
         if (!IsValidMemoryPtr(invFirst) || (long)invLast <= (long)invFirst)
             return PersistentInventorySnapshot.Empty;
 
@@ -43,16 +83,18 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (invCount <= 0)
             return PersistentInventorySnapshot.Empty;
 
+        var rawEntries = new byte[invCount * Poe2.PersistentServerData.InventoryEntryStride];
+        if (_reader.TryReadBytes(invFirst, rawEntries) != rawEntries.Length)
+            return PersistentInventorySnapshot.Empty;
+
         var slotPtrById = new Dictionary<int, nint>(32);
         for (int i = 0; i < invCount; i++)
         {
-            var entryAddr = invFirst + i * Poe2.PersistentServerData.InventoryEntryStride;
-            if (!_reader.TryReadStruct<int>(entryAddr + Poe2.PersistentServerData.InventorySlotIdOffset, out var slotId))
-                continue;
-            var invPtr = Ptr(entryAddr + Poe2.PersistentServerData.InventoryPtrOffset);
-            if (!IsValidMemoryPtr(invPtr))
-                continue;
-            slotPtrById[slotId] = invPtr;
+            int baseOff = i * Poe2.PersistentServerData.InventoryEntryStride;
+            int slotId = BitConverter.ToInt32(rawEntries, baseOff + Poe2.PersistentServerData.InventorySlotIdOffset);
+            var invPtr = (nint)BitConverter.ToInt64(rawEntries, baseOff + Poe2.PersistentServerData.InventoryPtrOffset);
+            if (IsValidMemoryPtr(invPtr))
+                slotPtrById[slotId] = invPtr;
         }
 
         if (!slotPtrById.TryGetValue(Poe2.InventorySlotIds.MainBackpack, out var bagInvPtr))
@@ -89,6 +131,9 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (slotPtrById.TryGetValue(Poe2.InventorySlotIds.SkillGems, out var gemInvPtr))
             skillGems = ReadServerInventoryGrid(gemInvPtr, 1, 32).Items;
 
+        if (_itemEntityCache.Count > 1024)
+            _itemEntityCache.Clear();
+
         return new PersistentInventorySnapshot(
             HasData: true,
             BagWidth: bagW,
@@ -108,56 +153,161 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int expectMinWidth,
         int expectMaxWidth)
     {
-        if (!_reader.TryReadStruct<int>(invPtr + Poe2.ServerInventory.TotalBoxesX, out var w)
-            || !_reader.TryReadStruct<int>(invPtr + Poe2.ServerInventory.TotalBoxesY, out var h)
-            || w < expectMinWidth || w > expectMaxWidth || h < 1 || h > 24)
-        {
+        Span<byte> hdr = stackalloc byte[0x30];
+        if (_reader.TryReadBytes(invPtr + Poe2.ServerInventory.TotalBoxesX, hdr) != hdr.Length)
             return (0, 0, Array.Empty<bool>(), 0, new List<MemoryItemSnapshot>());
-        }
+
+        int w = BitConverter.ToInt32(hdr.Slice(0, 4));
+        int h = BitConverter.ToInt32(hdr.Slice(4, 4));
+        if (w < expectMinWidth || w > expectMaxWidth || h < 1 || h > 24)
+            return (0, 0, Array.Empty<bool>(), 0, new List<MemoryItemSnapshot>());
 
         int totalCells = w * h;
-        var occupancy = new bool[totalCells];
-        var items = new List<MemoryItemSnapshot>();
-        var gridFirst = Ptr(invPtr + Poe2.ServerInventory.GridCellsVec);
-        var gridLast = Ptr(invPtr + Poe2.ServerInventory.GridCellsVec + 8);
+        var gridFirst = (nint)BitConverter.ToInt64(hdr.Slice(Poe2.ServerInventory.GridCellsVec - Poe2.ServerInventory.TotalBoxesX, 8));
+        var gridLast = (nint)BitConverter.ToInt64(hdr.Slice(Poe2.ServerInventory.GridCellsVec - Poe2.ServerInventory.TotalBoxesX + 8, 8));
         if (!IsValidMemoryPtr(gridFirst) || (long)gridLast <= (long)gridFirst)
-            return (w, h, occupancy, 0, items);
+            return (w, h, new bool[totalCells], 0, new List<MemoryItemSnapshot>());
 
         int gridCount = (int)Math.Min(((long)gridLast - (long)gridFirst) / 8, totalCells);
         var rawPtrs = new byte[gridCount * 8];
         if (_reader.TryReadBytes(gridFirst, rawPtrs) != rawPtrs.Length)
-            return (w, h, occupancy, 0, items);
+            return (w, h, new bool[totalCells], 0, new List<MemoryItemSnapshot>());
 
-        var seenSlots = new HashSet<nint>();
-        int occupiedCells = 0;
-        for (int idx = 0; idx < gridCount; idx++)
+        if (!_invGridCache.TryGetValue(invPtr, out var cached))
         {
-            var slotPtr = (nint)BitConverter.ToInt64(rawPtrs, idx * 8);
-            if (!IsValidMemoryPtr(slotPtr))
-                continue;
-            occupancy[idx] = true;
-            occupiedCells++;
-            if (!seenSlots.Add(slotPtr))
-                continue;
+            cached = new CachedGridState();
+            _invGridCache[invPtr] = cached;
+        }
 
-            var itemEntity = Ptr(slotPtr + Poe2.ServerInventorySlot.ItemEntityPtr);
-            if (!IsValidMemoryPtr(itemEntity))
-                continue;
+        bool unchanged = cached.Width == w
+            && cached.Height == h
+            && cached.RawPtrBytes.Length == rawPtrs.Length
+            && rawPtrs.AsSpan().SequenceEqual(cached.RawPtrBytes);
 
-            _reader.TryReadStruct<int>(slotPtr + Poe2.ServerInventorySlot.MinX, out var minX);
-            _reader.TryReadStruct<int>(slotPtr + Poe2.ServerInventorySlot.MinY, out var minY);
-            _reader.TryReadStruct<int>(slotPtr + Poe2.ServerInventorySlot.MaxX, out var maxX);
-            _reader.TryReadStruct<int>(slotPtr + Poe2.ServerInventorySlot.MaxY, out var maxY);
-            _reader.TryReadStruct<int>(slotPtr + Poe2.ServerInventorySlot.ServerSlotId, out var serverSlotId);
-            int cellsW = Math.Clamp(maxX - minX, 1, w);
-            int cellsH = Math.Clamp(maxY - minY, 1, h);
+        if (!unchanged)
+        {
+            var occupancy = new bool[totalCells];
+            var seenSlots = new HashSet<nint>();
+            var slots = new List<(nint ItemEntity, int ServerSlotId, int MinX, int MinY, int CellsW, int CellsH)>();
+            int occupiedCells = 0;
+            Span<byte> slotBuf = stackalloc byte[0x1C];
 
-            var decoded = ReadItemEntity(itemEntity, serverSlotId, minX, minY, cellsW, cellsH);
+            for (int idx = 0; idx < gridCount; idx++)
+            {
+                var slotPtr = (nint)BitConverter.ToInt64(rawPtrs, idx * 8);
+                if (!IsValidMemoryPtr(slotPtr))
+                    continue;
+                occupancy[idx] = true;
+                occupiedCells++;
+                if (!seenSlots.Add(slotPtr))
+                    continue;
+
+                if (_reader.TryReadBytes(slotPtr, slotBuf) != slotBuf.Length)
+                    continue;
+                var itemEntity = (nint)BitConverter.ToInt64(slotBuf.Slice(Poe2.ServerInventorySlot.ItemEntityPtr, 8));
+                if (!IsValidMemoryPtr(itemEntity))
+                    continue;
+
+                int minX = BitConverter.ToInt32(slotBuf.Slice(Poe2.ServerInventorySlot.MinX, 4));
+                int minY = BitConverter.ToInt32(slotBuf.Slice(Poe2.ServerInventorySlot.MinY, 4));
+                int maxX = BitConverter.ToInt32(slotBuf.Slice(Poe2.ServerInventorySlot.MaxX, 4));
+                int maxY = BitConverter.ToInt32(slotBuf.Slice(Poe2.ServerInventorySlot.MaxY, 4));
+                int serverSlotId = BitConverter.ToInt32(slotBuf.Slice(Poe2.ServerInventorySlot.ServerSlotId, 4));
+                int cellsW = Math.Clamp(maxX - minX, 1, w);
+                int cellsH = Math.Clamp(maxY - minY, 1, h);
+                slots.Add((itemEntity, serverSlotId, minX, minY, cellsW, cellsH));
+            }
+
+            cached.Width = w;
+            cached.Height = h;
+            cached.RawPtrBytes = rawPtrs;
+            cached.Occupancy = occupancy;
+            cached.OccupiedCells = occupiedCells;
+            cached.Slots = slots;
+        }
+
+        var items = new List<MemoryItemSnapshot>(cached.Slots.Count);
+        for (int i = 0; i < cached.Slots.Count; i++)
+        {
+            var s = cached.Slots[i];
+            var decoded = ReadItemEntityCached(s.ItemEntity, s.ServerSlotId, s.MinX, s.MinY, s.CellsW, s.CellsH);
             if (decoded is not null)
                 items.Add(decoded);
         }
 
-        return (w, h, occupancy, occupiedCells, items);
+        return (cached.Width, cached.Height, cached.Occupancy, cached.OccupiedCells, items);
+    }
+
+    private MemoryItemSnapshot? ReadItemEntityCached(
+        nint itemEntity,
+        int serverSlotId,
+        int col,
+        int row,
+        int cellsW,
+        int cellsH)
+    {
+        if (_itemEntityCache.TryGetValue(itemEntity, out var cached))
+        {
+            var snap = cached.Snapshot;
+            if (cached.ModsComp != 0 && !snap.IsIdentified
+                && _reader.TryReadStruct<byte>(cached.ModsComp + Poe2.ModsComponent.IsIdentified, out var nowId)
+                && nowId != 0)
+            {
+                _itemEntityCache.Remove(itemEntity);
+            }
+            else
+            {
+                int stackSize = snap.StackSize;
+                if (cached.StackComp != 0
+                    && _reader.TryReadStruct<int>(cached.StackComp + Poe2.StackComponent.StackSize, out var stk)
+                    && stk is > 0 and < 1_000_000)
+                {
+                    stackSize = stk;
+                }
+
+                int curCharges = snap.CurrentCharges;
+                if (cached.ChargesComp != 0
+                    && _reader.TryReadStruct<int>(cached.ChargesComp + Poe2.ChargesComponent.CurrentCharges, out var chg)
+                    && chg is >= 0 and <= 1000)
+                {
+                    curCharges = chg;
+                }
+
+                if (snap.ServerSlotId != serverSlotId || snap.Col != col || snap.Row != row
+                    || (cellsW > 0 && snap.CellsW != cellsW) || (cellsH > 0 && snap.CellsH != cellsH)
+                    || snap.StackSize != stackSize || snap.CurrentCharges != curCharges)
+                {
+                    snap = snap with
+                    {
+                        ServerSlotId = serverSlotId,
+                        Col = col,
+                        Row = row,
+                        CellsW = cellsW > 0 ? cellsW : snap.CellsW,
+                        CellsH = cellsH > 0 ? cellsH : snap.CellsH,
+                        StackSize = stackSize,
+                        CurrentCharges = curCharges,
+                    };
+                    cached.Snapshot = snap;
+                }
+                return snap;
+            }
+        }
+
+        var fresh = ReadItemEntityInternal(itemEntity, serverSlotId, col, row, cellsW, cellsH,
+            out var stackComp, out var chargesComp, out var modsComp, out var maxChg, out var perUse);
+        if (fresh is not null)
+        {
+            _itemEntityCache[itemEntity] = new CachedItemDecode
+            {
+                Snapshot = fresh,
+                StackComp = stackComp,
+                ChargesComp = chargesComp,
+                ModsComp = modsComp,
+                MaxCharges = maxChg,
+                ChargesPerUse = perUse,
+            };
+        }
+        return fresh;
     }
 
     public MemoryItemSnapshot? ReadItemEntity(
@@ -167,7 +317,27 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int row = 0,
         int cellsW = 0,
         int cellsH = 0)
+        => ReadItemEntityInternal(itemEntity, serverSlotId, col, row, cellsW, cellsH, out _, out _, out _, out _, out _);
+
+    private MemoryItemSnapshot? ReadItemEntityInternal(
+        nint itemEntity,
+        int serverSlotId,
+        int col,
+        int row,
+        int cellsW,
+        int cellsH,
+        out nint stackCompOut,
+        out nint chargesCompOut,
+        out nint modsCompOut,
+        out int maxChargesOut,
+        out int chargesPerUseOut)
     {
+        stackCompOut = 0;
+        chargesCompOut = 0;
+        modsCompOut = 0;
+        maxChargesOut = 0;
+        chargesPerUseOut = 0;
+
         if (!IsValidMemoryPtr(itemEntity))
             return null;
 
@@ -208,8 +378,38 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int stackSize = 1;
         if (comps.TryGetValue("Stack", out var stackComp) && IsValidMemoryPtr(stackComp))
         {
+            stackCompOut = stackComp;
             if (_reader.TryReadStruct<int>(stackComp + Poe2.StackComponent.StackSize, out var stk) && stk > 0 && stk < 1_000_000)
                 stackSize = stk;
+        }
+
+        int currentCharges = 0;
+        int maxCharges = 0;
+        int chargesPerUse = 0;
+        if (comps.TryGetValue("Charges", out var chargesComp) && IsValidMemoryPtr(chargesComp))
+        {
+            chargesCompOut = chargesComp;
+            Span<byte> cbuf = stackalloc byte[0x20];
+            if (_reader.TryReadBytes(chargesComp, cbuf) == cbuf.Length)
+            {
+                int cur = BitConverter.ToInt32(cbuf.Slice(Poe2.ChargesComponent.CurrentCharges, 4));
+                if (cur is >= 0 and <= 1000)
+                    currentCharges = cur;
+                var cInner = (nint)BitConverter.ToInt64(cbuf.Slice(Poe2.ChargesComponent.InternalStructPtr, 8));
+                if (IsValidMemoryPtr(cInner))
+                {
+                    Span<byte> ibuf = stackalloc byte[0x20];
+                    if (_reader.TryReadBytes(cInner, ibuf) == ibuf.Length)
+                    {
+                        int mc = BitConverter.ToInt32(ibuf.Slice(Poe2.ChargesComponent.InternalMaxCharges, 4));
+                        int pu = BitConverter.ToInt32(ibuf.Slice(Poe2.ChargesComponent.InternalChargesPerUse, 4));
+                        if (mc is > 0 and <= 1000) maxCharges = mc;
+                        if (pu is > 0 and <= 500) chargesPerUse = pu;
+                    }
+                }
+            }
+            maxChargesOut = maxCharges;
+            chargesPerUseOut = chargesPerUse;
         }
 
         var rarity = MemoryItemRarity.Normal;
@@ -222,6 +422,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
         if (comps.TryGetValue("Mods", out var modsComp) && IsValidMemoryPtr(modsComp))
         {
+            modsCompOut = modsComp;
             flags |= MemoryItemFlags.HasMods;
             if (_reader.TryReadStruct<byte>(modsComp + Poe2.ModsComponent.IsIdentified, out var idByte))
                 isIdentified = idByte != 0;
@@ -275,13 +476,19 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             GemLevel: gemLevel,
             Flags: flags,
             ImplicitMods: implicitMods,
-            ExplicitMods: explicitMods);
+            ExplicitMods: explicitMods,
+            CurrentCharges: currentCharges,
+            MaxCharges: maxCharges,
+            ChargesPerUse: chargesPerUse);
     }
 
     private IReadOnlyList<MemoryItemMod> ReadModsVector(nint vecAddr)
     {
-        var first = Ptr(vecAddr);
-        var last = Ptr(vecAddr + 8);
+        Span<byte> hdr = stackalloc byte[16];
+        if (_reader.TryReadBytes(vecAddr, hdr) != 16)
+            return Array.Empty<MemoryItemMod>();
+        var first = (nint)BitConverter.ToInt64(hdr.Slice(0, 8));
+        var last = (nint)BitConverter.ToInt64(hdr.Slice(8, 8));
         if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
             return Array.Empty<MemoryItemMod>();
 
@@ -289,11 +496,16 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (count <= 0 || count > 24)
             return Array.Empty<MemoryItemMod>();
 
+        var rawMods = new byte[(int)count * Poe2.ModsComponent.ModEntryStride];
+        if (_reader.TryReadBytes(first, rawMods) != rawMods.Length)
+            return Array.Empty<MemoryItemMod>();
+
         var result = new List<MemoryItemMod>((int)count);
-        for (long i = 0; i < count; i++)
+        Span<byte> vbufAll = stackalloc byte[32];
+        for (int i = 0; i < count; i++)
         {
-            var entry = first + (nint)(i * Poe2.ModsComponent.ModEntryStride);
-            var datRow = Ptr(entry + Poe2.ModsComponent.ModDatRowPtr);
+            int entryOff = i * Poe2.ModsComponent.ModEntryStride;
+            var datRow = (nint)BitConverter.ToInt64(rawMods, entryOff + Poe2.ModsComponent.ModDatRowPtr);
             if (!IsValidMemoryPtr(datRow))
                 continue;
             var modIdPtr = Ptr(datRow);
@@ -303,16 +515,17 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             if (string.IsNullOrEmpty(modId))
                 continue;
 
-            var valFirst = Ptr(entry + Poe2.ModsComponent.ModValuesVec);
-            var valLast = Ptr(entry + Poe2.ModsComponent.ModValuesVec + 8);
+            var valFirst = (nint)BitConverter.ToInt64(rawMods, entryOff + Poe2.ModsComponent.ModValuesVec);
+            var valLast = (nint)BitConverter.ToInt64(rawMods, entryOff + Poe2.ModsComponent.ModValuesVec + 8);
             var vals = new List<int>(2);
             if (IsValidMemoryPtr(valFirst) && (long)valLast > (long)valFirst)
             {
-                long vc = Math.Min(((long)valLast - (long)valFirst) / 4, 8);
-                for (long v = 0; v < vc; v++)
+                int vc = (int)Math.Min(((long)valLast - (long)valFirst) / 4, 8);
+                var vbuf = vbufAll[..(vc * 4)];
+                if (_reader.TryReadBytes(valFirst, vbuf) == vbuf.Length)
                 {
-                    if (_reader.TryReadStruct<int>(valFirst + (nint)(v * 4), out var iv))
-                        vals.Add(iv);
+                    for (int v = 0; v < vc; v++)
+                        vals.Add(BitConverter.ToInt32(vbuf.Slice(v * 4, 4)));
                 }
             }
 
@@ -322,37 +535,66 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         return result;
     }
 
+    internal Dictionary<string, int> GetOrReadComponentIndexMap(nint details)
+    {
+        if (_detailsCompIdxCache.TryGetValue(details, out var cached))
+            return cached;
+
+        var idxMap = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lookup = Ptr(details + Poe2.EntityDetails.ComponentLookUpPtr);
+        if (IsValidMemoryPtr(lookup)
+            && _reader.TryReadStruct<StdVector>(lookup + Poe2.ComponentLookUp.NameAndIndexBucket, out var bucket))
+        {
+            long entries = ((long)bucket.Last - (long)bucket.First) / Poe2.ComponentLookUp.EntryStride;
+            if (IsValidMemoryPtr(bucket.First) && entries > 0 && entries <= 256)
+            {
+                var raw = new byte[(int)entries * Poe2.ComponentLookUp.EntryStride];
+                if (_reader.TryReadBytes(bucket.First, raw) == raw.Length)
+                {
+                    for (int i = 0; i < entries; i++)
+                    {
+                        int off = i * Poe2.ComponentLookUp.EntryStride;
+                        var namePtr = (nint)BitConverter.ToInt64(raw, off);
+                        if (!IsValidMemoryPtr(namePtr))
+                            continue;
+                        int idx = BitConverter.ToInt32(raw, off + 8);
+                        if (idx is < 0 or > 256)
+                            continue;
+                        var name = _reader.ReadStringUtf8(namePtr, 48);
+                        if (!string.IsNullOrWhiteSpace(name))
+                            idxMap[name] = idx;
+                    }
+                }
+            }
+        }
+
+        if (_detailsCompIdxCache.Count > 2048)
+            _detailsCompIdxCache.Clear();
+        _detailsCompIdxCache[details] = idxMap;
+        return idxMap;
+    }
+
     private Dictionary<string, nint> ReadItemComponentMap(nint entity, nint details)
     {
         var result = new Dictionary<string, nint>(StringComparer.Ordinal);
         if (!_reader.TryReadStruct<StdVector>(entity + Poe2.Entity.ComponentList, out var compVec))
             return result;
         long compCount = ((long)compVec.Last - (long)compVec.First) / 8;
-        if (!IsValidMemoryPtr(compVec.First) || compCount <= 0 || compCount > 128)
+        if (!IsValidMemoryPtr(compVec.First) || compCount <= 0 || compCount > 256)
             return result;
 
-        var lookup = Ptr(details + Poe2.EntityDetails.ComponentLookUpPtr);
-        if (!IsValidMemoryPtr(lookup))
+        var idxMap = GetOrReadComponentIndexMap(details);
+        if (idxMap.Count == 0)
             return result;
 
-        if (!_reader.TryReadStruct<StdVector>(lookup + Poe2.ComponentLookUp.NameAndIndexBucket, out var bucket))
-            return result;
-        long entries = ((long)bucket.Last - (long)bucket.First) / Poe2.ComponentLookUp.EntryStride;
-        if (!IsValidMemoryPtr(bucket.First) || entries <= 0 || entries > 128)
+        var rawPtrs = new byte[(int)compCount * 8];
+        if (_reader.TryReadBytes(compVec.First, rawPtrs) != rawPtrs.Length)
             return result;
 
-        for (long i = 0; i < entries; i++)
+        foreach (var (name, idx) in idxMap)
         {
-            var addr = bucket.First + (nint)(i * Poe2.ComponentLookUp.EntryStride);
-            var namePtr = Ptr(addr);
-            if (!IsValidMemoryPtr(namePtr))
-                continue;
-            if (!_reader.TryReadStruct<int>(addr + 8, out var idx) || idx < 0 || idx >= compCount)
-                continue;
-            var name = _reader.ReadStringUtf8(namePtr, 48);
-            if (string.IsNullOrWhiteSpace(name))
-                continue;
-            result[name] = Ptr(compVec.First + (nint)(idx * 8));
+            if (idx >= 0 && idx < compCount)
+                result[name] = (nint)BitConverter.ToInt64(rawPtrs, idx * 8);
         }
 
         return result;
@@ -362,11 +604,16 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
     {
         if (!IsValidMemoryPtr(addr))
             return "";
-        if (!_reader.TryReadStruct<long>(addr + 0x10, out var len) || len <= 0 || len > 256)
+        Span<byte> hdr = stackalloc byte[0x20];
+        if (_reader.TryReadBytes(addr, hdr) != hdr.Length)
             return "";
-        if (!_reader.TryReadStruct<long>(addr + 0x18, out var cap) || cap < len || cap > 2048)
+        long len = BitConverter.ToInt64(hdr.Slice(0x10, 8));
+        long cap = BitConverter.ToInt64(hdr.Slice(0x18, 8));
+        if (len <= 0 || len > 256 || cap < len || cap > 2048)
             return "";
-        var strPtr = cap >= 8 ? Ptr(addr) : addr;
+        if (cap < 8)
+            return System.Text.Encoding.Unicode.GetString(hdr.Slice(0, (int)len * 2));
+        var strPtr = (nint)BitConverter.ToInt64(hdr.Slice(0, 8));
         if (!IsValidMemoryPtr(strPtr))
             return "";
         var s = _reader.ReadStringUtf16(strPtr, (int)len);
@@ -398,55 +645,113 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (!IsValidMemoryPtr(localPlayer))
             return CharacterMemorySnapshot.Empty;
 
-        var details = Ptr(localPlayer + Poe2.Entity.EntityDetailsPtr);
-        if (!IsValidMemoryPtr(details))
-            return CharacterMemorySnapshot.Empty;
+        if (localPlayer != _cachedCharPlayer)
+        {
+            var details = Ptr(localPlayer + Poe2.Entity.EntityDetailsPtr);
+            if (!IsValidMemoryPtr(details))
+                return CharacterMemorySnapshot.Empty;
 
-        var comps = ReadItemComponentMap(localPlayer, details);
-        if (comps.Count == 0)
-            return CharacterMemorySnapshot.Empty;
+            var comps = ReadItemComponentMap(localPlayer, details);
+            if (comps.Count == 0)
+                return CharacterMemorySnapshot.Empty;
+
+            _cachedCharPlayer = localPlayer;
+            _cachedCharStatsComp = comps.GetValueOrDefault("Stats");
+            _cachedCharPlayerComp = comps.GetValueOrDefault("Player");
+            _cachedCharBuffsComp = comps.GetValueOrDefault("Buffs");
+            _cachedCharActorComp = comps.GetValueOrDefault("Actor");
+            _cachedCharName = IsValidMemoryPtr(_cachedCharPlayerComp)
+                ? ReadStdWStringMemory(_cachedCharPlayerComp + Poe2.PlayerComponent.Name)
+                : "";
+            _cachedSkillsFirst = 0;
+            _cachedSkillsLast = 0;
+            _cachedActiveActionSkills = Array.Empty<string>();
+        }
 
         var rawStats = new Dictionary<int, int>();
-        if (comps.TryGetValue("Stats", out var statsComp) && IsValidMemoryPtr(statsComp))
+        if (IsValidMemoryPtr(_cachedCharStatsComp))
         {
-            var inner = Ptr(statsComp + Poe2.StatsComponent.InnerStatsPtr);
+            var inner = Ptr(_cachedCharStatsComp + Poe2.StatsComponent.InnerStatsPtr);
             if (IsValidMemoryPtr(inner))
             {
-                var first = Ptr(inner + Poe2.StatsComponent.StatsVectorOffset);
-                var last = Ptr(inner + Poe2.StatsComponent.StatsVectorOffset + 8);
-                if (IsValidMemoryPtr(first) && (long)last > (long)first)
+                Span<byte> vecHdr = stackalloc byte[16];
+                if (_reader.TryReadBytes(inner + Poe2.StatsComponent.StatsVectorOffset, vecHdr) == 16)
                 {
-                    int count = (int)Math.Min(((long)last - (long)first) / Poe2.StatsComponent.EntryStride, 1024);
-                    var raw = new byte[count * Poe2.StatsComponent.EntryStride];
-                    if (count > 0 && _reader.TryReadBytes(first, raw) == raw.Length)
+                    var first = (nint)BitConverter.ToInt64(vecHdr.Slice(0, 8));
+                    var last = (nint)BitConverter.ToInt64(vecHdr.Slice(8, 8));
+                    if (IsValidMemoryPtr(first) && (long)last > (long)first)
                     {
-                        for (int i = 0; i < count; i++)
+                        int count = (int)Math.Min(((long)last - (long)first) / Poe2.StatsComponent.EntryStride, 1024);
+                        var raw = new byte[count * Poe2.StatsComponent.EntryStride];
+                        if (count > 0 && _reader.TryReadBytes(first, raw) == raw.Length)
                         {
-                            int k = BitConverter.ToInt32(raw, i * 8);
-                            int v = BitConverter.ToInt32(raw, i * 8 + 4);
-                            rawStats[k] = v;
+                            for (int i = 0; i < count; i++)
+                            {
+                                int k = BitConverter.ToInt32(raw, i * 8);
+                                int v = BitConverter.ToInt32(raw, i * 8 + 4);
+                                rawStats[k] = v;
+                            }
                         }
                     }
                 }
             }
         }
 
-        string name = "";
+        string name = _cachedCharName;
         int level = 0;
         byte[] questFlags = Array.Empty<byte>();
         byte[] waypoints = Array.Empty<byte>();
-        if (comps.TryGetValue("Player", out var playerComp) && IsValidMemoryPtr(playerComp))
+        if (IsValidMemoryPtr(_cachedCharPlayerComp))
         {
-            name = ReadStdWStringMemory(playerComp + Poe2.PlayerComponent.Name);
-            if (_reader.TryReadStruct<byte>(playerComp + Poe2.PlayerComponent.Level, out var lv))
-                level = lv;
-            questFlags = ReadByteVector(playerComp + Poe2.PlayerComponent.QuestFlagsVec, maxBytes: 4096);
-            waypoints = ReadByteVector(playerComp + Poe2.PlayerComponent.UnlockedWaypointsVec, maxBytes: 512);
+            Span<byte> pHdr = stackalloc byte[0x70];
+            if (_reader.TryReadBytes(_cachedCharPlayerComp + Poe2.PlayerComponent.Level, pHdr) == pHdr.Length)
+            {
+                level = pHdr[0];
+                int qOff = Poe2.PlayerComponent.QuestFlagsVec - Poe2.PlayerComponent.Level;
+                int wOff = Poe2.PlayerComponent.UnlockedWaypointsVec - Poe2.PlayerComponent.Level;
+                questFlags = ReadByteVectorFromSpan(
+                    (nint)BitConverter.ToInt64(pHdr.Slice(qOff, 8)),
+                    (nint)BitConverter.ToInt64(pHdr.Slice(qOff + 8, 8)),
+                    maxBytes: 4096);
+                waypoints = ReadByteVectorFromSpan(
+                    (nint)BitConverter.ToInt64(pHdr.Slice(wOff, 8)),
+                    (nint)BitConverter.ToInt64(pHdr.Slice(wOff + 8, 8)),
+                    maxBytes: 512);
+                _lastQuestFlagHash = ComputeFnv1a(questFlags);
+            }
         }
 
-        var buffs = comps.TryGetValue("Buffs", out var buffsComp) && IsValidMemoryPtr(buffsComp)
-            ? ReadBuffsFromComponent(buffsComp)
+        var buffs = IsValidMemoryPtr(_cachedCharBuffsComp)
+            ? ReadBuffsFromComponent(_cachedCharBuffsComp)
             : Array.Empty<MemoryBuffSnapshot>();
+
+        int deployedCount = 0;
+        IReadOnlyList<string> activeSkills = _cachedActiveActionSkills;
+        if (IsValidMemoryPtr(_cachedCharActorComp))
+        {
+            Span<byte> depHdr = stackalloc byte[16];
+            if (_reader.TryReadBytes(_cachedCharActorComp + Poe2.ActorComponent.DeployedObjectsVec, depHdr) == 16)
+            {
+                var df = (nint)BitConverter.ToInt64(depHdr.Slice(0, 8));
+                var dl = (nint)BitConverter.ToInt64(depHdr.Slice(8, 8));
+                if (IsValidMemoryPtr(df) && (long)dl > (long)df)
+                    deployedCount = (int)Math.Min(((long)dl - (long)df) / Poe2.ActorComponent.DeployedObjectStride, 256);
+            }
+
+            Span<byte> skHdr = stackalloc byte[16];
+            if (_reader.TryReadBytes(_cachedCharActorComp + Poe2.ActorComponent.ActorSkillsVec, skHdr) == 16)
+            {
+                var sf = (nint)BitConverter.ToInt64(skHdr.Slice(0, 8));
+                var sl = (nint)BitConverter.ToInt64(skHdr.Slice(8, 8));
+                if (sf != _cachedSkillsFirst || sl != _cachedSkillsLast)
+                {
+                    _cachedSkillsFirst = sf;
+                    _cachedSkillsLast = sl;
+                    _cachedActiveActionSkills = ReadActorActionSkillNames(sf, sl);
+                }
+                activeSkills = _cachedActiveActionSkills;
+            }
+        }
 
         if (level == 0 && rawStats.TryGetValue(Poe2.KnownStatIds.CharacterLevel, out var statLv))
             level = statLv;
@@ -475,7 +780,43 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             ActiveBuffs: buffs,
             QuestFlagBitset: questFlags,
             WaypointBitset: waypoints,
-            RawStats: rawStats);
+            RawStats: rawStats,
+            DeployedObjectCount: deployedCount,
+            ActiveActionSkills: activeSkills);
+    }
+
+    private IReadOnlyList<string> ReadActorActionSkillNames(nint first, nint last)
+    {
+        if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
+            return Array.Empty<string>();
+        int count = (int)Math.Min(((long)last - (long)first) / Poe2.ActorComponent.ActorSkillStride, 128);
+        if (count <= 0)
+            return Array.Empty<string>();
+
+        var raw = new byte[count * Poe2.ActorComponent.ActorSkillStride];
+        if (_reader.TryReadBytes(first, raw) != raw.Length)
+            return Array.Empty<string>();
+
+        var names = new List<string>(16);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < count; i++)
+        {
+            var skPtr = (nint)BitConverter.ToInt64(raw, i * Poe2.ActorComponent.ActorSkillStride);
+            if (!IsValidMemoryPtr(skPtr))
+                continue;
+            var actRow = Ptr(skPtr + Poe2.ActorComponent.ActorSkillActionTypePtr);
+            if (!IsValidMemoryPtr(actRow))
+                continue;
+            if (!_actionTypeNameCache.TryGetValue(actRow, out var name))
+            {
+                var strPtr = Ptr(actRow);
+                name = IsValidMemoryPtr(strPtr) ? ReadPrintableUtf16(strPtr, 48) : "";
+                _actionTypeNameCache[actRow] = name;
+            }
+            if (!string.IsNullOrEmpty(name) && seen.Add(name))
+                names.Add(name);
+        }
+        return names;
     }
 
     public IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffs(nint entity)
@@ -502,13 +843,13 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (!comps.TryGetValue("WorldItem", out var wiComp) || !IsValidMemoryPtr(wiComp))
             return null;
 
-        var buf = new byte[0x60];
+        Span<byte> buf = stackalloc byte[0x60];
         if (_reader.TryReadBytes(wiComp, buf) < 0x38)
             return null;
 
         for (int off = 0x20; off + 8 <= buf.Length; off += 8)
         {
-            var cand = (nint)BitConverter.ToInt64(buf, off);
+            var cand = (nint)BitConverter.ToInt64(buf.Slice(off, 8));
             if (!IsValidMemoryPtr(cand) || cand == worldItemEntity)
                 continue;
             var decoded = ReadItemEntity(cand);
@@ -520,8 +861,11 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
     private IReadOnlyList<MemoryBuffSnapshot> ReadBuffsFromComponent(nint buffsComp)
     {
-        var first = Ptr(buffsComp + Poe2.BuffsComponent.ActiveBuffsVec);
-        var last = Ptr(buffsComp + Poe2.BuffsComponent.ActiveBuffsVec + 8);
+        Span<byte> vecHdr = stackalloc byte[16];
+        if (_reader.TryReadBytes(buffsComp + Poe2.BuffsComponent.ActiveBuffsVec, vecHdr) != 16)
+            return Array.Empty<MemoryBuffSnapshot>();
+        var first = (nint)BitConverter.ToInt64(vecHdr.Slice(0, 8));
+        var last = (nint)BitConverter.ToInt64(vecHdr.Slice(8, 8));
         if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
             return Array.Empty<MemoryBuffSnapshot>();
 
@@ -529,27 +873,34 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (count <= 0)
             return Array.Empty<MemoryBuffSnapshot>();
 
+        Span<byte> ptrBuf = stackalloc byte[count * 8];
+        if (_reader.TryReadBytes(first, ptrBuf) != ptrBuf.Length)
+            return Array.Empty<MemoryBuffSnapshot>();
+
         var result = new List<MemoryBuffSnapshot>(count);
-        var buf = new byte[0x44];
+        Span<byte> buf = stackalloc byte[0x44];
         for (int i = 0; i < count; i++)
         {
-            var buffPtr = Ptr(first + i * 8);
+            var buffPtr = (nint)BitConverter.ToInt64(ptrBuf.Slice(i * 8, 8));
             if (!IsValidMemoryPtr(buffPtr) || _reader.TryReadBytes(buffPtr, buf) != buf.Length)
                 continue;
 
-            var defPtr = (nint)BitConverter.ToInt64(buf, Poe2.BuffsComponent.BuffDefinitionPtr);
+            var defPtr = (nint)BitConverter.ToInt64(buf.Slice(Poe2.BuffsComponent.BuffDefinitionPtr, 8));
             if (!IsValidMemoryPtr(defPtr))
                 continue;
-            var namePtr = Ptr(defPtr);
-            if (!IsValidMemoryPtr(namePtr))
-                continue;
-            var name = ReadPrintableUtf16(namePtr, 96);
+
+            if (!_buffDefNameCache.TryGetValue(defPtr, out var name))
+            {
+                var namePtr = Ptr(defPtr);
+                name = IsValidMemoryPtr(namePtr) ? ReadPrintableUtf16(namePtr, 96) : "";
+                _buffDefNameCache[defPtr] = name;
+            }
             if (string.IsNullOrEmpty(name))
                 continue;
 
-            var maxTime = BitConverter.ToSingle(buf, Poe2.BuffsComponent.BuffMaxTime);
-            var timeLeft = BitConverter.ToSingle(buf, Poe2.BuffsComponent.BuffTimeLeft);
-            var charges = BitConverter.ToUInt16(buf, Poe2.BuffsComponent.BuffCharges);
+            var maxTime = BitConverter.ToSingle(buf.Slice(Poe2.BuffsComponent.BuffMaxTime, 4));
+            var timeLeft = BitConverter.ToSingle(buf.Slice(Poe2.BuffsComponent.BuffTimeLeft, 4));
+            var charges = BitConverter.ToUInt16(buf.Slice(Poe2.BuffsComponent.BuffCharges, 2));
             var isPermanent = float.IsInfinity(maxTime) || float.IsInfinity(timeLeft);
             result.Add(new MemoryBuffSnapshot(
                 Name: name,
@@ -562,10 +913,8 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         return result;
     }
 
-    private byte[] ReadByteVector(nint vecAddr, int maxBytes)
+    private byte[] ReadByteVectorFromSpan(nint first, nint last, int maxBytes)
     {
-        var first = Ptr(vecAddr);
-        var last = Ptr(vecAddr + 8);
         if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
             return Array.Empty<byte>();
         long len = (long)last - (long)first;
@@ -573,5 +922,16 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             return Array.Empty<byte>();
         var data = new byte[(int)len];
         return _reader.TryReadBytes(first, data) == data.Length ? data : Array.Empty<byte>();
+    }
+
+    private static ulong ComputeFnv1a(byte[] data)
+    {
+        ulong hash = 14695981039346656037UL;
+        for (int i = 0; i < data.Length; i++)
+        {
+            hash ^= data[i];
+            hash *= 1099511628211UL;
+        }
+        return hash;
     }
 }

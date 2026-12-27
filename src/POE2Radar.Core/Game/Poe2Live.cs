@@ -32,6 +32,16 @@ public sealed partial class Poe2Live
     private readonly Dictionary<nint, string> _meta = new();
     private readonly Dictionary<nint, nint> _iconAddr = new();     // entity → MinimapIcon component (0 = none); game POI
     private readonly Dictionary<nint, string> _transitionDest = new(); // transition entity → "Code|LocalizedName"
+    private readonly record struct EntityStaticProps(
+        Rarity Rarity,
+        bool IsBoss,
+        bool IsLarge,
+        float Scale,
+        int BaseSpeed,
+        float ModelHeightWorld,
+        byte StaticReaction);
+
+    private readonly Dictionary<nint, EntityStaticProps> _entityStatic = new();
     private readonly Dictionary<nint, MemoryItemSnapshot?> _groundItem = new();
     private readonly Dictionary<nint, uint> _idAt = new();         // entity address → last-seen std::map key id (recycle guard)
     private nint _entCacheKey;   // AreaInstance address the entity caches were built for
@@ -58,6 +68,34 @@ public sealed partial class Poe2Live
     private readonly Queue<UnknownVisualSample> _unknownVisuals = new(MaxUnknownVisualSamples);
     private readonly Dictionary<uint, DateTime> _unknownVisualSeenAt = new();
     private DateTime _unknownVisualLastPruneUtc = DateTime.MinValue;
+
+    private readonly Dictionary<nint, string> _uiElementNameCache = new();
+    private nint _cachedHudRoot;
+    private nint _cachedHudAvailPtsBtn;
+    private nint _cachedHudPassiveBtn;
+    private nint _cachedHudPortalBtn;
+    private nint _cachedHudSpiritTextEl;
+    private DateTime _cachedHudBtnScanAt = DateTime.MinValue;
+    private DateTime _cachedHudPortalScanAt = DateTime.MinValue;
+    private DateTime _cachedSkillBarAt = DateTime.MinValue;
+    private SkillBarUiInfo _cachedSkillBar = SkillBarUiInfo.Empty;
+    private nint _cachedClosedTreeEl;
+    private int _cachedClosedTreePoints;
+    private DateTime _cachedClosedTreeAt = DateTime.MinValue;
+    private nint _cachedInvEl;
+    private nint _cachedGoldTextEl;
+    private nint _cachedModalUiRoot;
+    private ulong _cachedModalVisSig;
+    private DateTime _cachedModalFullAt = DateTime.MinValue;
+    private nint _cachedHudPauseRoot;
+    private ulong _cachedHudPauseVisSig;
+    private DateTime _cachedHudPauseAt = DateTime.MinValue;
+    private ModalOverlayInfo _cachedHudPauseResult = ModalOverlayInfo.Closed;
+    private nint _cachedQuestArea;
+    private nint _cachedQuestPanel;
+    private ulong _cachedQuestFlagHash;
+    private DateTime _cachedQuestAt = DateTime.MinValue;
+    private IReadOnlyList<QuestEntry> _cachedQuests = Array.Empty<QuestEntry>();
 
     public Poe2Live(MemoryReader reader, nint gameStateSlot)
     {
@@ -763,7 +801,7 @@ public sealed partial class Poe2Live
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
             _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
-            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _groundItem.Clear(); _idAt.Clear();
+            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _entityStatic.Clear(); _groundItem.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
             lock (_unknownVisualLock)
             {
@@ -862,28 +900,39 @@ public sealed partial class Poe2Live
 
             var cat = Categorize(entity);
             int hpCur = 0, hpMax = 0;
-            var rarity = Rarity.NonMonster;
             var opened = false;
-            bool isBoss = false, isLocked = false, isLarge = false;
+            bool isLocked = false;
             bool hasTargetableComponent = true, isTargetable = true;
-            float scale = 1f;
-            int baseSpeed = -1;
             if (cat is EntityCategory.Monster or EntityCategory.Player) (hpCur, hpMax) = ReadHp(entity);
-            if (cat is EntityCategory.Monster or EntityCategory.Chest) rarity = ReadRarity(entity);
-            if (cat == EntityCategory.Monster) isBoss = ReadIsBoss(entity);
             (hasTargetableComponent, isTargetable) = ReadTargetableState(entity);
+
+            if (!_entityStatic.TryGetValue(entity, out var sp))
+            {
+                var r = cat is EntityCategory.Monster or EntityCategory.Chest ? ReadRarity(entity) : Rarity.NonMonster;
+                var boss = cat == EntityCategory.Monster && ReadIsBoss(entity);
+                var large = cat == EntityCategory.Chest && ReadIsLarge(entity);
+                var sc = ReadScale(entity);
+                var spd = cat is EntityCategory.Monster or EntityCategory.Player ? ReadBaseSpeed(entity) : -1;
+                var mh = cat is EntityCategory.Player or EntityCategory.Monster ? ReadModelHeightWorld(entity) : 0f;
+                var sReact = ReadReaction(entity);
+                sp = new EntityStaticProps(r, boss, large, sc, spd, mh, sReact);
+                _entityStatic[entity] = sp;
+            }
+
+            var rarity = sp.Rarity;
+            var isBoss = sp.IsBoss;
+            var isLarge = sp.IsLarge;
+            var scale = sp.Scale;
+            var baseSpeed = sp.BaseSpeed;
+            var modelHeightWorld = sp.ModelHeightWorld;
+
             if (cat == EntityCategory.Chest)
             {
                 opened = ReadChestOpened(entity);
                 isLocked = ReadIsLocked(entity);
-                isLarge = ReadIsLarge(entity);
-                // Locked/scripted tutorial chests (e.g. GallowsTutorialChest1) can read Chest.OpenState(+0x168)==0
-                // while still locked & targetable; do not mark them opened until unlocked or untargetable.
                 if (opened && isLocked && isTargetable)
                     opened = false;
             }
-            scale = ReadScale(entity);
-            baseSpeed = ReadBaseSpeed(entity);
 
             var meta = _meta.GetValueOrDefault(entity, "");
             if (cat == EntityCategory.Transition && !string.IsNullOrEmpty(meta))
@@ -895,14 +944,12 @@ public sealed partial class Poe2Live
             var league = DetectLeague(meta);
             var (poi, iconComplete) = ReadIcon(entity);
             var hasQuestMarker = cat == EntityCategory.Npc && ReadNpcMarker(entity);
-            var reaction = ReadReaction(entity);
+            var reaction = cat is EntityCategory.Monster or EntityCategory.Player ? ReadReaction(entity) : sp.StaticReaction;
 
             var rotation = float.NaN;
             EntityActionState? action = null;
-            var modelHeightWorld = 0f;
             if (cat is EntityCategory.Player or EntityCategory.Monster)
             {
-                modelHeightWorld = ReadModelHeightWorld(entity);
                 var posAddr = GetPositionedAddr(entity);
                 if (posAddr != 0)
                     rotation = ReadRotation(posAddr);
@@ -967,7 +1014,7 @@ public sealed partial class Poe2Live
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
         _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
-        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity); _groundItem.Remove(entity);
+        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity); _entityStatic.Remove(entity); _groundItem.Remove(entity);
     }
 
     public IReadOnlyList<UnknownVisualSample> GetRecentUnknownVisuals(int maxAgeMs = 600)
@@ -2216,20 +2263,17 @@ public sealed partial class Poe2Live
         var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
         if (uiRoot == 0) return ModalOverlayInfo.Closed;
 
-        var first = Ptr(uiRoot + Poe2.UiElement.Children);
-        if (first == 0 || !_reader.TryReadStruct<nint>(uiRoot + Poe2.UiElement.Children + 8, out var last))
-            return ModalOverlayInfo.Closed;
+        var rootKids = ReadUiChildPtrs(uiRoot, 256);
+        var count = rootKids.Count;
+        if (count == 0) return ModalOverlayInfo.Closed;
 
-        var count = ((long)last - (long)first) / 8;
-        if (count <= 0 || count > 8192)
-            return ModalOverlayInfo.Closed;
-
-        var limit = (int)Math.Min(count, 256);
+        var limit = count;
         var npcIdx = Poe2.UiElementTextAndRect.NpcDialogPanelIndex;
         var questIdx = Poe2.UiElementTextAndRect.QuestTrackerPanelIndex;
         var resIdx = Poe2.UiElementTextAndRect.ResurrectPanelIndex;
         var invIdx = Poe2.UiElementTextAndRect.InventoryPanelIndex;
         var vendorIdx = Poe2.UiElementTextAndRect.NpcBuyWindowIndex;
+        var vendorSellIdx = Poe2.UiElementTextAndRect.VendorSellWindowIndex;
         var worldScreenIdx = Poe2.UiElementTextAndRect.WorldScreenPanelIndex;
         var hudIdx = Poe2.UiElementTextAndRect.HudPanelIndex;
         var treeIdx = Poe2.UiElementTextAndRect.PassiveTreePanelIndex;
@@ -2243,98 +2287,114 @@ public sealed partial class Poe2Live
         var canvasH = ReadFiniteFloat(uiRoot + Poe2.UiElementTextAndRect.Height);
         if (canvasH is < 200f or > 8000f) canvasH = 1600f;
 
-        (int Idx, string Name, List<UiNode> Nodes)? unknownCandidate = null;
-
+        var visibleCandidates = new List<(int Idx, nint Child, string Name)>(16);
+        ulong visSig = 14695981039346656037UL;
         for (var i = 0; i < limit; i++)
         {
-            // Skip known non-modal HUD/ground-label/quest/NPC/death/inventory/vendor/progression indices
             if (i == 8 || i == 103 || i == hudIdx || i == npcIdx || i == questIdx || i == resIdx
-                || i == invIdx || i == vendorIdx || i == treeIdx || i == skillsIdx
+                || i == invIdx || i == vendorIdx || i == vendorSellIdx || i == treeIdx || i == skillsIdx
                 || i == gemSkillIdx || i == gemSupportIdx || i == gemSpiritIdx)
                 continue;
 
-            var child = Ptr(first + (nint)(i * 8));
+            var child = rootKids[i];
             if (child == 0 || !IsVisible(child)) continue;
 
-            var elName = ReadUiStdWString(child + Poe2.UiElement.ElementName);
+            var elName = GetCachedUiElementName(child);
             if (ContainsAnyKeyword(elName, ModalSkipElementNames))
                 continue;
 
-            var nodes = CollectVisibleUiTextNodes(child, maxNodes: 64, maxDepth: 7);
-            if (nodes.Count == 0 && elName.Length == 0 && i != worldScreenIdx)
-                continue;
+            visSig ^= (ulong)child ^ ((ulong)i << 48);
+            visSig *= 1099511628211UL;
+            visibleCandidates.Add((i, child, elName));
+        }
 
-            var texts = new string[nodes.Count];
-            for (var n = 0; n < nodes.Count; n++)
-                texts[n] = nodes[n].Text;
+        var nowUtc = DateTime.UtcNow;
+        bool skipUnchangedStatic = uiRoot == _cachedModalUiRoot
+            && visSig == _cachedModalVisSig
+            && (nowUtc - _cachedModalFullAt).TotalMilliseconds < 350.0;
 
-            var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : $"ui_{i}");
-            var classified = ClassifyModalOverlayCandidate(candidateName, texts, i);
-            if (classified.IsOpen)
+        (int Idx, string Name, List<UiNode> Nodes)? unknownCandidate = null;
+
+        if (!skipUnchangedStatic)
+        {
+            for (var ci = 0; ci < visibleCandidates.Count; ci++)
             {
-                if (string.Equals(classified.Kind, "PauseMenu", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(classified.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(classified.Kind, "RespawnConfirmDialog", StringComparison.OrdinalIgnoreCase))
-                {
-                    UiRect? respawnBtn = null;
-                    UiRect? confirmBtn = null;
-                    for (var n = 0; n < nodes.Count; n++)
-                    {
-                        if (nodes[n].Width <= 10f || nodes[n].Height <= 8f)
-                            continue;
-                        if (respawnBtn is null && ContainsAnyKeyword(nodes[n].Text, ModalRespawnCheckpointButtonKeywords))
-                            respawnBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
-                        if (confirmBtn is null && IsModalConfirmButtonText(nodes[n].Text))
-                            confirmBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
-                    }
-                    return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn };
-                }
-                if (string.Equals(classified.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Compute exact reward card center dynamically from live header/subheader rects
-                    // (works identically whether Inventory is open or closed, since UiRoot[67] shifts left when I opens).
-                    float? centerX = null;
-                    float? subHeaderY = null;
-                    for (var n = 0; n < nodes.Count; n++)
-                    {
-                        var t = nodes[n].Text?.Trim() ?? "";
-                        if (t.Equals("獎勵", StringComparison.OrdinalIgnoreCase)
-                            || t.Equals("奖励", StringComparison.OrdinalIgnoreCase)
-                            || t.Equals("Reward", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (nodes[n].Width > 100f)
-                                centerX = nodes[n].X + nodes[n].Width * 0.5f;
-                        }
-                        if (ContainsAnyKeyword(t, ModalQuestRewardKeywords))
-                        {
-                            centerX ??= nodes[n].X + nodes[n].Width * 0.5f;
-                            subHeaderY = nodes[n].Y;
-                        }
-                    }
-                    UiRect? rewardBtn = null;
-                    if (centerX.HasValue && subHeaderY.HasValue)
-                        rewardBtn = new UiRect(centerX.Value - 48f, subHeaderY.Value + 92f, 96f, 96f);
-                    return classified with { CanvasHeight = canvasH, ActionButton = rewardBtn, ActionButtonText = "QuestRewardItem" };
-                }
-                return classified;
-            }
+                var (i, child, elName) = visibleCandidates[ci];
+                var nodes = CollectVisibleUiTextNodes(child, maxNodes: 64, maxDepth: 7);
+                if (nodes.Count == 0 && elName.Length == 0 && i != worldScreenIdx)
+                    continue;
 
-            if (unknownCandidate is null && UiKnowledge is not null && i != worldScreenIdx
-                && UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(i, candidateName, nodes, canvasW, canvasH))
-            {
-                unknownCandidate = (i, candidateName, nodes);
+                var texts = new string[nodes.Count];
+                for (var n = 0; n < nodes.Count; n++)
+                    texts[n] = nodes[n].Text;
+
+                var candidateName = elName.Length > 0 ? elName : (i == worldScreenIdx ? "WorldScreen" : $"ui_{i}");
+                var classified = ClassifyModalOverlayCandidate(candidateName, texts, i);
+                if (classified.IsOpen)
+                {
+                    _cachedModalUiRoot = 0;
+                    if (string.Equals(classified.Kind, "PauseMenu", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(classified.Kind, "ConfirmDialog", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(classified.Kind, "RespawnConfirmDialog", StringComparison.OrdinalIgnoreCase))
+                    {
+                        UiRect? respawnBtn = null;
+                        UiRect? confirmBtn = null;
+                        for (var n = 0; n < nodes.Count; n++)
+                        {
+                            if (nodes[n].Width <= 10f || nodes[n].Height <= 8f)
+                                continue;
+                            if (respawnBtn is null && ContainsAnyKeyword(nodes[n].Text, ModalRespawnCheckpointButtonKeywords))
+                                respawnBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
+                            if (confirmBtn is null && IsModalConfirmButtonText(nodes[n].Text))
+                                confirmBtn = new UiRect(nodes[n].X, nodes[n].Y, nodes[n].Width, nodes[n].Height);
+                        }
+                        return classified with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn };
+                    }
+                    if (string.Equals(classified.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase))
+                    {
+                        float? centerX = null;
+                        float? subHeaderY = null;
+                        for (var n = 0; n < nodes.Count; n++)
+                        {
+                            var t = nodes[n].Text?.Trim() ?? "";
+                            if (t.Equals("獎勵", StringComparison.OrdinalIgnoreCase)
+                                || t.Equals("奖励", StringComparison.OrdinalIgnoreCase)
+                                || t.Equals("Reward", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (nodes[n].Width > 100f)
+                                    centerX = nodes[n].X + nodes[n].Width * 0.5f;
+                            }
+                            if (ContainsAnyKeyword(t, ModalQuestRewardKeywords))
+                            {
+                                centerX ??= nodes[n].X + nodes[n].Width * 0.5f;
+                                subHeaderY = nodes[n].Y;
+                            }
+                        }
+                        UiRect? rewardBtn = null;
+                        if (centerX.HasValue && subHeaderY.HasValue)
+                            rewardBtn = new UiRect(centerX.Value - 48f, subHeaderY.Value + 92f, 96f, 96f);
+                        return classified with { CanvasHeight = canvasH, ActionButton = rewardBtn, ActionButtonText = "QuestRewardItem" };
+                    }
+                    return classified;
+                }
+
+                if (unknownCandidate is null && UiKnowledge is not null && i != worldScreenIdx
+                    && UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(i, candidateName, nodes, canvasW, canvasH))
+                {
+                    unknownCandidate = (i, candidateName, nodes);
+                }
             }
         }
 
-        // PoE2 hosts the Escape/Pause overlay ("遊戲已暫停" / "繼續遊戲" / "離開遊戲") inside UiRoot[103] (HUD)
-        // at depth 3..4 from HUD. Scan visible HUD text strictly for PauseMenu keywords so normal HUD chrome
-        // (Checkpoint labels, Spirit counters, skill bar) never false-triggers.
         if (hudIdx >= 0 && hudIdx < count)
         {
-            var hudChild = Ptr(first + (nint)(hudIdx * 8));
+            var hudChild = rootKids[hudIdx];
             var hudPause = ReadHudPauseOverlay(hudChild, hudIdx, canvasH);
             if (hudPause.IsOpen)
+            {
+                _cachedModalUiRoot = 0;
                 return hudPause;
+            }
         }
 
         if (unknownCandidate is { } unk && UiKnowledge is not null)
@@ -2342,6 +2402,7 @@ public sealed partial class Poe2Live
             var match = UiKnowledge.ObserveAndMatch(unk.Idx, unk.Name, unk.Nodes, canvasW, canvasH, areaCode);
             if (match.ShouldEmitModal)
             {
+                _cachedModalUiRoot = 0;
                 return new ModalOverlayInfo(
                     IsOpen: true,
                     PanelName: unk.Name,
@@ -2356,6 +2417,12 @@ public sealed partial class Poe2Live
             }
         }
 
+        if (!skipUnchangedStatic)
+        {
+            _cachedModalUiRoot = uiRoot;
+            _cachedModalVisSig = visSig;
+            _cachedModalFullAt = nowUtc;
+        }
         return ModalOverlayInfo.Closed;
     }
 
@@ -2368,6 +2435,25 @@ public sealed partial class Poe2Live
         if (textOff <= 0)
             return ModalOverlayInfo.Closed;
 
+        var directKids = ReadUiChildPtrs(hudChild, 64);
+        ulong visMask = 14695981039346656037UL ^ (ulong)directKids.Count;
+        for (int i = 0; i < directKids.Count; i++)
+        {
+            if (IsVisible(directKids[i]))
+            {
+                visMask ^= (ulong)directKids[i] ^ ((ulong)i << 48);
+                visMask *= 1099511628211UL;
+            }
+        }
+        var nowUtc = DateTime.UtcNow;
+        if (hudChild == _cachedHudPauseRoot
+            && visMask == _cachedHudPauseVisSig
+            && !_cachedHudPauseResult.IsOpen
+            && (nowUtc - _cachedHudPauseAt).TotalMilliseconds < 500.0)
+        {
+            return _cachedHudPauseResult;
+        }
+
         var texts = new List<string>(64);
         UiRect? respawnBtn = null;
         UiRect? confirmBtn = null;
@@ -2377,39 +2463,41 @@ public sealed partial class Poe2Live
 
         const int maxVisited = 1536;
         const int maxDepth = 7;
+        Span<byte> elBuf = stackalloc byte[0x380];
 
         while (queue.Count > 0 && visited.Count < maxVisited)
         {
             var (el, depth, parentAbsX, parentAbsY) = queue.Dequeue();
-            if (el == 0 || !visited.Add(el) || !IsVisible(el))
+            if (el == 0 || !visited.Add(el))
+                continue;
+            if (_reader.TryReadBytes(el, elBuf) < elBuf.Length)
+                continue;
+            if ((BitConverter.ToUInt32(elBuf.Slice(Poe2.UiElement.Flags, 4)) & (1u << Poe2.UiElement.FlagVisibleBit)) == 0)
                 continue;
 
-            var absX = parentAbsX + ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosX);
-            var absY = parentAbsY + ReadFiniteFloat(el + Poe2.UiElementTextAndRect.PosY);
+            var px = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.PosX, 4));
+            var py = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.PosY, 4));
+            var absX = parentAbsX + (float.IsFinite(px) ? px : 0f);
+            var absY = parentAbsY + (float.IsFinite(py) ? py : 0f);
 
-            var text = ReadUiStdWString(el + textOff).Trim();
+            var text = DecodeStdWStringFromSpan(elBuf, textOff).Trim();
             if (text.Length > 0)
             {
                 texts.Add(text);
-                if (respawnBtn is null && ContainsAnyKeyword(text, ModalRespawnCheckpointButtonKeywords))
+                var w = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.Width, 4));
+                var h = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.Height, 4));
+                if (float.IsFinite(w) && float.IsFinite(h) && w > 10f && h > 8f)
                 {
-                    var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
-                    var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
-                    if (w > 10f && h > 8f)
+                    if (respawnBtn is null && ContainsAnyKeyword(text, ModalRespawnCheckpointButtonKeywords))
                         respawnBtn = new UiRect(absX, absY, w, h);
-                }
-                if (confirmBtn is null && IsModalConfirmButtonText(text))
-                {
-                    var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
-                    var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
-                    if (w > 10f && h > 8f)
+                    if (confirmBtn is null && IsModalConfirmButtonText(text))
                         confirmBtn = new UiRect(absX, absY, w, h);
                 }
             }
 
             if (depth is >= 1 and <= 2)
             {
-                var elName = ReadUiStdWString(el + Poe2.UiElement.ElementName).Trim();
+                var elName = DecodeStdWStringFromSpan(elBuf, Poe2.UiElement.ElementName).Trim();
                 if (elName.Length > 0 && ContainsAnyKeyword(elName, ModalPauseMenuKeywords))
                     texts.Add(elName);
             }
@@ -2417,27 +2505,24 @@ public sealed partial class Poe2Live
             if (depth >= maxDepth)
                 continue;
 
-            var first = Ptr(el + Poe2.UiElement.Children);
-            if (first == 0 || !_reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var last))
-                continue;
-            var childCount = ((long)last - (long)first) / 8;
-            if (childCount is <= 0 or > 4096)
-                continue;
-
-            for (long k = 0; k < childCount; k++)
-            {
-                var child = Ptr(first + (nint)(k * 8));
-                if (child != 0)
-                    queue.Enqueue((child, depth + 1, absX, absY));
-            }
+            var cFirst = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children, 8));
+            var cLast = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children + 8, 8));
+            var kids = ReadUiChildPtrsFromBounds(cFirst, cLast, 256);
+            for (int k = 0; k < kids.Count; k++)
+                queue.Enqueue((kids[k], depth + 1, absX, absY));
         }
 
-        if (texts.Count == 0)
-            return ModalOverlayInfo.Closed;
-        var res = ClassifyHudPauseOverlay(texts, rootChildIndex);
-        return res.IsOpen
-            ? res with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn }
-            : res;
+        var result = texts.Count == 0
+            ? ModalOverlayInfo.Closed
+            : ClassifyHudPauseOverlay(texts, rootChildIndex);
+        if (result.IsOpen)
+            result = result with { RespawnCheckpointButton = respawnBtn, CanvasHeight = canvasH, ConfirmButton = confirmBtn };
+
+        _cachedHudPauseRoot = hudChild;
+        _cachedHudPauseVisSig = visMask;
+        _cachedHudPauseAt = nowUtc;
+        _cachedHudPauseResult = result;
+        return result;
     }
 
     /// <summary>
@@ -2470,24 +2555,30 @@ public sealed partial class Poe2Live
         queue.Enqueue((labelRoot, 0, 0f, 0f));
         visited.Add(labelRoot);
 
+        Span<byte> elBuf = stackalloc byte[0x380];
         while (queue.Count > 0 && visited.Count <= 600 && results.Count < maxLabels)
         {
             var (el, depth, parentX, parentY) = queue.Dequeue();
-            if (!IsVisible(el)) continue;
+            if (_reader.TryReadBytes(el, elBuf) < elBuf.Length) continue;
+            if ((BitConverter.ToUInt32(elBuf.Slice(Poe2.UiElement.Flags, 4)) & (1u << Poe2.UiElement.FlagVisibleBit)) == 0)
+                continue;
 
-            var relX = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosX, out var rx) && float.IsFinite(rx) ? rx : 0f;
-            var relY = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.PosY, out var ry) && float.IsFinite(ry) ? ry : 0f;
-            var absX = parentX + relX;
-            var absY = parentY + relY;
+            var rx = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.PosX, 4));
+            var ry = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.PosY, 4));
+            var absX = parentX + (float.IsFinite(rx) ? rx : 0f);
+            var absY = parentY + (float.IsFinite(ry) ? ry : 0f);
 
-            var meta = ReadUiStdWString(el + Poe2.UiElement.ElementName);
-            var text = ReadUiStdWString(el + Poe2.UiElementTextAndRect.TextStdWString);
-            var w = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Width, out var rw) && float.IsFinite(rw) ? rw : 0f;
-            var h = _reader.TryReadStruct<float>(el + Poe2.UiElementTextAndRect.Height, out var rhh) && float.IsFinite(rhh) ? rhh : 0f;
+            var rw = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.Width, 4));
+            var rhh = BitConverter.ToSingle(elBuf.Slice(Poe2.UiElementTextAndRect.Height, 4));
+            var w = float.IsFinite(rw) ? rw : 0f;
+            var h = float.IsFinite(rhh) ? rhh : 0f;
 
-            if (depth >= 2 && w >= 12f && h >= 10f && (!string.IsNullOrWhiteSpace(text) || meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase) || meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)))
+            if (depth >= 2 && w >= 12f && h >= 10f)
             {
-                if (!string.Equals(text, "Noto Sans CJK TC", StringComparison.Ordinal)
+                var meta = DecodeStdWStringFromSpan(elBuf, Poe2.UiElement.ElementName);
+                var text = DecodeStdWStringFromSpan(elBuf, Poe2.UiElementTextAndRect.TextStdWString);
+                if ((!string.IsNullOrWhiteSpace(text) || meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase) || meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(text, "Noto Sans CJK TC", StringComparison.Ordinal)
                     && !string.Equals(text, "Fontin", StringComparison.OrdinalIgnoreCase))
                 {
                     results.Add(new GroundLabelInfo(el, meta, text, absX, absY, w, h, canvasH));
@@ -2495,16 +2586,13 @@ public sealed partial class Poe2Live
             }
 
             if (depth >= 7) continue;
-            var cf = Ptr(el + Poe2.UiElement.Children);
-            var cl = Ptr(el + Poe2.UiElement.Children + 8);
-            if (cf == 0 || cl <= cf) continue;
-            var cnt = (long)(cl - cf) / 8;
-            if (cnt <= 0 || cnt > 128) continue;
-            for (var i = 0; i < cnt; i++)
+            var cf = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children, 8));
+            var cl = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children + 8, 8));
+            var kids = ReadUiChildPtrsFromBounds(cf, cl, 128);
+            for (var i = 0; i < kids.Count; i++)
             {
-                var child = Ptr(cf + (nint)(i * 8));
-                if (child != 0 && visited.Add(child))
-                    queue.Enqueue((child, depth + 1, absX, absY));
+                if (visited.Add(kids[i]))
+                    queue.Enqueue((kids[i], depth + 1, absX, absY));
             }
         }
 
@@ -2563,52 +2651,63 @@ public sealed partial class Poe2Live
         UiNode? passiveHudBtn = null;
         PassiveTreeViewportInfo? viewportInfo = null;
 
-        // UiRoot[25] is the Passive Skill Tree window (verified live on PoE2 1.0.0c).
-        // Use a generous node visit cap (600) whether open or closed so BFS never truncates before
-        // reaching top_points_layout ([0.5.0.1] "天賦點數：" / [0.5.0.2] "<N>") or confirmation bar ([0.6]).
+        var nowUtc = DateTime.UtcNow;
         if (count > Poe2.UiElementTextAndRect.PassiveTreePanelIndex)
         {
             var treeEl = Ptr(first + Poe2.UiElementTextAndRect.PassiveTreePanelIndex * 8);
             if (treeEl != 0)
             {
                 passiveTreeOpen = IsVisible(treeEl);
-                var nodes = CollectUiTextNodesIncludingHidden(treeEl, maxNodes: 160, maxDepth: 6, maxVisit: 600);
-                for (int i = 0; i < nodes.Count; i++)
+                if (passiveTreeOpen || treeEl != _cachedClosedTreeEl || (nowUtc - _cachedClosedTreeAt).TotalMilliseconds >= 1500.0)
                 {
-                    var n = nodes[i];
-                    if (ContainsAnyKeyword(n.Text, PassivePointsLabelKeywords)
-                        && !ContainsAnyKeyword(n.Text, PassivePointsExcludeKeywords))
+                    var nodes = CollectUiTextNodesIncludingHidden(treeEl, maxNodes: 160, maxDepth: 6, maxVisit: 600);
+                    for (int i = 0; i < nodes.Count; i++)
                     {
-                        if (TryExtractFirstInt(n.Text, out var parsed))
-                            treeUnspentPoints = Math.Max(treeUnspentPoints, parsed);
-                        else if (i + 1 < nodes.Count && TryExtractFirstInt(nodes[i + 1].Text, out var nextParsed))
-                            treeUnspentPoints = Math.Max(treeUnspentPoints, nextParsed);
+                        var n = nodes[i];
+                        if (ContainsAnyKeyword(n.Text, PassivePointsLabelKeywords)
+                            && !ContainsAnyKeyword(n.Text, PassivePointsExcludeKeywords))
+                        {
+                            if (TryExtractFirstInt(n.Text, out var parsed))
+                                treeUnspentPoints = Math.Max(treeUnspentPoints, parsed);
+                            else if (i + 1 < nodes.Count && TryExtractFirstInt(nodes[i + 1].Text, out var nextParsed))
+                                treeUnspentPoints = Math.Max(treeUnspentPoints, nextParsed);
+                        }
+                        else if (n.Text.Contains("未確認", StringComparison.Ordinal)
+                                 || n.Text.Contains("未确认", StringComparison.Ordinal)
+                                 || n.Text.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (TryExtractFirstInt(n.Text, out var unc))
+                                unconfirmed = unc;
+                        }
+                        else if (passiveTreeOpen
+                                 && applyBtn is null
+                                 && n.Visible
+                                 && n.Width > 30f
+                                 && n.Height > 16f
+                                 && ContainsAnyKeyword(n.Text, PassiveApplyKeywords)
+                                 && !ContainsAnyKeyword(n.Text, PassiveApplyExcludeKeywords))
+                        {
+                            applyBtn = n;
+                        }
                     }
-                    else if (n.Text.Contains("未確認", StringComparison.Ordinal)
-                             || n.Text.Contains("未确认", StringComparison.Ordinal)
-                             || n.Text.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase))
+
+                    if (!passiveTreeOpen)
                     {
-                        if (TryExtractFirstInt(n.Text, out var unc))
-                            unconfirmed = unc;
-                    }
-                    else if (passiveTreeOpen
-                             && applyBtn is null
-                             && n.Visible
-                             && n.Width > 30f
-                             && n.Height > 16f
-                             && ContainsAnyKeyword(n.Text, PassiveApplyKeywords)
-                             && !ContainsAnyKeyword(n.Text, PassiveApplyExcludeKeywords))
-                    {
-                        applyBtn = n;
+                        _cachedClosedTreeEl = treeEl;
+                        _cachedClosedTreePoints = treeUnspentPoints;
+                        _cachedClosedTreeAt = nowUtc;
                     }
                 }
+                else
+                {
+                    treeUnspentPoints = _cachedClosedTreePoints;
+                }
 
-                // Read 2D viewport camera transform from UiRoot[25].2 canvas (PosX/PosY = pan, +0x118 = zoom, Width/Height = span)
-                viewportInfo = ReadPassiveTreeViewport(treeEl, passiveTreeOpen);
+                if (passiveTreeOpen)
+                    viewportInfo = ReadPassiveTreeViewport(treeEl, true);
             }
         }
 
-        // UiRoot[50] = Skills panel (G); UiRoot[57/58/59] = Gemcutting panels (Skill/Support/Spirit).
         nint skillsPanelEl = 0;
         if (count > Poe2.UiElementTextAndRect.SkillsPanelIndex)
         {
@@ -2621,36 +2720,75 @@ public sealed partial class Poe2Live
             skillsOpen = sk51 != 0 && IsVisible(sk51);
         }
 
-        // UiRoot[103] = HUD: available_points_button / num_points, Spirit counter, and HUDRight skills_bar/skills_list.
         nint hudEl = 0;
         if (count > Poe2.UiElementTextAndRect.HudPanelIndex)
         {
             hudEl = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
             if (hudEl != 0 && IsVisible(hudEl))
             {
-                if (TryFindVisibleElementByName(hudEl, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
+                if (hudEl != _cachedHudRoot)
+                {
+                    _cachedHudRoot = hudEl;
+                    _cachedHudAvailPtsBtn = 0;
+                    _cachedHudPassiveBtn = 0;
+                    _cachedHudPortalBtn = 0;
+                    _cachedHudSpiritTextEl = 0;
+                    _cachedHudBtnScanAt = DateTime.MinValue;
+                    _cachedHudPortalScanAt = DateTime.MinValue;
+                }
+
+                bool resolvedFromCache = false;
+                if (_cachedHudAvailPtsBtn != 0 && IsVisible(_cachedHudAvailPtsBtn))
                 {
                     hasUnspentHud = true;
-                    passiveHudBtn = availBtn;
-                    if (TryReadChildNumPoints(availBtn.Address, out var availPts))
+                    passiveHudBtn = ReadUiElementAsNode(_cachedHudAvailPtsBtn, "available_points_button");
+                    if (TryReadChildNumPoints(_cachedHudAvailPtsBtn, out var availPts))
                         hudUnspentPoints = Math.Max(hudUnspentPoints, availPts);
+                    resolvedFromCache = true;
                 }
-                else if (TryFindVisibleElementByName(hudEl, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
+                else if (_cachedHudPassiveBtn != 0 && IsVisible(_cachedHudPassiveBtn)
+                    && TryReadChildNumPoints(_cachedHudPassiveBtn, out var menuPts) && menuPts > 0)
                 {
-                    if (TryReadChildNumPoints(menuBtn.Address, out var menuPts) && menuPts > 0)
+                    hasUnspentHud = true;
+                    passiveHudBtn = ReadUiElementAsNode(_cachedHudPassiveBtn, "passiveButton");
+                    hudUnspentPoints = Math.Max(hudUnspentPoints, menuPts);
+                    resolvedFromCache = true;
+                }
+
+                if (!resolvedFromCache && (nowUtc - _cachedHudBtnScanAt).TotalMilliseconds >= 750.0)
+                {
+                    _cachedHudBtnScanAt = nowUtc;
+                    if (TryFindVisibleElementByName(hudEl, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
                     {
+                        _cachedHudAvailPtsBtn = availBtn.Address;
                         hasUnspentHud = true;
-                        passiveHudBtn = menuBtn;
-                        hudUnspentPoints = Math.Max(hudUnspentPoints, menuPts);
+                        passiveHudBtn = availBtn;
+                        if (TryReadChildNumPoints(availBtn.Address, out var availPts))
+                            hudUnspentPoints = Math.Max(hudUnspentPoints, availPts);
+                    }
+                    else if (TryFindVisibleElementByName(hudEl, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
+                    {
+                        _cachedHudPassiveBtn = menuBtn.Address;
+                        if (TryReadChildNumPoints(menuBtn.Address, out var menuPts) && menuPts > 0)
+                        {
+                            hasUnspentHud = true;
+                            passiveHudBtn = menuBtn;
+                            hudUnspentPoints = Math.Max(hudUnspentPoints, menuPts);
+                        }
                     }
                 }
             }
         }
 
         var skillsPanelUi = ReadSkillsPanelUi(skillsPanelEl, hudEl, canvasH);
-        var skillBarUi = ReadSkillBarUi(hudEl, canvasH);
         var gemCuttingUi = ReadGemCuttingUi(first, count, canvasH);
         gemCutOpen = gemCuttingUi.IsOpen;
+        if (skillsOpen || gemCutOpen || _cachedSkillBar.Slots.Count == 0 || (nowUtc - _cachedSkillBarAt).TotalMilliseconds >= 500.0)
+        {
+            _cachedSkillBar = ReadSkillBarUi(hudEl, canvasH);
+            _cachedSkillBarAt = nowUtc;
+        }
+        var skillBarUi = _cachedSkillBar;
 
         var unspentPoints = Math.Max(treeUnspentPoints, hudUnspentPoints);
         return new ProgressionUiInfo(
@@ -2696,7 +2834,13 @@ public sealed partial class Poe2Live
     private (int Available, int Max) ReadHudSpiritCounter(nint hudEl)
     {
         if (hudEl == 0) return (0, 0);
-        // Live-verified path: UiRoot[103].5.0.0.5 -> [.0="精魂"/"Spirit", .1="10/100"].
+        if (hudEl == _cachedHudRoot && _cachedHudSpiritTextEl != 0)
+        {
+            var cachedTxt = ReadUiStdWString(_cachedHudSpiritTextEl + Poe2.UiElementTextAndRect.TextStdWString);
+            if (TryParseSlashPair(cachedTxt, out var ca, out var cm))
+                return (ca, cm);
+            _cachedHudSpiritTextEl = 0;
+        }
         var hudKids = ReadUiChildPtrs(hudEl, 16);
         if (hudKids.Count <= 5) return (0, 0);
         var c5 = hudKids[5];
@@ -2715,15 +2859,22 @@ public sealed partial class Poe2Live
                 continue;
             var valTxt = ReadUiStdWString(pair[1] + Poe2.UiElementTextAndRect.TextStdWString);
             if (TryParseSlashPair(valTxt, out var avail, out var max))
+            {
+                if (hudEl == _cachedHudRoot)
+                    _cachedHudSpiritTextEl = pair[1];
                 return (avail, max);
+            }
         }
-        // Index fallback if label localization differs
         if (meters.Count > 5)
         {
             var pair = ReadUiChildPtrs(meters[5], 4);
             if (pair.Count >= 2
                 && TryParseSlashPair(ReadUiStdWString(pair[1] + Poe2.UiElementTextAndRect.TextStdWString), out var avail, out var max))
+            {
+                if (hudEl == _cachedHudRoot)
+                    _cachedHudSpiritTextEl = pair[1];
                 return (avail, max);
+            }
         }
         return (0, 0);
     }
@@ -3318,17 +3469,39 @@ public sealed partial class Poe2Live
                 vendorOpen = true;
         }
 
-        // UiRoot[103] -> HUDRight -> create_portal_button: PoE2's built-in Town Portal skill HUD button
-        // (live-verified at abs=(2155,1429) sz=(73,43) on 1600p canvas; works even when use_portal_scroll=0).
         UiNode? portalHudBtn = null;
         if (count > Poe2.UiElementTextAndRect.HudPanelIndex)
         {
             var hudEl = Ptr(first + Poe2.UiElementTextAndRect.HudPanelIndex * 8);
-            if (hudEl != 0 && IsVisible(hudEl)
-                && TryFindVisibleElementByName(hudEl, "create_portal_button", maxDepth: 4, maxVisit: 200, out var foundPortal)
-                && foundPortal.Width > 10f && foundPortal.Height > 10f)
+            if (hudEl != 0 && IsVisible(hudEl))
             {
-                portalHudBtn = foundPortal;
+                if (hudEl != _cachedHudRoot)
+                {
+                    _cachedHudRoot = hudEl;
+                    _cachedHudAvailPtsBtn = 0;
+                    _cachedHudPassiveBtn = 0;
+                    _cachedHudPortalBtn = 0;
+                    _cachedHudSpiritTextEl = 0;
+                    _cachedHudBtnScanAt = DateTime.MinValue;
+                    _cachedHudPortalScanAt = DateTime.MinValue;
+                }
+
+                if (_cachedHudPortalBtn != 0 && IsVisible(_cachedHudPortalBtn))
+                {
+                    var node = ReadUiElementAsNode(_cachedHudPortalBtn, "create_portal_button");
+                    if (node.Width > 10f && node.Height > 10f)
+                        portalHudBtn = node;
+                }
+                else if ((DateTime.UtcNow - _cachedHudPortalScanAt).TotalMilliseconds >= 1000.0)
+                {
+                    _cachedHudPortalScanAt = DateTime.UtcNow;
+                    if (TryFindVisibleElementByName(hudEl, "create_portal_button", maxDepth: 4, maxVisit: 200, out var foundPortal)
+                        && foundPortal.Width > 10f && foundPortal.Height > 10f)
+                    {
+                        _cachedHudPortalBtn = foundPortal.Address;
+                        portalHudBtn = foundPortal;
+                    }
+                }
             }
         }
 
@@ -3337,6 +3510,11 @@ public sealed partial class Poe2Live
             return new InventoryUiInfo(false, vendorOpen, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, canvasH, portalHudBtn, null);
 
         var invOpen = IsVisible(invEl);
+        if (!invOpen && !vendorOpen)
+        {
+            int closedGold = ReadCachedGold(invEl);
+            return new InventoryUiInfo(false, false, closedGold, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, canvasH, portalHudBtn, null);
+        }
         var invX = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosX);
         var invY = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosY);
 
@@ -3804,20 +3982,108 @@ public sealed partial class Poe2Live
 
     private List<nint> ReadUiChildPtrs(nint el, int maxCount)
     {
+        if (el == 0) return new List<nint>();
+        Span<byte> hdr = stackalloc byte[16];
+        if (_reader.TryReadBytes(el + Poe2.UiElement.Children, hdr) != 16)
+            return new List<nint>();
+        var cf = (nint)BitConverter.ToInt64(hdr.Slice(0, 8));
+        var cl = (nint)BitConverter.ToInt64(hdr.Slice(8, 8));
+        return ReadUiChildPtrsFromBounds(cf, cl, maxCount);
+    }
+
+    private List<nint> ReadUiChildPtrsFromBounds(nint cf, nint cl, int maxCount)
+    {
         var list = new List<nint>();
-        if (el == 0) return list;
-        var cf = Ptr(el + Poe2.UiElement.Children);
-        var cl = Ptr(el + Poe2.UiElement.Children + 8);
         if (cf == 0 || cl <= cf) return list;
         var cnt = (long)(cl - cf) / 8;
         if (cnt <= 0 || cnt > 512) return list;
         var take = (int)Math.Min(cnt, maxCount);
+        var raw = take <= 64 ? new byte[take * 8] : new byte[take * 8];
+        if (_reader.TryReadBytes(cf, raw) != raw.Length)
+            return list;
+        list.Capacity = take;
         for (int i = 0; i < take; i++)
         {
-            var child = Ptr(cf + (nint)(i * 8));
+            var child = (nint)BitConverter.ToInt64(raw, i * 8);
             if (child != 0) list.Add(child);
         }
         return list;
+    }
+
+    private string GetCachedUiElementName(nint el)
+    {
+        if (_uiElementNameCache.TryGetValue(el, out var cached))
+            return cached;
+        var name = ReadUiStdWString(el + Poe2.UiElement.ElementName);
+        if (_uiElementNameCache.Count > 2048)
+            _uiElementNameCache.Clear();
+        _uiElementNameCache[el] = name;
+        return name;
+    }
+
+    private string DecodeStdWStringFromSpan(ReadOnlySpan<byte> buf, int offset)
+    {
+        if (offset < 0 || offset + 0x20 > buf.Length)
+            return "";
+        long len = BitConverter.ToInt64(buf.Slice(offset + 0x10, 8));
+        long cap = BitConverter.ToInt64(buf.Slice(offset + 0x18, 8));
+        if (len <= 0 || len > 512 || cap < len || cap > 4096)
+            return "";
+        if (cap < 8)
+            return System.Text.Encoding.Unicode.GetString(buf.Slice(offset, (int)len * 2));
+        var ptr = (nint)BitConverter.ToInt64(buf.Slice(offset, 8));
+        if ((ulong)ptr < 0x10000 || (ulong)ptr > 0x7FFFFFFFFFFF)
+            return "";
+        var s = _reader.ReadStringUtf16(ptr, (int)len);
+        return s.Length > (int)len ? s[..(int)len] : s;
+    }
+
+    private UiNode ReadUiElementAsNode(nint el, string name)
+    {
+        float absX = 0f, absY = 0f;
+        nint cur = el;
+        for (int step = 0; step < 12 && cur != 0; step++)
+        {
+            absX += ReadFiniteFloat(cur + Poe2.UiElementTextAndRect.PosX);
+            absY += ReadFiniteFloat(cur + Poe2.UiElementTextAndRect.PosY);
+            var parent = Ptr(cur + Poe2.UiElement.Parent);
+            if (parent == 0 || parent == cur) break;
+            cur = parent;
+        }
+        var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
+        var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
+        return new UiNode(el, name, absX, absY, w, h, true, 0);
+    }
+
+    private int ReadCachedGold(nint invEl)
+    {
+        if (invEl == _cachedInvEl && _cachedGoldTextEl != 0)
+        {
+            var gt = ReadUiStdWString(_cachedGoldTextEl + Poe2.UiElementTextAndRect.TextStdWString);
+            if (TryParseGroupedInt(gt, out var parsed))
+                return parsed;
+            _cachedGoldTextEl = 0;
+        }
+        var invKids = ReadUiChildPtrs(invEl, 12);
+        if (invKids.Count > 5)
+        {
+            var bodyKids = ReadUiChildPtrs(invKids[5], 12);
+            if (bodyKids.Count > 6)
+            {
+                var goldKids = ReadUiChildPtrs(bodyKids[6], 8);
+                for (int gi = 0; gi < goldKids.Count; gi++)
+                {
+                    var gt = ReadUiStdWString(goldKids[gi] + Poe2.UiElementTextAndRect.TextStdWString);
+                    if (TryParseGroupedInt(gt, out var parsedGold))
+                    {
+                        _cachedInvEl = invEl;
+                        _cachedGoldTextEl = goldKids[gi];
+                        return parsedGold;
+                    }
+                }
+            }
+        }
+        return 0;
     }
 
     private static bool TryParseGroupedInt(string text, out int value)
@@ -4276,12 +4542,26 @@ public sealed partial class Poe2Live
             var panel = GetUiChild(uiRoot, trackerIdx);
             if (panel == 0 || !IsVisible(panel)) return Array.Empty<QuestEntry>();
 
+            var nowUtc = DateTime.UtcNow;
+            if (areaInstance == _cachedQuestArea
+                && panel == _cachedQuestPanel
+                && _lastQuestFlagHash == _cachedQuestFlagHash
+                && (nowUtc - _cachedQuestAt).TotalMilliseconds < 750.0)
+            {
+                return _cachedQuests;
+            }
+
             var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 256, maxDepth: 10);
             if (nodes.Count == 0) return Array.Empty<QuestEntry>();
 
             var list = new List<QuestEntry>(nodes.Count);
             for (int i = 0; i < nodes.Count; i++)
                 list.Add(new QuestEntry($"ui_quest_{i}", nodes[i].Text, "", 1, false));
+            _cachedQuestArea = areaInstance;
+            _cachedQuestPanel = panel;
+            _cachedQuestFlagHash = _lastQuestFlagHash;
+            _cachedQuestAt = nowUtc;
+            _cachedQuests = list;
             return list;
         }
 
@@ -4311,41 +4591,47 @@ public sealed partial class Poe2Live
         var queue = new Queue<(nint Addr, float OriginX, float OriginY, int Depth)>();
         var visited = new HashSet<nint>();
         queue.Enqueue((root, 0f, 0f, 0));
+        Span<byte> elBuf = stackalloc byte[0x380];
 
         while (queue.Count > 0 && visited.Count < maxNodes)
         {
             var (el, ox, oy, depth) = queue.Dequeue();
-            if (el == 0 || !visited.Add(el) || !IsVisible(el)) continue;
+            if (el == 0 || !visited.Add(el)) continue;
+            if (_reader.TryReadBytes(el, elBuf) < elBuf.Length) continue;
+            if ((BitConverter.ToUInt32(elBuf.Slice(Poe2.UiElement.Flags, 4)) & (1u << Poe2.UiElement.FlagVisibleBit)) == 0)
+                continue;
 
             float scale = 1f;
-            if (scaleOff > 0 && _reader.TryReadStruct<float>(el + scaleOff, out var s) && s > 0.01f && s <= 10f)
-                scale = s;
+            if (scaleOff > 0 && scaleOff + 4 <= elBuf.Length)
+            {
+                var s = BitConverter.ToSingle(elBuf.Slice(scaleOff, 4));
+                if (s > 0.01f && s <= 10f) scale = s;
+            }
 
-            float lx = 0f, ly = 0f, w = 0f, h = 0f;
-            if (posXOff > 0) _reader.TryReadStruct<float>(el + posXOff, out lx);
-            if (posYOff > 0) _reader.TryReadStruct<float>(el + posYOff, out ly);
-            if (widthOff > 0) _reader.TryReadStruct<float>(el + widthOff, out w);
-            if (heightOff > 0) _reader.TryReadStruct<float>(el + heightOff, out h);
+            float lx = posXOff > 0 ? BitConverter.ToSingle(elBuf.Slice(posXOff, 4)) : 0f;
+            float ly = posYOff > 0 ? BitConverter.ToSingle(elBuf.Slice(posYOff, 4)) : 0f;
+            float w = widthOff > 0 ? BitConverter.ToSingle(elBuf.Slice(widthOff, 4)) : 0f;
+            float h = heightOff > 0 ? BitConverter.ToSingle(elBuf.Slice(heightOff, 4)) : 0f;
+            if (!float.IsFinite(lx)) lx = 0f;
+            if (!float.IsFinite(ly)) ly = 0f;
+            if (!float.IsFinite(w)) w = 0f;
+            if (!float.IsFinite(h)) h = 0f;
 
             float absX = ox + lx * scale;
             float absY = oy + ly * scale;
             float absW = w * scale;
             float absH = h * scale;
 
-            var text = textOff > 0 ? ReadUiStdWString(el + textOff).Trim() : "";
+            var text = textOff > 0 ? DecodeStdWStringFromSpan(elBuf, textOff).Trim() : "";
             if (text.Length > 0)
                 results.Add(new UiNode(el, text, absX, absY, absW, absH, true, depth));
 
             if (depth >= maxDepth) continue;
-            var first = Ptr(el + Poe2.UiElement.Children);
-            if (first == 0 || !_reader.TryReadStruct<nint>(el + Poe2.UiElement.Children + 8, out var last)) continue;
-            var count = ((long)last - (long)first) / 8;
-            if (count is <= 0 or > 4096) continue;
-            for (long k = 0; k < count; k++)
-            {
-                var child = Ptr(first + (nint)(k * 8));
-                if (child != 0) queue.Enqueue((child, absX, absY, depth + 1));
-            }
+            var first = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children, 8));
+            var last = (nint)BitConverter.ToInt64(elBuf.Slice(Poe2.UiElement.Children + 8, 8));
+            var kids = ReadUiChildPtrsFromBounds(first, last, 256);
+            for (int k = 0; k < kids.Count; k++)
+                queue.Enqueue((kids[k], absX, absY, depth + 1));
         }
 
         return results;
@@ -4638,27 +4924,13 @@ public sealed partial class Poe2Live
     {
         var details = Ptr(entity + Poe2.Entity.EntityDetailsPtr);
         if (details == 0) return 0;
-        var lookup = Ptr(details + Poe2.EntityDetails.ComponentLookUpPtr);
-        if (lookup == 0) return 0;
+        var idxMap = GetOrReadComponentIndexMap(details);
+        if (!idxMap.TryGetValue(name, out var index) || index < 0)
+            return 0;
         if (!_reader.TryReadStruct<StdVector>(entity + Poe2.Entity.ComponentList, out var compList)) return 0;
         var compCount = ((long)compList.Last - (long)compList.First) / 8;
-        if (compCount is <= 0 or > 256) return 0;
-
-        var bFirst = Ptr(lookup + Poe2.ComponentLookUp.NameAndIndexBucket);
-        if (!_reader.TryReadStruct<nint>(lookup + Poe2.ComponentLookUp.NameAndIndexBucket + 8, out var bLast)) return 0;
-        var entries = ((long)bLast - (long)bFirst) / Poe2.ComponentLookUp.EntryStride;
-        if (bFirst == 0 || entries is <= 0 or > 256) return 0;
-
-        for (long i = 0; i < entries; i++)
-        {
-            var e = bFirst + (nint)(i * Poe2.ComponentLookUp.EntryStride);
-            var namePtr = Ptr(e);
-            if (!_reader.TryReadStruct<int>(e + 8, out var index)) continue;
-            if (index < 0 || index >= compCount) continue;
-            if (_reader.ReadStringUtf8(namePtr, 32) != name) continue;
-            return Ptr(compList.First + (nint)(index * 8));
-        }
-        return 0;
+        if (compCount is <= 0 or > 256 || index >= compCount) return 0;
+        return Ptr(compList.First + (nint)(index * 8));
     }
 
     /// <summary>Read an entity's metadata path: EntityDetails(+0x08) → name StdWString(+0x08).</summary>

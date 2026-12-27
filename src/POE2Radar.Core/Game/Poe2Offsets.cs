@@ -229,6 +229,11 @@ public static class Poe2
         public const int SkillId              = 0x2D4; // ✓ uint16/int32 active skill id (e.g. 32825, 116, 32965)
         public const int StateReadStart       = ActionFlags; // 0x2B0
         public const int StateReadLength      = (SkillId + 4) - ActionFlags; // 0x28 contiguous bytes
+        public const int ActorSkillsVec       = 0xB28; // ✓ StdVector<{ActorSkill*, Ctrl*}> (16B stride)
+        public const int ActorSkillStride     = 0x10;
+        public const int ActorSkillActionTypePtr = 0x48; // ✓ -> ActionTypes.dat row (*+0x00 = UTF-16 name)
+        public const int DeployedObjectsVec   = 0xC48; // ✓ StdVector<DeployedObject> (24B stride)
+        public const int DeployedObjectStride = 0x18;
 
         // Legacy GH2-era offsets retained for diagnostic probing only (drifted in live PoE2 1.0.0c).
         public const int AnimationId          = SkillId;
@@ -336,10 +341,13 @@ public static class Poe2
     /// <summary>Charges component (flasks/items). Int setter: sub_142577A10 (IDA).</summary>
     public static class ChargesComponent
     {
-        public const int MaxCharges       = 0x10; // (IDA) int
-        public const int CurrentCharges   = 0x14; // (IDA) int (runtime)
-        public const int ChargesPerUse    = 0x18; // (IDA) int
-        public const int ChargesPerUseBase = 0x1C; // (IDA) int (base copy)
+        public const int InternalStructPtr     = 0x10;
+        public const int CurrentCharges        = 0x18;
+        public const int InternalMaxCharges    = 0x10;
+        public const int InternalChargesPerUse = 0x18;
+        public const int MaxCharges            = InternalMaxCharges;
+        public const int ChargesPerUse         = InternalChargesPerUse;
+        public const int ChargesPerUseBase     = 0x1C;
     }
 
     /// <summary>
