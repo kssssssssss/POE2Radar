@@ -1423,7 +1423,22 @@ internal static class ReactiveFrameworkTests
                     [Poe2.KnownStatIds.MaxSpirit] = 100,
                 },
                 DeployedObjectCount: 2,
-                ActiveActionSkills: ["GenericProjectileSpell", "SummonSkeleton", "Contagion"]);
+                ActiveActionSkills: ["GenericProjectileSpell", "SummonSkeleton", "Contagion"],
+                ActorSkills:
+                [
+                    new MemoryActorSkillSnapshot(0x8604, "SummonSkeletalArsonistsPlayer", "SummonSkeleton", 4, 0),
+                    new MemoryActorSkillSnapshot(0x8602, "ContagionPlayer", "Contagion", 3, 0),
+                    new MemoryActorSkillSnapshot(0x8606, "EssenceDrainPlayer", "Siphon", 5, 700),
+                ],
+                DeployedObjects:
+                [
+                    new MemoryDeployedObjectSnapshot(0x8604, "SummonSkeletalArsonistsPlayer", 0x2AD6, 3),
+                    new MemoryDeployedObjectSnapshot(0x8604, "SummonSkeletalArsonistsPlayer", 0x2AD6, 4),
+                ]);
+
+            Assert(charMem.FindSkillById(0x8604)?.GrantedEffectId == "SummonSkeletalArsonistsPlayer"
+                && charMem.FindSkillByName("EssenceDrain")?.CastTimeMs == 700,
+                "CharacterMemorySnapshot ActorSkills lookup helpers must match decoded skill ids and names");
 
             Assert(charMem.IsLifeFlaskActive && !charMem.IsManaFlaskActive && charMem.HasDangerousAilment,
                 "CharacterMemorySnapshot buff flags must detect life flask and poison ailment");
@@ -1545,11 +1560,54 @@ internal static class ReactiveFrameworkTests
             var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
             var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
             var autoRules = new AutoRuleEngine(Path.Combine(dir, "auto_rules.json"));
+            var ratio = Poe2.WorldToGridRatio;
+            var bossDebuffedEntity = new Poe2Live.EntityDot(
+                992, 0x9920, new Vector2(68f, 50f), new Vector3 { X = 68f * ratio, Y = 50f * ratio },
+                Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/TestBoss",
+                500, 1000, false, 0, Poe2Live.Rarity.Unique, false,
+                IsBoss: true, IsTargetable: true,
+                Buffs:
+                [
+                    new MemoryBuffSnapshot("frozen", 3f, 2.0f, 1, false),
+                    new MemoryBuffSnapshot("contagion", 6f, 4.0f, 1, false),
+                ]);
+            var friendlyArsonist = new Poe2Live.EntityDot(
+                993, 0x9930, new Vector2(62f, 50f), default,
+                Poe2Live.EntityCategory.Monster, "Metadata/Monsters/RaisedSkeletons/Arsonist",
+                100, 100, false, 1, Poe2Live.Rarity.Normal, false);
+            var nearbyCorpse = new Poe2Live.EntityDot(
+                994, 0x9940, new Vector2(56f, 50f), default,
+                Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Zombies/Zombie",
+                0, 100, false, 0, Poe2Live.Rarity.Normal, false);
+
+            Assert(bossDebuffedEntity.IsFrozen
+                && bossDebuffedEntity.HasContagion
+                && bossDebuffedEntity.HasActiveBuffWithMinRemaining("contagion", 1.2f)
+                && !bossDebuffedEntity.HasCurse,
+                "EntityDot.Buffs helpers must decode live Boss debuff flags and remaining time");
+
+            var debuffedBossFrame = PerceptionProjection.Project(
+                virtualMs: 7200, inGame: true, areaCode: "G1_5", areaHash: 0x8205u,
+                playerGrid: new Vector2(50f, 50f),
+                vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                entities: [bossDebuffedEntity, friendlyArsonist, nearbyCorpse]);
+            Assert(debuffedBossFrame.Bosses.Count == 1
+                && debuffedBossFrame.Bosses[0].IsFrozen
+                && debuffedBossFrame.Bosses[0].HasContagion,
+                "PerceptionProjection must project EntityDot.Buffs onto ProjectedActor");
+
+            var liveMinions = RadarApp.BuildLiveMinionSnapshot(
+                charMem, [bossDebuffedEntity, friendlyArsonist, nearbyCorpse], new Vector2(50f, 50f), "哈狗大帅");
+            Assert(liveMinions is { OwnerVerified: true, ObservationState: "Verified", ActivePersistentCount: 2, CorpsesNearby: 1, MinionsActivelyAttacking: true }
+                && liveMinions.Units is { Count: 1 }
+                && liveMinions.Units[0].SkillId == "SummonSkeletalArsonistsPlayer",
+                "RadarApp.BuildLiveMinionSnapshot must build OwnerVerified MinionSnapshotInfo from DeployedObjects and awake entities");
+
             var stateWithInv = RadarState.Empty with
             {
                 InGame = true,
                 AreaCode = "G1_town",
-                Entities = [groundWorldEntity],
+                Entities = [groundWorldEntity, bossDebuffedEntity],
                 PersistentInventory = pinvWithFlasks,
                 CharacterMemory = charMem,
             };
@@ -1578,8 +1636,18 @@ internal static class ReactiveFrameworkTests
                 && charRoot.GetProperty("isLifeFlaskActive").GetBoolean()
                 && charRoot.GetProperty("deployedObjectCount").GetInt32() == 2
                 && charRoot.GetProperty("activeActionSkills").GetArrayLength() == 3
+                && charRoot.GetProperty("actorSkills").GetArrayLength() == 3
+                && charRoot.GetProperty("deployedObjects").GetArrayLength() == 2
+                && charRoot.GetProperty("deployedObjects")[0].GetProperty("skillName").GetString() == "SummonSkeletalArsonistsPlayer"
                 && charRoot.GetProperty("waypointBits").GetInt32() == 2,
-                $"GET /api/memory/character must expose live stats, buffs & bitsets, got {charJson}");
+                $"GET /api/memory/character must expose live stats, buffs, actorSkills & deployedObjects, got {charJson}");
+
+            var entitiesJson = http.GetStringAsync("/entities").GetAwaiter().GetResult();
+            using var entitiesDoc = JsonDocument.Parse(entitiesJson);
+            var bossJson = entitiesDoc.RootElement.EnumerateArray().First(el => el.GetProperty("id").GetUInt32() == 992u);
+            Assert(bossJson.GetProperty("isFrozen").GetBoolean()
+                && bossJson.GetProperty("buffs").GetArrayLength() == 2,
+                $"GET /entities must expose Boss debuffs and isFrozen, got {entitiesJson}");
 
             var snapJson = http.GetStringAsync("/api/memory/snapshot").GetAwaiter().GetResult();
             using var snapDoc = JsonDocument.Parse(snapJson);
@@ -1602,8 +1670,63 @@ internal static class ReactiveFrameworkTests
             Assert(jsHost.Loot.isInventoryFull(), "LootApi.isInventoryFull must detect full bag via PersistentInventory even when UI is closed");
             var jsGround = jsHost.Loot.findGroundItems(new Dictionary<string, object?> { ["maxDist"] = 50.0 });
             Assert(jsGround.Length == 1, $"LootApi.findGroundItems must surface decoded EntityDot.GroundItem, got {jsGround.Length}");
-            Assert(jsHost.Player.isLifeFlaskActive() && jsHost.Player.hasDangerousAilment() && jsHost.Player.deployedObjects() == 2 && jsHost.Player.hasBuff("minion_reserve"),
-                "PlayerApi must expose live CharacterMemory buff and deployed object queries to JS scripts");
+            Assert(jsHost.Player.isLifeFlaskActive()
+                && jsHost.Player.hasDangerousAilment()
+                && jsHost.Player.deployedObjects() == 2
+                && jsHost.Player.hasBuff("minion_reserve")
+                && jsHost.Player.skills().Length == 3
+                && jsHost.Player.deployedMinions().Length == 2,
+                "PlayerApi must expose live CharacterMemory buff, skills and deployed minions to JS scripts");
+
+            var combatSvc = new UnifiedCombatService(hub, vClock);
+            hub.SetLiveSkillBarRotation(
+            [
+                new CombatSkillRule { Key = "E", Name = "Cold Snap", Role = "burst", Priority = 105, MaxRange = 45f, SynergyGroup = "freeze_payoff", SynergyRole = "Payoff", RequiresTargetFrozen = true },
+                new CombatSkillRule { Key = "Q", Name = "Contagion", Role = "debuff", Priority = 100, MaxRange = 45f, SynergyGroup = "contagion_ed", SynergyRole = "Setup" },
+                new CombatSkillRule { Key = "W", Name = "Essence Drain", Role = "primary", Priority = 90, MaxRange = 45f, SynergyGroup = "contagion_ed", SynergyRole = "Trigger" },
+            ], "test-debuff-bar");
+            var combatSession = new CombatSessionState(1, vClock);
+            var combatArbiter = new InputArbiter(recInput, vClock);
+            var combatWorld = new WorldModel();
+            var combatSpec = new CombatEngagementSpec(
+                Caller: "test82", IsBossEncounter: true, LockedTargetId: 992, TargetPattern: "TestBoss",
+                EngageRadius: 60f, AllowChase: false, OverrideMinRange: 8f, OverrideMaxRange: 40f);
+            var walkable = new byte[120 * 120];
+            Array.Fill(walkable, (byte)1);
+            var combatTerrain = new Poe2Live.TerrainData(walkable, 120, 120);
+            var camMatrix = new float[16];
+            camMatrix[0] = 0.0005f;
+            camMatrix[5] = 0.0005f;
+            camMatrix[15] = 1f;
+            var frozenBossSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_5", AreaLevel: 14, AreaHash: 0x8205u, MapVisible: false,
+                PlayerGrid: new Vector2(50f, 50f), PlayerWorld: new Vector3 { X = 50f * ratio, Y = 50f * ratio },
+                PlayerName: "哈狗大帅", PlayerLevel: 14,
+                Vitals: new Poe2Live.Vitals(200, 200, 200, 200, 0, 0),
+                Entities: [bossDebuffedEntity],
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: combatTerrain,
+                ExploredCount: 100, IsCellExplored: static (_, _) => true,
+                CameraMatrix: camMatrix, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                CapturedAtUtc: vClock.UtcNow, Minions: liveMinions, CharacterMemory: charMem);
+            mockRt.CurrentSnapshot = frozenBossSnap;
+            var frozenTick = combatSvc.EvaluateSingleTick(
+                frozenBossSnap, combatWorld, combatArbiter, combatSpec, combatSession, mockRt,
+                dryRun: true, disableAutoFlask: true, CancellationToken.None);
+            Assert(frozenTick.Handled && string.Equals(frozenTick.Trace.ChosenKey, "E", StringComparison.OrdinalIgnoreCase),
+                $"Frozen Boss must unlock RequiresTargetFrozen Payoff skill E, got kind={frozenTick.Kind} key={frozenTick.Trace.ChosenKey} reason={frozenTick.Trace.ChosenReason}");
+
+            var contagionOnlyBoss = bossDebuffedEntity with
+            {
+                Buffs = [new MemoryBuffSnapshot("contagion", 6f, 4.0f, 1, false)],
+            };
+            var contagionBossSnap = frozenBossSnap with { Entities = [contagionOnlyBoss], CapturedAtUtc = vClock.UtcNow };
+            mockRt.CurrentSnapshot = contagionBossSnap;
+            var edTick = combatSvc.EvaluateSingleTick(
+                contagionBossSnap, combatWorld, combatArbiter, combatSpec, new CombatSessionState(2, vClock), mockRt,
+                dryRun: true, disableAutoFlask: true, CancellationToken.None);
+            Assert(edTick.Handled && string.Equals(edTick.Trace.ChosenKey, "W", StringComparison.OrdinalIgnoreCase),
+                $"Active Contagion debuff on Boss must skip redundant Contagion(Q) & locked Cold Snap(E) and cast Essence Drain(W), got kind={edTick.Kind} key={edTick.Trace.ChosenKey} reason={edTick.Trace.ChosenReason}");
         }
         finally
         {

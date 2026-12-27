@@ -238,6 +238,35 @@ public sealed class PlayerApi
     public int deployedObjects()
         => _ctx.Snap().CharacterMemory is { HasData: true } cm ? cm.DeployedObjectCount : 0;
 
+    public object[] skills()
+    {
+        var list = _ctx.Snap().CharacterMemory?.ActorSkills;
+        if (list is not { Count: > 0 })
+            return Array.Empty<object>();
+        return list.Select(s => (object)new
+        {
+            skillId = s.SkillId,
+            grantedEffectId = s.GrantedEffectId,
+            actionType = s.ActionType,
+            level = s.Level,
+            castTimeMs = s.CastTimeMs,
+        }).ToArray();
+    }
+
+    public object[] deployedMinions()
+    {
+        var list = _ctx.Snap().CharacterMemory?.DeployedObjects;
+        if (list is not { Count: > 0 })
+            return Array.Empty<object>();
+        return list.Select(d => (object)new
+        {
+            skillId = d.SkillId,
+            skillName = d.SkillName,
+            objectId = d.ObjectId,
+            instanceIndex = d.InstanceIndex,
+        }).ToArray();
+    }
+
     public object flasks()
     {
         var pinv = _ctx.Snap().PersistentInventory ?? POE2Radar.Core.Game.PersistentInventorySnapshot.Empty;

@@ -907,6 +907,17 @@ public sealed class UnifiedCombatService
         return true;
     }
 
+    private static bool IsTargetDebuffAlreadyActive(in Poe2Live.EntityDot target, VerifiedSkillSlot skill)
+    {
+        if (target.Buffs is not { Count: > 0 })
+            return false;
+        if (MatchesSkillToken(skill, "contagion"))
+            return target.HasActiveBuffWithMinRemaining("contagion", 1.2f);
+        if (MatchesSkillToken(skill, "curse", "despair", "flammability", "conductivity", "hypothermia", "enfeeble", "temporal_chains", "vulnerability"))
+            return target.HasActiveBuffWithMinRemaining("curse", 1.2f);
+        return false;
+    }
+
     private readonly record struct EffectiveSynergyInfo(
         string Group,
         string Role,
@@ -2951,7 +2962,8 @@ public sealed class UnifiedCombatService
                 string.Equals(usableSynergies[s].Group, grp, StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(usableSynergies[s].Role, "Trigger", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(usableSynergies[s].Role, "Consume", StringComparison.OrdinalIgnoreCase)
-                    || (string.Equals(usableSynergies[s].Role, "Payoff", StringComparison.OrdinalIgnoreCase) && !s.Rule.RequiresTargetFrozen)));
+                    || (string.Equals(usableSynergies[s].Role, "Payoff", StringComparison.OrdinalIgnoreCase)
+                        && (!s.Rule.RequiresTargetFrozen || primary.IsFrozen))));
 
             var refSyn = setupSkill is not null
                 ? usableSynergies[setupSkill]
@@ -2961,6 +2973,8 @@ public sealed class UnifiedCombatService
                 ? session.CountActiveComboAnchorsForTarget(grp, primary.Id, vMs)
                 : session.CountActiveComboAnchorsNear(grp, primary.Grid, refSyn.AnchorRadius > 0f ? refSyn.AnchorRadius : 11.5f, vMs);
             int maxSetups = refSyn.MaxSetups > 0 ? refSyn.MaxSetups : 1;
+            if (setupSkill is not null && IsTargetDebuffAlreadyActive(in primary, setupSkill))
+                activeNear = Math.Max(activeNear, maxSetups);
 
             if (setupSkill is not null && activeNear < maxSetups)
             {
@@ -2977,7 +2991,8 @@ public sealed class UnifiedCombatService
                 }
             }
 
-            if (triggerOrConsume is not null && activeNear > 0)
+            if (triggerOrConsume is not null
+                && (activeNear > 0 || (triggerOrConsume.Rule.RequiresTargetFrozen && primary.IsFrozen)))
             {
                 var trigSyn = usableSynergies[triggerOrConsume];
                 bool distOk = (trigSyn.MinDist <= 0f || primaryDist >= trigSyn.MinDist)
@@ -3001,6 +3016,18 @@ public sealed class UnifiedCombatService
         {
             if (vs.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
             {
+                if (vs.Rule.RequiresTargetFrozen && !primary.IsFrozen)
+                {
+                    candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "target_not_frozen"));
+                    continue;
+                }
+
+                if (chosenSkill is null && IsTargetDebuffAlreadyActive(in primary, vs))
+                {
+                    candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "target_debuff_already_active"));
+                    continue;
+                }
+
                 var effSyn = usableSynergies.TryGetValue(vs, out var cachedSyn)
                     ? cachedSyn
                     : ResolveEffectiveSynergy(vs, hasContagionPair, hasSpearGasPair, hasFlameGasPair);

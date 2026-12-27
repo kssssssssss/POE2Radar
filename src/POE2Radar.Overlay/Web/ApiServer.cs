@@ -492,6 +492,17 @@ public sealed class ApiServer : IDisposable
                     alive = e.IsAlive, dist = (int)Dist(e.Grid, s.Player),
                     watched = _watched.IsWatched(e.Metadata),
                     groundItem = e.GroundItem is { } gi ? FormatMemoryItemJson(gi) : null,
+                    isFrozen = e.IsFrozen,
+                    buffs = e.Buffs is { Count: > 0 }
+                        ? e.Buffs.Select(b => new
+                        {
+                            name = b.Name,
+                            maxTime = b.MaxTime,
+                            timeLeft = b.TimeLeft,
+                            charges = b.Charges,
+                            isPermanent = b.IsPermanent,
+                        }).ToArray()
+                        : null,
                 });
                 WriteJson(ctx, list);
                 break;
@@ -4163,6 +4174,21 @@ public sealed class ApiServer : IDisposable
         rawStatCount = cm.RawStats.Count,
         deployedObjectCount = cm.DeployedObjectCount,
         activeActionSkills = cm.ActiveActionSkills ?? Array.Empty<string>(),
+        actorSkills = (cm.ActorSkills ?? Array.Empty<MemoryActorSkillSnapshot>()).Select(s => new
+        {
+            skillId = s.SkillId,
+            grantedEffectId = s.GrantedEffectId,
+            actionType = s.ActionType,
+            level = s.Level,
+            castTimeMs = s.CastTimeMs,
+        }).ToArray(),
+        deployedObjects = (cm.DeployedObjects ?? Array.Empty<MemoryDeployedObjectSnapshot>()).Select(d => new
+        {
+            skillId = d.SkillId,
+            skillName = d.SkillName,
+            objectId = d.ObjectId,
+            instanceIndex = d.InstanceIndex,
+        }).ToArray(),
         activeBuffs = cm.ActiveBuffs.Select(b => new
         {
             name = b.Name,

@@ -53,7 +53,12 @@ public readonly record struct ProjectedActor(
     bool IsTargetable,
     string ShortName,
     string Metadata,
-    Poe2Live.EntityActionState? Action);
+    Poe2Live.EntityActionState? Action,
+    bool IsFrozen = false,
+    bool HasContagion = false,
+    bool HasEssenceDrain = false,
+    bool HasCurse = false,
+    IReadOnlyList<MemoryBuffSnapshot>? Buffs = null);
 
 public readonly record struct ProjectedHazard(
     uint EntityId,
@@ -333,7 +338,12 @@ public static class PerceptionProjection
                 var isBoss = e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique;
                 var actor = new ProjectedActor(
                     e.Id, e.Grid, dist, e.HpCur, e.HpMax, isBoss, e.IsTargetable,
-                    ExtractShortName(e.Metadata), e.Metadata ?? "", e.Action);
+                    ExtractShortName(e.Metadata), e.Metadata ?? "", e.Action,
+                    IsFrozen: e.IsFrozen,
+                    HasContagion: e.HasContagion,
+                    HasEssenceDrain: e.HasEssenceDrain,
+                    HasCurse: e.HasCurse,
+                    Buffs: e.Buffs);
                 if (!e.IsAlive)
                 {
                     if (isBoss)

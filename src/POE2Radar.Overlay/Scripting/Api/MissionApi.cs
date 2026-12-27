@@ -2562,15 +2562,31 @@ public sealed class MissionApi
         var maxScan = Math.Min(shopSlots.Count, 24);
         for (int i = 0; i < maxScan; i++)
         {
-            _ctx.CancellationToken.ThrowIfCancellationRequested();
             var sSlot = shopSlots[i];
-            var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
-            var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
-            var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-            if (parsed is { IsScrollOfWisdom: true })
+            if (sSlot.MemoryItem is { IsScrollOfWisdom: true })
             {
+                var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
+                var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
                 shopScrollPt = (sx, sy);
                 break;
+            }
+        }
+        if (shopScrollPt is null)
+        {
+            for (int i = 0; i < maxScan; i++)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var sSlot = shopSlots[i];
+                if (sSlot.MemoryItem is not null)
+                    continue;
+                var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
+                var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
+                var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+                if (parsed is { IsScrollOfWisdom: true })
+                {
+                    shopScrollPt = (sx, sy);
+                    break;
+                }
             }
         }
 
@@ -2621,11 +2637,24 @@ public sealed class MissionApi
             return null;
 
         _ctx.Log($"[MISSION][IDENTIFY] 已从商人处自动购入 {bought} 张知識卷軸用于鉴定 {neededCount} 件未鉴定装备");
-        var afterInv = _ctx.Snap().InventoryUi;
+        var afterSnap = _ctx.Snap();
+        var afterInv = afterSnap.InventoryUi;
         if (afterInv is not { Items.Count: > 0 })
             return null;
 
-        // First check newly appeared 1x1 slot; fallback to scanning 1x1 items via Ctrl+C
+        if (afterSnap.PersistentInventory is { HasData: true } afterPinv)
+        {
+            foreach (var it in afterInv.Items)
+            {
+                if (afterPinv.FindBackpackItemAt(it.Col, it.Row) is { IsScrollOfWisdom: true })
+                {
+                    var bx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+                    var by = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+                    return (bx, by);
+                }
+            }
+        }
+
         foreach (var it in afterInv.Items)
         {
             if (prevBagKeys.Contains(it.Row * 12 + it.Col))
@@ -2944,6 +2973,18 @@ public sealed class MissionApi
             {
                 _ctx.CancellationToken.ThrowIfCancellationRequested();
                 var sSlot = shopSlots[i];
+                if (sSlot.MemoryItem is { } memShopItem)
+                {
+                    var isShopCandidate = memShopItem.IsIdentified
+                        && !memShopItem.IsCurrency
+                        && !memShopItem.IsSkillGem
+                        && !memShopItem.IsQuestItem
+                        && (memShopItem.IsFlask
+                            || memShopItem.Metadata.Contains("Charm", StringComparison.OrdinalIgnoreCase)
+                            || (memShopItem.IsEquipment && memShopItem.Rarity != MemoryItemRarity.Normal));
+                    if (!isShopCandidate)
+                        continue;
+                }
                 var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
                 var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
                 var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));

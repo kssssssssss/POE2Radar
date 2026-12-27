@@ -84,6 +84,7 @@ public sealed class RadarApp : IDisposable
     private Poe2Live.InventoryUiInfo _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
     private PersistentInventorySnapshot _persistentInventory = PersistentInventorySnapshot.Empty;
     private CharacterMemorySnapshot _characterMemory = CharacterMemorySnapshot.Empty;
+    private MinionSnapshotInfo? _liveMinions;
     private IReadOnlyList<Poe2Live.GroundLabelInfo> _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
     private uint _areaHash;
@@ -477,6 +478,7 @@ public sealed class RadarApp : IDisposable
                 _inventoryUi = _live.ReadInventoryUi(inGameState);
                 _persistentInventory = _live.ReadPersistentInventory(areaInstance);
                 _characterMemory = _live.ReadCharacterMemory(localPlayer);
+                _liveMinions = BuildLiveMinionSnapshot(_characterMemory, _entities, player, _charName);
                 _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
                 SyncSafetySettings();
@@ -494,6 +496,7 @@ public sealed class RadarApp : IDisposable
             _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
             _persistentInventory = PersistentInventorySnapshot.Empty;
             _characterMemory = CharacterMemorySnapshot.Empty;
+            _liveMinions = null;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
@@ -529,6 +532,7 @@ public sealed class RadarApp : IDisposable
             ProgressionUi: _progressionUi,
             GroundLabels: _groundLabels,
             CapturedAtUtc: DateTime.UtcNow,
+            Minions: _liveMinions,
             RecentUnknownVisuals: inGame ? _live.GetRecentUnknownVisuals(600) : Array.Empty<Poe2Live.UnknownVisualSample>(),
             ModalOverlay: _modalOverlay,
             HoveredEntityAddress: _hoveredEntityAddress,
@@ -1163,6 +1167,125 @@ public sealed class RadarApp : IDisposable
             var summary = string.Join(", ", rules.Select(r => $"{r.Key}={r.Name}({r.Role})"));
             Console.WriteLine($"[COMBAT][SKILLBAR-SYNC] 检测到技能栏变更，已同步战斗循环: {summary}");
         }
+    }
+
+    internal static MinionSnapshotInfo? BuildLiveMinionSnapshot(
+        CharacterMemorySnapshot cm,
+        IReadOnlyList<Poe2Live.EntityDot> entities,
+        NumVec2 playerGrid,
+        string charName)
+    {
+        if (!cm.HasData)
+            return null;
+
+        var deployed = cm.DeployedObjects ?? Array.Empty<MemoryDeployedObjectSnapshot>();
+        var ownerId = !string.IsNullOrWhiteSpace(cm.Name) ? cm.Name : charName;
+        var persistentCount = 0;
+        var temporaryCount = 0;
+        var grouped = new Dictionary<(ushort SkillId, string Name, bool IsPersistent), int>();
+        var hasReserveBuff = cm.HasActiveBuff("minion_reserve");
+
+        for (int i = 0; i < deployed.Count; i++)
+        {
+            var dep = deployed[i];
+            var name = dep.SkillName ?? "";
+            var isTemp = name.Contains("Unearth", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("BoneConstruct", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("RagingSpirit", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("RaiseZombie", StringComparison.OrdinalIgnoreCase);
+            var isPersistent = !isTemp && (
+                name.Contains("SummonSkeletal", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Skeletal", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Spectre", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Companion", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Golem", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Hellhound", StringComparison.OrdinalIgnoreCase)
+                || (string.IsNullOrEmpty(name) && hasReserveBuff));
+
+            if (!isPersistent && !isTemp)
+                continue;
+
+            if (isPersistent) persistentCount++;
+            else temporaryCount++;
+
+            var key = (dep.SkillId, name, isPersistent);
+            grouped[key] = grouped.TryGetValue(key, out var cnt) ? cnt + 1 : 1;
+        }
+
+        var units = new List<POE2Radar.Core.BuildEngine.MinionUnitStatus>(grouped.Count);
+        foreach (var ((skillId, skillName, isPersistent), count) in grouped)
+        {
+            units.Add(new POE2Radar.Core.BuildEngine.MinionUnitStatus
+            {
+                SkillId = string.IsNullOrEmpty(skillName) ? $"0x{skillId:X4}" : skillName,
+                Name = string.IsNullOrEmpty(skillName) ? $"Minion_0x{skillId:X4}" : skillName,
+                OwnerCharacterId = ownerId,
+                Origin = isPersistent
+                    ? POE2Radar.Core.BuildEngine.MinionOriginKind.PersistentSpirit
+                    : POE2Radar.Core.BuildEngine.MinionOriginKind.TemporaryTrigger,
+                IsPersistent = isPersistent,
+                State = POE2Radar.Core.BuildEngine.MinionAvailabilityState.Active,
+                MaxCap = count,
+                PlannedCount = count,
+                AliveCount = count,
+            });
+        }
+
+        var friendlyMonsters = new List<Poe2Live.EntityDot>();
+        var hostileMonsters = new List<Poe2Live.EntityDot>();
+        var corpsesNearby = 0;
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Monster)
+                continue;
+            if (e.IsFriendly)
+            {
+                if (e.IsAlive) friendlyMonsters.Add(e);
+            }
+            else if (e.IsAlive)
+            {
+                hostileMonsters.Add(e);
+            }
+            else if ((e.Grid - playerGrid).LengthSquared() <= 32f * 32f)
+            {
+                corpsesNearby++;
+            }
+        }
+
+        var activelyAttacking = false;
+        for (int i = 0; i < friendlyMonsters.Count && !activelyAttacking; i++)
+        {
+            var fm = friendlyMonsters[i];
+            if (fm.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active })
+            {
+                activelyAttacking = true;
+                break;
+            }
+            for (int j = 0; j < hostileMonsters.Count; j++)
+            {
+                if ((fm.Grid - hostileMonsters[j].Grid).LengthSquared() <= 24f * 24f)
+                {
+                    activelyAttacking = true;
+                    break;
+                }
+            }
+        }
+
+        return new MinionSnapshotInfo(
+            OwnerCharacterId: ownerId,
+            OwnerVerified: true,
+            ObservationState: "Verified",
+            ActivePersistentCount: persistentCount,
+            ActiveTemporaryCount: temporaryCount,
+            PlannedPersistentCap: persistentCount,
+            DeadRespawningCount: 0,
+            UnverifiedFriendlyCount: Math.Max(0, friendlyMonsters.Count - (persistentCount + temporaryCount)),
+            TotalMinionDamageDealt: 0,
+            MinionAttackTicks: 0,
+            MinionsActivelyAttacking: activelyAttacking,
+            CorpsesNearby: corpsesNearby,
+            Units: units);
     }
 
     public void Dispose()
