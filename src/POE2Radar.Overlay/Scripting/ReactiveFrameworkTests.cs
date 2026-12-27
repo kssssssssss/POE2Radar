@@ -101,6 +101,9 @@ internal static class ReactiveFrameworkTests
             MakeEntity(6, new Vector2(68f, 52f), Poe2Live.EntityCategory.Other, "Metadata/Effects/Spells/ground_effects/BloodPool"),
             MakeEntity(7, new Vector2(56f, 58f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/VoodooKingBoss3@11", hpCur: 900, hpMax: 1000, isBoss: true, rarity: Poe2Live.Rarity.Unique),
             MakeEntity(8, new Vector2(59f, 59f), Poe2Live.EntityCategory.Other, "Metadata/Projectiles/Monsters/VoodooKing3SpellProj"),
+            MakeEntity(13, new Vector2(55f, 65f), Poe2Live.EntityCategory.Other, "Metadata/Projectiles/BugBomb"),
+            MakeEntity(14, new Vector2(55f, 68f), Poe2Live.EntityCategory.Other, "Metadata/Projectiles/BugSoulrend"),
+            MakeEntity(15, new Vector2(180f, 180f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/CrazedCannibalPicts/PictMaleAxe@11", hpCur: 85, hpMax: 85, rarity: Poe2Live.Rarity.Normal),
             MakeEntity(9, new Vector2(64f, 64f), Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/MultiplexPortal"),
             MakeEntity(10, new Vector2(66f, 64f), Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/Stash"),
             MakeEntity(11, new Vector2(68f, 64f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Act1/Objects/AbandonedStash"),
@@ -138,6 +141,9 @@ internal static class ReactiveFrameworkTests
             "GroundDegen layer must isolate blood pool degen");
         Assert(costmap.SampleLayer(new Vector2(59f, 59f), CostmapLayerKind.BurstTelegraph) >= 1.0f,
             "BurstTelegraph layer must flag VoodooKing3SpellProj as lethal burst");
+        Assert(costmap.SampleLayer(new Vector2(55f, 65f), CostmapLayerKind.BurstTelegraph) >= 1.0f
+            && costmap.SampleLayer(new Vector2(55f, 68f), CostmapLayerKind.BurstTelegraph) >= 1.0f,
+            "BurstTelegraph layer must flag BugBomb and BugSoulrend as lethal bursts");
 
         var safeAnchor = costmap.FindSafestAnchor(player, 10f, 34f, stride: 4);
         Assert(safeAnchor.HasValue, "LayeredCostmap must find a walkable safe anchor");
@@ -297,6 +303,7 @@ internal static class ReactiveFrameworkTests
         var kernel = new ReactiveAgentKernel();
         var bb = new AgentBlackboard();
         var altar = MakeEntity(4, new Vector2(64f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar");
+        var farMonster = MakeEntity(99, new Vector2(160f, 60f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/CrazedCannibalPicts/PictMaleAxe@11", hpCur: 85, hpMax: 85, rarity: Poe2Live.Rarity.Normal);
         var frameObj = PerceptionProjection.Project(
             virtualMs: 5000,
             inGame: true,
@@ -304,11 +311,11 @@ internal static class ReactiveFrameworkTests
             areaHash: 0x2001u,
             playerGrid: new Vector2(60f, 60f),
             vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
-            entities: [altar],
+            entities: [altar, farMonster],
             terrain: null);
         var tick1 = kernel.Step(frameObj, LayeredCostmap.Build(frameObj, 32), bb, steps);
         Assert(tick1.Band == SubsumptionBand.Objective && tick1.Intent.Kind == AgentIntentKind.InteractEntity && tick1.Intent.TargetEntityId == 4,
-            $"Objective tick should interact with altar #4, got {tick1.Band}/{tick1.Intent.Kind}");
+            $"Objective tick should interact with altar #4 and ignore 100-cell distant monster, got {tick1.Band}/{tick1.Intent.Kind}");
         Assert(bb.ActionSupervisor.State == ActionLifecycleState.Active, "ActionSupervisor should track active altar goal");
 
         var frameLowHp = PerceptionProjection.Project(

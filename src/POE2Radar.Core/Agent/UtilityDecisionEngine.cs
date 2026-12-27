@@ -252,7 +252,7 @@ public static class CombatUtilityPolicies
 
         var evade = new DecisionEvaluator<CombatUtilityContext>(
             ActionEvadeHazard,
-            BaseWeight: 1.15f,
+            BaseWeight: 1.35f,
             Considerations:
             [
                 new("standing_danger", ctx => ResponseCurve.Normalize(ctx.Costmap.Sample(ctx.Frame.PlayerGrid).TotalDangerCost, 0.25f, 1.35f),

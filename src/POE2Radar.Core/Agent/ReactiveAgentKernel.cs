@@ -20,6 +20,7 @@ public sealed class ReactiveAgentKernel
 
     public float PreferredMinRange { get; set; } = 26f;
     public float PreferredMaxRange { get; set; } = 46f;
+    public float EngageRadius { get; set; } = 56f;
     public float SteeringStepCells { get; set; } = 14f;
 
     public ReactiveAgentKernel(
@@ -46,6 +47,8 @@ public sealed class ReactiveAgentKernel
         if (!frame.InGame || frame.IsDead)
         {
             _rootTree.Halt(bb);
+            if (frame.IsDead)
+                bb.OnPlayerDied();
             return new AgentTickResult(
                 SubsumptionBand.Idle,
                 BtStatus.Failure,
@@ -74,7 +77,13 @@ public sealed class ReactiveAgentKernel
     {
         var survivalBand = new ReactiveSequence("Band.Survival",
         [
-            new ConditionNode("NeedsLifeFlask", ctx => !ctx.Frame.Ui.IsTownArea && ctx.Frame.HpPct <= 55f && ctx.Blackboard.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, ctx.Frame.VirtualMs) == 0),
+            new ConditionNode("NeedsLifeFlask", ctx =>
+            {
+                var threshold = ctx.Frame.HasActiveBoss ? 68f : 55f;
+                return !ctx.Frame.Ui.IsTownArea
+                    && ctx.Frame.HpPct <= threshold
+                    && ctx.Blackboard.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, ctx.Frame.VirtualMs) == 0;
+            }),
             new ActionNode("UseLifeFlask", ctx =>
             {
                 ctx.Blackboard.UtilityMemory.CommitChoice(CombatUtilityPolicies.ActionUseLifeFlask, ctx.Frame.VirtualMs, isOneShot: true);
@@ -103,7 +112,7 @@ public sealed class ReactiveAgentKernel
         [
             new ConditionNode("InDangerOrCombat", ctx =>
                 !ctx.Frame.Ui.IsTownArea
-                && (ctx.Costmap.Sample(ctx.Frame.PlayerGrid).TotalDangerCost >= 0.35f || ctx.Frame.HasActiveBoss || ctx.Frame.Hostiles.Count > 0)),
+                && (ctx.Costmap.Sample(ctx.Frame.PlayerGrid).TotalDangerCost >= 0.35f || PickPrimaryTarget(ctx.Frame, EngageRadius).HasValue)),
             new ActionNode("EvaluateCombatUtility", EvaluateCombatUtility, onHalt: bb => bb.UtilityMemory.Reset()),
         ]);
 
@@ -128,7 +137,7 @@ public sealed class ReactiveAgentKernel
         var frame = ctx.Frame;
         var costmap = ctx.Costmap;
         var bb = ctx.Blackboard;
-        var primary = PickPrimaryTarget(frame);
+        var primary = PickPrimaryTarget(frame, EngageRadius);
         var safeAnchor = costmap.FindSafestAnchor(frame.PlayerGrid, 10f, 36f, stride: 4);
         var steeringGoal = new SteeringGoal(
             AnchorGrid: safeAnchor,
@@ -216,7 +225,11 @@ public sealed class ReactiveAgentKernel
                 var moreLeft = bb.PendingInteractAll
                     && FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, "Interact", bb.PendingTargetPattern).HasValue;
                 if (!moreLeft && !string.IsNullOrWhiteSpace(bb.PendingMilestone))
+                {
                     bb.CompletedMilestones.Add(bb.PendingMilestone);
+                    if (bb.PendingInteractAll)
+                        bb.TransientInteractMilestones.Add(bb.PendingMilestone);
+                }
                 bb.PendingGoalKey = "";
                 bb.PendingTargetEntityId = 0;
                 bb.PendingMilestone = "";
@@ -370,28 +383,35 @@ public sealed class ReactiveAgentKernel
         return false;
     }
 
-    private static ProjectedActor? PickPrimaryTarget(AgentFrame frame)
+    private static ProjectedActor? PickPrimaryTarget(AgentFrame frame, float engageRadius)
     {
+        var bossEngage = engageRadius + 24f;
         if (frame.Bosses.Count > 0)
         {
-            var bestBoss = frame.Bosses[0];
-            for (int i = 1; i < frame.Bosses.Count; i++)
+            ProjectedActor? bestBoss = null;
+            for (int i = 0; i < frame.Bosses.Count; i++)
             {
-                if (frame.Bosses[i].Distance < bestBoss.Distance)
-                    bestBoss = frame.Bosses[i];
+                var b = frame.Bosses[i];
+                if (!b.IsTargetable || b.Distance > bossEngage)
+                    continue;
+                if (bestBoss is null || b.Distance < bestBoss.Value.Distance)
+                    bestBoss = b;
             }
-            if (bestBoss.IsTargetable)
+            if (bestBoss.HasValue)
                 return bestBoss;
         }
 
         if (frame.Hostiles.Count == 0)
             return null;
 
-        var best = frame.Hostiles[0];
-        for (int i = 1; i < frame.Hostiles.Count; i++)
+        ProjectedActor? best = null;
+        for (int i = 0; i < frame.Hostiles.Count; i++)
         {
-            if (frame.Hostiles[i].Distance < best.Distance)
-                best = frame.Hostiles[i];
+            var h = frame.Hostiles[i];
+            if (h.Distance > engageRadius)
+                continue;
+            if (best is null || h.Distance < best.Value.Distance)
+                best = h;
         }
         return best;
     }

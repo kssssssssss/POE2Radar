@@ -117,6 +117,7 @@ public sealed class ReactiveMissionMode : IBotMode
         {
             _kernel.PreferredMinRange = activeProfile.Range.PreferredMinRange;
             _kernel.PreferredMaxRange = activeProfile.Range.PreferredMaxRange;
+            _kernel.EngageRadius = MathF.Max(48f, activeProfile.Range.EngageRadius);
         }
 
         var costmap = LayeredCostmap.Build(frame);
@@ -148,10 +149,13 @@ public sealed class ReactiveMissionMode : IBotMode
 
     private void PersistCompletedMilestones(ScriptStorage storage)
     {
-        foreach (var ms in _blackboard.CompletedMilestones)
+        for (int i = 0; i < _missionSteps.Count; i++)
         {
-            if (storage.GetState($"mission:{ms}") is not true)
-                storage.SetState($"mission:{ms}", true);
+            var step = _missionSteps[i];
+            if (string.IsNullOrWhiteSpace(step.Milestone) || step.InteractAll)
+                continue;
+            if (_blackboard.CompletedMilestones.Contains(step.Milestone) && storage.GetState($"mission:{step.Milestone}") is not true)
+                storage.SetState($"mission:{step.Milestone}", true);
         }
     }
 

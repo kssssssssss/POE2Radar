@@ -58,6 +58,7 @@ public sealed class AgentBlackboard
     public UtilityMemory UtilityMemory { get; } = new();
     public SupervisedActionRunner ActionSupervisor { get; } = new();
     public HashSet<string> CompletedMilestones { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TransientInteractMilestones { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<uint> BlacklistedInteractableIds { get; } = new();
     public Vector2 LastHeading { get; set; }
     public int OrbitSign { get; set; } = 1;
@@ -85,6 +86,22 @@ public sealed class AgentBlackboard
         }
         value = default;
         return false;
+    }
+
+    public void OnPlayerDied()
+    {
+        foreach (var ms in TransientInteractMilestones)
+            CompletedMilestones.Remove(ms);
+        TransientInteractMilestones.Clear();
+        BlacklistedInteractableIds.Clear();
+        ActionSupervisor.Cancel("player_died");
+        UtilityMemory.Reset();
+        LastHeading = Vector2.Zero;
+        PendingGoalKey = "";
+        PendingTargetEntityId = 0;
+        PendingMilestone = "";
+        PendingInteractAll = false;
+        PendingTargetPattern = "";
     }
 
     public void OnZoneChanged()

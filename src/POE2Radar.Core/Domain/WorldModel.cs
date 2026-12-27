@@ -624,7 +624,8 @@ public sealed class WorldModel
         "Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball",
         "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear",
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
-        "Executioner", "Geonor", "IronCount", "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb"
+        "Executioner", "Geonor", "IronCount", "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
+        "BugBomb", "BugSoulrend", "Siphon", "SporePod"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
