@@ -271,6 +271,7 @@ public sealed class ProgressLivelockWatchdog
     private WatchdogEvidence? _lastTriggered;
 
     public long StallWindowMs { get; set; } = 8000;
+    public long TownUiStallWindowMs { get; set; } = 35000;
     public float RequiredMovementRadius { get; set; } = 3.5f;
     public long LivelockWindowMs { get; set; } = 20000;
     public int MinOscillationRepeats { get; set; } = 3;
@@ -307,7 +308,8 @@ public sealed class ProgressLivelockWatchdog
         string scriptStep,
         int scriptLine,
         int activeQuestCount,
-        bool combatDamageProgress = false)
+        bool combatDamageProgress = false,
+        bool stationaryUiActive = false)
     {
         areaCode ??= "";
         scriptName ??= "";
@@ -333,8 +335,11 @@ public sealed class ProgressLivelockWatchdog
             }
 
             var stallWindow = Math.Max(1000L, StallWindowMs);
+            var effectiveStallWindow = stationaryUiActive
+                ? Math.Max(stallWindow, Math.Max(1000L, TownUiStallWindowMs))
+                : stallWindow;
             var livelockWindow = Math.Max(1000L, LivelockWindowMs);
-            var maxWindow = Math.Max(stallWindow, livelockWindow);
+            var maxWindow = Math.Max(effectiveStallWindow, livelockWindow);
             var pruneBeforeMs = virtualMs - maxWindow;
 
             _samples.Add(new ObservationSample(
@@ -379,7 +384,7 @@ public sealed class ProgressLivelockWatchdog
                 return evidence;
             }
 
-            if (TryDetectStallLocked(virtualMs, stallWindow, areaCode, playerGrid, scriptStep, activeQuestCount, out var stallSpanMs, out var stallMaxDisp))
+            if (TryDetectStallLocked(virtualMs, effectiveStallWindow, areaCode, playerGrid, scriptStep, activeQuestCount, out var stallSpanMs, out var stallMaxDisp))
             {
                 if (!canTrigger)
                     return null;
@@ -735,6 +740,13 @@ public sealed class FlightRecorderService
                 }
             }
 
+            var isTownArea = areaCode.Contains("_town", StringComparison.OrdinalIgnoreCase);
+            var isStationaryTownUi = isTownArea && (
+                snap.InventoryUi is { IsVendorWindowOpen: true } or { IsInventoryOpen: true }
+                || snap.NpcDialog is { IsOpen: true }
+                || snap.ProgressionUi is { IsPassiveTreeOpen: true } or { IsSkillsPanelOpen: true } or { IsGemCutPanelOpen: true }
+                || snap.ModalOverlay is { IsOpen: true, Kind: "Stash" or "QuestReward" });
+
             watchdogEvidence = Watchdog.Observe(
                 virtualMs: virtualMs,
                 areaCode: areaCode,
@@ -745,7 +757,8 @@ public sealed class FlightRecorderService
                 scriptStep: status?.Step ?? "",
                 scriptLine: status?.CurrentLine ?? 0,
                 activeQuestCount: activeQuestCount,
-                combatDamageProgress: combatDamageProgress);
+                combatDamageProgress: combatDamageProgress,
+                stationaryUiActive: isStationaryTownUi);
 
             var forced = deathTriggered || faultTriggered || watchdogEvidence is { Triggered: true };
             if (!forced

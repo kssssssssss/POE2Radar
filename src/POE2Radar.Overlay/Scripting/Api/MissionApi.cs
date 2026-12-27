@@ -192,6 +192,7 @@ public sealed class MissionApi
                 : "(未读取)";
             _ctx.Log($"[PRE-FIGHT-CHECK] 开战前战备校对完成: 铭刻+{ReadIntProp(prePrep, "gemsEngraved")}, 装备技能+{ReadIntProp(prePrep, "skillsEquipped")}, 绑定按键+{ReadIntProp(prePrep, "skillsBound")}, 当前技能栏=[{barText}]");
         }
+        _ctx.SetStep($"[Mission] 击杀首领: {bossPattern}");
         _build.SyncLiveSkillBarRotationIfChanged();
 
         while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
@@ -5024,7 +5025,7 @@ public sealed class MissionApi
         for (int i = 0; i < s.Entities.Count; i++)
         {
             var e = s.Entities[i];
-            if (!e.IsTargetable || e.Opened || e.IsLocked) continue;
+            if (!e.HasTargetableComponent || !e.IsTargetable || e.Opened || e.IsLocked || e.IconComplete) continue;
             if (attemptedIds.Contains(e.Id)) continue;
             if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player
                 or Poe2Live.EntityCategory.Transition or Poe2Live.EntityCategory.Loot)

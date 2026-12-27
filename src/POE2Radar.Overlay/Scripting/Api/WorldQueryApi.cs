@@ -56,7 +56,9 @@ public sealed class WorldApi
             if (map.ContainsKey("targetable"))
             {
                 var tgt = ScriptHostContext.OptBool(map, "targetable", true);
-                q = q.Where(e => e.IsTargetable == tgt);
+                q = q.Where(e => tgt
+                    ? (e.IsTargetable && (e.Category != Poe2Live.EntityCategory.Object || e.HasTargetableComponent))
+                    : (!e.IsTargetable || (e.Category == Poe2Live.EntityCategory.Object && !e.HasTargetableComponent)));
             }
 
             if (map.ContainsKey("isBoss"))

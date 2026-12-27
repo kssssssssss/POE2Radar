@@ -90,10 +90,40 @@ internal static class BlackboxRegressionTests
             $"Completed Ritual altar (IconComplete=true) must not be selected for interaction, got {pickedCompleted?.Metadata}");
 
         var activeAltar = completedAltar with { Id = 42, Address = 0x42, Grid = new NumVec2(540f, 1210f), IconComplete = false };
-        var snapBoth = MakeSnapshot("G1_12", playerPos, [completedAltar, activeAltar]);
+        var unseenDecorWithoutTargetable = new Poe2Live.EntityDot(
+            Id: 292,
+            Address: 0x292,
+            Grid: new NumVec2(525f, 1202f),
+            World: default,
+            Category: Poe2Live.EntityCategory.Object,
+            Metadata: "Metadata/Terrain/Act2/Objects/RitualTotemPillar",
+            HpCur: 0,
+            HpMax: 0,
+            Poi: false,
+            Reaction: 0,
+            Rarity: Poe2Live.Rarity.NonMonster,
+            Opened: false,
+            IsBoss: false,
+            IsTargetable: true,
+            HasTargetableComponent: false);
+        var ritualRune = unseenDecorWithoutTargetable with
+        {
+            Id = 293,
+            Address = 0x293,
+            Metadata = "Metadata/Terrain/Leagues/Ritual/RitualRuneObject",
+        };
+
+        var snapDecorOnly = MakeSnapshot("G1_12", playerPos, [unseenDecorWithoutTargetable, ritualRune]);
+        var pickedDecor = MissionApi.FindNearbyQuestInteractable(snapDecorOnly, new HashSet<uint>(), 48.0);
+        Assert(pickedDecor is null,
+            $"Terrain objects without Targetable component must never be picked even if not blacklisted, got {pickedDecor?.Metadata}");
+        Assert(!WorldModel.TryClassifyGroundHazard(ritualRune, out _, out _),
+            "RitualRuneObject without Targetable component must not become a fake Rune ground hazard");
+
+        var snapBoth = MakeSnapshot("G1_12", playerPos, [completedAltar, unseenDecorWithoutTargetable, activeAltar]);
         var pickedActive = MissionApi.FindNearbyQuestInteractable(snapBoth, new HashSet<uint>(), 48.0);
         Assert(pickedActive is { Id: 42 },
-            $"Active Ritual altar (IconComplete=false) must be selected over completed altar, got id={pickedActive?.Id}");
+            $"Active Ritual altar (IconComplete=false, HasTargetableComponent=true) must be selected, got id={pickedActive?.Id}");
     }
 
     private static void TestTownVendorUiSuppressesFalseStall()
@@ -252,11 +282,11 @@ internal static class BlackboxRegressionTests
         Assert(!unknownMethod.Ok && unknownMethod.Line == 1,
             $"ValidateSyntax must reject unknown host method mission.nonExistentBossCall, got Ok={unknownMethod.Ok} Error={unknownMethod.Error}");
 
-        var wrongArity = ScriptEngine.ValidateSyntax("var x = player.hp(1, 2, 3);");
+        var wrongArity = ScriptEngine.ValidateSyntax("var x = player.hpPct(1, 2, 3);");
         Assert(!wrongArity.Ok && wrongArity.Line == 1,
-            $"ValidateSyntax must reject wrong arity player.hp(1, 2, 3), got Ok={wrongArity.Ok} Error={wrongArity.Error}");
+            $"ValidateSyntax must reject wrong arity player.hpPct(1, 2, 3), got Ok={wrongArity.Ok} Error={wrongArity.Error}");
 
-        var validCall = ScriptEngine.ValidateSyntax("var hp = player.hp(); mission.killBoss('King', { timeoutMs: 60000 });");
+        var validCall = ScriptEngine.ValidateSyntax("var hp = player.hpPct(); mission.killBoss('King', { timeoutMs: 60000 });");
         Assert(validCall.Ok,
             $"ValidateSyntax must accept valid host calls, got Error={validCall.Error}");
     }

@@ -623,7 +623,7 @@ public sealed class WorldModel
     [
         "Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball",
         "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear",
-        "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing",
+        "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
         "Executioner", "Geonor", "IronCount", "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb"
     ];
 
@@ -928,17 +928,26 @@ public sealed class WorldModel
                         continue;
                     }
 
-                    // Live-verified on Draven & Lachlann (G1_7/G1_8 blackboxes):
-                    // Permanent arena grave markers persist 15+s at moved=0 -> compact 2.6-cell keepout (>4.5s).
-                    // Fresh <=4.5s Boss-linked static explosive ServerEffects (e.g. Lachlann Cold Eruption hitting -62 HP
-                    // at d=13.0 in inc_20261227_014404 F81-F85) get a 12.5-cell high-threat radius so dodge clears blast!
                     if (isServerEffect && speed < 4f && trackedAgeMs > 4500)
                     {
+                        var isStackedPool = false;
+                        for (var otherIdx = 0; otherIdx < existingHazards.Count; otherIdx++)
+                        {
+                            var other = existingHazards[otherIdx];
+                            if (other.EntityId == hazard.EntityId || string.IsNullOrEmpty(other.Metadata))
+                                continue;
+                            if (other.Metadata.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase)
+                                && Vector2.DistanceSquared(other.Grid, hazard.Grid) <= 2.25f)
+                            {
+                                isStackedPool = true;
+                                break;
+                            }
+                        }
                         result.Add(hazard with
                         {
-                            Radius = 2.6f,
-                            ThreatWeight = 2.0f,
-                            TimeToImpactMs = 500f,
+                            Radius = isStackedPool ? 7.2f : 2.6f,
+                            ThreatWeight = isStackedPool ? 2.8f : 2.0f,
+                            TimeToImpactMs = isStackedPool ? 350f : 500f,
                         });
                         continue;
                     }

@@ -142,7 +142,7 @@ public sealed class Poe2Live
         float Scale = 1f, int BaseSpeed = -1, LeagueMechanic League = LeagueMechanic.None,
         bool IconComplete = false, bool HasQuestMarker = false,
         float Rotation = float.NaN, EntityActionState? Action = null,
-        float ModelHeightWorld = 0f)
+        float ModelHeightWorld = 0f, bool HasTargetableComponent = true)
     {
         public bool IsAlive => HpMax <= 0 || HpCur > 0;
         public bool HasLife => HpMax > 0;
@@ -863,13 +863,13 @@ public sealed class Poe2Live
             var rarity = Rarity.NonMonster;
             var opened = false;
             bool isBoss = false, isLocked = false, isLarge = false;
-            bool isTargetable = true;
+            bool hasTargetableComponent = true, isTargetable = true;
             float scale = 1f;
             int baseSpeed = -1;
             if (cat is EntityCategory.Monster or EntityCategory.Player) (hpCur, hpMax) = ReadHp(entity);
             if (cat is EntityCategory.Monster or EntityCategory.Chest) rarity = ReadRarity(entity);
             if (cat == EntityCategory.Monster) isBoss = ReadIsBoss(entity);
-            isTargetable = ReadIsTargetable(entity);
+            (hasTargetableComponent, isTargetable) = ReadTargetableState(entity);
             if (cat == EntityCategory.Chest)
             {
                 opened = ReadChestOpened(entity);
@@ -919,7 +919,7 @@ public sealed class Poe2Live
             var dot = new EntityDot(id, entity, g, wv, cat, meta, hpCur, hpMax,
                 poi, reaction, rarity, opened,
                 isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker,
-                rotation, action, modelHeightWorld);
+                rotation, action, modelHeightWorld, hasTargetableComponent);
             dots.Add(dot);
             liveIds.Add(id);
 
@@ -4424,11 +4424,11 @@ public sealed class Poe2Live
         return _reader.TryReadStruct<byte>(m + Poe2.MonsterComponent.IsBoss, out var b) && b != 0;
     }
 
-    private bool ReadIsTargetable(nint entity)
+    private (bool HasComponent, bool IsTargetable) ReadTargetableState(nint entity)
     {
         if (!_targetableAddr.TryGetValue(entity, out var t)) { t = ResolveComponent(entity, "Targetable"); _targetableAddr[entity] = t; }
-        if (t == 0) return true;
-        return !_reader.TryReadStruct<byte>(t + Poe2.Targetable.IsTargetable, out var b) || b != 0;
+        if (t == 0) return (false, true);
+        return (true, !_reader.TryReadStruct<byte>(t + Poe2.Targetable.IsTargetable, out var b) || b != 0);
     }
 
     private bool ReadIsLocked(nint entity)

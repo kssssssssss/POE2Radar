@@ -261,6 +261,14 @@ public sealed class ScriptEngine : IDisposable
             if (breakpoints != null) SetBreakpoints(breakpoints);
 
             var safeCode = code ?? "";
+            var staticCheck = ValidateSyntax(safeCode);
+            if (!staticCheck.Ok)
+            {
+                var err = $"脚本预检失败 (行 {staticCheck.Line}, 列 {staticCheck.Column}): {staticCheck.Error}";
+                AppendLog($"[ERROR] {err}");
+                lock (_lock) _lastPreStartError = err;
+                return false;
+            }
             var sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(safeCode)));
             var testGuard = _qaOptions is { QaTestMode: true }
                 ? new ScriptTestGuard(enabled: true, terminateOnFirstViolation: _qaOptions.TerminateOnSideEffect)
@@ -403,7 +411,13 @@ public sealed class ScriptEngine : IDisposable
     {
         try
         {
-            Engine.PrepareScript(code ?? "");
+            var prepared = Engine.PrepareScript(code ?? "");
+            if (prepared.Program is not null)
+            {
+                var apiError = ScriptApiValidator.ValidateHostApiCalls(prepared.Program);
+                if (apiError is not null)
+                    return apiError;
+            }
             return new ScriptSyntaxCheck(true, 0, 0, null);
         }
         catch (Acornima.ParseErrorException parseEx)
