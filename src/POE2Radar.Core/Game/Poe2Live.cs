@@ -1175,6 +1175,7 @@ public sealed class Poe2Live
     {
         [4415]  = new SkillFrameProfile(StartupMs: 320f, ActiveMs: 260f, RecoveryMs: 510f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
         [5095]  = new SkillFrameProfile(StartupMs: 320f, ActiveMs: 260f, RecoveryMs: 510f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
+        [32825] = new SkillFrameProfile(StartupMs: 360f, ActiveMs: 440f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 28f, WidthOrRadius: 14f, HalfAngleDeg: 45f),
         [3559]  = new SkillFrameProfile(StartupMs: 340f, ActiveMs: 280f, RecoveryMs: 480f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
         [35554] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
         [36057] = new SkillFrameProfile(StartupMs: 350f, ActiveMs: 300f, RecoveryMs: 470f, ShapeHint: "Cone", Range: 38f, WidthOrRadius: 16f, HalfAngleDeg: 46f),
@@ -1199,24 +1200,37 @@ public sealed class Poe2Live
 
     /// <summary>
     /// Resolves calibrated Startup/Active/Recovery frame data for a live SkillId, falling back
-    /// from known live-measured profiles to online EMA duration calibration, then conservative defaults.
+    /// from known live-measured profiles to online EMA duration calibration, then a universal
+    /// Boss-aware fallback profile (since PoE2 randomizes numeric SkillIds across instances!).
     /// </summary>
-    public static SkillFrameProfile ResolveSkillFrameProfile(int skillId, float learnedTotalMs = 0f)
+    public static SkillFrameProfile ResolveSkillFrameProfile(int skillId, float learnedTotalMs = 0f, bool isBossOrUnique = false)
     {
         if (skillId > 0 && KnownSkillFrameProfiles.TryGetValue(skillId, out var known))
             return known;
 
         if (learnedTotalMs >= 600f && learnedTotalMs <= 4500f)
         {
-            var startup = Math.Clamp(learnedTotalMs * 0.34f, 280f, 680f);
-            var active = Math.Clamp(learnedTotalMs * 0.40f, 260f, 950f);
-            var recovery = MathF.Max(320f, learnedTotalMs - startup - active);
-            return new SkillFrameProfile(startup, active, recovery);
+            var startup = Math.Clamp(learnedTotalMs * 0.34f, isBossOrUnique ? 420f : 280f, 680f);
+            var active = Math.Clamp(learnedTotalMs * 0.42f, isBossOrUnique ? 520f : 260f, 950f);
+            var recovery = MathF.Max(360f, learnedTotalMs - startup - active);
+            return new SkillFrameProfile(
+                StartupMs: startup,
+                ActiveMs: active,
+                RecoveryMs: recovery,
+                ShapeHint: isBossOrUnique ? "Cone" : "Circle",
+                Range: isBossOrUnique ? 36f : 18f,
+                WidthOrRadius: isBossOrUnique ? 15f : 12f,
+                HalfAngleDeg: isBossOrUnique ? 50f : 42f);
         }
 
-        // Conservative default keeps Startup tight (360ms) for early RollEscape while keeping Active wide enough
-        // (440ms -> 800ms total) so unmapped Boss slams don't prematurely enter fake Recovery at 630ms.
-        return new SkillFrameProfile(StartupMs: 360f, ActiveMs: 440f, RecoveryMs: 450f);
+        // PoE2's Actor.CurrentAction.SkillId changes across instances (e.g. Run 1: 22210/24333/56035/58175 vs
+        // Run 2: 1069/32812/58687). Give any Boss/Unique executing an unmapped SkillId a conservative Boss-aware
+        // profile (550ms Startup / 800ms Active / 420ms Recovery, 36-cell 50-deg Cone & 15-cell melee slam)
+        // instead of a short trash-mob profile that prematurely fakes Recovery mid-slam!
+        if (isBossOrUnique)
+            return new SkillFrameProfile(StartupMs: 550f, ActiveMs: 800f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 50f);
+
+        return new SkillFrameProfile(StartupMs: 360f, ActiveMs: 440f, RecoveryMs: 450f, ShapeHint: "Circle", Range: 18f, WidthOrRadius: 12f, HalfAngleDeg: 42f);
     }
 
     private EntityActionState? ReadActorAction(
@@ -1240,9 +1254,13 @@ public sealed class Poe2Live
             stateBuf.Slice(Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart, 2));
         var lookupSkillId = rawSkillId > 0 ? rawSkillId : prevSkillId;
         var learnedTotal = lookupSkillId > 0 && _learnedSkillDurationMs.TryGetValue(lookupSkillId, out var lt) ? lt : 0f;
-        var frameProfile = ResolveSkillFrameProfile(lookupSkillId, learnedTotal);
+        var hasKnownOrLearnedProfile = (lookupSkillId > 0 && KnownSkillFrameProfiles.ContainsKey(lookupSkillId))
+            || learnedTotal >= 600f;
+        SkillFrameProfile? frameOverride = hasKnownOrLearnedProfile
+            ? ResolveSkillFrameProfile(lookupSkillId, learnedTotal, isBossOrUnique)
+            : null;
 
-        var state = DecodeActorActionState(stateBuf, ref track, nowUtc, isBossOrUnique, frameProfile);
+        var state = DecodeActorActionState(stateBuf, ref track, nowUtc, isBossOrUnique, frameOverride);
 
         // Online EMA calibration when a genuine cast finishes (1 -> 0 falling edge on ActionFlagCastingBit)
         if (wasCastingBefore && !track.WasCasting && prevSkillId > 0 && prevPeakMs is >= 600f and <= 4500f)
@@ -1286,7 +1304,7 @@ public sealed class Poe2Live
         var isCasting = (actionFlags & Poe2.ActorComponent.ActionFlagCastingBit) != 0;
 
         const float PostCastRecoveryGraceMs = 350f;
-        var profile = frameOverride ?? ResolveSkillFrameProfile(skillId > 0 ? skillId : track.LastSkillId);
+        var profile = frameOverride ?? ResolveSkillFrameProfile(skillId > 0 ? skillId : track.LastSkillId, isBossOrUnique: isBossOrUnique);
         var startupMs = profile.StartupMs;
         var activeMs = profile.ActiveMs;
         var recoveryMs = profile.RecoveryMs;
@@ -1325,10 +1343,10 @@ public sealed class Poe2Live
             if (elapsedMs > track.PeakElapsedMs)
                 track.PeakElapsedMs = elapsedMs;
 
+            var isMappedSkill = skillId > 0 && KnownSkillFrameProfiles.ContainsKey(skillId);
+            var isUnmappedBossCast = isBossOrUnique && frameOverride is null && !isMappedSkill;
             var isUncalibratedLongCast = isBossOrUnique
-                && frameOverride is null
-                && !(skillId > 0 && KnownSkillFrameProfiles.ContainsKey(skillId))
-                && elapsedMs > startupMs + activeMs + recoveryMs;
+                && (isUnmappedBossCast || elapsedMs > startupMs + activeMs + recoveryMs);
             var phase = elapsedMs < startupMs
                 ? ActorActionPhase.Startup
                 : (elapsedMs < startupMs + activeMs || isUncalibratedLongCast)
@@ -1974,7 +1992,10 @@ public sealed class Poe2Live
     private static readonly string[] ModalSkipElementNames =
     [
         "hud", "quest", "chat", "ground_label", "item_label", "death_screen",
-        "overlay", "minimap", "buff", "flask", "life", "mana", "skill_bar",
+        "overlay", "minimap", "buff", "debuff", "status_icons",
+        "bottom_icons_layout", "top_layout", "full_description_fixture",
+        "icons_layout", "description_fixture",
+        "flask", "life", "mana", "skill_bar",
         "tooltip", "cursor", "health", "boss_bar", "monster_bar",
         "inventory", "npcbuywindow", "vendor", "purchase"
     ];

@@ -730,6 +730,23 @@ public sealed class WorldModel
     {
         var effLatencyMs = float.IsFinite(latencyBudgetMs) && latencyBudgetMs > 0f ? latencyBudgetMs : 0f;
         var result = new List<GroundHazard>((existingHazards?.Count ?? 0) + 8);
+        var hasActiveBoss = false;
+        if (entities is { Count: > 0 })
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var ent = entities[i];
+                if (ent.Category == Poe2Live.EntityCategory.Monster
+                    && ent.IsAlive
+                    && !ent.IsFriendly
+                    && IsBossLike(ent)
+                    && Vector2.DistanceSquared(ent.Grid, playerGrid) <= 100f * 100f)
+                {
+                    hasActiveBoss = true;
+                    break;
+                }
+            }
+        }
 
         if (existingHazards is { Count: > 0 })
         {
@@ -834,11 +851,10 @@ public sealed class WorldModel
                         continue;
                     }
 
-                    // Live-verified on Draven (G1_8 blackboxes inc_20261226_222934 & 224634):
-                    // Permanent arena grave markers persist 15+s at moved=0. Treating them as 17-cell circles blocks the
-                    // whole arena, while ignoring them completely lets us stand at d=1.4 on top of a grave and eat -52 HP!
-                    // Keep a compact 2.6-cell keepout on >4.5s static ServerEffects (~5.4 cells w/ margin), while giving
-                    // fresh <=4.5s explosive runes their full 8.8-cell high-threat radius.
+                    // Live-verified on Draven & Lachlann (G1_7/G1_8 blackboxes):
+                    // Permanent arena grave markers persist 15+s at moved=0 -> compact 2.6-cell keepout (>4.5s).
+                    // Fresh <=4.5s Boss-linked static explosive ServerEffects (e.g. Lachlann Cold Eruption hitting -62 HP
+                    // at d=13.0 in inc_20261227_014404 F81-F85) get a 12.5-cell high-threat radius so dodge clears blast!
                     if (isServerEffect && speed < 4f && trackedAgeMs > 4500)
                     {
                         result.Add(hazard with
@@ -856,9 +872,10 @@ public sealed class WorldModel
 
                     if (isServerEffect && speed < 4f && trackedAgeMs >= 260)
                     {
+                        var freshRadius = hasActiveBoss ? 12.5f : 8.8f;
                         result.Add(hazard with
                         {
-                            Radius = MathF.Max(hazard.Radius, 8.8f),
+                            Radius = MathF.Max(hazard.Radius, freshRadius),
                             ThreatWeight = MathF.Max(hazard.ThreatWeight, 3.8f),
                             TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 180f,
                         });
@@ -1022,7 +1039,20 @@ public sealed class WorldModel
                     ? 0f
                     : MathF.Max(0f, act.RemainingStartupMs - effLatencyMs);
 
+                var isBossActor = IsBossLike(e);
+                var distToActor = Vector2.Distance(playerGrid, e.Grid);
                 var shape = ResolveActionShape(act.ShapeHint, act.SkillName);
+                // Universal Boss-metadata fallback when SkillId is randomized/unmapped and ShapeHint is absent:
+                // synthesize a directional 36-cell / 50-deg Cone at mid-long range or a 15-cell melee Circle when close.
+                if (isBossActor
+                    && string.IsNullOrWhiteSpace(act.ShapeHint)
+                    && shape == HazardShapeKind.Circle
+                    && act.DestinationGrid is null
+                    && distToActor > 15f)
+                {
+                    shape = HazardShapeKind.Cone;
+                }
+
                 Vector2 hazardGrid;
                 float radius;
                 float length = 0f;
@@ -1032,8 +1062,8 @@ public sealed class WorldModel
                 if (shape == HazardShapeKind.Cone)
                 {
                     hazardGrid = e.Grid;
-                    length = act.Range > 1f ? act.Range : 22f;
-                    halfAngleRad = (act.HalfAngleDeg > 1f ? act.HalfAngleDeg : 42f) * MathF.PI / 180f;
+                    length = act.Range > 1f ? act.Range : (isBossActor ? 36f : 22f);
+                    halfAngleRad = (act.HalfAngleDeg > 1f ? act.HalfAngleDeg : (isBossActor ? 50f : 42f)) * MathF.PI / 180f;
                     radius = length;
                 }
                 else if (shape == HazardShapeKind.Line)
@@ -1042,28 +1072,29 @@ public sealed class WorldModel
                     length = act.Range > 1f ? act.Range : 34f;
                     radius = act.WidthOrRadius > 1f ? act.WidthOrRadius : 5.5f;
                     velocity = dir * (length / MathF.Max(0.18f, act.ActiveMs / 1000f));
-                    if (IsBossLike(e))
+                    if (isBossActor)
                         (bossLineActionIds ??= new HashSet<uint>()).Add(e.Id);
                 }
                 else
                 {
                     hazardGrid = act.DestinationGrid ?? e.Grid;
+                    var defaultCircleRadius = isBossActor ? 15f : 14f;
                     radius = act.WidthOrRadius > 1f
                         ? act.WidthOrRadius
-                        : (act.Range > 1f ? MathF.Min(act.Range, 18f) : 14f);
+                        : (act.Range > 1f ? MathF.Min(act.Range, 18f) : defaultCircleRadius);
                 }
 
                 var shortName = !string.IsNullOrWhiteSpace(act.SkillName)
                     ? act.SkillName
                     : ExtractShortName(e.Metadata);
 
-                result.Add(new GroundHazard(
+                var actionHazard = new GroundHazard(
                     EntityId: e.Id,
                     Metadata: e.Metadata ?? "",
                     ShortName: shortName,
                     Grid: hazardGrid,
                     Radius: radius,
-                    ThreatWeight: IsBossLike(e) ? 4.2f : 2.6f,
+                    ThreatWeight: isBossActor ? 4.2f : 2.6f,
                     DistanceFromPlayer: Vector2.Distance(playerGrid, hazardGrid),
                     Shape: shape,
                     Direction: dir,
@@ -1071,7 +1102,35 @@ public sealed class WorldModel
                     HalfAngleRad: halfAngleRad,
                     TimeToImpactMs: ttcMs,
                     Velocity: velocity,
-                    IsFromActorAction: true));
+                    IsFromActorAction: true);
+                result.Add(actionHazard);
+
+                // Close-range Boss slam protection: when a Boss executes an active Cone/cleave while the player is
+                // inside melee slam range (<= 15 cells) but oblique to e.Rotation, also emit a 15-cell melee Circle
+                // so heavy 360-degree / close-range slams (-120/-152 HP) trigger immediate proactive dodge rolls!
+                if (isBossActor
+                    && shape == HazardShapeKind.Cone
+                    && act.DestinationGrid is null
+                    && distToActor <= MathF.Max(15f, act.WidthOrRadius)
+                    && !IsPointInsideHazard(playerGrid, actionHazard, 0f))
+                {
+                    var meleeSlamRadius = MathF.Max(15f, act.WidthOrRadius);
+                    result.Add(new GroundHazard(
+                        EntityId: e.Id,
+                        Metadata: e.Metadata ?? "",
+                        ShortName: $"{shortName}:MeleeSlam",
+                        Grid: e.Grid,
+                        Radius: meleeSlamRadius,
+                        ThreatWeight: 4.2f,
+                        DistanceFromPlayer: distToActor,
+                        Shape: HazardShapeKind.Circle,
+                        Direction: Vector2.Zero,
+                        Length: 0f,
+                        HalfAngleRad: 0f,
+                        TimeToImpactMs: ttcMs,
+                        Velocity: Vector2.Zero,
+                        IsFromActorAction: true));
+                }
             }
         }
 
@@ -1296,7 +1355,7 @@ public sealed class WorldModel
                 var persistentDelayedAoE = velocityTracker is not null
                     && effectAgeMs >= 350
                     && effectAgeMs <= 4500
-                    && distToPlayer <= 11.0f;
+                    && distToPlayer <= 14.5f;
                 var directImpactZone = (distToPlayer <= 6.5f && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f && effectAgeMs <= 2200;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
@@ -1348,8 +1407,10 @@ public sealed class WorldModel
                 }
 
                 var circleRadius = Math.Clamp(8.0f * scale, 7.2f, 11.0f);
+                // Live-verified on Lachlann (inc_20261227_014404 F81-F85): fresh (<=4.5s) static Boss cold eruptions
+                // detonate out to ~13 cells (-62 HP at d=13.0 after stopping dodge at d=10.8 > r=9.0).
                 if (targetedAtPlayerFeet || persistentDelayedAoE)
-                    circleRadius = MathF.Max(circleRadius, 9.0f);
+                    circleRadius = MathF.Max(circleRadius, 12.5f);
                 var threatWeight = (targetedAtPlayerFeet || persistentDelayedAoE)
                     ? 4.4f
                     : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f);

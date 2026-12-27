@@ -80,6 +80,7 @@ public sealed class UiOverlayKnowledgeBase
 
     private static readonly Regex DigitsRegex = new(@"\d+([.,:/-]\d+)*", RegexOptions.Compiled);
     private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+    private static readonly Regex ShortHudStatOrTimerRegex = new(@"^(?:[+\-]?\d+(?:[.,:/\-]\d+)*\s*(?:%|s|ms|m|h|x)?|[xX]\d+)$", RegexOptions.Compiled);
 
     private static readonly string[] DestructiveButtonKeywords =
     [
@@ -104,7 +105,9 @@ public sealed class UiOverlayKnowledgeBase
     [
         "stash", "character_panel", "character_sheet", "party", "social", "guild",
         "microtransaction", "mtx", "shop", "cosmetic", "challenges", "help_panel_icon",
-        "minimap", "overlay_map", "chat_box", "buff_bar", "debuff_bar", "xp_bar",
+        "minimap", "overlay_map", "chat_box", "buff_bar", "debuff_bar", "status_icons",
+        "bottom_icons_layout", "top_layout", "full_description_fixture",
+        "icons_layout", "description_fixture", "tooltip", "xp_bar",
         "notification_display", "notification", "toast",
         "performance_graph", "fps", "latency", "watermark", "version"
     ];
@@ -247,6 +250,37 @@ public sealed class UiOverlayKnowledgeBase
     }
 
     /// <summary>
+    /// Returns true when <paramref name="elementName"/> identifies a passive PoE2 HUD container
+    /// (buff/debuff bar, status icons layout, tooltip description fixture, top layout, etc.)
+    /// that must NEVER be treated as a blocking modal overlay.
+    /// </summary>
+    public static bool IsExcludedHudElementName(string? elementName)
+    {
+        if (string.IsNullOrWhiteSpace(elementName))
+            return false;
+        if (elementName.EndsWith("_icons_layout", StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (var skip in ExtraSkipElementNames)
+        {
+            if (elementName.Contains(skip, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="text"/> is solely a short HUD timer, stack count, or stat/debuff
+    /// percentage token (e.g. "-30%", "0:02", "5", "100%", "+15%", "3.5s") rather than dialog text.
+    /// </summary>
+    public static bool IsShortHudStatOrTimerText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        var trimmed = text.Trim();
+        return trimmed.Length <= 12 && ShortHudStatOrTimerRegex.IsMatch(trimmed);
+    }
+
+    /// <summary>
     /// Strict geometry + text gate that filters out passive corner HUD chrome while capturing
     /// genuinely unfamiliar modal/dialog panels (centered text + interactive/button controls).
     /// </summary>
@@ -260,20 +294,20 @@ public sealed class UiOverlayKnowledgeBase
         if (rootChildIndex < 0 || nodes.Count == 0)
             return false;
 
-        if (!string.IsNullOrWhiteSpace(elementName))
-        {
-            foreach (var skip in ExtraSkipElementNames)
-            {
-                if (elementName.Contains(skip, StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-        }
+        if (IsExcludedHudElementName(elementName))
+            return false;
 
         var effW = canvasW > 200f ? canvasW : 2560f;
         var effH = canvasH > 200f ? canvasH : 1600f;
         var centeredTextCount = 0;
         var hasSafeActionBtn = false;
-        var distinctTexts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nonEmptyNodeCount = 0;
+        var allInTopLeftHudStrip = true;
+        var minX = float.MaxValue;
+        var minY = float.MaxValue;
+        var maxX = float.MinValue;
+        var maxY = float.MinValue;
+        var meaningfulDistinctTexts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < nodes.Count; i++)
         {
@@ -288,10 +322,26 @@ public sealed class UiOverlayKnowledgeBase
                 || t.Contains("You have died", StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            distinctTexts.Add(t);
+            nonEmptyNodeCount++;
+            if (n.X < minX) minX = n.X;
+            if (n.Y < minY) minY = n.Y;
+            if (n.X + MathF.Max(0f, n.Width) > maxX) maxX = n.X + MathF.Max(0f, n.Width);
+            if (n.Y + MathF.Max(0f, n.Height) > maxY) maxY = n.Y + MathF.Max(0f, n.Height);
+
             var rx = (n.X + n.Width * 0.5f) / effW;
             var ry = (n.Y + n.Height * 0.5f) / effH;
-            var inCenterViewport = rx is >= 0.14f and <= 0.86f && ry is >= 0.10f and <= 0.88f;
+            var inTopLeftHudStrip = rx < 0.35f && ry < 0.22f;
+            if (!inTopLeftHudStrip)
+                allInTopLeftHudStrip = false;
+
+            // Ignore pure timer/stat/debuff numeric tokens ("-30%", "0:02", "5", "100%")
+            if (IsShortHudStatOrTimerText(t))
+                continue;
+
+            meaningfulDistinctTexts.Add(t);
+            var inCenterViewport = !inTopLeftHudStrip
+                && rx is >= 0.14f and <= 0.86f
+                && ry is >= 0.10f and <= 0.88f;
             if (inCenterViewport && n.Width >= 14f && n.Height >= 10f)
             {
                 centeredTextCount++;
@@ -300,10 +350,20 @@ public sealed class UiOverlayKnowledgeBase
             }
         }
 
-        if (hasSafeActionBtn && distinctTexts.Count >= 2)
+        // Never classify top-left buff/debuff strips or elements with ONLY short stat/timer tokens as modals
+        if (nonEmptyNodeCount == 0 || meaningfulDistinctTexts.Count == 0 || allInTopLeftHudStrip)
+            return false;
+
+        // Reject compact floating HUD badges/widgets lacking any safe dialog action button
+        var spanWRatio = (maxX - minX) / effW;
+        var spanHRatio = (maxY - minY) / effH;
+        if (!hasSafeActionBtn && spanWRatio < 0.10f && spanHRatio < 0.06f)
+            return false;
+
+        if (hasSafeActionBtn && meaningfulDistinctTexts.Count >= 2)
             return true;
 
-        return centeredTextCount >= 2 && distinctTexts.Count >= 2;
+        return centeredTextCount >= 2 && meaningfulDistinctTexts.Count >= 2;
     }
 
     public static List<UiDetectedButton> ExtractButtons(
@@ -349,6 +409,18 @@ public sealed class UiOverlayKnowledgeBase
         float canvasH,
         string areaCode = "")
     {
+        if (IsExcludedHudElementName(elementName))
+        {
+            return new UiKnowledgeMatchResult(
+                ShouldEmitModal: false,
+                IsNewlyDiscovered: false,
+                SignatureKey: "",
+                LearnedAction: UiOverlayActionKind.Ignore,
+                DetectedButtons: Array.Empty<UiDetectedButton>(),
+                ResolvedActionButton: null,
+                ResolvedActionButtonText: "");
+        }
+
         var sampleTexts = new List<string>(12);
         var seenText = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < nodes.Count && sampleTexts.Count < 12; i++)

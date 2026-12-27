@@ -1224,6 +1224,20 @@ public static class CombatPrepPlanner
             && !s.IconPath.Contains("ManaDrain", StringComparison.OrdinalIgnoreCase));
 
         string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
+        var hasFlameWallOnBar = false;
+        var hasSniperCommandOnBar = false;
+        foreach (var k in scanOrder)
+        {
+            var sl = skillBar.Slots.FirstOrDefault(s => string.Equals(s.KeyName, k, StringComparison.OrdinalIgnoreCase));
+            if (sl is null || !sl.IsBound || string.IsNullOrEmpty(sl.IconPath)) continue;
+            var al = SkillAliasCatalog.FindByIconPath(sl.IconPath);
+            if (string.Equals(al?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase))
+                hasFlameWallOnBar = true;
+            else if (string.Equals(al?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase))
+                hasSniperCommandOnBar = true;
+        }
+        var hasFlameGasSynergy = hasFlameWallOnBar && hasSniperCommandOnBar;
+
         foreach (var key in scanOrder)
         {
             var slot = skillBar.Slots.FirstOrDefault(s => string.Equals(s.KeyName, key, StringComparison.OrdinalIgnoreCase));
@@ -1248,6 +1262,7 @@ public static class CombatPrepPlanner
             if (role == "clear") hasClear = true;
 
             var isCommand = alias?.IsCommandSkill == true;
+            var isSniperCommand = string.Equals(alias?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase);
             var isUnearth = string.Equals(alias?.SkillId, "unearth", StringComparison.OrdinalIgnoreCase);
             var isFlameWall = string.Equals(alias?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase);
             var isEssenceDrain = string.Equals(alias?.SkillId, "essence_drain", StringComparison.OrdinalIgnoreCase);
@@ -1258,14 +1273,16 @@ public static class CombatPrepPlanner
                 || string.Equals(alias?.SkillId, "pain_offering", StringComparison.OrdinalIgnoreCase);
             var isDefaultBasic = stem.Contains("Unarmed", StringComparison.OrdinalIgnoreCase)
                 || stem.Contains("Default", StringComparison.OrdinalIgnoreCase);
+            var wireFlameGasSetup = hasFlameGasSynergy && isFlameWall;
+            var wireFlameGasTrigger = hasFlameGasSynergy && isSniperCommand;
 
             rules.Add(new CombatSkillRule
             {
                 Name = displayName,
                 Key = key,
                 Role = isDefaultBasic ? "clear" : role,
-                CooldownMs = isFlameWall ? 3400
-                    : isCommand ? 4200
+                CooldownMs = isFlameWall ? 2800
+                    : isCommand ? 2200
                     : isOffering ? 5500
                     : isEssenceDrain ? 3500
                     : isContagion ? 5000
@@ -1280,14 +1297,14 @@ public static class CombatPrepPlanner
                     },
                 MinManaPct = role == "clear" ? 0f : (isUnearth ? 12f : 8f),
                 MinTargets = 1,
-                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 46f) : defaultRange,
+                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 54f) : defaultRange,
                 HoldMs = 80,
-                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, ignites/buffs projectiles)
-                // > Command: Gas Arrow (86, fires through Flame Wall & detonates!) > Curse (84) > Essence Drain (82)
-                // > Contagion (74) > Chaos Bolt clear filler (55) > Unearth (32, low-DPS without corpses!).
+                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles)
+                // > Command: Gas Arrow (88, Trigger: fires into Flame Wall & detonates across 2 Sniper charges!)
+                // > Curse (84) > Essence Drain (82) > Contagion (74) > Chaos Bolt clear filler (55) > Unearth (32).
                 Priority = isOffering ? 92
                     : isFlameWall ? 90
-                    : isCommand ? 86
+                    : isCommand ? 88
                     : isCurse ? 84
                     : isEssenceDrain ? 82
                     : isContagion ? 74
@@ -1301,6 +1318,11 @@ public static class CombatPrepPlanner
                     },
                 BossOrRareOnly = false,
                 AimMode = isCommand || isCurse || isFlameWall || isContagion ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
+                SynergyGroup = wireFlameGasSetup || wireFlameGasTrigger ? "witch_flame_gas" : "",
+                SynergyRole = wireFlameGasSetup ? "Setup" : (wireFlameGasTrigger ? "Trigger" : "None"),
+                SynergyMinSetups = wireFlameGasSetup || wireFlameGasTrigger ? 1 : 0,
+                SynergyMaxSetups = wireFlameGasSetup || wireFlameGasTrigger ? 1 : 0,
+                SynergyExpiryMs = wireFlameGasSetup || wireFlameGasTrigger ? 4500 : 6000,
                 RequiresCorpse = isUnearth,
                 RequiresMinionSacrifice = isOffering,
                 MinAliveMinions = isOffering ? 1 : 0,

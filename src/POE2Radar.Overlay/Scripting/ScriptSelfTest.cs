@@ -165,6 +165,7 @@ internal static class ScriptSelfTest
         RunTest("77. Passive Tree 2D Viewport Projection, Pan-to-Center, BFS Frontier & Closed-Loop Draft/Apply Transaction", Test77_PassiveTreeViewportPanBfsAndClosedLoopTransaction);
         RunTest("78. Combat Prep: Uncut Gem Engraving, Cut Skill Equip, Support Socketing, Spirit Minions & Skill Bar Binding", Test78_CombatPrepGemsSupportsSpiritAndSkillBarBinding);
         RunTest("79. Lachlann Live Blackbox 5 Root Causes: Surge/Ghost/Daemon Hazards, VSGE Decay, Skill IDs, Stale BossEffect & Charm Vendor", Test79_LachlannLiveBlackboxFiveRootCausesAndCharmVendor);
+        RunTest("80. Universal Boss Fixes: HUD Debuff ESC Ban, Randomized SkillId Fallback, 12.5f Blast Radius, W+R Flame-Gas Combo & Pillar-Safe Orbit", Test80_UniversalBossEscHudExclusionFallbackBlastFlameGasAndPillarOrbit);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -16767,6 +16768,321 @@ internal static class ScriptSelfTest
             var equippedTotal = Convert.ToInt32(shopRes.GetType().GetProperty("equipped")?.GetValue(shopRes) ?? 0);
             Assert(cBoughtCharm && cEquippedCharm && boughtTotal >= 1 && equippedTotal >= 1,
                 $"Part 5c: MissionApi vendor refresh must buy and equip Sapphire Charm into derived Charm1 slot (bought={cBoughtCharm}/{boughtTotal}, equipped={cEquippedCharm}/{equippedTotal})");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void Test80_UniversalBossEscHudExclusionFallbackBlastFlameGasAndPillarOrbit()
+    {
+        var tmpDir = CreateTempDir();
+        try
+        {
+            // =========================================================================
+            // Part 1: PoE2 Buff/Debuff HUD Bar Exclusion & No Blind Combat Esc Loop
+            // =========================================================================
+            // Exact live blackbox reproduction from ui_overlay_knowledge.json (inc_20261227_014404):
+            // UiRoot[18] bottom_icons_layout at (rx=0.1465, ry=0.1372) with Chill debuff ["-30%", "0:02"]
+            var chillBuffNodes = new List<Poe2Live.UiNode>
+            {
+                new(0x1801, "-30%", 239f, 216f, 58f, 35f, true, 1),   // rx=0.1047, ry=0.1459
+                new(0x1802, "0:02", 324f, 232f, 100f, 23f, true, 1),  // rx=0.1461, ry=0.1522
+                new(0x1803, "-30%", 346f, 202f, 58f, 35f, true, 1),   // rx=0.1465, ry=0.1372
+            };
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(18, "bottom_icons_layout", chillBuffNodes, 2560f, 1600f),
+                "Part 1a: bottom_icons_layout at (rx=0.1465, ry=0.1372) with ['-30%', '0:02'] must NEVER classify as a blocking modal");
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(18, "ui_18", chillBuffNodes, 2560f, 1600f),
+                "Part 1b: Even unnamed top-left debuff strip with ['-30%', '0:02'] must NEVER classify as a blocking modal");
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(19, "top_layout",
+                    [new(0x1901, "政務官陵墓", 1266f, 101f, 156f, 46f, true, 1), new(0x1902, "德雷文．山特立的安息之地", 1244f, 147f, 178f, 23f, true, 1)],
+                    2560f, 1600f),
+                "Part 1c: top_layout HUD banner must NEVER classify as a blocking modal");
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(109, "full_description_fixture",
+                    [new(0x1903, "烈焰之牆", 1904f, 590f, 101f, 36f, true, 1), new(0x1904, "施放時間: 1.00 秒", 1904f, 626f, 180f, 27f, true, 1)],
+                    2560f, 1600f),
+                "Part 1d: full_description_fixture tooltip must NEVER classify as a blocking modal");
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(25, "custom_icons_layout",
+                    [new(0x1905, "狀態欄", 1000f, 600f, 120f, 36f, true, 1), new(0x1906, "詳情", 1000f, 650f, 120f, 36f, true, 1)],
+                    2560f, 1600f),
+                "Part 1e: Any *_icons_layout HUD container must be permanently excluded");
+            Assert(!UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(50, "ui_50",
+                    [new(0x1907, "5", 1100f, 600f, 60f, 30f, true, 1), new(0x1908, "100%", 1180f, 600f, 80f, 30f, true, 1)],
+                    2560f, 1600f),
+                "Part 1f: Elements whose ONLY text tokens are short stat/timer strings ('5', '100%') must NEVER classify as a blocking modal");
+
+            var kb80 = new UiOverlayKnowledgeBase(Path.Combine(tmpDir, "kb80.json"));
+            var kbObsBuff = kb80.ObserveAndMatch(18, "bottom_icons_layout", chillBuffNodes, 2560f, 1600f, "G1_7");
+            Assert(!kbObsBuff.ShouldEmitModal,
+                "Part 1g: UiOverlayKnowledgeBase.ObserveAndMatch must never emit modal for excluded bottom_icons_layout");
+
+            // UnifiedCombatService Bucket 0: NEVER fire blind Esc on bottom_icons_layout or buttonless UnknownModal;
+            // DO close real PauseMenu once and resume combat cleanly without re-triggering on HUD debuffs!
+            var openTerrain = new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(160, 160), 160, 160);
+            var vClock = new VirtualClock(new DateTime(2026, 12, 27, 1, 44, 0, DateTimeKind.Utc));
+            var hub80 = POE2Radar.Overlay.Combat.CombatConfigHub.CreateIsolated(Path.Combine(tmpDir, "hub80"));
+            var svc80 = new POE2Radar.Overlay.Combat.UnifiedCombatService(hub80, vClock);
+            var mockInput80 = new T73MockInput();
+            var arbiter80 = new InputArbiter(mockInput80, vClock);
+            var world80 = new WorldModel(vClock);
+
+            static float[] BuildT80Cam(float cx, float cy)
+            {
+                float wx = cx * Poe2.WorldToGridRatio, wy = cy * Poe2.WorldToGridRatio;
+                const float s = 0.0014f;
+                return [s, 0f, 0f, 0f, 0f, s, 0f, 0f, 0f, -s * 0.65f, 0f, 0f, -wx * s, -wy * s, 0f, 1f];
+            }
+
+            var playerPos80 = new NumVec2(80f, 80f);
+            var lachBoss80 = new Poe2Live.EntityDot(
+                Id: 766, Address: 0x7660, Grid: new NumVec2(114f, 80f),
+                World: new Vector3 { X = 114f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/BitterGuy/BitterGuyBoss@9",
+                HpCur: 1800, HpMax: 2813, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Scale: 1f);
+
+            var snapHudDebuffModal = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_7", AreaLevel: 9, AreaHash: 0x8001u, MapVisible: false,
+                PlayerGrid: playerPos80,
+                PlayerWorld: new Vector3 { X = playerPos80.X * Poe2.WorldToGridRatio, Y = playerPos80.Y * Poe2.WorldToGridRatio, Z = 0f },
+                PlayerName: "WitchLv12", PlayerLevel: 12, Vitals: new Poe2Live.Vitals(195, 195, 225, 225, 64, 64),
+                Entities: [lachBoss80], Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: openTerrain, ExploredCount: 100, IsCellExplored: static (_, _) => true,
+                CameraMatrix: BuildT80Cam(80f, 80f), WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                CapturedAtUtc: vClock.UtcNow,
+                ModalOverlay: new Poe2Live.ModalOverlayInfo(true, "bottom_icons_layout", "UnknownModal", 18,
+                    DetectedButtons: [new UiDetectedButton("-30%", 346f, 202f, 58f, 35f, 0.1465, 0.1372, false)]));
+            Assert(!POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveActiveBlockingModal(snapHudDebuffModal, out _, out _),
+                "Part 1h: ResolveActiveBlockingModal must reject bottom_icons_layout HUD debuff strip");
+
+            var snapButtonlessUnk = snapHudDebuffModal with
+            {
+                ModalOverlay = new Poe2Live.ModalOverlayInfo(true, "ui_18", "UnknownModal", 18,
+                    DetectedButtons: [new UiDetectedButton("-30%", 346f, 202f, 58f, 35f, 0.1465, 0.1372, false)]),
+            };
+            Assert(!POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveActiveBlockingModal(snapButtonlessUnk, out _, out _),
+                "Part 1i: ResolveActiveBlockingModal must NEVER fire blind combat Esc on buttonless UnknownModal HUD strip");
+
+            var snapPauseOpen = snapHudDebuffModal with
+            {
+                ModalOverlay = new Poe2Live.ModalOverlayInfo(true, "遊戲已暫停", "PauseMenu", 103),
+            };
+            Assert(POE2Radar.Overlay.Combat.UnifiedCombatService.ResolveActiveBlockingModal(snapPauseOpen, out var pKind, out _)
+                && pKind == "PauseMenu",
+                "Part 1j: Real PauseMenu must still resolve as blocking modal");
+
+            var pauseStillOpen = true;
+            var escCount80 = 0;
+            var pauseInput = new T77PassiveCanvasMockInput(
+                onTap: vk => { if (vk == 0x1B) { escCount80++; pauseStillOpen = false; } },
+                onMouseMove: (_, _) => { }, onMouseDown: _ => { }, onMouseUp: _ => { }, onMouseClick: (_, _, _) => { });
+            var pauseArbiter = new InputArbiter(pauseInput, vClock);
+            var pauseRt = new T73DynamicRuntime(
+                () => (pauseStillOpen ? snapPauseOpen : snapHudDebuffModal) with { CapturedAtUtc = vClock.UtcNow },
+                pauseInput, vClock);
+            var sess80Modal = new POE2Radar.Overlay.Combat.CombatSessionState(8001, vClock);
+            var spec80 = new POE2Radar.Core.Combat.CombatEngagementSpec(
+                Caller: "T80_UniversalBoss", IsBossEncounter: true, EngageRadius: 56f, AllowChase: true, DodgeHazards: true);
+            world80.Update(new WorldFrameInput(true, new AreaIdentity("G1_7", 0x8001u), 9, playerPos80,
+                snapPauseOpen.Vitals, snapPauseOpen.Entities, snapPauseOpen.Landmarks, openTerrain, null, null, null));
+            var tClosePause = svc80.EvaluateSingleTick(pauseRt.GetSnapshot(), world80, pauseArbiter, spec80, sess80Modal, pauseRt, false, true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(500));
+            var tAfterPause = svc80.EvaluateSingleTick(pauseRt.GetSnapshot(), world80, pauseArbiter, spec80, sess80Modal, pauseRt, false, true, CancellationToken.None);
+            Assert(tClosePause.Trace.ChosenKey == "Esc" && escCount80 == 1 && tAfterPause.Trace.ChosenKey != "Esc",
+                $"Part 1k: PauseMenu must close cleanly with 1 Esc and resume combat without re-triggering on HUD debuff (esc={escCount80}, after={tAfterPause.Trace.ChosenKind}/{tAfterPause.Trace.ChosenKey})");
+
+            // =========================================================================
+            // Part 2: Randomized PoE2 SkillIds -> Boss-Metadata Fallback Action Profile
+            // =========================================================================
+            static byte[] MakeActorBuf80(uint flags, uint seq, float elapsedSec, ushort skillId)
+            {
+                var buf = new byte[Poe2.ActorComponent.StateReadLength];
+                BitConverter.TryWriteBytes(buf.AsSpan(0, 4), flags);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ActionSeq - Poe2.ActorComponent.StateReadStart, 4), seq);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ElapsedSec - Poe2.ActorComponent.StateReadStart, 4), elapsedSec);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart, 2), skillId);
+                return buf;
+            }
+
+            foreach (var randSkillId in new ushort[] { 1069, 32812, 58687 })
+            {
+                var fpBoss = Poe2Live.ResolveSkillFrameProfile(randSkillId, isBossOrUnique: true);
+                Assert(fpBoss.StartupMs >= 500f && fpBoss.ActiveMs >= 750f && fpBoss.Range >= 36f && fpBoss.HalfAngleDeg >= 50f && fpBoss.WidthOrRadius >= 15f,
+                    $"Part 2a: Unmapped Boss skill_{randSkillId} must use conservative Boss fallback profile, got {fpBoss}");
+
+                var tr = default(Poe2Live.ActorActionTrack);
+                var stStart = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000001u, 0.120f, randSkillId), ref tr, vClock.UtcNow, isBossOrUnique: true);
+                var stActive = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000001u, 0.900f, randSkillId), ref tr, vClock.UtcNow.AddMilliseconds(780), isBossOrUnique: true);
+                Assert(stStart is { Phase: Poe2Live.ActorActionPhase.Startup, Range: >= 36f, HalfAngleDeg: >= 50f }
+                    && stActive is { Phase: Poe2Live.ActorActionPhase.Active },
+                    $"Part 2b: Randomized Boss skill_{randSkillId} must stay Startup@120ms and Active@900ms (start={stStart?.Phase}, active={stActive?.Phase})");
+
+                // Synthesize directional Cone at d=28 AND close-range melee Circle at d=10 even if Rotation points oblique!
+                var bossMid = lachBoss80 with { Grid = new NumVec2(108f, 80f), Rotation = float.NaN, Action = stStart };
+                var hazMid = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [bossMid], playerPos80, null, latencyBudgetMs: 120f);
+                Assert(hazMid.Count == 1 && hazMid[0].Shape == HazardShapeKind.Cone && hazMid[0].Length >= 36f
+                    && WorldModel.IsPointInsideHazard(playerPos80, hazMid[0], 0f),
+                    $"Part 2c: Unmapped Boss skill_{randSkillId} at d=28 must synthesize 36-cell Cone covering player");
+
+                var bossCloseOblique = lachBoss80 with { Grid = new NumVec2(90f, 80f), Rotation = 0f, Action = stActive }; // facing East away from player at (80,80), d=10
+                var hazClose = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [bossCloseOblique], playerPos80, null, latencyBudgetMs: 120f);
+                Assert(hazClose.Any(h => h.Shape == HazardShapeKind.Circle && h.Radius >= 15f && WorldModel.IsPointInsideHazard(playerPos80, h, 0f)),
+                    $"Part 2d: Close-range Boss slam at d=10 must synthesize >=15-cell melee Circle even when Rotation is oblique");
+            }
+
+            // =========================================================================
+            // Part 3: Fresh (<=4.5s) Boss Cold Eruption 12.5f Radius vs >4.5s Decay
+            // =========================================================================
+            var blastPos = new NumVec2(93.0f, 80f); // d=13.0 from player at (80,80) — exact F85 lethal hit distance!
+            var srvErupt = new Poe2Live.EntityDot(
+                Id: 966, Address: 0x966, Grid: blastPos, World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/ServerEffect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, Scale: 1f);
+            var effErupt = new Poe2Live.EntityDot(
+                Id: 3221226657u, Address: 0x6657, Grid: new NumVec2(83.3f, 80f), World: default, // spawned at d=3.3 under player feet!
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, Scale: 1f);
+
+            var eruptTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            for (long t = 0; t <= 600; t += 100)
+            {
+                eruptTracker.ObserveOne(t, srvErupt.Id, srvErupt.Grid);
+                eruptTracker.ObserveOne(t, effErupt.Id, effErupt.Grid);
+            }
+            var srvBaseHaz = new GroundHazard(srvErupt.Id, srvErupt.Metadata, "ServerEffect", srvErupt.Grid, 6.0f, 1.6f, 13.0f);
+            // First mark feet-targeted at spawn (d=3.3), then player moves out to d=10.8 (where old r=9.0 stopped dodging!)
+            _ = WorldModel.SynthesizeActionAndVelocityHazards([srvBaseHaz], [lachBoss80, srvErupt, effErupt], playerPos80, eruptTracker, 120f);
+            var playerAt108 = new NumVec2(72.5f, 80f); // d=10.8 from effErupt(83.3,80)
+            var freshEruptHaz = WorldModel.SynthesizeActionAndVelocityHazards([srvBaseHaz], [lachBoss80, srvErupt, effErupt], playerAt108, eruptTracker, 120f);
+            var srvHazOut = freshEruptHaz.First(h => h.EntityId == srvErupt.Id);
+            var effHazOut = freshEruptHaz.First(h => h.EntityId == effErupt.Id);
+            Assert(srvHazOut.Radius >= 12.5f && effHazOut.Radius >= 12.5f
+                && WorldModel.IsPointInsideHazard(playerAt108, effHazOut, 0f),
+                $"Part 3a: Fresh <=4.5s Boss ServerEffect & BossEffect must expand to >=12.5f radius covering d=10.8 (srv={srvHazOut.Radius:F1}, eff={effHazOut.Radius:F1})");
+
+            // Advance past 4.5s -> ServerEffect decays to 2.6f and static BossEffect is excluded!
+            for (long t = 700; t <= 5200; t += 100)
+            {
+                eruptTracker.ObserveOne(t, srvErupt.Id, srvErupt.Grid);
+                eruptTracker.ObserveOne(t, effErupt.Id, effErupt.Grid);
+            }
+            var staleEruptHaz = WorldModel.SynthesizeActionAndVelocityHazards([srvBaseHaz], [lachBoss80, srvErupt, effErupt], playerAt108, eruptTracker, 120f);
+            var staleSrvOut = staleEruptHaz.First(h => h.EntityId == srvErupt.Id);
+            Assert(staleSrvOut.Radius <= 2.7f && staleEruptHaz.All(h => h.EntityId != effErupt.Id),
+                $"Part 3b: >4.5s static ServerEffect must decay to 2.6f (got {staleSrvOut.Radius:F1}) and >4.5s BossEffect must be excluded");
+
+            // =========================================================================
+            // Part 4: W (Skeletal Sniper Gas Arrow, 2200ms CD, 54f) + R (Flame Wall, 54f) Combo
+            // =========================================================================
+            var witchBuild80 = new POE2Radar.Core.BuildEngine.BuildProfileRegistry(
+                Path.Combine(tmpDir, "builds80"), loadEmbedded: true).GetProfile("witch_minion_leveling")!;
+            var liveBar80 = new Poe2Live.SkillBarUiInfo(
+                [
+                    new(2, "RMB", new(100, 100, 60, 60), "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds", true),
+                    new(3, "Q",   new(160, 100, 60, 60), "Art/2DArt/SkillIcons/WitchUnearth.dds", true),
+                    new(4, "W",   new(220, 100, 60, 60), "Art/2DArt/SkillIcons/WitchArcherSkeleton.dds", true),
+                    new(5, "E",   new(280, 100, 60, 60), "Art/2DArt/SkillIcons/WitchContagion.dds", true),
+                    new(6, "R",   new(340, 100, 60, 60), "Art/2DArt/SkillIcons/FlameWall.dds", true),
+                ],
+                false, Array.Empty<Poe2Live.SkillPickerTileInfo>(), 1600f);
+            var liveRot80 = CombatPrepPlanner.BuildLiveSyncedCombatRotation(witchBuild80, null, 12, liveBar80);
+            var wRule = liveRot80.First(r => r.Key == "W");
+            var rRule = liveRot80.First(r => r.Key == "R");
+            var eRule = liveRot80.First(r => r.Key == "E");
+            var rmbRule = liveRot80.First(r => r.Key == "RMB");
+            Assert(wRule.CooldownMs == 2200 && wRule.MaxRange >= 54f && rRule.MaxRange >= 54f
+                && rRule.Priority > wRule.Priority && wRule.Priority > eRule.Priority && eRule.Priority > rmbRule.Priority
+                && rRule.SynergyGroup == "witch_flame_gas" && rRule.SynergyRole == "Setup"
+                && wRule.SynergyGroup == "witch_flame_gas" && wRule.SynergyRole == "Trigger",
+                $"Part 4a: Live-synced W(GasArrow)/R(FlameWall) rules mismatch: W=(cd={wRule.CooldownMs},r={wRule.MaxRange},p={wRule.Priority},syn={wRule.SynergyGroup}:{wRule.SynergyRole}), R=(cd={rRule.CooldownMs},r={rRule.MaxRange},p={rRule.Priority},syn={rRule.SynergyGroup}:{rRule.SynergyRole})");
+
+            // Execute R -> W -> (2.25s later) W2 across d=50 (full Boss kite band 24..54)!
+            var comboProfile80 = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
+            comboProfile80.Id = "t80_witch_combo";
+            comboProfile80.Rotation = liveRot80;
+            hub80.Profiles.Save(comboProfile80);
+            hub80.SetManualProfile(comboProfile80.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
+            var bossAt50 = lachBoss80 with
+            {
+                Grid = new NumVec2(130f, 80f),
+                World = new Vector3 { X = 130f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var snapCombo80 = snapHudDebuffModal with
+            {
+                Entities = [bossAt50],
+                ModalOverlay = Poe2Live.ModalOverlayInfo.Closed,
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var sessCombo80 = new POE2Radar.Overlay.Combat.CombatSessionState(8002, vClock);
+            var rtCombo80 = new T73DynamicRuntime(() => snapCombo80 with { CapturedAtUtc = vClock.UtcNow }, mockInput80, vClock);
+            world80.Update(new WorldFrameInput(true, new AreaIdentity("G1_7", 0x8001u), 9, playerPos80,
+                snapCombo80.Vitals, snapCombo80.Entities, snapCombo80.Landmarks, openTerrain, null, null, null));
+
+            var tickR = svc80.EvaluateSingleTick(rtCombo80.GetSnapshot(), world80, arbiter80, spec80, sessCombo80, rtCombo80, false, true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(150));
+            var tickW1 = svc80.EvaluateSingleTick(rtCombo80.GetSnapshot(), world80, arbiter80, spec80, sessCombo80, rtCombo80, false, true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(2250));
+            var tickW2 = svc80.EvaluateSingleTick(rtCombo80.GetSnapshot(), world80, arbiter80, spec80, sessCombo80, rtCombo80, false, true, CancellationToken.None);
+            Assert(tickR.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickR.Trace.ChosenKey == "R"
+                && tickW1.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickW1.Trace.ChosenKey == "W"
+                && tickW2.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickW2.Trace.ChosenKey == "W",
+                $"Part 4b: Full-band d=50 Boss rotation must fire R (FlameWall) -> W (GasArrow #1) -> W (GasArrow #2 @ +2.25s), got R={tickR.Trace.ChosenKind}/{tickR.Trace.ChosenKey}, W1={tickW1.Trace.ChosenKind}/{tickW1.Trace.ChosenKey}, W2={tickW2.Trace.ChosenKind}/{tickW2.Trace.ChosenKey}");
+
+            // =========================================================================
+            // Part 5: Pillar-Safe Minion Boss Orbiting (Zero Melee Face-Diving!)
+            // =========================================================================
+            // Build arena with a central gravestone/pillar between Player(80,80) and Boss(108,80) (d=28 < effMinRange+6)
+            var pillarCells = Act1CombatBenchmark.CreateOpenArena(160, 160);
+            for (int y = 76; y <= 84; y++)
+                for (int x = 92; x <= 96; x++)
+                    pillarCells[y * 160 + x] = 0; // solid central pillar blocking straight RMB projectile LOS
+            var pillarTerrain = new Poe2Live.TerrainData(pillarCells, 160, 160);
+            var bossBehindPillar = lachBoss80 with
+            {
+                Grid = new NumVec2(108f, 80f),
+                World = new Vector3 { X = 108f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+            };
+            var activeMinions80 = new MinionSnapshotInfo(
+                OwnerCharacterId: "WitchLv12",
+                OwnerVerified: true,
+                ObservationState: "Verified",
+                ActivePersistentCount: 2,
+                ActiveTemporaryCount: 0,
+                PlannedPersistentCap: 2,
+                DeadRespawningCount: 0,
+                UnverifiedFriendlyCount: 0,
+                TotalMinionDamageDealt: 120,
+                MinionAttackTicks: 4,
+                MinionsActivelyAttacking: true,
+                CorpsesNearby: 0);
+            var snapPillar = snapCombo80 with
+            {
+                Entities = [bossBehindPillar],
+                Terrain = pillarTerrain,
+                Minions = activeMinions80,
+                CapturedAtUtc = vClock.UtcNow,
+            };
+            var sessPillar = new POE2Radar.Overlay.Combat.CombatSessionState(8003, vClock);
+            var rtPillar = new T73DynamicRuntime(() => snapPillar with { CapturedAtUtc = vClock.UtcNow }, mockInput80, vClock);
+            world80.Update(new WorldFrameInput(true, new AreaIdentity("G1_7", 0x8002u), 9, playerPos80,
+                snapPillar.Vitals, snapPillar.Entities, snapPillar.Landmarks, pillarTerrain, null, null, null));
+
+            // 5a: When R/W GroundAoE are ready behind pillar -> fires R & W over/around pillar without face-diving!
+            var pTick1 = svc80.EvaluateSingleTick(rtPillar.GetSnapshot(), world80, arbiter80, spec80, sessPillar, rtPillar, false, true, CancellationToken.None);
+            vClock.Advance(TimeSpan.FromMilliseconds(150));
+            var pTick2 = svc80.EvaluateSingleTick(rtPillar.GetSnapshot(), world80, arbiter80, spec80, sessPillar, rtPillar, false, true, CancellationToken.None);
+            Assert(pTick1.Trace.ChosenKey == "R" && pTick2.Trace.ChosenKey == "W",
+                $"Part 5a: Ready R(FlameWall) & W(GasArrow) behind central pillar must cast immediately instead of face-diving, got {pTick1.Trace.ChosenKind}/{pTick1.Trace.ChosenKey}, {pTick2.Trace.ChosenKind}/{pTick2.Trace.ChosenKey}");
+
+            // 5b: Once R/W/E are on CD (only RMB projectile left behind pillar) -> MUST OrbitStrafe smoothly at safe range, NEVER Approach!
+            sessPillar.SkillLastUsedUtc["E"] = vClock.UtcNow;
+            vClock.Advance(TimeSpan.FromMilliseconds(150));
+            var pTick3 = svc80.EvaluateSingleTick(rtPillar.GetSnapshot(), world80, arbiter80, spec80, sessPillar, rtPillar, false, true, CancellationToken.None);
+            Assert(pTick3.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.OrbitStrafe
+                && pTick3.Trace.ChosenKind != POE2Radar.Core.Combat.CombatDecisionKind.Approach,
+                $"Part 5b: Behind central pillar with minions engaging and only RMB ready, must smoothly OrbitStrafe instead of face-diving Approach (got {pTick3.Trace.ChosenKind}: {pTick3.Trace.ChosenReason})");
         }
         finally
         {

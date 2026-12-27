@@ -922,10 +922,22 @@ public sealed class UnifiedCombatService
         return false;
     }
 
+    private static bool IsFlameWallSkill(VerifiedSkillSlot vs)
+        => MatchesSkillToken(vs, "flame_wall", "flame wall", "烈焰之牆", "烈焰之墙", "烈炎之牆", "火焰之牆", "火焰之墙");
+
+    private static bool IsSniperGasCommandSkill(VerifiedSkillSlot vs)
+        => !string.Equals(vs.Rule.SkillCategory, "PersistentSummon", StringComparison.OrdinalIgnoreCase)
+           && !vs.Rule.DoNotRecastWhilePersistentActive
+           && (MatchesSkillToken(vs, "gas_arrow", "gas arrow", "skeletal_sniper", "skeletal sniper",
+                   "骷髏狙擊手", "骷髅狙击手", "魔侍神射手", "毒氣箭矢", "毒气箭矢")
+               || (string.Equals(vs.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
+                   && MatchesSkillToken(vs, "sniper", "gas")));
+
     private static EffectiveSynergyInfo ResolveEffectiveSynergy(
         VerifiedSkillSlot vs,
         bool hasContagionPair,
-        bool hasSpearGasPair)
+        bool hasSpearGasPair,
+        bool hasFlameGasPair = false)
     {
         if (!string.IsNullOrWhiteSpace(vs.Rule.SynergyGroup)
             && !string.Equals(vs.Rule.SynergyRole, "None", StringComparison.OrdinalIgnoreCase))
@@ -933,10 +945,13 @@ public sealed class UnifiedCombatService
             var grp = vs.Rule.SynergyGroup;
             var sameTarget = grp.Contains("contagion", StringComparison.OrdinalIgnoreCase)
                 || grp.Contains("ed_", StringComparison.OrdinalIgnoreCase);
-            var radius = grp.Contains("spear", StringComparison.OrdinalIgnoreCase)
-                || grp.Contains("gas", StringComparison.OrdinalIgnoreCase)
-                ? 9.5f
-                : 11.5f;
+            var radius = grp.Contains("flame", StringComparison.OrdinalIgnoreCase)
+                && grp.Contains("gas", StringComparison.OrdinalIgnoreCase)
+                ? 8.0f
+                : (grp.Contains("spear", StringComparison.OrdinalIgnoreCase)
+                    || grp.Contains("gas", StringComparison.OrdinalIgnoreCase)
+                    ? 9.5f
+                    : 11.5f);
             return new EffectiveSynergyInfo(
                 Group: grp,
                 Role: vs.Rule.SynergyRole,
@@ -955,6 +970,14 @@ public sealed class UnifiedCombatService
                 return new EffectiveSynergyInfo("witch_ed_contagion", "Setup", 1, 1, 5000, 0f, vs.EffectiveRange, SameTargetOnly: true, AnchorRadius: 11.5f);
             if (MatchesSkillToken(vs, "essence_drain", "essence drain"))
                 return new EffectiveSynergyInfo("witch_ed_contagion", "Consume", 1, 1, 5000, 0f, vs.EffectiveRange, SameTargetOnly: true, AnchorRadius: 11.5f);
+        }
+
+        if (hasFlameGasPair)
+        {
+            if (IsFlameWallSkill(vs))
+                return new EffectiveSynergyInfo("witch_flame_gas", "Setup", 1, 1, 4500, 0f, vs.EffectiveRange, SameTargetOnly: false, AnchorRadius: 8.0f);
+            if (IsSniperGasCommandSkill(vs))
+                return new EffectiveSynergyInfo("witch_flame_gas", "Trigger", 1, 1, 4500, 0f, vs.EffectiveRange, SameTargetOnly: false, AnchorRadius: 8.0f);
         }
 
         if (hasSpearGasPair)
@@ -2155,82 +2178,187 @@ public sealed class UnifiedCombatService
         }
 
         // ── BUCKET 7: LINE-OF-SIGHT UNBLOCK & RANGE APPROACH ──
+        var minionsActivelyEngaging = snap.Minions is { OwnerVerified: true, MinionsActivelyAttacking: true }
+            && !string.Equals(snap.Minions.ObservationState, "Unknown", StringComparison.OrdinalIgnoreCase)
+            && (snap.Minions.ActivePersistentCount + snap.Minions.ActiveTemporaryCount) > 0;
+        var preferPillarSafeOrbitForLos = isMinionSummoner
+            && spec.IsBossEncounter
+            && (minionsActivelyEngaging || primaryDist < effMinRange + 6f);
+        var hasReadyNonProjectileSkill = evaluatedSkills.Any(s =>
+            s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
+            && !s.IsProjectile
+            && ResolveSkillAimMode(s) == SkillAimMode.GroundAoE);
+
         var losUnblockNeedsApproach = false;
         if (!hasLos && primaryDist <= effMaxRange && now >= session.LosRepositionCooldownUntilUtc)
         {
-            var losPlan = TacticalPositioningEngine.PlanLosReposition(
-                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
-            if (losPlan.Kind == PositioningMoveKind.WalkKite)
+            if (preferPillarSafeOrbitForLos)
             {
-                var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, losPlan.TargetGrid.X, losPlan.TargetGrid.Y);
-                var actId = ++session.ActionSeq;
-                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, lx, ly, 175,
-                    new StrictActionIntent(actId, primary.Id, "los_reposition", null, "los_reposition", losPlan.Reason),
-                    intentSink, ensureFocused, dryRun, "los_reposition", ct, actId,
-                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedLos);
-                candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "LMB", primaryName, losPlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
-                if (dRes.Accepted)
+                // Minion Summoner Boss Pillar Rule: when a central pillar/gravestone blocks direct RMB projectile LOS
+                // while minions are engaging OR player is near/below safe band, NEVER face-dive straight into Boss
+                // melee range (`losUnblockNeedsApproach`). Cast ready GroundAoE (R Flame Wall / W Gas Arrow) right away,
+                // and otherwise orbit smoothly around the pillar at safe range >= effMinRange!
+                if (hasReadyNonProjectileSkill && primaryDist >= effMinRange)
                 {
-                    TrackMoveCommandForWatchdog(session, snap, now, losPlan.TargetGrid);
-                    session.ConsecutiveLosRepositions++;
-                    if (session.ConsecutiveLosRepositions >= 2)
-                        session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(2500);
-                    return Finish(true, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "LMB",
-                        losPlan.Reason, "los_reposition", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedLos ? 16 : 45, moved: true);
+                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "", primaryName,
+                        "pillar_los_yield_to_ground_aoe", false, "ready_ground_aoe_or_command"));
+                }
+                else
+                {
+                    var pillarOrbit = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    if (pillarOrbit.Kind != PositioningMoveKind.OrbitStrafe)
+                    {
+                        session.OrbitSign = -session.OrbitSign;
+                        pillarOrbit = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                            snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                            session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                            unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    }
+
+                    if (pillarOrbit.Kind == PositioningMoveKind.OrbitStrafe)
+                    {
+                        var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, pillarOrbit.TargetGrid.X, pillarOrbit.TargetGrid.Y);
+                        var actId = ++session.ActionSeq;
+                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 155,
+                            new StrictActionIntent(actId, primary.Id, "pillar_orbit_strafe", null, "pillar_orbit_strafe", pillarOrbit.Reason),
+                            intentSink, ensureFocused, dryRun, "pillar_orbit_strafe", ct, actId,
+                            runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedPillarOrb);
+                        candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.OrbitStrafe, "LMB", primaryName,
+                            pillarOrbit.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                        if (dRes.Accepted)
+                        {
+                            session.LastOrbitUtc = now;
+                            TrackMoveCommandForWatchdog(session, snap, now, pillarOrbit.TargetGrid);
+                            session.ConsecutiveLosRepositions++;
+                            if (session.ConsecutiveLosRepositions >= 2)
+                                session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(1600);
+                            return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                                $"pillar_safe_orbit:{pillarOrbit.Reason}", "pillar_orbit_strafe", primary.Id, primaryName, primaryDist,
+                                dRes, hazardState, preemptedPillarOrb ? 16 : 40, moved: true);
+                        }
+                    }
+
+                    // Secondary fallback: accept PlanLosReposition ONLY if it strictly preserves safe range >= effMinRange
+                    var safeLosPlan = TacticalPositioningEngine.PlanLosReposition(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    if (safeLosPlan.Kind == PositioningMoveKind.WalkKite
+                        && NumVec2.Distance(safeLosPlan.TargetGrid, primary.Grid) >= effMinRange)
+                    {
+                        var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, safeLosPlan.TargetGrid.X, safeLosPlan.TargetGrid.Y);
+                        var actId = ++session.ActionSeq;
+                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, lx, ly, 165,
+                            new StrictActionIntent(actId, primary.Id, "los_reposition", null, "los_reposition", safeLosPlan.Reason),
+                            intentSink, ensureFocused, dryRun, "los_reposition", ct, actId,
+                            runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedLos);
+                        candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "LMB", primaryName,
+                            safeLosPlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                        if (dRes.Accepted)
+                        {
+                            TrackMoveCommandForWatchdog(session, snap, now, safeLosPlan.TargetGrid);
+                            session.ConsecutiveLosRepositions++;
+                            if (session.ConsecutiveLosRepositions >= 2)
+                                session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(2200);
+                            return Finish(true, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "LMB",
+                                safeLosPlan.Reason, "los_reposition", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedLos ? 16 : 45, moved: true);
+                        }
+                    }
+
+                    // Never face-dive into Boss melee range when pillar-blocked; pause LOS reposition briefly and let W/R + minions work
+                    session.LosSideSign = -session.LosSideSign;
+                    session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(1000);
+                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "", primaryName,
+                        "pillar_los_hold_safe_range", false, "avoid_boss_face_dive"));
                 }
             }
             else
             {
-                session.LosSideSign = -session.LosSideSign;
-                candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "", primaryName, "no_los_reposition", false, losPlan.Reason));
-                if (spec.AllowChase && session.ConsecutiveStalledApproaches < 2)
+                var losPlan = TacticalPositioningEngine.PlanLosReposition(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                if (losPlan.Kind == PositioningMoveKind.WalkKite)
                 {
-                    losUnblockNeedsApproach = true;
-                }
-                else if (spec.AllowChase && !isOfflineSim && session.ConsecutiveStalledApproaches >= 2)
-                {
-                    // Pillar/tombstone stall breaker (live blackbox inc_20261226_214129): never freeze clicking
-                    // a blocked pillar for 1.1s during Boss fights! Pause LOS chase for 1.6s and orbit tangentially.
-                    session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(1600);
-                    session.ConsecutiveStalledApproaches = 0;
-                    var orbStall = TacticalPositioningEngine.PlanSafeOrbitStrafe(
-                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
-                    session.OrbitSign = -session.OrbitSign;
-                    if (orbStall.Kind == PositioningMoveKind.OrbitStrafe)
+                    var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, losPlan.TargetGrid.X, losPlan.TargetGrid.Y);
+                    var actId = ++session.ActionSeq;
+                    var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, lx, ly, 175,
+                        new StrictActionIntent(actId, primary.Id, "los_reposition", null, "los_reposition", losPlan.Reason),
+                        intentSink, ensureFocused, dryRun, "los_reposition", ct, actId,
+                        runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedLos);
+                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "LMB", primaryName, losPlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                    if (dRes.Accepted)
                     {
-                        var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, orbStall.TargetGrid.X, orbStall.TargetGrid.Y);
-                        var actId = ++session.ActionSeq;
-                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 160,
-                            new StrictActionIntent(actId, primary.Id, "los_stall_orbit", null, "los_stall_orbit", orbStall.Reason),
-                            intentSink, ensureFocused, dryRun, "los_stall_orbit", ct, actId,
-                            runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedOrb);
-                        if (dRes.Accepted)
-                        {
-                            session.LastOrbitUtc = now;
-                            TrackMoveCommandForWatchdog(session, snap, now, orbStall.TargetGrid);
-                            return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
-                                "los_stall_orbit_escape", "los_stall_orbit", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedOrb ? 16 : 40, moved: true);
-                        }
+                        TrackMoveCommandForWatchdog(session, snap, now, losPlan.TargetGrid);
+                        session.ConsecutiveLosRepositions++;
+                        if (session.ConsecutiveLosRepositions >= 2)
+                            session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(2500);
+                        return Finish(true, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "LMB",
+                            losPlan.Reason, "los_reposition", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedLos ? 16 : 45, moved: true);
                     }
                 }
                 else
                 {
-                    return Finish(false, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "",
-                        "los_blocked_no_reposition", "none", primary.Id, primaryName, primaryDist, null, hazardState, 80);
+                    session.LosSideSign = -session.LosSideSign;
+                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "", primaryName, "no_los_reposition", false, losPlan.Reason));
+                    if (spec.AllowChase && session.ConsecutiveStalledApproaches < 2)
+                    {
+                        losUnblockNeedsApproach = true;
+                    }
+                    else if (spec.AllowChase && !isOfflineSim && session.ConsecutiveStalledApproaches >= 2)
+                    {
+                        // Pillar/tombstone stall breaker (live blackbox inc_20261226_214129): never freeze clicking
+                        // a blocked pillar for 1.1s during Boss fights! Pause LOS chase for 1.6s and orbit tangentially.
+                        session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(1600);
+                        session.ConsecutiveStalledApproaches = 0;
+                        var orbStall = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                            snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                            session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                            unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                        session.OrbitSign = -session.OrbitSign;
+                        if (orbStall.Kind == PositioningMoveKind.OrbitStrafe)
+                        {
+                            var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, orbStall.TargetGrid.X, orbStall.TargetGrid.Y);
+                            var actId = ++session.ActionSeq;
+                            var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 160,
+                                new StrictActionIntent(actId, primary.Id, "los_stall_orbit", null, "los_stall_orbit", orbStall.Reason),
+                                intentSink, ensureFocused, dryRun, "los_stall_orbit", ct, actId,
+                                runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedOrb);
+                            if (dRes.Accepted)
+                            {
+                                session.LastOrbitUtc = now;
+                                TrackMoveCommandForWatchdog(session, snap, now, orbStall.TargetGrid);
+                                return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                                    "los_stall_orbit_escape", "los_stall_orbit", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedOrb ? 16 : 40, moved: true);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        return Finish(false, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "",
+                            "los_blocked_no_reposition", "none", primary.Id, primaryName, primaryDist, null, hazardState, 80);
+                    }
                 }
             }
         }
 
-        var minionsActivelyEngaging = snap.Minions is { OwnerVerified: true, MinionsActivelyAttacking: true }
-            && !string.Equals(snap.Minions.ObservationState, "Unknown", StringComparison.OrdinalIgnoreCase)
-            && (snap.Minions.ActivePersistentCount + snap.Minions.ActiveTemporaryCount) > 0;
+        // Never walk inward in Bucket 7 when a higher-range offensive skill (e.g. 54-range W Gas Arrow / R Flame Wall)
+        // is ALREADY ready within the profile's max kite band even though effMaxRange was clamped to a shorter clear
+        // filler (e.g. 44-range Chaos Bolt). Only approach once those ready long-range skills are on cooldown.
+        var effLongSkillCap = spec.OverrideMaxRange ?? (isRangedArchetype ? MathF.Max(profileMax, bossMax) : MathF.Min(profileMax, bossMax));
+        var hasReadyInRangeOffensiveSkill = evaluatedSkills.Any(s =>
+            s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
+            && !s.Rule.Role.Equals("buff", StringComparison.OrdinalIgnoreCase)
+            && !s.Rule.Role.Equals("movement", StringComparison.OrdinalIgnoreCase)
+            && s.Rule.MaxRange > maxUsableSkillRange
+            && primaryDist <= MathF.Min(s.EffectiveRange, MathF.Min(s.Rule.MaxRange, effLongSkillCap)));
 
         if ((primaryDist > effMaxRange
-                && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(effMaxRange + 6f, 52f)))
+                && !hasReadyInRangeOffensiveSkill
+                && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(effMaxRange + 10f, 54f)))
             || losUnblockNeedsApproach)
         {
             if (!spec.AllowChase)
@@ -2311,6 +2439,13 @@ public sealed class UnifiedCombatService
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+            if (orb.Kind != PositioningMoveKind.OrbitStrafe)
+            {
+                orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    -session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+            }
             session.OrbitSign = -session.OrbitSign;
             if (orb.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -2407,6 +2542,8 @@ public sealed class UnifiedCombatService
 
         var hasContagionPair = evaluatedSkills.Any(s => MatchesSkillToken(s, "contagion"))
             && evaluatedSkills.Any(s => MatchesSkillToken(s, "essence_drain", "essence drain"));
+        var hasFlameGasPair = evaluatedSkills.Any(IsFlameWallSkill)
+            && evaluatedSkills.Any(IsSniperGasCommandSkill);
         var hasSpearGasPair = evaluatedSkills.Any(s => MatchesSkillToken(s, "explosive_spear", "explosive spear"))
             && evaluatedSkills.Any(s => MatchesSkillToken(s, "gas_arrow", "gas arrow")
                 || (string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase) && MatchesSkillToken(s, "sniper", "gas")));
@@ -2418,7 +2555,7 @@ public sealed class UnifiedCombatService
 
         var usableSynergies = new Dictionary<VerifiedSkillSlot, EffectiveSynergyInfo>(usableSkills.Count);
         foreach (var s in usableSkills)
-            usableSynergies[s] = ResolveEffectiveSynergy(s, hasContagionPair, hasSpearGasPair);
+            usableSynergies[s] = ResolveEffectiveSynergy(s, hasContagionPair, hasSpearGasPair, hasFlameGasPair);
 
         // Check active synergy groups among usable skills (re-verifies anchor position/target, expiry, distance, and resource every tick!)
         var synergyGroups = usableSkills
@@ -2488,7 +2625,7 @@ public sealed class UnifiedCombatService
             {
                 var effSyn = usableSynergies.TryGetValue(vs, out var cachedSyn)
                     ? cachedSyn
-                    : ResolveEffectiveSynergy(vs, hasContagionPair, hasSpearGasPair);
+                    : ResolveEffectiveSynergy(vs, hasContagionPair, hasSpearGasPair, hasFlameGasPair);
 
                 // Suppress redundant Setup casts when active anchors near/on target already satisfy MaxSetups
                 if (chosenSkill is null
@@ -2665,6 +2802,13 @@ public sealed class UnifiedCombatService
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+            if (sidestep.Kind != PositioningMoveKind.OrbitStrafe)
+            {
+                sidestep = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    -session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+            }
             session.OrbitSign = -session.OrbitSign;
             if (sidestep.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -2690,17 +2834,23 @@ public sealed class UnifiedCombatService
 
         var targetStationaryAction = primary.Action is
             { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
-        var isFlameWallPlacement = chosenSkill.Rule.Name.Contains("Flame Wall", StringComparison.OrdinalIgnoreCase)
-            || chosenSkill.Rule.Name.Contains("烈焰之牆", StringComparison.OrdinalIgnoreCase)
-            || chosenSkill.Rule.Name.Contains("烈焰之墙", StringComparison.OrdinalIgnoreCase);
-        var baseAimGrid = chosenOverlapAnchor is not null ? chosenOverlapAnchor.WorldGrid : primary.Grid;
+        var isFlameWallPlacement = IsFlameWallSkill(chosenSkill);
+        var isFlameGasTrigger = string.Equals(chosenSynergy.Group, "witch_flame_gas", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(chosenSynergy.Role, "Trigger", StringComparison.OrdinalIgnoreCase);
+        var baseAimGrid = chosenOverlapAnchor is not null
+            ? (isFlameGasTrigger
+                ? NumVec2.Lerp(primary.Grid, chosenOverlapAnchor.WorldGrid, 0.35f)
+                : chosenOverlapAnchor.WorldGrid)
+            : primary.Grid;
         if (chosenOverlapAnchor is null && isFlameWallPlacement && primaryDist >= 10f)
         {
-            // Place Flame Wall in front of the target along our line of fire (~62% from player to target,
-            // 6..12 cells in front of target) so 100% of Chaos Bolt & Skeletal Sniper projectiles cross through
-            // the wall for Added Fire Damage + Ignite + instant Gas Arrow detonation.
+            // Place Flame Wall tightly across the front of the target along our line of fire
+            // (1.8..3.5 cells when paired with Gas Arrow so gas clouds from ANY Sniper angle ignite & detonate
+            // immediately while player projectiles also cross the wall for Added Fire Damage!).
             var dirToTarget = NumVec2.Normalize(primary.Grid - snap.PlayerGrid);
-            var frontOffset = Math.Clamp(primaryDist * 0.35f, 5.5f, 11.5f);
+            var frontOffset = hasFlameGasPair
+                ? Math.Clamp(primaryDist * 0.10f, 1.8f, 3.5f)
+                : Math.Clamp(primaryDist * 0.25f, 4.0f, 8.0f);
             baseAimGrid = primary.Grid - dirToTarget * frontOffset;
         }
         var liveSnapAgeSec = isLiveRuntime ? Math.Clamp(snapshotAgeMs / 1000f, 0f, 0.10f) : 0f;
@@ -4138,9 +4288,21 @@ public sealed class UnifiedCombatService
     {
         if (snap.ModalOverlay is { IsOpen: true } m)
         {
-            kind = string.IsNullOrEmpty(m.Kind) ? "Modal" : m.Kind;
-            name = string.IsNullOrEmpty(m.PanelName) ? kind : m.PanelName;
-            return true;
+            // Never treat passive PoE2 HUD buff/debuff/tooltip containers (e.g. bottom_icons_layout) as blocking modals.
+            if (!UiOverlayKnowledgeBase.IsExcludedHudElementName(m.PanelName))
+            {
+                var isIgnoredLearned = string.Equals(m.Kind, "LearnedModal", StringComparison.OrdinalIgnoreCase)
+                    && m.LearnedAction == UiOverlayActionKind.Ignore;
+                // Never fire blind Esc in combat on unverified UnknownModal HUD strips that lack any safe dismiss button!
+                var isUnverifiedUnknownHud = string.Equals(m.Kind, "UnknownModal", StringComparison.OrdinalIgnoreCase)
+                    && UiOverlayKnowledgeBase.PickSafestDismissButton(m.DetectedButtons) is null;
+                if (!isIgnoredLearned && !isUnverifiedUnknownHud)
+                {
+                    kind = string.IsNullOrEmpty(m.Kind) ? "Modal" : m.Kind;
+                    name = string.IsNullOrEmpty(m.PanelName) ? kind : m.PanelName;
+                    return true;
+                }
+            }
         }
         if (snap.ProgressionUi is { IsPassiveTreeOpen: true })
         {
