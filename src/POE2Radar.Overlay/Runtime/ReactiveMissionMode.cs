@@ -482,173 +482,66 @@ public sealed class ReactiveMissionMode : IBotMode
     }
 
     private bool ExecuteVendorSellTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
-    {
-        var inv = snap.InventoryUi;
-        if (inv is null || !inv.IsVendorWindowOpen)
-            return false;
-
-        var pinv = snap.PersistentInventory;
-        if (pinv is { HasData: true })
-        {
-            if (pinv.OccupiedBagCells < 36 && pinv.CanFitRect(2, 2))
+        => ExecuteVendorBagActionTick(
+            snap, arbiter, ct,
+            earlyDone: (inv, pinv) => pinv is { HasData: true }
+                ? pinv.OccupiedBagCells < 36 && pinv.CanFitRect(2, 2)
+                : (inv.HasItemScan && inv.OccupiedCells < 36 && inv.CanFitRect(2, 2)),
+            selectMemoryItems: static pinv => pinv.GetSellableGear(),
+            matchClipboardItem: static parsed => parsed is { IsSellableGear: true },
+            onFinished: () =>
             {
                 _blackboard.InventoryFullLatched = false;
                 _blackboard.ConsecutiveFullBagRejects = 0;
-                _inspectedSellSlots.Clear();
-                return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-            }
-
-            var sellables = pinv.GetSellableGear();
-            for (int i = 0; i < sellables.Count; i++)
-            {
-                var memItem = sellables[i];
-                var slotKey = $"{memItem.Col},{memItem.Row},{memItem.CellsW}x{memItem.CellsH}";
-                if (_inspectedSellSlots.Contains(slotKey))
-                    continue;
-                _inspectedSellSlots.Add(slotKey);
-                if (TryComputeBagItemScreenCenter(snap, inv, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var msx, out var msy))
-                    return CtrlLeftClick(arbiter, msx, msy, ct);
-            }
-
-            _blackboard.InventoryFullLatched = false;
-            _blackboard.ConsecutiveFullBagRejects = 0;
-            _inspectedSellSlots.Clear();
-            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-        }
-
-        if (inv.HasItemScan && inv.OccupiedCells < 36 && inv.CanFitRect(2, 2))
-        {
-            _blackboard.InventoryFullLatched = false;
-            _blackboard.ConsecutiveFullBagRejects = 0;
-            _inspectedSellSlots.Clear();
-            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-        }
-
-        Poe2Live.InventorySlotItem? candidate = null;
-        for (int i = 0; i < inv.Items.Count; i++)
-        {
-            var it = inv.Items[i];
-            if (it.CellArea < 2)
-                continue;
-            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
-            if (_inspectedSellSlots.Contains(slotKey))
-                continue;
-            candidate = it;
-            _inspectedSellSlots.Add(slotKey);
-            break;
-        }
-
-        if (candidate is not { } item)
-        {
-            _blackboard.InventoryFullLatched = false;
-            _blackboard.ConsecutiveFullBagRejects = 0;
-            _inspectedSellSlots.Clear();
-            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-        }
-
-        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
-        var sx = snap.WindowX + (int)Math.Round((item.AbsX + item.Width * 0.5) * scale);
-        var sy = snap.WindowY + (int)Math.Round((item.AbsY + item.Height * 0.5) * scale);
-
-        if (_runtime is null)
-            return true;
-
-        _runtime.ClearClipboard();
-        arbiter.Execute(InputPriority.Dialog, b =>
-        {
-            b.MouseMove(sx, sy);
-            _clock.Sleep(35, ct);
-            b.KeyDown(LeftControlVk);
-            try { b.Tap(KeyCVk, 30, ct); }
-            finally { b.KeyUp(LeftControlVk); }
-        }, ct, requiresMouse: true);
-
-        _clock.Sleep(45, ct);
-        var raw = _runtime.ReadClipboardText();
-        if (string.IsNullOrWhiteSpace(raw))
-            return true;
-
-        var parsed = Poe2ItemTextParser.Parse(raw);
-        if (parsed is not { IsSellableGear: true })
-            return true;
-
-        return CtrlLeftClick(arbiter, sx, sy, ct);
-    }
+            });
 
     private bool ExecuteVendorDisenchantTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
+        => ExecuteVendorBagActionTick(
+            snap, arbiter, ct,
+            earlyDone: static (_, _) => false,
+            selectMemoryItems: static pinv => pinv.GetDisenchantableGear(),
+            matchClipboardItem: static parsed => parsed is { IsSellableGear: true } && parsed.Rarity is ("Magic" or "Rare"),
+            onFinished: () => _blackboard.DisenchantDoneThisTrip = true);
+
+    private bool ExecuteVendorBagActionTick(
+        ScriptGameSnapshot snap,
+        InputArbiter arbiter,
+        CancellationToken ct,
+        Func<Poe2Live.InventoryUiInfo, PersistentInventorySnapshot?, bool> earlyDone,
+        Func<PersistentInventorySnapshot, IReadOnlyList<MemoryItemSnapshot>> selectMemoryItems,
+        Func<ParsedPoe2Item?, bool> matchClipboardItem,
+        Action onFinished)
     {
         var inv = snap.InventoryUi;
         if (inv is null || !inv.IsVendorWindowOpen)
             return false;
 
         var pinv = snap.PersistentInventory;
+        if (earlyDone(inv, pinv))
+        {
+            onFinished();
+            _inspectedSellSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
+
         if (pinv is { HasData: true })
         {
-            var targets = pinv.GetDisenchantableGear();
-            for (int i = 0; i < targets.Count; i++)
+            if (TryClickNextMemoryBagItem(snap, inv, selectMemoryItems(pinv), _inspectedSellSlots,
+                (sx, sy) => CtrlLeftClick(arbiter, sx, sy, ct)))
             {
-                var memItem = targets[i];
-                var slotKey = $"{memItem.Col},{memItem.Row},{memItem.CellsW}x{memItem.CellsH}";
-                if (_inspectedSellSlots.Contains(slotKey))
-                    continue;
-                _inspectedSellSlots.Add(slotKey);
-                if (TryComputeBagItemScreenCenter(snap, inv, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var msx, out var msy))
-                    return CtrlLeftClick(arbiter, msx, msy, ct);
+                return true;
             }
-
-            _blackboard.DisenchantDoneThisTrip = true;
+            onFinished();
             _inspectedSellSlots.Clear();
             return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
         }
 
-        Poe2Live.InventorySlotItem? candidate = null;
-        for (int i = 0; i < inv.Items.Count; i++)
-        {
-            var it = inv.Items[i];
-            if (it.CellArea < 2)
-                continue;
-            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
-            if (_inspectedSellSlots.Contains(slotKey))
-                continue;
-            candidate = it;
-            _inspectedSellSlots.Add(slotKey);
-            break;
-        }
+        if (TryInspectNextUiBagSlot(snap, inv, arbiter, ct, _inspectedSellSlots, minArea: 2, out var csx, out var csy, out var parsed))
+            return matchClipboardItem(parsed) ? CtrlLeftClick(arbiter, csx, csy, ct) : true;
 
-        if (candidate is not { } item)
-        {
-            _blackboard.DisenchantDoneThisTrip = true;
-            _inspectedSellSlots.Clear();
-            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-        }
-
-        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
-        var sx = snap.WindowX + (int)Math.Round((item.AbsX + item.Width * 0.5) * scale);
-        var sy = snap.WindowY + (int)Math.Round((item.AbsY + item.Height * 0.5) * scale);
-
-        if (_runtime is null)
-            return true;
-
-        _runtime.ClearClipboard();
-        arbiter.Execute(InputPriority.Dialog, b =>
-        {
-            b.MouseMove(sx, sy);
-            _clock.Sleep(35, ct);
-            b.KeyDown(LeftControlVk);
-            try { b.Tap(KeyCVk, 30, ct); }
-            finally { b.KeyUp(LeftControlVk); }
-        }, ct, requiresMouse: true);
-
-        _clock.Sleep(45, ct);
-        var raw = _runtime.ReadClipboardText();
-        if (string.IsNullOrWhiteSpace(raw))
-            return true;
-
-        var parsed = Poe2ItemTextParser.Parse(raw);
-        if (parsed is not { IsSellableGear: true } || parsed.Rarity is not ("Magic" or "Rare"))
-            return true;
-
-        return CtrlLeftClick(arbiter, sx, sy, ct);
+        onFinished();
+        _inspectedSellSlots.Clear();
+        return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
     }
 
     private bool ExecuteUseConsumableRewardTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
@@ -660,116 +553,137 @@ public sealed class ReactiveMissionMode : IBotMode
             var rewards = pinv.GetConsumableQuestRewards();
             if (rewards.Count == 0)
             {
-                _blackboard.HasPendingConsumableCheck = false;
-                _inspectedConsumableSlots.Clear();
-                _consumableOpenAttempts = 0;
+                ResetConsumableState();
                 return inv is { IsInventoryOpen: true } && arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
             }
-
-            if (inv is null || !inv.IsInventoryOpen)
+            if (!EnsureBagOpenForConsumable(inv, arbiter, ct, bumpMemoryRetry: true))
+                return false;
+            if (TryClickNextMemoryBagItem(snap, inv!, rewards, _inspectedConsumableSlots, (rsx, rsy) =>
             {
-                _consumableOpenAttempts++;
-                if (_consumableOpenAttempts > 3)
-                {
-                    _blackboard.HasPendingConsumableCheck = false;
-                    _blackboard.ConsumableMemoryRetries++;
-                    _inspectedConsumableSlots.Clear();
-                    _consumableOpenAttempts = 0;
-                    return false;
-                }
-                return arbiter.TapWithPriority(InventoryVk, 45, InputPriority.Dialog, ct);
-            }
-
-            _consumableOpenAttempts = 0;
-            for (int i = 0; i < rewards.Count; i++)
+                _blackboard.TownPassiveCheckedAreaHash = 0;
+                _blackboard.ConsumableMemoryRetries++;
+                return arbiter.MouseClickWithPriority(rsx, rsy, MouseButton.Right, 45, InputPriority.Dialog, ct);
+            }))
             {
-                var reward = rewards[i];
-                var slotKey = $"{reward.Col},{reward.Row},{reward.CellsW}x{reward.CellsH}";
-                if (_inspectedConsumableSlots.Contains(slotKey))
-                    continue;
-                _inspectedConsumableSlots.Add(slotKey);
-                if (TryComputeBagItemScreenCenter(snap, inv, reward.Col, reward.Row, reward.CellsW, reward.CellsH, out var rsx, out var rsy))
-                {
-                    _blackboard.TownPassiveCheckedAreaHash = 0;
-                    _blackboard.ConsumableMemoryRetries++;
-                    return arbiter.MouseClickWithPriority(rsx, rsy, MouseButton.Right, 45, InputPriority.Dialog, ct);
-                }
+                return true;
             }
-
-            _blackboard.HasPendingConsumableCheck = false;
-            _inspectedConsumableSlots.Clear();
+            ResetConsumableState();
             return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
         }
 
         if (inv is null)
         {
-            _blackboard.HasPendingConsumableCheck = false;
-            _inspectedConsumableSlots.Clear();
-            _consumableOpenAttempts = 0;
+            ResetConsumableState();
             return false;
         }
-
-        if (!inv.IsInventoryOpen)
+        if (!EnsureBagOpenForConsumable(inv, arbiter, ct, bumpMemoryRetry: false))
+            return false;
+        if (TryInspectNextUiBagSlot(snap, inv, arbiter, ct, _inspectedConsumableSlots, minArea: 1, out var sx, out var sy, out var parsed))
         {
-            _consumableOpenAttempts++;
-            if (_consumableOpenAttempts > 3)
-            {
-                _blackboard.HasPendingConsumableCheck = false;
-                _inspectedConsumableSlots.Clear();
-                _consumableOpenAttempts = 0;
-                return false;
-            }
-            return arbiter.TapWithPriority(InventoryVk, 45, InputPriority.Dialog, ct);
+            if (parsed is not { IsPermanentStatConsumable: true })
+                return true;
+            _blackboard.TownPassiveCheckedAreaHash = 0;
+            return arbiter.MouseClickWithPriority(sx, sy, MouseButton.Right, 45, InputPriority.Dialog, ct);
         }
 
+        ResetConsumableState();
+        return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+    }
+
+    private void ResetConsumableState()
+    {
+        _blackboard.HasPendingConsumableCheck = false;
+        _inspectedConsumableSlots.Clear();
         _consumableOpenAttempts = 0;
-        Poe2Live.InventorySlotItem? candidate = null;
+    }
+
+    private bool EnsureBagOpenForConsumable(
+        Poe2Live.InventoryUiInfo? inv,
+        InputArbiter arbiter,
+        CancellationToken ct,
+        bool bumpMemoryRetry)
+    {
+        if (inv is { IsInventoryOpen: true })
+        {
+            _consumableOpenAttempts = 0;
+            return true;
+        }
+        _consumableOpenAttempts++;
+        if (_consumableOpenAttempts > 3)
+        {
+            if (bumpMemoryRetry) _blackboard.ConsumableMemoryRetries++;
+            ResetConsumableState();
+            return false;
+        }
+        arbiter.TapWithPriority(InventoryVk, 45, InputPriority.Dialog, ct);
+        return false;
+    }
+
+    private static bool TryClickNextMemoryBagItem(
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        IReadOnlyList<MemoryItemSnapshot> items,
+        HashSet<string> inspected,
+        Func<int, int, bool> performClick)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            var memItem = items[i];
+            var slotKey = $"{memItem.Col},{memItem.Row},{memItem.CellsW}x{memItem.CellsH}";
+            if (!inspected.Add(slotKey))
+                continue;
+            if (TryComputeBagItemScreenCenter(snap, inv, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var sx, out var sy))
+                return performClick(sx, sy);
+        }
+        return false;
+    }
+
+    private bool TryInspectNextUiBagSlot(
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        InputArbiter arbiter,
+        CancellationToken ct,
+        HashSet<string> inspected,
+        int minArea,
+        out int screenX,
+        out int screenY,
+        out ParsedPoe2Item? parsed)
+    {
+        screenX = 0;
+        screenY = 0;
+        parsed = null;
         for (int i = 0; i < inv.Items.Count; i++)
         {
             var it = inv.Items[i];
-            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
-            if (_inspectedConsumableSlots.Contains(slotKey))
+            if (it.CellArea < minArea)
                 continue;
-            candidate = it;
-            _inspectedConsumableSlots.Add(slotKey);
-            break;
+            var slotKey = $"{it.Col},{it.Row},{it.CellsW}x{it.CellsH}";
+            if (!inspected.Add(slotKey))
+                continue;
+
+            var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+            screenX = snap.WindowX + (int)Math.Round((it.AbsX + it.Width * 0.5) * scale);
+            screenY = snap.WindowY + (int)Math.Round((it.AbsY + it.Height * 0.5) * scale);
+            if (_runtime is null)
+                return true;
+
+            _runtime.ClearClipboard();
+            int mx = screenX, my = screenY;
+            arbiter.Execute(InputPriority.Dialog, b =>
+            {
+                b.MouseMove(mx, my);
+                _clock.Sleep(35, ct);
+                b.KeyDown(LeftControlVk);
+                try { b.Tap(KeyCVk, 30, ct); }
+                finally { b.KeyUp(LeftControlVk); }
+            }, ct, requiresMouse: true);
+
+            _clock.Sleep(45, ct);
+            var raw = _runtime.ReadClipboardText();
+            parsed = string.IsNullOrWhiteSpace(raw) ? null : Poe2ItemTextParser.Parse(raw);
+            return true;
         }
-
-        if (candidate is not { } item)
-        {
-            _blackboard.HasPendingConsumableCheck = false;
-            _inspectedConsumableSlots.Clear();
-            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-        }
-
-        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
-        var sx = snap.WindowX + (int)Math.Round((item.AbsX + item.Width * 0.5) * scale);
-        var sy = snap.WindowY + (int)Math.Round((item.AbsY + item.Height * 0.5) * scale);
-
-        if (_runtime is null)
-            return true;
-
-        _runtime.ClearClipboard();
-        arbiter.Execute(InputPriority.Dialog, b =>
-        {
-            b.MouseMove(sx, sy);
-            _clock.Sleep(35, ct);
-            b.KeyDown(LeftControlVk);
-            try { b.Tap(KeyCVk, 30, ct); }
-            finally { b.KeyUp(LeftControlVk); }
-        }, ct, requiresMouse: true);
-
-        _clock.Sleep(45, ct);
-        var raw = _runtime.ReadClipboardText();
-        if (string.IsNullOrWhiteSpace(raw))
-            return true;
-
-        var parsed = Poe2ItemTextParser.Parse(raw);
-        if (parsed is not { IsPermanentStatConsumable: true })
-            return true;
-
-        _blackboard.TownPassiveCheckedAreaHash = 0;
-        return arbiter.MouseClickWithPriority(sx, sy, MouseButton.Right, 45, InputPriority.Dialog, ct);
+        return false;
     }
 
     private bool CtrlLeftClick(InputArbiter arbiter, int sx, int sy, CancellationToken ct)

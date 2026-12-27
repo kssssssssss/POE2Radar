@@ -373,6 +373,8 @@ public sealed class ApiServer : IDisposable
                             hasCursorItem = pinv.HasCursorItem,
                             backpackItemCount = pinv.BackpackItems.Count,
                             consumableQuestCount = pinv.GetConsumableQuestRewards().Count,
+                            lifeFlaskUses = pinv.LifeFlaskUsesRemaining,
+                            manaFlaskUses = pinv.ManaFlaskUsesRemaining,
                         }
                         : null,
                     character = s.CharacterMemory is { HasData: true } cm
@@ -393,6 +395,7 @@ public sealed class ApiServer : IDisposable
                             isManaFlaskActive = cm.IsManaFlaskActive,
                             hasDangerousAilment = cm.HasDangerousAilment,
                             activeBuffCount = cm.ActiveBuffs.Count,
+                            deployedObjects = cm.DeployedObjectCount,
                             questFlagBits = cm.CompletedQuestFlagBitsCount,
                             waypointBits = cm.UnlockedWaypointBitsCount,
                         }
@@ -4094,6 +4097,11 @@ public sealed class ApiServer : IDisposable
         isCurrency = item.IsCurrency,
         isSkillGem = item.IsSkillGem,
         isFlask = item.IsFlask,
+        currentCharges = item.CurrentCharges,
+        maxCharges = item.MaxCharges,
+        chargesPerUse = item.ChargesPerUse,
+        usesRemaining = item.UsesRemaining,
+        canUseFlask = item.CanUseFlask,
         implicitMods = item.ImplicitMods.Select(m => new { modId = m.ModId, values = m.Values }).ToArray(),
         explicitMods = item.ExplicitMods.Select(m => new { modId = m.ModId, values = m.Values }).ToArray(),
     };
@@ -4111,6 +4119,10 @@ public sealed class ApiServer : IDisposable
         canFit2x2 = pinv.CanFitRect(2, 2),
         canFit2x3 = pinv.CanFitRect(2, 3),
         scrollsOfWisdom = pinv.CountScrollsOfWisdom(),
+        lifeFlaskUsesRemaining = pinv.LifeFlaskUsesRemaining,
+        manaFlaskUsesRemaining = pinv.ManaFlaskUsesRemaining,
+        hasUsableLifeFlask = pinv.HasUsableLifeFlask,
+        hasUsableManaFlask = pinv.HasUsableManaFlask,
         hasCursorItem = pinv.HasCursorItem,
         cursorItem = pinv.CursorItem is { } cur ? FormatMemoryItemJson(cur) : null,
         consumableQuestRewards = pinv.GetConsumableQuestRewards().Select(FormatMemoryItemJson).ToArray(),
@@ -4149,6 +4161,8 @@ public sealed class ApiServer : IDisposable
         waypointBitsetBytes = cm.WaypointBitset.Length,
         waypointBits = cm.UnlockedWaypointBitsCount,
         rawStatCount = cm.RawStats.Count,
+        deployedObjectCount = cm.DeployedObjectCount,
+        activeActionSkills = cm.ActiveActionSkills ?? Array.Empty<string>(),
         activeBuffs = cm.ActiveBuffs.Select(b => new
         {
             name = b.Name,

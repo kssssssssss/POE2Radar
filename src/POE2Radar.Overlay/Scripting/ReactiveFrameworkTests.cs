@@ -1381,6 +1381,14 @@ internal static class ReactiveFrameworkTests
                 && !recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x1B),
                 "ClaimQuestReward must click the reward button instead of pressing Escape");
 
+            var lifeFlaskFull = new MemoryItemSnapshot(0x201, 0, 0, 0, 1, 2, "Metadata/Items/Flasks/FourFlaskLife3", "良質生命藥劑", "FourFlaskLife3", 1, MemoryItemRarity.Normal, true, 12, 10, 0, MemoryItemFlags.Flask, [], [], CurrentCharges: 70, MaxCharges: 70, ChargesPerUse: 10);
+            var lifeFlaskEmpty = lifeFlaskFull with { CurrentCharges = 5 };
+            var manaFlaskFull = new MemoryItemSnapshot(0x202, 1, 1, 0, 1, 2, "Metadata/Items/Flasks/FourFlaskMana1", "低階魔力藥劑", "FourFlaskMana1", 1, MemoryItemRarity.Normal, true, 1, 1, 0, MemoryItemFlags.Flask, [], [], CurrentCharges: 60, MaxCharges: 60, ChargesPerUse: 10);
+            var pinvWithFlasks = pinv with { FlaskItems = [lifeFlaskFull, manaFlaskFull] };
+            var pinvEmptyLife = pinv with { FlaskItems = [lifeFlaskEmpty, manaFlaskFull] };
+            Assert(pinvWithFlasks.LifeFlaskUsesRemaining == 7 && pinvWithFlasks.ManaFlaskUsesRemaining == 6 && pinvWithFlasks.HasUsableLifeFlask && !pinvEmptyLife.HasUsableLifeFlask,
+                "PersistentInventorySnapshot must compute exact live Flask uses from ChargesComponent");
+
             var charMem = new CharacterMemorySnapshot(
                 HasData: true,
                 Name: "哈狗大帅",
@@ -1413,7 +1421,9 @@ internal static class ReactiveFrameworkTests
                     [Poe2.KnownStatIds.CharacterLevel] = 14,
                     [Poe2.KnownStatIds.Intelligence] = 68,
                     [Poe2.KnownStatIds.MaxSpirit] = 100,
-                });
+                },
+                DeployedObjectCount: 2,
+                ActiveActionSkills: ["GenericProjectileSpell", "SummonSkeleton", "Contagion"]);
 
             Assert(charMem.IsLifeFlaskActive && !charMem.IsManaFlaskActive && charMem.HasDangerousAilment,
                 "CharacterMemorySnapshot buff flags must detect life flask and poison ailment");
@@ -1443,6 +1453,19 @@ internal static class ReactiveFrameworkTests
             var panicTick = flaskKernel.Step(panicFrame, LayeredCostmap.Build(panicFrame), flaskBb);
             Assert(panicTick.Intent.Kind == AgentIntentKind.UseLifeFlask,
                 $"Emergency <=35% HP must still trigger UseLifeFlask even while buff is active, got {panicTick.Intent.Kind}");
+
+            var emptyFlaskFrame = PerceptionProjection.Project(
+                virtualMs: 8500, inGame: true, areaCode: "G1_5", areaHash: 0x8205u,
+                playerGrid: new Vector2(50f, 50f),
+                vitals: new Poe2Live.Vitals(40, 200, 100, 100, 0, 0),
+                entities: Array.Empty<Poe2Live.EntityDot>(),
+                persistentInventory: pinvEmptyLife,
+                characterMemory: charMem);
+            Assert(!emptyFlaskFrame.HasUsableLifeFlask && emptyFlaskFrame.DeployedObjectCount == 2,
+                "PerceptionProjection must surface empty flask status and deployed object count");
+            var emptyFlaskTick = flaskKernel.Step(emptyFlaskFrame, LayeredCostmap.Build(emptyFlaskFrame), flaskBb);
+            Assert(emptyFlaskTick.Intent.Kind != AgentIntentKind.UseLifeFlask,
+                $"0-charge life flask must NOT emit UseLifeFlask even at 20% HP, got {emptyFlaskTick.Intent.Kind}");
 
             var divineGroundItem = new MemoryItemSnapshot(
                 EntityAddress: 0x3333, ServerSlotId: 0, Col: 0, Row: 0, CellsW: 1, CellsH: 1,
@@ -1527,7 +1550,7 @@ internal static class ReactiveFrameworkTests
                 InGame = true,
                 AreaCode = "G1_town",
                 Entities = [groundWorldEntity],
-                PersistentInventory = pinv,
+                PersistentInventory = pinvWithFlasks,
                 CharacterMemory = charMem,
             };
             using var api = new ApiServer(() => stateWithInv, watched, settings, pathing, autoRules, port: port, combatHub: hub);
@@ -1540,6 +1563,8 @@ internal static class ReactiveFrameworkTests
                 && root.GetProperty("hasData").GetBoolean()
                 && root.GetProperty("occupiedBagCells").GetInt32() == 17
                 && root.GetProperty("scrollsOfWisdom").GetInt32() == 5
+                && root.GetProperty("lifeFlaskUsesRemaining").GetInt32() == 7
+                && root.GetProperty("manaFlaskUsesRemaining").GetInt32() == 6
                 && root.GetProperty("consumableQuestRewards").GetArrayLength() == 1,
                 $"GET /api/memory/inventory must expose live memory inventory summary, got {memJson}");
 
@@ -1551,6 +1576,8 @@ internal static class ReactiveFrameworkTests
                 && charRoot.GetProperty("intelligence").GetInt32() == 68
                 && charRoot.GetProperty("maxSpirit").GetInt32() == 100
                 && charRoot.GetProperty("isLifeFlaskActive").GetBoolean()
+                && charRoot.GetProperty("deployedObjectCount").GetInt32() == 2
+                && charRoot.GetProperty("activeActionSkills").GetArrayLength() == 3
                 && charRoot.GetProperty("waypointBits").GetInt32() == 2,
                 $"GET /api/memory/character must expose live stats, buffs & bitsets, got {charJson}");
 

@@ -133,7 +133,11 @@ public sealed record AgentFrame(
     bool HasCursorItem = false,
     bool IsLifeFlaskActive = false,
     bool IsManaFlaskActive = false,
-    bool HasDangerousAilment = false)
+    bool HasDangerousAilment = false,
+    bool HasUsableLifeFlask = true,
+    bool HasUsableManaFlask = true,
+    int LifeFlaskUsesRemaining = 0,
+    int DeployedObjectCount = 0)
 {
     public bool HasActiveBoss => Bosses.Count > 0;
     public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
@@ -460,7 +464,11 @@ public static class PerceptionProjection
             HasCursorItem: hasCursorItem,
             IsLifeFlaskActive: characterMemory is { HasData: true, IsLifeFlaskActive: true },
             IsManaFlaskActive: characterMemory is { HasData: true, IsManaFlaskActive: true },
-            HasDangerousAilment: characterMemory is { HasData: true, HasDangerousAilment: true });
+            HasDangerousAilment: characterMemory is { HasData: true, HasDangerousAilment: true },
+            HasUsableLifeFlask: !hasPersistentInv || persistentInventory!.FlaskItems.Count == 0 || persistentInventory.HasUsableLifeFlask,
+            HasUsableManaFlask: !hasPersistentInv || persistentInventory!.FlaskItems.Count == 0 || persistentInventory.HasUsableManaFlask,
+            LifeFlaskUsesRemaining: hasPersistentInv ? persistentInventory!.LifeFlaskUsesRemaining : 0,
+            DeployedObjectCount: characterMemory is { HasData: true } ? characterMemory.DeployedObjectCount : 0);
     }
 
     private static bool TryFindInteractableLabelPoint(

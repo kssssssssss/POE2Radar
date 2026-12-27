@@ -744,6 +744,22 @@ public sealed class RadarApp : IDisposable
         foreach (var rule in _autoRules.Rules)
         {
             if (!_autoRules.Evaluate(rule, in ruleCtx, now)) continue;
+            var isLifeRule = rule.HpBelow.HasValue && !rule.ManaBelow.HasValue;
+            var isManaRule = rule.ManaBelow.HasValue && !rule.HpBelow.HasValue;
+            if (isLifeRule)
+            {
+                if (_persistentInventory is { HasData: true, FlaskItems.Count: > 0, HasUsableLifeFlask: false })
+                    continue;
+                if (_characterMemory is { HasData: true, IsLifeFlaskActive: true } && _hpPct > 35f)
+                    continue;
+            }
+            else if (isManaRule)
+            {
+                if (_persistentInventory is { HasData: true, FlaskItems.Count: > 0, HasUsableManaFlask: false })
+                    continue;
+                if (_characterMemory is { HasData: true, IsManaFlaskActive: true } && _manaPct > 20f)
+                    continue;
+            }
             var ruleKey = (ushort)rule.Key;
             _ = Task.Run(() =>
             {

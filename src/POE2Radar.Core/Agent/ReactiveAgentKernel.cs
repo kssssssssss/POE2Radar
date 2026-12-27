@@ -147,7 +147,7 @@ public sealed class ReactiveAgentKernel
         [
             new ConditionNode("NeedsLifeFlask", ctx =>
             {
-                if (ctx.Frame.Ui.IsTownArea)
+                if (ctx.Frame.Ui.IsTownArea || !ctx.Frame.HasUsableLifeFlask)
                     return false;
                 if (ctx.Frame.IsLifeFlaskActive && ctx.Frame.HpPct > 35f)
                     return false;
