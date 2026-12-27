@@ -361,6 +361,47 @@ public sealed class ApiServer : IDisposable
                         }
                         : null,
                     quests = s.Quests,
+                    inventory = s.PersistentInventory is { HasData: true } pinv
+                        ? new
+                        {
+                            hasData = true,
+                            occupiedCells = pinv.OccupiedBagCells,
+                            totalCells = pinv.TotalBagCells,
+                            freeCells = pinv.FreeBagCells,
+                            canFit2x2 = pinv.CanFitRect(2, 2),
+                            scrollsOfWisdom = pinv.CountScrollsOfWisdom(),
+                            hasCursorItem = pinv.HasCursorItem,
+                            backpackItemCount = pinv.BackpackItems.Count,
+                            consumableQuestCount = pinv.GetConsumableQuestRewards().Count,
+                        }
+                        : null,
+                });
+                break;
+            }
+
+            case "/api/memory/inventory":
+            {
+                var pinv = s.PersistentInventory ?? PersistentInventorySnapshot.Empty;
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    hasData = pinv.HasData,
+                    bagWidth = pinv.BagWidth,
+                    bagHeight = pinv.BagHeight,
+                    occupiedBagCells = pinv.OccupiedBagCells,
+                    totalBagCells = pinv.TotalBagCells,
+                    freeBagCells = pinv.FreeBagCells,
+                    bagFillRatio = pinv.BagFillRatio,
+                    canFit2x2 = pinv.CanFitRect(2, 2),
+                    canFit2x3 = pinv.CanFitRect(2, 3),
+                    scrollsOfWisdom = pinv.CountScrollsOfWisdom(),
+                    hasCursorItem = pinv.HasCursorItem,
+                    cursorItem = pinv.CursorItem is { } cur ? FormatMemoryItemJson(cur) : null,
+                    consumableQuestRewards = pinv.GetConsumableQuestRewards().Select(FormatMemoryItemJson).ToArray(),
+                    backpackItems = pinv.BackpackItems.Select(FormatMemoryItemJson).ToArray(),
+                    equippedItems = pinv.EquippedItems.ToDictionary(kv => kv.Key, kv => FormatMemoryItemJson(kv.Value)),
+                    flaskItems = pinv.FlaskItems.Select(FormatMemoryItemJson).ToArray(),
+                    equippedSkillGems = pinv.EquippedSkillGems.Select(FormatMemoryItemJson).ToArray(),
                 });
                 break;
             }
@@ -3987,6 +4028,35 @@ public sealed class ApiServer : IDisposable
         catch { return null; }
     }
 
+    private static object FormatMemoryItemJson(MemoryItemSnapshot item) => new
+    {
+        entityAddress = $"0x{item.EntityAddress:X}",
+        serverSlotId = item.ServerSlotId,
+        col = item.Col,
+        row = item.Row,
+        cellsW = item.CellsW,
+        cellsH = item.CellsH,
+        metadata = item.Metadata,
+        displayName = item.DisplayName,
+        baseId = item.BaseId,
+        stackSize = item.StackSize,
+        rarity = item.Rarity.ToString(),
+        isIdentified = item.IsIdentified,
+        itemLevel = item.ItemLevel,
+        requiredLevel = item.RequiredLevel,
+        gemLevel = item.GemLevel,
+        isQuestItem = item.IsQuestItem,
+        isPermanentQuestConsumable = item.IsPermanentQuestConsumable,
+        isEquipment = item.IsEquipment,
+        isSellableGear = item.IsSellableGear,
+        isDisenchantableGear = item.IsDisenchantableGear,
+        isCurrency = item.IsCurrency,
+        isSkillGem = item.IsSkillGem,
+        isFlask = item.IsFlask,
+        implicitMods = item.ImplicitMods.Select(m => new { modId = m.ModId, values = m.Values }).ToArray(),
+        explicitMods = item.ExplicitMods.Select(m => new { modId = m.ModId, values = m.Values }).ToArray(),
+    };
+
     private static object BuildCombatAutomationPayload(CombatStrategyProfile profile, int configVersion)
     {
         var auto = profile.Automation ?? new CombatAutomationPolicy();
@@ -4829,7 +4899,8 @@ public sealed record RadarState(
     float EsPct = 0f,
     int ExploredCount = 0,
     Poe2Live.NpcDialogInfo? NpcDialog = null,
-    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null)
+    IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
+    PersistentInventorySnapshot? PersistentInventory = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

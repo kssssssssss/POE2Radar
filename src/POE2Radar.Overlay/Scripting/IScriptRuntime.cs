@@ -57,7 +57,8 @@ public sealed record ScriptGameSnapshot(
     Poe2Live.ModalOverlayInfo? ModalOverlay = null,
     nint HoveredEntityAddress = 0,
     IReadOnlyList<Poe2Live.TilePathEntry>? TilePaths = null,
-    Poe2Live.InventoryUiInfo? InventoryUi = null);
+    Poe2Live.InventoryUiInfo? InventoryUi = null,
+    PersistentInventorySnapshot? PersistentInventory = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production
