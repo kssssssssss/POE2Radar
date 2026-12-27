@@ -9,8 +9,11 @@ sends keystrokes. Forked from a PoE1 framework, since rewritten around the live 
 **PoE2, not PoE1.** Offsets are PoE2-specific and drift with patches. Validated values live in
 `Game/Poe2Offsets.cs` (marked `✓` when confirmed live); re-discover via the `POE2Radar.Research` probes.
 
-**Stay external.** Memory access via `OpenProcess` + `ReadProcessMemory`. **Never** inject into the
-PoE2 process — no DLL injection, no function hooking, no packet manipulation.
+**External read-only memory access (允许只读内存，严禁修改内存).** Any external read-only memory
+operation via `OpenProcess` + `ReadProcessMemory` is allowed (entities, terrain, UI, inventory,
+items, quests, server state, and read-only `POE2Radar.Research` probes). **Never** write to or
+modify PoE2 process memory: no `WriteProcessMemory`, no memory patching, no DLL injection,
+no function hooking, and no packet manipulation.
 
 **Input/automation (opt-in).** The overlay may send keystrokes via `SendInput`
 (`Input/SendInputNative`) for auto-flask only. Rules: foreground-gated (only when PoE2 is focused),
