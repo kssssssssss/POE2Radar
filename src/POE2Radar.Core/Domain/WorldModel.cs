@@ -736,13 +736,103 @@ public sealed class WorldModel
             for (var i = 0; i < existingHazards.Count; i++)
             {
                 var hazard = existingHazards[i];
+                var isChasingMonsterHazard = IsChasingHazardMetadata(hazard.Metadata);
+                var isSurgeMonsterHazard = IsSurgeHazardMetadata(hazard.Metadata);
+
+                if (isSurgeMonsterHazard)
+                {
+                    result.Add(hazard with
+                    {
+                        Radius = MathF.Max(hazard.Radius, 10.0f),
+                        ThreatWeight = MathF.Max(hazard.ThreatWeight, 4.0f),
+                        TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 180f,
+                    });
+                    continue;
+                }
+
                 if (velocityTracker is not null && hazard.EntityId != 0)
                 {
                     var isServerEffect = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase);
+                    var isVisibleServerGroundEffect = !string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase);
                     var trackedAgeMs = velocityTracker.GetTrackedAgeMs(hazard.EntityId);
+                    var movedCells = velocityTracker.GetMovedCells(hazard.EntityId);
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
+
+                    // Live-verified on Lachlann (G1_7 probes 011104/011139/011227):
+                    // 41-45 static 30s chilled ground pools (VisibleServerGroundEffect, movedCells=0) only tick -1..-4 HP
+                    // degen after settling. Fresh <=2.5s pools keep moderate 5.6-5.8f / 2.2f keepout, while mature >2.5s
+                    // static pools decay to compact 3.4f / 0.9f so they never fill the entire Boss arena!
+                    if (isVisibleServerGroundEffect && speed < 4f && movedCells < 1.0f)
+                    {
+                        if (trackedAgeMs > 2500)
+                        {
+                            result.Add(hazard with
+                            {
+                                Radius = MathF.Min(hazard.Radius, 3.4f),
+                                ThreatWeight = 0.9f,
+                                TimeToImpactMs = 600f,
+                            });
+                        }
+                        else
+                        {
+                            result.Add(hazard with
+                            {
+                                Radius = MathF.Min(hazard.Radius, 5.8f),
+                                ThreatWeight = 2.2f,
+                                TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 260f,
+                            });
+                        }
+                        continue;
+                    }
+
+                    // Live-verified on Lachlann (G1_7 probe 011104): BitterGuyWifeChasingDaemon & BitterGuyWifeGhost
+                    // chase the player at ~7 cells/s and deal -81 HP bursts at close range. Project a forward chase
+                    // corridor when moving toward the player even below the 6 cells/s projectile threshold!
+                    if (isChasingMonsterHazard)
+                    {
+                        var chaseRadius = MathF.Max(hazard.Radius, 7.5f);
+                        var chaseWeight = MathF.Max(hazard.ThreatWeight, 3.8f);
+                        if (speed >= 3.0f)
+                        {
+                            var velDir = vel / speed;
+                            var toPlayer = playerGrid - hazard.Grid;
+                            var toPlayerLen = toPlayer.Length();
+                            var projAlong = Vector2.Dot(velDir, toPlayer);
+                            var ttcMs = projAlong > 0f
+                                ? MathF.Max(0f, ((projAlong - chaseRadius) / speed) * 1000f - effLatencyMs)
+                                : 220f;
+                            var chasingPlayer = projAlong > 0f && toPlayerLen > 0.5f
+                                && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.50f;
+                            if (chasingPlayer)
+                            {
+                                var latencyLead = MathF.Min(speed * (effLatencyMs / 1000f), 4.0f);
+                                var corridorLen = Math.Clamp(speed * 0.75f, 9.0f, 16.0f) + latencyLead;
+                                result.Add(hazard with
+                                {
+                                    Shape = HazardShapeKind.Line,
+                                    Direction = velDir,
+                                    Length = corridorLen,
+                                    Radius = MathF.Max(MathF.Min(chaseRadius, 7.5f), 6.5f),
+                                    ThreatWeight = MathF.Max(chaseWeight, 3.9f),
+                                    TimeToImpactMs = ttcMs,
+                                    Velocity = vel,
+                                });
+                                continue;
+                            }
+                        }
+
+                        result.Add(hazard with
+                        {
+                            Radius = chaseRadius,
+                            ThreatWeight = chaseWeight,
+                            TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f,
+                            Velocity = vel,
+                        });
+                        continue;
+                    }
 
                     // Live-verified on Draven (G1_8 blackboxes inc_20261226_222934 & 224634):
                     // Permanent arena grave markers persist 15+s at moved=0. Treating them as 17-cell circles blocks the
@@ -1208,7 +1298,7 @@ public sealed class WorldModel
                     && effectAgeMs <= 4500
                     && distToPlayer <= 11.0f;
                 var directImpactZone = (distToPlayer <= 6.5f && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
-                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
+                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f && effectAgeMs <= 2200;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
                 if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
@@ -1394,7 +1484,30 @@ public sealed class WorldModel
             && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
 
         float baseRadius;
-        if (isOther && meta.Contains("IceSpike", StringComparison.OrdinalIgnoreCase))
+        if (IsBossHazardMonster(e, out var isChasingHazard, out var isSurgeHazard))
+        {
+            if (isSurgeHazard)
+            {
+                // Live-verified on Lachlann (G1_7 probe 011117): BitterGuyWifeSurge / Child1Surge / Child2Surge
+                // persist ~1.7s and unleash -36/-113/-115 HP bursts out to ~8.5 cells.
+                baseRadius = 10.0f;
+                threatWeight = 4.0f;
+            }
+            else
+            {
+                // Live-verified on Lachlann (G1_7 probe 011104): BitterGuyWifeChasingDaemon / BitterGuyWifeGhost
+                // chase the player and deal -81 HP bursts; velocity projection extends corridor in SynthesizeActionAndVelocityHazards.
+                baseRadius = isChasingHazard ? 7.5f : 8.0f;
+                threatWeight = 3.8f;
+            }
+        }
+        else if (isOther && meta.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase))
+        {
+            // Fresh static chilled/degen ground pool baseline (decays to 3.4f / 0.9f after 2.5s in SynthesizeActionAndVelocityHazards)
+            baseRadius = 5.6f;
+            threatWeight = 2.2f;
+        }
+        else if (isOther && meta.Contains("IceSpike", StringComparison.OrdinalIgnoreCase))
         {
             baseRadius = 7.2f;
             threatWeight = 3.2f;
@@ -1737,12 +1850,93 @@ public sealed class WorldModel
             || (e.HpMax <= 0 && meta.Contains("Visual", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Classifies Boss-spawned spell/hazard monster actors (e.g. Lachlann's BitterGuyWifeChasingDaemon,
+    /// BitterGuyWifeGhost, BitterGuyWifeSurge, BitterGuyChild1Surge_, BitterGuyChild2Surge, and general
+    /// untargetable or reaction=0 *ChasingDaemon*/*WifeGhost*/*Surge* monster-hazards) that must be evaded
+    /// as high-threat GroundHazards rather than targeted as regular killable monsters.
+    /// </summary>
+    public static bool IsBossHazardMonster(Poe2Live.EntityDot e, out bool isChasingHazard, out bool isSurgeHazard)
+    {
+        isChasingHazard = false;
+        isSurgeHazard = false;
+
+        if (e.Category != Poe2Live.EntityCategory.Monster || !e.IsAlive || e.IsFriendly)
+            return false;
+        if (IsBossLike(e) || IsDestructibleWallMonster(e) || IsNonCombatPropMonster(e))
+            return false;
+
+        var meta = e.Metadata;
+        if (string.IsNullOrEmpty(meta))
+            return false;
+
+        if (IsSurgeHazardMetadata(meta)
+            && (!e.IsTargetable
+                || e.Reaction == 0
+                || meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("WifeSurge", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Child1Surge", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Child2Surge", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Guard against regular killable map trash that happens to have "Surge" in its name:
+            // require untargetable, OR explicit Boss/BitterGuy/Wife/Child surge actor with reaction == 0.
+            var explicitBossSurge = meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("WifeSurge", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Child1Surge", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Child2Surge", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Boss", StringComparison.OrdinalIgnoreCase);
+            if (!e.IsTargetable || (explicitBossSurge && e.Reaction == 0))
+            {
+                isSurgeHazard = true;
+                return true;
+            }
+        }
+
+        if (IsChasingHazardMetadata(meta))
+        {
+            var explicitChasingActor = meta.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase);
+            if (explicitChasingActor || !e.IsTargetable || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase) && e.Reaction == 0))
+            {
+                isChasingHazard = true;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsChasingHazardMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase)
+            || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
+                && (meta.Contains("Ghost", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Daemon", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static bool IsSurgeHazardMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("WifeSurge", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Child1Surge", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Child2Surge", StringComparison.OrdinalIgnoreCase)
+            || (meta.Contains("Surge", StringComparison.OrdinalIgnoreCase)
+                && (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Boss", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Monsters/", StringComparison.OrdinalIgnoreCase)));
+    }
+
     private static bool IsHostileMonster(Poe2Live.EntityDot e)
         => e.Category == Poe2Live.EntityCategory.Monster
         && e.IsAlive
         && !e.IsFriendly
         && e.IsTargetable
-        && !IsNonCombatPropMonster(e);
+        && !IsNonCombatPropMonster(e)
+        && !IsBossHazardMonster(e, out _, out _);
 
     private static bool IsBossLike(Poe2Live.EntityDot e)
         => e.Category == Poe2Live.EntityCategory.Monster && (e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique);

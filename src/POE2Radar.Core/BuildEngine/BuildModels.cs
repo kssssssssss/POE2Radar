@@ -63,7 +63,8 @@ public enum EquipmentSlot
     Ring2,
     Belt,
     LifeFlask,
-    ManaFlask
+    ManaFlask,
+    Charm1
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]

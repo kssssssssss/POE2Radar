@@ -164,6 +164,7 @@ internal static class ScriptSelfTest
         RunTest("76. Known-Map AOI Coverage/Rare-Tile Prior, Global Modal Guard, Pack-Safe Dodge & Declarative Mission DSL", Test76_KnownMapCoverageGlobalModalPackSafeRollAndDeclarativeMissionDsl);
         RunTest("77. Passive Tree 2D Viewport Projection, Pan-to-Center, BFS Frontier & Closed-Loop Draft/Apply Transaction", Test77_PassiveTreeViewportPanBfsAndClosedLoopTransaction);
         RunTest("78. Combat Prep: Uncut Gem Engraving, Cut Skill Equip, Support Socketing, Spirit Minions & Skill Bar Binding", Test78_CombatPrepGemsSupportsSpiritAndSkillBarBinding);
+        RunTest("79. Lachlann Live Blackbox 5 Root Causes: Surge/Ghost/Daemon Hazards, VSGE Decay, Skill IDs, Stale BossEffect & Charm Vendor", Test79_LachlannLiveBlackboxFiveRootCausesAndCharmVendor);
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"
@@ -16424,6 +16425,348 @@ internal static class ScriptSelfTest
             eng.RunCode("var r = PrepareCombat({ allocatePassives: false }); if (!r || !r.ok) throw new Error('prep failed');", "t78_prep.js", dryRun: true);
             Assert(eng.WaitForExit(5000) && eng.GetStatus().LastError is null,
                 $"Part 4: Top-level JS verb PrepareCombat() must execute cleanly (err={eng.GetStatus().LastError})");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void Test79_LachlannLiveBlackboxFiveRootCausesAndCharmVendor()
+    {
+        var tmpDir = CreateTempDir();
+        try
+        {
+            var playerGrid = new NumVec2(900f, 1120f);
+            var lachlannBoss = new Poe2Live.EntityDot(
+                Id: 804, Address: 0x8040, Grid: new NumVec2(882.5f, 1118.5f),
+                World: new Vector3 { X = 882.5f * Poe2.WorldToGridRatio, Y = 1118.5f * Poe2.WorldToGridRatio, Z = 0f },
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/BitterGuy/BitterGuyBoss@9",
+                HpCur: 1200, HpMax: 2813, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Scale: 1f);
+
+            // =========================================================================
+            // Part 1: Lachlann Surge / WifeGhost / ChasingDaemon Monster-Hazards
+            // =========================================================================
+            var wifeSurge = new Poe2Live.EntityDot(
+                Id: 1045, Address: 0x1045, Grid: new NumVec2(906f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/BitterGuy/BitterGuyWifeSurge@7",
+                HpCur: 1305, HpMax: 1305, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            var child1Surge = wifeSurge with { Id = 1046, Metadata = "Metadata/Monsters/BitterGuy/BitterGuyChild1Surge_@7", HpCur = 986, HpMax = 986 };
+            var child2Surge = wifeSurge with { Id = 1047, Metadata = "Metadata/Monsters/BitterGuy/BitterGuyChild2Surge@7", HpCur = 986, HpMax = 986 };
+            var chasingDaemon = new Poe2Live.EntityDot(
+                Id: 841, Address: 0x8410, Grid: new NumVec2(914f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/BitterGuy/BitterGuyWifeChasingDaemon@7",
+                HpCur: 1305, HpMax: 1305, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            var wifeGhost = chasingDaemon with { Id = 842, Metadata = "Metadata/Monsters/BitterGuy/BitterGuyWifeGhost@7" };
+
+            Assert(WorldModel.TryClassifyGroundHazard(wifeSurge, out var surgeR, out var surgeW)
+                && surgeR is >= 9.5f and <= 11.0f && surgeW >= 3.4f,
+                $"Part 1a: BitterGuyWifeSurge must classify as burst GroundHazard (r={surgeR}, w={surgeW})");
+            Assert(WorldModel.TryClassifyGroundHazard(child1Surge, out var c1R, out var c1W) && c1R >= 9.5f && c1W >= 3.4f
+                && WorldModel.TryClassifyGroundHazard(child2Surge, out var c2R, out var c2W) && c2R >= 9.5f && c2W >= 3.4f,
+                "Part 1a: Child1Surge / Child2Surge must classify as high-threat burst GroundHazards");
+            var daemonOk = WorldModel.TryClassifyGroundHazard(chasingDaemon, out var daemonR, out var daemonW);
+            var ghostOk = WorldModel.TryClassifyGroundHazard(wifeGhost, out var ghostR, out var ghostW);
+            Assert(daemonOk && daemonR >= 7.0f && daemonW >= 3.4f
+                && ghostOk && ghostR >= 7.0f && ghostW >= 3.4f,
+                $"Part 1b: ChasingDaemon/WifeGhost must classify as high-threat GroundHazards (daemon={daemonR}/{daemonW}, ghost={ghostR}/{ghostW})");
+
+            // Excluded from FindHostileMonsters so AI never wastes attacks shooting invulnerable surges/daemons
+            var wm = new WorldModel(new VirtualClock(new DateTime(2026, 12, 27, 1, 12, 0, DateTimeKind.Utc)));
+            wm.Update(new WorldFrameInput(true, new AreaIdentity("G1_7", 0x7777), 9, playerGrid,
+                new Poe2Live.Vitals(195, 195, 80, 80, 0, 0),
+                [lachlannBoss, wifeSurge, child1Surge, chasingDaemon, wifeGhost],
+                Array.Empty<Poe2Live.Landmark>(), null, null, null));
+            var hostiles = wm.FindHostileMonsters(60f);
+            Assert(hostiles.Count == 1 && hostiles[0].Id == lachlannBoss.Id,
+                $"Part 1c: Surge/ChasingDaemon/WifeGhost must be excluded from FindHostileMonsters, got count={hostiles.Count}");
+
+            // ChasingDaemon moving at ~7 cells/s toward player must project into a forward chase Line corridor
+            var chaseTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            chaseTracker.ObserveOne(0, chasingDaemon.Id, new NumVec2(914.7f, 1120f));
+            chaseTracker.ObserveOne(100, chasingDaemon.Id, new NumVec2(914.0f, 1120f)); // 7 cells/s west toward player at 900
+            var baseChaseHaz = wm.FindGroundHazards(45f);
+            var synthChase = WorldModel.SynthesizeActionAndVelocityHazards(baseChaseHaz, [lachlannBoss, chasingDaemon, wifeSurge], playerGrid, chaseTracker, latencyBudgetMs: 120f);
+            var daemonHaz = synthChase.FirstOrDefault(h => h.EntityId == chasingDaemon.Id);
+            Assert(daemonHaz.EntityId == chasingDaemon.Id
+                && daemonHaz.Shape == HazardShapeKind.Line
+                && daemonHaz.Direction.X < -0.95f
+                && daemonHaz.Length >= 9.0f
+                && daemonHaz.ThreatWeight >= 3.8f,
+                $"Part 1d: ChasingDaemon moving 7 cells/s toward player must project forward chase Line corridor, got {daemonHaz}");
+
+            // =========================================================================
+            // Part 2: VisibleServerGroundEffect Age-Based Decay & Hit Attribution
+            // =========================================================================
+            var vsgeEntity = new Poe2Live.EntityDot(
+                Id: 1017, Address: 0x1017, Grid: new NumVec2(900.5f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Other,
+                Metadata: "Metadata/Effects/Spells/ground_effects/VisibleServerGroundEffect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, Scale: 1f);
+            Assert(WorldModel.TryClassifyGroundHazard(vsgeEntity, out var vsgeBaseR, out var vsgeBaseW)
+                && vsgeBaseR is >= 5.2f and <= 6.0f && MathF.Abs(vsgeBaseW - 2.2f) < 0.05f,
+                $"Part 2a: Fresh VSGE base classification must be ~5.6f / 2.2f (got r={vsgeBaseR}, w={vsgeBaseW})");
+
+            var vsgeTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            var vsgeBaseHaz = new GroundHazard(vsgeEntity.Id, vsgeEntity.Metadata, "VisibleServerGroundEffect", vsgeEntity.Grid, vsgeBaseR, vsgeBaseW, 0.5f);
+            for (long t = 0; t <= 1200; t += 100)
+                vsgeTracker.ObserveOne(t, vsgeEntity.Id, vsgeEntity.Grid);
+            var freshVsge = WorldModel.SynthesizeActionAndVelocityHazards([vsgeBaseHaz], [lachlannBoss, vsgeEntity], playerGrid, vsgeTracker, 0f)[0];
+            Assert(freshVsge.Radius is >= 5.2f and <= 6.0f && MathF.Abs(freshVsge.ThreatWeight - 2.2f) < 0.05f,
+                $"Part 2b: Static VSGE at 1.2s must remain fresh ~5.6-5.8f / 2.2f (got r={freshVsge.Radius}, w={freshVsge.ThreatWeight})");
+
+            // Advance past 2.5s (> 8 samples, testing true firstSeen age!) -> decays to compact 3.4f / 0.9f
+            for (long t = 1300; t <= 8000; t += 100)
+                vsgeTracker.ObserveOne(t, vsgeEntity.Id, vsgeEntity.Grid);
+            var matureVsge = WorldModel.SynthesizeActionAndVelocityHazards([vsgeBaseHaz], [lachlannBoss, vsgeEntity], playerGrid, vsgeTracker, 0f)[0];
+            Assert(matureVsge.Radius is >= 3.0f and <= 3.6f && MathF.Abs(matureVsge.ThreatWeight - 0.9f) < 0.05f,
+                $"Part 2c: Static VSGE at 8.0s must decay to compact ~3.4f / 0.9f (got r={matureVsge.Radius}, w={matureVsge.ThreatWeight})");
+
+            // TryPickMostUrgentHazard must ignore mature VSGE when 1.5 cells outside its 3.4f radius (margin cap 0.9f)
+            var outsideMatureVsge = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
+                [matureVsge], new NumVec2(905.4f, 1120f), margin: 3.4f, out _);
+            Assert(!outsideMatureVsge,
+                "Part 2d: Mature static VSGE must NOT trigger dodge when player is 1.5 cells outside its 3.4f radius");
+
+            // Hit attribution: -113 HP burst with mature VSGE at d=0.5 AND BitterGuyWifeSurge at d=6.0 must attribute to BitterGuyWifeSurge!
+            var surgeHaz = synthChase.First(h => h.EntityId == wifeSurge.Id);
+            var attrSurge = POE2Radar.Overlay.Combat.UnifiedCombatService.AttributeUndodgedHitSource(
+                playerGrid, [matureVsge, surgeHaz], [lachlannBoss], insideBoneCage: false, damageTaken: 113, allEntities: [lachlannBoss, wifeSurge, vsgeEntity]);
+            Assert(attrSurge.Contains("BitterGuyWifeSurge", StringComparison.OrdinalIgnoreCase),
+                $"Part 2e: -113 HP burst must attribute to BitterGuyWifeSurge over nearby VSGE, got '{attrSurge}'");
+
+            // =========================================================================
+            // Part 3: Lachlann's 4 Real Skill IDs & No Premature Fake Recovery
+            // =========================================================================
+            foreach (var lachSkillId in new[] { 22210, 24333, 56035, 58175 })
+            {
+                var fp = Poe2Live.ResolveSkillFrameProfile(lachSkillId);
+                Assert(fp.StartupMs >= 500f && fp.StartupMs + fp.ActiveMs >= 1200f && fp.Range >= 34f,
+                    $"Part 3a: Lachlann skill_{lachSkillId} must map to calibrated >=1200ms Startup+Active profile, got {fp}");
+            }
+
+            static byte[] MakeActorBuf(uint flags, uint seq, float elapsedSec, ushort skillId)
+            {
+                var buf = new byte[Poe2.ActorComponent.StateReadLength];
+                BitConverter.TryWriteBytes(buf.AsSpan(0, 4), flags);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ActionSeq - Poe2.ActorComponent.StateReadStart, 4), seq);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.ElapsedSec - Poe2.ActorComponent.StateReadStart, 4), elapsedSec);
+                BitConverter.TryWriteBytes(buf.AsSpan(Poe2.ActorComponent.SkillId - Poe2.ActorComponent.StateReadStart, 2), skillId);
+                return buf;
+            }
+
+            var t0 = new DateTime(2026, 12, 27, 1, 12, 0, DateTimeKind.Utc);
+            var lachTrack = default(Poe2Live.ActorActionTrack);
+            var s58175Start = Poe2Live.DecodeActorActionState(MakeActorBuf(0x00401080u, 0x40000010u, 0.132f, 58175), ref lachTrack, t0, isBossOrUnique: true);
+            var s58175Drop = Poe2Live.DecodeActorActionState(MakeActorBuf(0x00401002u, 0x40000010u, 0.033f, 58175), ref lachTrack, t0.AddMilliseconds(60), isBossOrUnique: true);
+            Assert(s58175Start is { Phase: Poe2Live.ActorActionPhase.Startup } && s58175Drop is null,
+                $"Part 3b: Short 132ms 0x0080 blip on skill_58175 must NOT emit fake Recovery on falling edge (start={s58175Start?.Phase}, drop={s58175Drop?.Phase})");
+
+            // Unmapped Boss skill STILL casting in memory at 1500ms must stay Active (never fake Recovery!)
+            var unkTrack = default(Poe2Live.ActorActionTrack);
+            _ = Poe2Live.DecodeActorActionState(MakeActorBuf(0x00401080u, 0x40000020u, 0.100f, 61234), ref unkTrack, t0, isBossOrUnique: true);
+            var unkLongCast = Poe2Live.DecodeActorActionState(MakeActorBuf(0x00401080u, 0x40000020u, 1.500f, 61234), ref unkTrack, t0.AddMilliseconds(1400), isBossOrUnique: true);
+            Assert(unkLongCast is { Phase: Poe2Live.ActorActionPhase.Active },
+                $"Part 3c: Unmapped Boss skill still actively casting at 1500ms must stay Active, got {unkLongCast?.Phase}");
+
+            // =========================================================================
+            // Part 4: Stale BossEffect#3221226615 (14s old static effect) Zero Phantom Dodge
+            // =========================================================================
+            const uint staleEffId = 3221226615u;
+            var staleEffPos = new NumVec2(878.1f, 1099.0f);
+            var staleEff = new Poe2Live.EntityDot(
+                Id: staleEffId, Address: 0x6615, Grid: staleEffPos, World: default,
+                Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, Scale: 1f);
+
+            var effTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            for (long t = 0; t <= 14000; t += 100) // 141 observations (> MaxSamplesPerEntity = 8!)
+                effTracker.ObserveOne(t, staleEffId, staleEffPos);
+            Assert(effTracker.GetTrackedAgeMs(staleEffId) == 14000,
+                $"Part 4a: TargetVelocityTracker.GetTrackedAgeMs must preserve true 14000ms age past 8-sample window, got {effTracker.GetTrackedAgeMs(staleEffId)}");
+
+            // Walking right over the 14s-old static prop (d=2.1) must NOT mark feet-targeted or emit BossEffect!
+            var playerOnStaleEff = new NumVec2(879.7f, 1097.6f); // exact F165 coordinate (d=2.1 from E615)
+            Assert(!effTracker.MarkOrCheckBossTargetedFeetEffect(staleEffId, 2.1f, 6.0f),
+                "Part 4b: Walking onto a 14s-old static Effect must NOT mark it as BossTargetedFeetEffect");
+            var staleSynth = WorldModel.SynthesizeActionAndVelocityHazards(
+                Array.Empty<GroundHazard>(), [lachlannBoss, staleEff], playerOnStaleEff, effTracker, latencyBudgetMs: 120f);
+            Assert(staleSynth.All(h => h.EntityId != staleEffId),
+                $"Part 4c: 14s-old static BossEffect#3221226615 must be filtered out even at d=2.1, got count={staleSynth.Count}");
+
+            // =========================================================================
+            // Part 5: Poe2ItemCategory.Charm Parsing, Vendor Buy Decision & Equip
+            // =========================================================================
+            var witchProfile = new POE2Radar.Core.BuildEngine.BuildProfileRegistry(
+                Path.Combine(tmpDir, "builds_t79"), loadEmbedded: true).GetProfile("witch_minion_leveling")!;
+            var lv12Char = new POE2Radar.Core.BuildEngine.CharacterState
+            {
+                Name = "WitchLv12",
+                ClassName = "Witch",
+                Level = 12,
+                BaseAttributes = new POE2Radar.Core.BuildEngine.AttributeSet(12, 12, 48),
+            };
+            const string sapphireCharmRaw = """
+                Item Class: Charms
+                Rarity: Magic
+                Ample Sapphire Charm of Grounding
+                --------
+                Lasts 3.00 Seconds
+                Consumes 40 of 80 Charges on use
+                Currently has 80 Charges
+                +25% to Cold Resistance
+                --------
+                Requirements:
+                Level: 8
+                --------
+                Item Level: 12
+                --------
+                Used when you take Cold damage from a Hit
+                --------
+                20% increased Charges
+                """;
+            const string thawingCharmZhRaw = """
+                物品種類: 護符
+                稀有度: 普通
+                解凍護符
+                --------
+                需求:
+                等級: 10
+                --------
+                當你被冰凍時使用
+                """;
+            var parsedSapphire = Poe2ItemTextParser.Parse(sapphireCharmRaw);
+            var parsedThawing = Poe2ItemTextParser.Parse(thawingCharmZhRaw);
+            Assert(parsedSapphire is { Category: Poe2ItemCategory.Charm, Slot: EquipmentSlot.Charm1, IsProtectedFromSale: true }
+                && parsedThawing is { Category: Poe2ItemCategory.Charm, Slot: EquipmentSlot.Charm1, IsProtectedFromSale: true },
+                $"Part 5a: EN Sapphire Charm and ZH 解凍護符 must parse as Charm -> Charm1 (sapphire={parsedSapphire?.Category}/{parsedSapphire?.Slot}, thawing={parsedThawing?.Category}/{parsedThawing?.Slot})");
+
+            var buySapphire = Poe2ItemTextParser.DecideVendorPurchase(witchProfile, lv12Char, parsedSapphire!, equippedPrimary: null, playerGold: 1626);
+            var buyThawing = Poe2ItemTextParser.DecideVendorPurchase(witchProfile, lv12Char, parsedThawing!, equippedPrimary: null, playerGold: 1626);
+            Assert(buySapphire.ShouldBuy && buySapphire.TargetSlot == EquipmentSlot.Charm1 && buySapphire.PriorityScore >= 150.0
+                && buyThawing.ShouldBuy && buyThawing.TargetSlot == EquipmentSlot.Charm1,
+                $"Part 5b: Vendor purchase must approve Sapphire/Thawing Charm for empty Charm1 slot (sapphire={buySapphire.ShouldBuy}/{buySapphire.PriorityScore:F0}, thawing={buyThawing.ShouldBuy}/{buyThawing.PriorityScore:F0})");
+
+            // End-to-end MissionApi vendor scan -> buy -> equip Sapphire Charm into Charm1!
+            var storage = new ScriptStorage(tmpDir);
+            var vClock = new VirtualClock(t0);
+            var cGold = 1626;
+            var cVendorOpen = false;
+            var cInvOpen = false;
+            var cDlgOpen = false;
+            var cBoughtCharm = false;
+            var cHoldingCharm = false;
+            var cEquippedCharm = false;
+            var cCtrlDown = false;
+            var cHoverX = 0;
+            var cHoverY = 0;
+            T73DynamicRuntime? cRt = null;
+            var cEquipSlots = new Dictionary<string, Poe2Live.EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Belt"]      = new("Belt",      2220f, 520f, 156f, 78f),
+                ["LifeFlask"] = new("LifeFlask", 2100f, 520f,  78f, 176f),
+                ["ManaFlask"] = new("ManaFlask", 2420f, 520f,  78f, 176f),
+            };
+            var cShopSlots = new Poe2Live.InventorySlotItem[]
+            {
+                new(0xC1, Col: 0, Row: 0, CellsW: 1, CellsH: 1, AbsX: 300f, AbsY: 400f, Width: 78f, Height: 78f, Text: ""),
+            };
+            var cInput = new T77PassiveCanvasMockInput(
+                onTap: vk =>
+                {
+                    if (vk == 0x49) cInvOpen = !cInvOpen;
+                    else if (vk == 0x1B) { cInvOpen = false; cVendorOpen = false; cDlgOpen = false; }
+                    else if (vk == 0x43 && cCtrlDown && cRt is not null)
+                    {
+                        if (cVendorOpen && cHoverX < 500)
+                            cRt.ClipboardText = sapphireCharmRaw;
+                        else if (cHoverY >= 560 && cHoverX >= 1250 && cBoughtCharm && !cEquippedCharm)
+                            cRt.ClipboardText = sapphireCharmRaw;
+                        else if (cHoverY < 520 && cHoverX >= 1450 && cHoverX <= 1650 && cEquippedCharm)
+                            cRt.ClipboardText = sapphireCharmRaw;
+                        else
+                            cRt.ClipboardText = null;
+                    }
+                },
+                onMouseMove: (x, y) => { cHoverX = x; cHoverY = y; },
+                onMouseDown: _ => { },
+                onMouseUp: _ => { },
+                onMouseClick: (x, y, btn) =>
+                {
+                    cHoverX = x; cHoverY = y;
+                    if (btn != MouseButton.Left) return;
+                    if (!cDlgOpen && !cVendorOpen && !cInvOpen) { cDlgOpen = true; return; }
+                    if (cDlgOpen && !cVendorOpen) { cDlgOpen = false; cVendorOpen = true; cInvOpen = true; return; }
+                    if (cVendorOpen && cCtrlDown && x < 500 && !cBoughtCharm)
+                    {
+                        cBoughtCharm = true;
+                        cGold -= 120;
+                        return;
+                    }
+                    if (cInvOpen && !cCtrlDown)
+                    {
+                        if (y >= 560 && x >= 1250 && cBoughtCharm && !cEquippedCharm) cHoldingCharm = true;
+                        else if (y < 520 && x >= 1450 && x <= 1650 && cHoldingCharm) { cEquippedCharm = true; cHoldingCharm = false; }
+                    }
+                },
+                onKeyDown: vk => { if (vk == 0xA2) cCtrlDown = true; },
+                onKeyUp: vk => { if (vk == 0xA2) cCtrlDown = false; });
+
+            var openTerrain = new Poe2Live.TerrainData(Act1CombatBenchmark.CreateOpenArena(120, 120), 120, 120);
+            var cam = new float[16];
+            cam[0] = 0.0005f;
+            cam[5] = 0.0005f;
+            cam[15] = 1f;
+            ScriptGameSnapshot MakeCharmSnap()
+            {
+                var bag = (cBoughtCharm && !cEquippedCharm)
+                    ? new Poe2Live.InventorySlotItem[] { new(0xC2, Col: 0, Row: 0, CellsW: 1, CellsH: 1, AbsX: 1884f, AbsY: 886f, Width: 78f, Height: 78f, Text: "") }
+                    : Array.Empty<Poe2Live.InventorySlotItem>();
+                return new ScriptGameSnapshot(
+                    InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 1, AreaHash: 0x7901u,
+                    MapVisible: false, PlayerGrid: new NumVec2(40f, 40f),
+                    PlayerWorld: new Vector3 { X = 40f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                    PlayerName: "WitchLv12", PlayerLevel: 12, Vitals: new Poe2Live.Vitals(195, 195, 80, 80, 64, 64),
+                    Entities:
+                    [
+                        new(7901, 0x7901, new NumVec2(43f, 40f),
+                            new Vector3 { X = 43f * Poe2.WorldToGridRatio, Y = 40f * Poe2.WorldToGridRatio, Z = 0f },
+                            Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una",
+                            0, 0, true, 1, Poe2Live.Rarity.NonMonster, false, IsTargetable: true),
+                    ],
+                    Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                    Terrain: openTerrain, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                    CameraMatrix: cam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                    NpcDialog: cDlgOpen
+                        ? new Poe2Live.NpcDialogInfo(true, "烏娜", [new Poe2Live.UiNode(0xC9, "購買或出售物品", 400f, 500f, 220f, 42f, true, 2)], 2844f, 1600f)
+                        : Poe2Live.NpcDialogInfo.Closed,
+                    InventoryUi: new Poe2Live.InventoryUiInfo(
+                        IsInventoryOpen: cInvOpen, IsVendorWindowOpen: cVendorOpen, Gold: cGold,
+                        GridAbsX: 1884f, GridAbsY: 886f, GridWidth: 936f, GridHeight: 390f,
+                        Items: bag, OccupiedCells: bag.Length, TotalCells: 60, CanvasHeight: 1600f,
+                        EquipmentSlots: cEquipSlots,
+                        VendorShopItems: cVendorOpen ? cShopSlots : null,
+                        HasCursorItem: cHoldingCharm));
+            }
+
+            cRt = new T73DynamicRuntime(MakeCharmSnap, cInput, vClock);
+            var cApi = new ScriptHostApi(cRt, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            cApi.Build.setProfile(witchProfile.Id);
+            var shopRes = cApi.Mission.refreshShopOnLevelUp(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["returnToField"] = false,
+                ["force"] = true,
+            });
+            var boughtTotal = Convert.ToInt32(shopRes.GetType().GetProperty("bought")?.GetValue(shopRes) ?? 0);
+            var equippedTotal = Convert.ToInt32(shopRes.GetType().GetProperty("equipped")?.GetValue(shopRes) ?? 0);
+            Assert(cBoughtCharm && cEquippedCharm && boughtTotal >= 1 && equippedTotal >= 1,
+                $"Part 5c: MissionApi vendor refresh must buy and equip Sapphire Charm into derived Charm1 slot (bought={cBoughtCharm}/{boughtTotal}, equipped={cEquippedCharm}/{equippedTotal})");
         }
         finally
         {
