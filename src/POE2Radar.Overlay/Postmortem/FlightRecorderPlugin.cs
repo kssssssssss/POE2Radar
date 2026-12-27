@@ -1029,7 +1029,10 @@ public sealed class FlightRecorderService
             ScriptLine: status?.CurrentLine ?? 0,
             ScriptPaused: status?.Paused ?? false,
             CallStack: status?.CallStack is { Count: > 0 } cs ? cs.ToArray() : Array.Empty<DebugFrame>(),
-            Variables: status?.Variables is { Count: > 0 } vars ? vars.ToArray() : Array.Empty<DebugVariable>());
+            Variables: status?.Variables is { Count: > 0 } vars ? vars.ToArray() : Array.Empty<DebugVariable>(),
+            IsVendorOpen: snap.InventoryUi is { IsVendorWindowOpen: true },
+            IsInventoryOpen: snap.InventoryUi is { IsInventoryOpen: true },
+            IsDialogOpen: snap.NpcDialog is { IsOpen: true });
     }
 
     private static IReadOnlyList<RecordedEntityState> CaptureNearestEntities(
@@ -1073,7 +1076,10 @@ public sealed class FlightRecorderService
                 Rarity: e.Rarity.ToString(),
                 Scale: float.IsFinite(e.Scale) ? e.Scale : 1f,
                 Rotation: float.IsFinite(e.Rotation) ? e.Rotation : 0f,
-                Action: MapAction(e.Action));
+                Action: MapAction(e.Action),
+                IconComplete: e.IconComplete,
+                Opened: e.Opened,
+                HasTargetableComponent: e.HasTargetableComponent);
         }
 
         return result;

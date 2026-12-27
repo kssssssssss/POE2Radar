@@ -65,7 +65,10 @@ public sealed record RecordedEntityState(
     string Rarity,
     float Scale,
     float Rotation,
-    RecordedEntityAction? Action = null);
+    RecordedEntityAction? Action = null,
+    bool IconComplete = false,
+    bool Opened = false,
+    bool HasTargetableComponent = true);
 
 public sealed record RecordedUnknownVisual(
     uint EntityId,
@@ -101,7 +104,10 @@ public sealed record FlightRecorderFrame(
     int ScriptLine,
     bool ScriptPaused,
     IReadOnlyList<DebugFrame> CallStack,
-    IReadOnlyList<DebugVariable> Variables);
+    IReadOnlyList<DebugVariable> Variables,
+    bool IsVendorOpen = false,
+    bool IsInventoryOpen = false,
+    bool IsDialogOpen = false);
 
 public sealed record FlightRecorderTerrain(
     int Width,

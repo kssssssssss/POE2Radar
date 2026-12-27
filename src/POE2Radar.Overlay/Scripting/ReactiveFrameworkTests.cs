@@ -101,6 +101,10 @@ internal static class ReactiveFrameworkTests
             MakeEntity(6, new Vector2(68f, 52f), Poe2Live.EntityCategory.Other, "Metadata/Effects/Spells/ground_effects/BloodPool"),
             MakeEntity(7, new Vector2(56f, 58f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/VoodooKingBoss3@11", hpCur: 900, hpMax: 1000, isBoss: true, rarity: Poe2Live.Rarity.Unique),
             MakeEntity(8, new Vector2(59f, 59f), Poe2Live.EntityCategory.Other, "Metadata/Projectiles/Monsters/VoodooKing3SpellProj"),
+            MakeEntity(9, new Vector2(64f, 64f), Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/MultiplexPortal"),
+            MakeEntity(10, new Vector2(66f, 64f), Poe2Live.EntityCategory.Object, "Metadata/MiscellaneousObjects/Stash"),
+            MakeEntity(11, new Vector2(68f, 64f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Act1/Objects/AbandonedStash"),
+            MakeEntity(12, new Vector2(70f, 64f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Act1/Objects/RustKingInert"),
         };
 
         var frame = PerceptionProjection.Project(
@@ -113,12 +117,17 @@ internal static class ReactiveFrameworkTests
             entities: entities,
             terrain: terrain);
 
-        var actionableAltarIds = frame.Interactables
+        var actionableQuestIds = frame.Interactables
             .Where(i => i.IsInteractableNow && i.Kind == InteractableKind.QuestOrPoiObject)
             .Select(i => i.Id)
+            .OrderBy(id => id)
             .ToList();
-        Assert(actionableAltarIds.Count == 1 && actionableAltarIds[0] == 4,
-            $"ACL must keep only active altar #4 and exclude decor/completed altars, got [{string.Join(",", actionableAltarIds)}]");
+        Assert(actionableQuestIds.SequenceEqual([4u, 11u, 12u]),
+            $"ACL must keep active altar #4, AbandonedStash #11, RustKingInert #12 while excluding decor/completed altars, got [{string.Join(",", actionableQuestIds)}]");
+        Assert(frame.Interactables.Any(i => i.Id == 9 && i.Kind == InteractableKind.Portal),
+            "ACL must expose town portals as InteractableKind.Portal");
+        Assert(frame.Interactables.Any(i => i.Id == 10 && i.Kind == InteractableKind.Stash),
+            "ACL must expose player stash as InteractableKind.Stash");
 
         var costmap = LayeredCostmap.Build(frame, halfExtent: 48);
         Assert(costmap.SampleLayer(new Vector2(45f, 60f), CostmapLayerKind.StaticWall) == 0f,
@@ -329,9 +338,9 @@ internal static class ReactiveFrameworkTests
             var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
             var steps = new List<MissionStepSpec>
             {
-                new("G1_town", "TalkTo", TargetPattern: "Una", Milestone: "talk_una"),
-                new("G1_town", "EnterZone", TargetPattern: "Clearfell|G1_2", Milestone: "enter_clearfell"),
-                new("G1_2", "KillBoss", TargetPattern: "Beira|Boss", Milestone: "kill_beira"),
+                new("G1_town", "TalkTo", TargetPattern: "Una", Milestone: "talk_una", DialogOption: "Secrets in the Dark|黑暗中的秘密"),
+                new("G1_town", "EnterZone", TargetPattern: "AreaTransition", RequireCsv: "talk_una", Milestone: "enter_clearfell"),
+                new("G1_2", "KillBoss", TargetPattern: "Boss", Milestone: "kill_clearfell_boss"),
             };
 
             var mode = new ReactiveMissionMode("ReactiveAct1", steps, clock: sim.Clock);
@@ -341,11 +350,23 @@ internal static class ReactiveFrameworkTests
                 mode,
                 ReactiveDelegatedCombatRoutine.Instance);
 
-            var traces = runner.RunTicks(maxTicks: 10, tickIntervalMs: 50);
-            Assert(traces.Count == 10, $"Expected 10 StrategyRunner ticks, got {traces.Count}");
+            var traces = runner.RunTicks(
+                maxTicks: 260,
+                tickIntervalMs: 100,
+                stopWhen: _ => sim.GetMetrics().QuestsCompleted >= 1 && sim.CurrentZoneCode == "G1_2");
+
+            var metrics = sim.GetMetrics();
             Assert(mode.LastTickResult is not null, "ReactiveMissionMode must publish LastTickResult after stepping");
             Assert(traces.Any(t => t.Actor == "ReactiveAct1"),
                 "StrategyRunner traces must record ticks driven by ReactiveMissionMode");
+            Assert(metrics.ZonesVisited.Contains("G1_town") && metrics.ZonesVisited.Contains("G1_2"),
+                $"ReactiveMissionMode must transition G1_town -> G1_2, got [{string.Join(",", metrics.ZonesVisited)}]");
+            Assert(metrics.DialogOptionsSelected >= 1,
+                $"ReactiveMissionMode must select Una dialog option, got {metrics.DialogOptionsSelected}");
+            Assert(metrics.Kills >= 1,
+                $"ReactiveMissionMode must actually click and kill enemies in G1_2, got kills={metrics.Kills}");
+            Assert(metrics.QuestsCompleted >= 1,
+                $"ReactiveMissionMode must complete the Clearfell quest end-to-end, got quests={metrics.QuestsCompleted}");
         }
         finally
         {
@@ -358,7 +379,7 @@ internal static class ReactiveFrameworkTests
         var syntheticBundle = BuildSyntheticVoodooKingP3Bundle();
         var mission = new List<MissionStepSpec>
         {
-            new("G1_12", "Interact", TargetPattern: "CanopyBossRitualAltar|Ritual", Milestone: "ritual"),
+            new("G1_12", "Interact", TargetPattern: "CanopyBossRitualAltar|CanopyRitualAltar|Ritual", Milestone: "ritual"),
         };
 
         var synA = DeterministicReplayHarness.ReplayBundle(syntheticBundle, mission);
@@ -368,13 +389,18 @@ internal static class ReactiveFrameworkTests
             $"Synthetic blackbox replay must be byte-identical across runs: {synA.DigestSha256} vs {synB.DigestSha256}");
         Assert(synA.HazardEvasionTicks > 0, "King P3 synthetic replay must trigger HazardDodge evasion");
         Assert(synA.SurvivalFlaskTicks > 0, "King P3 low-HP synthetic frames must trigger Survival flask");
-        Assert(synA.InvalidDecorClicks == 0, $"Must never click RitualRuneObject/non-targetable altar, got {synA.InvalidDecorClicks}");
+        Assert(synA.InvalidDecorClicks == 0, $"Must never click RitualRuneObject/completed altar, got {synA.InvalidDecorClicks}");
 
-        var realPath = LocateRealIncidentFile("inc_20261227_070319_692_playerdeath.json");
-        if (realPath is not null)
+        var completedRitualBundle = BuildSyntheticCompletedRitualAndVendorBundle();
+        var crReport = DeterministicReplayHarness.ReplayBundle(completedRitualBundle, mission);
+        Assert(crReport.InvalidDecorClicks == 0 && !crReport.IntentCounts.ContainsKey("InteractEntity"),
+            "Completed altar (IconComplete=true) and non-targetable decor must never be clicked during replay");
+
+        var realKingPath = LocateRealIncidentFile("inc_20261227_070319_692_playerdeath.json");
+        if (realKingPath is not null)
         {
-            var realA = DeterministicReplayHarness.ReplayFile(realPath, mission);
-            var realB = DeterministicReplayHarness.ReplayFile(realPath, mission);
+            var realA = DeterministicReplayHarness.ReplayFile(realKingPath, mission);
+            var realB = DeterministicReplayHarness.ReplayFile(realKingPath, mission);
             Assert(realA.FramesReplayed == 183, $"Expected 183 frames from real King P3 blackbox, got {realA.FramesReplayed}");
             Assert(string.Equals(realA.DigestSha256, realB.DigestSha256, StringComparison.Ordinal),
                 $"Real 183-frame King P3 replay must be deterministic: {realA.DigestSha256} vs {realB.DigestSha256}");
@@ -387,6 +413,109 @@ internal static class ReactiveFrameworkTests
             Assert(realA.WallTimeMs < 5000,
                 $"Real 183-frame replay should finish well under 5s, took {realA.WallTimeMs}ms");
         }
+
+        foreach (var extraFile in new[] { "inc_20261227_063437_295_progressstall.json", "inc_20261227_070055_614_progressstall.json" })
+        {
+            var extraPath = LocateRealIncidentFile(extraFile);
+            if (extraPath is null)
+                continue;
+            var rep1 = DeterministicReplayHarness.ReplayFile(extraPath, mission);
+            var rep2 = DeterministicReplayHarness.ReplayFile(extraPath, mission);
+            Assert(rep1.FramesReplayed > 0 && string.Equals(rep1.DigestSha256, rep2.DigestSha256, StringComparison.Ordinal),
+                $"Real incident {extraFile} must replay deterministically");
+            Assert(rep1.InvalidDecorClicks == 0,
+                $"Real incident {extraFile} must emit 0 invalid decor clicks, got {rep1.InvalidDecorClicks}");
+        }
+    }
+
+    private static IncidentBundle BuildSyntheticCompletedRitualAndVendorBundle()
+    {
+        var baseUtc = new DateTime(2026, 12, 27, 7, 0, 0, DateTimeKind.Utc);
+        var frames = new List<FlightRecorderFrame>
+        {
+            new(
+                TimestampUtc: baseUtc,
+                VirtualMs: 1000,
+                AreaCode: "G1_12",
+                AreaHash: 0x3333u,
+                InGame: true,
+                IsFocused: true,
+                PlayerX: 50f,
+                PlayerY: 50f,
+                HpCur: 200,
+                HpMax: 200,
+                HpPct: 100f,
+                ManaCur: 100f,
+                ManaMax: 100f,
+                ManaPct: 100f,
+                EsPct: 0f,
+                IsDead: false,
+                ActiveQuestCount: 1,
+                Entities:
+                [
+                    new(37, "Object", "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar", 54f, 50f, 0, 0, false, false, true, "NonMonster", 1f, 0f, IconComplete: true),
+                    new(292, "Object", "Metadata/Terrain/Act2/Objects/RitualTotemPillar", 53f, 50f, 0, 0, false, false, true, "NonMonster", 1f, 0f, HasTargetableComponent: false),
+                ],
+                UnknownVisuals: Array.Empty<RecordedUnknownVisual>(),
+                ScriptRunning: true,
+                ScriptName: "00_act1_mission.js",
+                ScriptStep: "Ritual",
+                ScriptLine: 1,
+                ScriptPaused: false,
+                CallStack: Array.Empty<DebugFrame>(),
+                Variables: Array.Empty<DebugVariable>()),
+            new(
+                TimestampUtc: baseUtc.AddMilliseconds(250),
+                VirtualMs: 1250,
+                AreaCode: "G1_town",
+                AreaHash: 0x4444u,
+                InGame: true,
+                IsFocused: true,
+                PlayerX: 282f,
+                PlayerY: 252f,
+                HpCur: 200,
+                HpMax: 200,
+                HpPct: 100f,
+                ManaCur: 100f,
+                ManaMax: 100f,
+                ManaPct: 100f,
+                EsPct: 0f,
+                IsDead: false,
+                ActiveQuestCount: 1,
+                Entities: Array.Empty<RecordedEntityState>(),
+                UnknownVisuals: Array.Empty<RecordedUnknownVisual>(),
+                ScriptRunning: true,
+                ScriptName: "00_act1_mission.js",
+                ScriptStep: "SellInTown",
+                ScriptLine: 1,
+                ScriptPaused: false,
+                CallStack: Array.Empty<DebugFrame>(),
+                Variables: Array.Empty<DebugVariable>(),
+                IsVendorOpen: true,
+                IsInventoryOpen: true),
+        };
+
+        return new IncidentBundle(
+            IncidentId: "inc_synthetic_ritual_vendor",
+            CreatedAtUtc: baseUtc,
+            TriggerKind: IncidentTriggerKind.ProgressStall,
+            TriggerSummary: "synthetic_completed_ritual_and_vendor",
+            AreaCode: "G1_12",
+            AreaHash: 0x3333u,
+            ScriptName: "00_act1_mission.js",
+            ScriptLine: 1,
+            ScriptStep: "Ritual",
+            WindowX: 0,
+            WindowY: 0,
+            WindowWidth: 1920,
+            WindowHeight: 1080,
+            Terrain: null,
+            Frames: frames,
+            CombatTraces: Array.Empty<CombatDecisionTrace>(),
+            DecisionTraces: Array.Empty<DecisionTrace>(),
+            UnknownVisualTelemetry: Array.Empty<string>(),
+            Watchdog: null,
+            ScriptLogs: Array.Empty<ScriptLogEntry>());
     }
 
     private static IncidentBundle BuildSyntheticVoodooKingP3Bundle()

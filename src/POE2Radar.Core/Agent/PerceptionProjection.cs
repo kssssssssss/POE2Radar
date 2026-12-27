@@ -15,6 +15,8 @@ public enum InteractableKind
     FieldQuestNpc,
     TownNpc,
     Transition,
+    Portal,
+    Stash,
     Waypoint,
     Checkpoint,
 }
@@ -83,6 +85,7 @@ public sealed record AgentFrame(
     TownUiState Ui,
     IReadOnlyList<ProjectedActor> Hostiles,
     IReadOnlyList<ProjectedActor> Bosses,
+    IReadOnlyList<ProjectedActor> DeadBosses,
     IReadOnlyList<ProjectedHazard> Hazards,
     IReadOnlyList<ProjectedInteractable> Interactables,
     Poe2Live.TerrainData? Terrain)
@@ -95,9 +98,9 @@ public static class PerceptionProjection
 {
     private static readonly string[] NonInteractableDecorKeywords =
     [
-        "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
-        "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
-        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
+        "Checkpoint", "Waypoint", "HealingWell",
+        "Blocker", "Bench", "ZombieCorpse", "Decoration",
+        "Posting", "Noticeboard", "Lore", "OldForestGlyph",
         "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
         "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
         "SummonAllyVarek", "VarekCrafting",
@@ -157,6 +160,14 @@ public static class PerceptionProjection
             return InteractableKind.Waypoint;
         if (meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase))
             return InteractableKind.Checkpoint;
+        if (meta.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Transition;
+        if (meta.Contains("Portal", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Portal;
+        if (meta.EndsWith("/Stash", StringComparison.OrdinalIgnoreCase)
+            || meta.EndsWith("/PlayerStash", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(meta, "Stash", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Stash;
 
         if (ContainsAny(meta, NonInteractableDecorKeywords))
         {
@@ -208,6 +219,7 @@ public static class PerceptionProjection
 
         var hostiles = new List<ProjectedActor>(16);
         var bosses = new List<ProjectedActor>(2);
+        var deadBosses = new List<ProjectedActor>(2);
         var interactables = new List<ProjectedInteractable>(16);
         var rawHazards = new List<GroundHazard>(16);
 
@@ -216,16 +228,24 @@ public static class PerceptionProjection
             var e = entities[i];
             var dist = Vector2.Distance(e.Grid, playerGrid);
 
-            if (e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && !e.IsFriendly)
+            if (e.Category == Poe2Live.EntityCategory.Monster && !e.IsFriendly)
             {
                 var isBoss = e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique;
                 var actor = new ProjectedActor(
                     e.Id, e.Grid, dist, e.HpCur, e.HpMax, isBoss, e.IsTargetable,
                     ExtractShortName(e.Metadata), e.Metadata ?? "", e.Action);
-                if (isBoss)
-                    bosses.Add(actor);
-                if (e.IsTargetable && !WorldModel.IsBossHazardMonster(e, out _, out _))
-                    hostiles.Add(actor);
+                if (!e.IsAlive)
+                {
+                    if (isBoss)
+                        deadBosses.Add(actor);
+                }
+                else
+                {
+                    if (isBoss)
+                        bosses.Add(actor);
+                    if (e.IsTargetable && !WorldModel.IsBossHazardMonster(e, out _, out _))
+                        hostiles.Add(actor);
+                }
             }
 
             if (WorldModel.TryClassifyGroundHazard(e, out var radius, out var weight))
@@ -266,6 +286,7 @@ public static class PerceptionProjection
             Ui: ui,
             Hostiles: hostiles,
             Bosses: bosses,
+            DeadBosses: deadBosses,
             Hazards: hazards,
             Interactables: interactables,
             Terrain: terrain);

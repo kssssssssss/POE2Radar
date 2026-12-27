@@ -195,10 +195,32 @@ public sealed class ReactiveAgentKernel
     private BtStatus RunHtnObjective(BtTickContext ctx)
     {
         var frame = ctx.Frame;
-        var costmap = ctx.Costmap;
         var bb = ctx.Blackboard;
         if (!bb.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) || steps.Count == 0)
             return BtStatus.Failure;
+
+        if (!string.IsNullOrEmpty(bb.PendingGoalKey) && bb.PendingTargetEntityId != 0)
+        {
+            var stillActionable = false;
+            for (int i = 0; i < frame.Interactables.Count; i++)
+            {
+                if (frame.Interactables[i].Id == bb.PendingTargetEntityId && frame.Interactables[i].IsInteractableNow)
+                {
+                    stillActionable = true;
+                    break;
+                }
+            }
+            if (!stillActionable)
+            {
+                bb.ActionSupervisor.Tick(bb.PendingGoalKey, frame.VirtualMs, postconditionMet: true);
+                if (!string.IsNullOrWhiteSpace(bb.PendingMilestone))
+                    bb.CompletedMilestones.Add(bb.PendingMilestone);
+                bb.PendingGoalKey = "";
+                bb.PendingTargetEntityId = 0;
+                bb.PendingMilestone = "";
+            }
+        }
+
         var worldState = new HtnWorldState(
             AreaCode: frame.AreaCode,
             InTown: frame.Ui.IsTownArea,
@@ -211,10 +233,33 @@ public sealed class ReactiveAgentKernel
         if (plan.CurrentTask is not { } task)
             return BtStatus.Failure;
 
+        if (string.Equals(task.Operator, "KillBoss", StringComparison.OrdinalIgnoreCase)
+            && HasMatchingDeadBoss(frame, task.TargetPattern))
+        {
+            if (!string.IsNullOrWhiteSpace(task.Milestone))
+                bb.CompletedMilestones.Add(task.Milestone);
+            plan = _htnPlanner.BuildPlan(worldState with { CompletedMilestones = bb.CompletedMilestones }, steps);
+            if (plan.CurrentTask is not { } nextTask)
+                return BtStatus.Success;
+            task = nextTask;
+        }
+
         bb.ActiveHtnTask = task.TaskId;
 
         if (string.Equals(task.Operator, "OpenTownPortal", StringComparison.OrdinalIgnoreCase))
         {
+            var portal = FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, "Portal", "");
+            if (portal is { } p)
+            {
+                bb.ActiveIntent = new AgentIntent(
+                    SubsumptionBand.Objective,
+                    AgentIntentKind.EnterTransition,
+                    TargetGrid: p.Grid,
+                    TargetEntityId: p.Id,
+                    Label: p.ShortName,
+                    Reason: "enter_town_portal");
+                return BtStatus.Running;
+            }
             bb.ActiveIntent = new AgentIntent(
                 SubsumptionBand.Objective,
                 AgentIntentKind.OpenTownPortal,
@@ -223,11 +268,33 @@ public sealed class ReactiveAgentKernel
             return BtStatus.Running;
         }
 
-        if (string.Equals(task.Operator, "Interact", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(task.Operator, "TalkTo", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(task.Operator, "EnterZone", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(task.Operator, "TalkTo", StringComparison.OrdinalIgnoreCase)
+            && frame.Ui.IsDialogOpen)
         {
-            var match = FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, task.Operator, task.TargetPattern);
+            if (!string.IsNullOrEmpty(bb.PendingGoalKey))
+            {
+                bb.ActionSupervisor.Tick(bb.PendingGoalKey, frame.VirtualMs, postconditionMet: true);
+                bb.PendingGoalKey = "";
+                bb.PendingTargetEntityId = 0;
+                bb.PendingMilestone = "";
+            }
+            bb.ActiveIntent = new AgentIntent(
+                SubsumptionBand.Objective,
+                AgentIntentKind.SelectDialogOption,
+                Label: task.DialogOption,
+                Reason: task.Milestone);
+            return BtStatus.Running;
+        }
+
+        var effectiveOp = string.Equals(task.Operator, "SellInTown", StringComparison.OrdinalIgnoreCase)
+            ? "TalkTo"
+            : task.Operator;
+
+        if (string.Equals(effectiveOp, "Interact", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(effectiveOp, "TalkTo", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(effectiveOp, "EnterZone", StringComparison.OrdinalIgnoreCase))
+        {
+            var match = FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, effectiveOp, task.TargetPattern);
             if (match is { } target)
             {
                 var goalKey = $"{task.TaskId}#{target.Id}";
@@ -240,10 +307,20 @@ public sealed class ReactiveAgentKernel
                 if (fb.Directive == SupervisionDirective.AbortAndReplan)
                 {
                     bb.BlacklistedInteractableIds.Add(target.Id);
+                    bb.PendingGoalKey = "";
+                    bb.PendingTargetEntityId = 0;
+                    bb.PendingMilestone = "";
                     return BtStatus.Failure;
                 }
 
-                var intentKind = task.Operator switch
+                if (string.Equals(effectiveOp, "Interact", StringComparison.OrdinalIgnoreCase))
+                {
+                    bb.PendingGoalKey = goalKey;
+                    bb.PendingTargetEntityId = target.Id;
+                    bb.PendingMilestone = task.Milestone;
+                }
+
+                var intentKind = effectiveOp switch
                 {
                     "TalkTo" => AgentIntentKind.TalkNpc,
                     "EnterZone" => AgentIntentKind.EnterTransition,
@@ -260,25 +337,31 @@ public sealed class ReactiveAgentKernel
             }
         }
 
-        var steer = ContextSteering.Evaluate(frame, costmap, new SteeringGoal(
-            AnchorGrid: null,
-            ThreatFocusGrid: null,
-            PreferredMinRange: 0f,
-            PreferredMaxRange: 0f,
-            StepDistance: SteeringStepCells,
-            LastHeading: bb.LastHeading));
-        bb.LastSteering = steer;
-        if (!steer.HasMove)
-            return BtStatus.Failure;
-
-        bb.LastHeading = steer.Direction;
         bb.ActiveIntent = new AgentIntent(
             SubsumptionBand.Navigation,
-            AgentIntentKind.MoveTo,
-            TargetGrid: steer.TargetGrid,
-            Label: task.TaskId,
+            AgentIntentKind.ExploreFrontier,
+            Label: task.LandmarkPattern,
             Reason: $"explore:{task.TargetPattern}");
         return BtStatus.Running;
+    }
+
+    private static bool HasMatchingDeadBoss(AgentFrame frame, string pattern)
+    {
+        if (frame.DeadBosses.Count == 0)
+            return false;
+        var matchAny = string.IsNullOrWhiteSpace(pattern)
+            || string.Equals(pattern, "Boss", StringComparison.OrdinalIgnoreCase);
+        for (int i = 0; i < frame.DeadBosses.Count; i++)
+        {
+            var b = frame.DeadBosses[i];
+            if (matchAny
+                || HtnMissionPlanner.PatternMatches(b.Metadata, pattern)
+                || HtnMissionPlanner.PatternMatches(b.ShortName, pattern))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ProjectedActor? PickPrimaryTarget(AgentFrame frame)
@@ -322,8 +405,9 @@ public sealed class ReactiveAgentKernel
             var kindOk = op switch
             {
                 "TalkTo" => it.Kind is InteractableKind.TownNpc or InteractableKind.FieldQuestNpc,
-                "EnterZone" => it.Kind == InteractableKind.Transition,
-                _ => it.Kind is InteractableKind.QuestOrPoiObject or InteractableKind.ValuableChest or InteractableKind.CommonChest or InteractableKind.Waypoint,
+                "EnterZone" => it.Kind is InteractableKind.Transition or InteractableKind.Portal,
+                "Portal" => it.Kind == InteractableKind.Portal,
+                _ => it.Kind is InteractableKind.QuestOrPoiObject or InteractableKind.ValuableChest or InteractableKind.CommonChest or InteractableKind.Waypoint or InteractableKind.Stash,
             };
             if (!kindOk)
                 continue;

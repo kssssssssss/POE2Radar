@@ -129,6 +129,22 @@ public static class DeterministicReplayHarness
                 EsCur: (int)MathF.Round(rec.EsPct),
                 EsUnreserved: rec.EsPct > 0f ? 100 : 0);
 
+            var inventoryUi = rec.IsVendorOpen || rec.IsInventoryOpen
+                ? new Poe2Live.InventoryUiInfo(
+                    IsInventoryOpen: rec.IsInventoryOpen,
+                    IsVendorWindowOpen: rec.IsVendorOpen,
+                    Gold: 0,
+                    GridAbsX: 0f,
+                    GridAbsY: 0f,
+                    GridWidth: 0f,
+                    GridHeight: 0f,
+                    Items: Array.Empty<Poe2Live.InventorySlotItem>(),
+                    OccupiedCells: 0)
+                : null;
+            var npcDialog = rec.IsDialogOpen
+                ? new Poe2Live.NpcDialogInfo(true, "", Array.Empty<Poe2Live.UiNode>())
+                : null;
+
             var frame = PerceptionProjection.Project(
                 virtualMs: rec.VirtualMs,
                 inGame: rec.InGame,
@@ -138,7 +154,9 @@ public static class DeterministicReplayHarness
                 vitals: vitals,
                 entities: entities,
                 terrain: terrain,
-                velocityTracker: velocityTracker);
+                velocityTracker: velocityTracker,
+                inventoryUi: inventoryUi,
+                npcDialog: npcDialog);
 
             var costmap = LayeredCostmap.Build(frame, halfExtent: costmapHalfExtent);
             var tick = activeKernel.Step(frame, costmap, blackboard, mission);
@@ -263,7 +281,7 @@ public static class DeterministicReplayHarness
                 Poi: false,
                 Reaction: (byte)(e.IsFriendly ? 1 : 0),
                 Rarity: rarity,
-                Opened: false,
+                Opened: e.Opened,
                 IsBoss: e.IsBoss,
                 IsTargetable: e.IsTargetable,
                 IsLocked: false,
@@ -271,12 +289,12 @@ public static class DeterministicReplayHarness
                 Scale: e.Scale > 0f ? e.Scale : 1f,
                 BaseSpeed: -1,
                 League: league,
-                IconComplete: false,
+                IconComplete: e.IconComplete,
                 HasQuestMarker: false,
                 Rotation: e.Rotation,
                 Action: action,
                 ModelHeightWorld: 0f,
-                HasTargetableComponent: true));
+                HasTargetableComponent: e.HasTargetableComponent));
         }
         return list;
     }
@@ -318,7 +336,7 @@ public static class DeterministicReplayHarness
             var e = entities[i];
             if (e.Id != intent.TargetEntityId)
                 continue;
-            if (!e.IsTargetable)
+            if (!e.IsTargetable || !e.HasTargetableComponent || e.IconComplete || e.Opened)
                 return true;
             var meta = e.Metadata ?? "";
             for (int m = 0; m < InvalidDecorMarkers.Length; m++)

@@ -9,7 +9,8 @@ public sealed record MissionStepSpec(
     string SkipIfCsv = "",
     string Milestone = "",
     bool Optional = false,
-    bool InteractAll = false);
+    bool InteractAll = false,
+    string DialogOption = "");
 
 public sealed record HtnWorldState(
     string AreaCode,
@@ -25,7 +26,8 @@ public sealed record HtnPrimitiveTask(
     string TargetPattern,
     string LandmarkPattern,
     string Milestone,
-    bool IsTownMaintenance = false);
+    bool IsTownMaintenance = false,
+    string DialogOption = "");
 
 public sealed record HtnPlan(
     IReadOnlyList<HtnPrimitiveTask> Tasks,
@@ -84,7 +86,8 @@ public sealed class HtnMissionPlanner
                 step.Action,
                 step.TargetPattern,
                 step.LandmarkPattern,
-                step.Milestone));
+                step.Milestone,
+                DialogOption: step.DialogOption));
 
             if (!string.IsNullOrWhiteSpace(step.Milestone))
                 simulatedMilestones.Add(step.Milestone);

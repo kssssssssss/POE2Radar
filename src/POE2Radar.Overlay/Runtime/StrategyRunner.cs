@@ -381,7 +381,8 @@ public sealed class StrategyRunner : IDisposable
     }
 
     private bool IsDialogExpectedByMode(ScriptGameSnapshot snap)
-        => _mode is CampaignProfileMode profileMode && profileMode.ExpectsDialog(snap, _storage);
+        => (_mode is CampaignProfileMode profileMode && profileMode.ExpectsDialog(snap, _storage))
+           || (_mode is ReactiveMissionMode reactiveMode && reactiveMode.ExpectsDialog(snap));
 
     private DecisionTrace CreateTrace(
         long tick,

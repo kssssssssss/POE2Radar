@@ -15,9 +15,12 @@ public sealed class ReactiveMissionMode : IBotMode
     private const ushort SpaceVk = 0x20;
     private const ushort Flask1Vk = 0x31;
     private const ushort PortalVk = 0x54;
+    private const float InteractClickRange = 18f;
+    private const float CastSkillRange = 46f;
 
     private readonly IReadOnlyList<MissionStepSpec> _missionSteps;
     private readonly ReactiveAgentKernel _kernel;
+    private readonly HtnMissionPlanner _dialogPlanner = new();
     private readonly AgentBlackboard _blackboard = new();
     private readonly TargetVelocityTracker _velocityTracker = new();
     private readonly IClock _clock;
@@ -46,6 +49,22 @@ public sealed class ReactiveMissionMode : IBotMode
         _lastAreaHash = newArea.Hash;
         _velocityTracker.Clear();
         _blackboard.OnZoneChanged();
+    }
+
+    public bool ExpectsDialog(ScriptGameSnapshot snap)
+    {
+        var area = snap.AreaCode ?? "";
+        var ws = new HtnWorldState(
+            AreaCode: area,
+            InTown: PerceptionProjection.IsTownArea(area),
+            BagFillRatio: snap.InventoryUi is { TotalCells: > 0 } inv ? (float)inv.OccupiedCells / inv.TotalCells : 0f,
+            CompletedMilestones: _blackboard.CompletedMilestones,
+            HasBlockingModal: false,
+            HasVisibleBoss: false);
+        var plan = _dialogPlanner.BuildPlan(ws, _missionSteps);
+        return plan.CurrentTask is { } task
+            && (string.Equals(task.Operator, "TalkTo", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(task.Operator, "SellInTown", StringComparison.OrdinalIgnoreCase));
     }
 
     public ModeActionResult EvaluateTick(
@@ -91,7 +110,9 @@ public sealed class ReactiveMissionMode : IBotMode
         var tickResult = _kernel.Step(frame, costmap, _blackboard, _missionSteps);
         LastTickResult = tickResult;
 
-        var handled = DispatchIntent(tickResult.Intent, snap, world, arbiter, navigator, ct);
+        var handled = DispatchIntent(tickResult.Intent, snap, world, arbiter, navigator, storage, ct);
+        PersistCompletedMilestones(storage);
+
         return new ModeActionResult(
             Handled: handled,
             Band: tickResult.Band.ToString(),
@@ -112,12 +133,22 @@ public sealed class ReactiveMissionMode : IBotMode
         }
     }
 
-    private static bool DispatchIntent(
+    private void PersistCompletedMilestones(ScriptStorage storage)
+    {
+        foreach (var ms in _blackboard.CompletedMilestones)
+        {
+            if (storage.GetState($"mission:{ms}") is not true)
+                storage.SetState($"mission:{ms}", true);
+        }
+    }
+
+    private bool DispatchIntent(
         AgentIntent intent,
         ScriptGameSnapshot snap,
         WorldModel world,
         InputArbiter arbiter,
         NavigatorService navigator,
+        ScriptStorage storage,
         CancellationToken ct)
     {
         switch (intent.Kind)
@@ -149,21 +180,127 @@ public sealed class ReactiveMissionMode : IBotMode
 
             case AgentIntentKind.CastPrimarySkill:
             {
-                var step = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 40f, moveKey: "RMB", targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
-                return step.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
+                var target = FindEntityById(snap, intent.TargetEntityId);
+                if (target is { } enemy)
+                {
+                    var dist = System.Numerics.Vector2.Distance(enemy.Grid, snap.PlayerGrid);
+                    if (dist <= CastSkillRange)
+                    {
+                        var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, enemy);
+                        if (onScreen)
+                            return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Right, 85, InputPriority.Combat, ct);
+                    }
+                }
+                var approach = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 28f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
+                return approach.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
             }
 
             case AgentIntentKind.InteractEntity:
             case AgentIntentKind.TalkNpc:
             case AgentIntentKind.EnterTransition:
             {
-                var step = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 10f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
-                return step.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
+                var target = FindEntityById(snap, intent.TargetEntityId);
+                if (target is { } entity)
+                {
+                    var dist = System.Numerics.Vector2.Distance(entity.Grid, snap.PlayerGrid);
+                    if (dist <= InteractClickRange)
+                    {
+                        var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, entity);
+                        if (onScreen)
+                            return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Left, 45, InputPriority.Objective, ct);
+                    }
+                }
+                var approach = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: InteractClickRange - 4f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
+                return approach.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
+            }
+
+            case AgentIntentKind.SelectDialogOption:
+            {
+                if (snap.NpcDialog is not { IsOpen: true } dlg)
+                    return false;
+
+                if (!string.IsNullOrWhiteSpace(intent.Label) && dlg.Options.Count > 0)
+                {
+                    var opt = FindDialogOption(dlg, intent.Label);
+                    if (opt is { } matched)
+                    {
+                        var (sx, sy) = ComputeDialogOptionScreenCenter(snap, dlg, matched);
+                        arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 45, InputPriority.Dialog, ct);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(intent.Reason))
+                {
+                    _blackboard.CompletedMilestones.Add(intent.Reason);
+                    storage.SetState($"mission:{intent.Reason}", true);
+                }
+
+                arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+                return true;
+            }
+
+            case AgentIntentKind.ExploreFrontier:
+            {
+                if (!string.IsNullOrWhiteSpace(intent.Label) && snap.Landmarks is { Count: > 0 })
+                {
+                    for (int i = 0; i < snap.Landmarks.Count; i++)
+                    {
+                        var lm = snap.Landmarks[i];
+                        if (HtnMissionPlanner.PatternMatches(lm.Name, intent.Label)
+                            || HtnMissionPlanner.PatternMatches(lm.Path, intent.Label))
+                        {
+                            var lmStep = navigator.StepToward(snap, world, arbiter, lm.Center.X, lm.Center.Y, arriveDist: 16f, label: lm.Name, ct: ct);
+                            if (lmStep.Status is NavStepStatus.Moving or NavStepStatus.StuckRecovering)
+                                return true;
+                        }
+                    }
+                }
+                var exp = navigator.ExploreFrontier(snap, world, arbiter, ct: ct);
+                return exp.Status is NavStepStatus.Moving or NavStepStatus.StuckRecovering;
             }
 
             default:
                 return false;
         }
+    }
+
+    private static Poe2Live.EntityDot? FindEntityById(ScriptGameSnapshot snap, uint id)
+    {
+        if (id == 0)
+            return null;
+        for (int i = 0; i < snap.Entities.Count; i++)
+        {
+            if (snap.Entities[i].Id == id)
+                return snap.Entities[i];
+        }
+        return null;
+    }
+
+    private static Poe2Live.UiNode? FindDialogOption(Poe2Live.NpcDialogInfo dlg, string pattern)
+    {
+        Poe2Live.UiNode? fallback = null;
+        for (int i = 0; i < dlg.Options.Count; i++)
+        {
+            var opt = dlg.Options[i];
+            if (!HtnMissionPlanner.PatternMatches(opt.Text, pattern))
+                continue;
+            if (opt.Visible)
+                return opt;
+            fallback ??= opt;
+        }
+        return fallback;
+    }
+
+    private static (int ScreenX, int ScreenY) ComputeDialogOptionScreenCenter(
+        ScriptGameSnapshot snap,
+        Poe2Live.NpcDialogInfo dlg,
+        Poe2Live.UiNode opt)
+    {
+        var scaleX = dlg.CanvasWidth > 0f && snap.WindowWidth > 0 ? snap.WindowWidth / (double)dlg.CanvasWidth : 1.0;
+        var scaleY = dlg.CanvasHeight > 0f && snap.WindowHeight > 0 ? snap.WindowHeight / (double)dlg.CanvasHeight : 1.0;
+        var cx = (opt.X + opt.Width * 0.5) * scaleX;
+        var cy = (opt.Y + opt.Height * 0.5) * scaleY;
+        return (snap.WindowX + (int)Math.Round(cx), snap.WindowY + (int)Math.Round(cy));
     }
 }
 
