@@ -1,0 +1,307 @@
+using System.Numerics;
+using Vector2 = System.Numerics.Vector2;
+using POE2Radar.Core.Combat;
+using POE2Radar.Core.Domain;
+using POE2Radar.Core.Game;
+
+namespace POE2Radar.Core.Agent;
+
+public enum InteractableKind
+{
+    None,
+    QuestOrPoiObject,
+    ValuableChest,
+    CommonChest,
+    FieldQuestNpc,
+    TownNpc,
+    Transition,
+    Waypoint,
+    Checkpoint,
+}
+
+public enum ProjectedHazardKind
+{
+    BurstTelegraph,
+    GroundDegen,
+    Projectile,
+    ChasingActor,
+    BossAction,
+}
+
+public readonly record struct ProjectedInteractable(
+    uint Id,
+    Vector2 Grid,
+    float Distance,
+    InteractableKind Kind,
+    string ShortName,
+    string Metadata,
+    bool IsInteractableNow,
+    Poe2Live.EntityDot Raw);
+
+public readonly record struct ProjectedActor(
+    uint Id,
+    Vector2 Grid,
+    float Distance,
+    int HpCur,
+    int HpMax,
+    bool IsBoss,
+    bool IsTargetable,
+    string ShortName,
+    string Metadata,
+    Poe2Live.EntityActionState? Action);
+
+public readonly record struct ProjectedHazard(
+    uint EntityId,
+    ProjectedHazardKind Kind,
+    GroundHazard Hazard);
+
+public readonly record struct TownUiState(
+    bool IsTownArea,
+    bool IsVendorOpen,
+    bool IsInventoryOpen,
+    bool IsDialogOpen,
+    bool IsProgressionPanelOpen,
+    bool IsStashOrRewardOpen,
+    bool HasBlockingModal)
+{
+    public bool IsStationaryTownUi =>
+        IsTownArea && (IsVendorOpen || IsInventoryOpen || IsDialogOpen || IsProgressionPanelOpen || IsStashOrRewardOpen);
+}
+
+public sealed record AgentFrame(
+    long VirtualMs,
+    bool InGame,
+    string AreaCode,
+    uint AreaHash,
+    Vector2 PlayerGrid,
+    float HpPct,
+    float ManaPct,
+    float EsPct,
+    bool IsDead,
+    int OccupiedBagCells,
+    int TotalBagCells,
+    TownUiState Ui,
+    IReadOnlyList<ProjectedActor> Hostiles,
+    IReadOnlyList<ProjectedActor> Bosses,
+    IReadOnlyList<ProjectedHazard> Hazards,
+    IReadOnlyList<ProjectedInteractable> Interactables,
+    Poe2Live.TerrainData? Terrain)
+{
+    public bool HasActiveBoss => Bosses.Count > 0;
+    public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
+}
+
+public static class PerceptionProjection
+{
+    private static readonly string[] NonInteractableDecorKeywords =
+    [
+        "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
+        "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
+        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
+        "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
+        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
+        "SummonAllyVarek", "VarekCrafting",
+        "RitualRuneObject", "RitualRuneLight", "BloodPool", "BossRitualForceField", "ForceField"
+    ];
+
+    private static readonly string[] QuestObjectKeywords =
+    [
+        "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
+        "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
+        "Supply", "Supplies", "Cache", "Strongbox", "Smuggler", "Treasure",
+        "CorpseTree", "TreeOfSouls", "NailStake", "Shrine", "Altar", "Obelisk",
+        "RustKingInert", "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
+    ];
+
+    private static readonly string[] ValuableChestKeywords =
+    [
+        "Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash",
+        "Casket", "Coffer", "Armour", "Weapon", "Basket", "Urn", "Barrel",
+        "Corpse", "Stump", "Sarcophagus"
+    ];
+
+    public static bool IsTownArea(string? areaCode)
+        => !string.IsNullOrEmpty(areaCode) && areaCode.Contains("_town", StringComparison.OrdinalIgnoreCase);
+
+    public static TownUiState ProjectTownUi(
+        string? areaCode,
+        Poe2Live.InventoryUiInfo? inventoryUi,
+        Poe2Live.NpcDialogInfo? npcDialog,
+        Poe2Live.ProgressionUiInfo? progressionUi,
+        Poe2Live.ModalOverlayInfo? modalOverlay)
+    {
+        var inTown = IsTownArea(areaCode);
+        var vendorOpen = inventoryUi is { IsVendorWindowOpen: true };
+        var invOpen = inventoryUi is { IsInventoryOpen: true };
+        var dialogOpen = npcDialog is { IsOpen: true };
+        var progOpen = progressionUi is { IsPassiveTreeOpen: true } or { IsSkillsPanelOpen: true } or { IsGemCutPanelOpen: true };
+        var stashOrReward = modalOverlay is { IsOpen: true, Kind: "Stash" or "QuestReward" };
+        var blockingModal = modalOverlay is { IsOpen: true } && !stashOrReward;
+        return new TownUiState(inTown, vendorOpen, invOpen, dialogOpen, progOpen, stashOrReward, blockingModal);
+    }
+
+    public static InteractableKind ClassifyInteractable(Poe2Live.EntityDot e, string? areaCode, out bool isInteractableNow)
+    {
+        isInteractableNow = e.HasTargetableComponent && e.IsTargetable && !e.Opened && !e.IsLocked && !e.IconComplete;
+        if (!isInteractableNow)
+            return InteractableKind.None;
+
+        var meta = e.Metadata ?? "";
+        if (e.Category == Poe2Live.EntityCategory.Transition)
+            return InteractableKind.Transition;
+
+        if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player or Poe2Live.EntityCategory.Loot)
+            return InteractableKind.None;
+
+        if (meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Waypoint;
+        if (meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase))
+            return InteractableKind.Checkpoint;
+
+        if (ContainsAny(meta, NonInteractableDecorKeywords))
+        {
+            isInteractableNow = false;
+            return InteractableKind.None;
+        }
+
+        if (e.Category == Poe2Live.EntityCategory.Npc)
+        {
+            var isFieldQuestNpc = e.HasQuestMarker || (e.Poi && !e.IconComplete) || !IsTownArea(areaCode);
+            return isFieldQuestNpc ? InteractableKind.FieldQuestNpc : InteractableKind.TownNpc;
+        }
+
+        var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other && e.Poi;
+        var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Other
+            && ContainsAny(meta, QuestObjectKeywords);
+        if (isPoiObject || isNamedQuestObj)
+            return InteractableKind.QuestOrPoiObject;
+
+        if (e.Category == Poe2Live.EntityCategory.Chest)
+        {
+            var isValuable = e.Poi || e.IsLarge
+                || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
+                || ContainsAny(meta, ValuableChestKeywords);
+            return isValuable ? InteractableKind.ValuableChest : InteractableKind.CommonChest;
+        }
+
+        return InteractableKind.None;
+    }
+
+    public static AgentFrame Project(
+        long virtualMs,
+        bool inGame,
+        string? areaCode,
+        uint areaHash,
+        Vector2 playerGrid,
+        Poe2Live.Vitals? vitals,
+        IReadOnlyList<Poe2Live.EntityDot> entities,
+        Poe2Live.TerrainData? terrain = null,
+        TargetVelocityTracker? velocityTracker = null,
+        float latencyMs = 120f,
+        Poe2Live.InventoryUiInfo? inventoryUi = null,
+        Poe2Live.NpcDialogInfo? npcDialog = null,
+        Poe2Live.ProgressionUiInfo? progressionUi = null,
+        Poe2Live.ModalOverlayInfo? modalOverlay = null)
+    {
+        var safeArea = areaCode ?? "";
+        var ui = ProjectTownUi(safeArea, inventoryUi, npcDialog, progressionUi, modalOverlay);
+
+        var hostiles = new List<ProjectedActor>(16);
+        var bosses = new List<ProjectedActor>(2);
+        var interactables = new List<ProjectedInteractable>(16);
+        var rawHazards = new List<GroundHazard>(16);
+
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            var dist = Vector2.Distance(e.Grid, playerGrid);
+
+            if (e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && !e.IsFriendly)
+            {
+                var isBoss = e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique;
+                var actor = new ProjectedActor(
+                    e.Id, e.Grid, dist, e.HpCur, e.HpMax, isBoss, e.IsTargetable,
+                    ExtractShortName(e.Metadata), e.Metadata ?? "", e.Action);
+                if (isBoss)
+                    bosses.Add(actor);
+                if (e.IsTargetable && !WorldModel.IsBossHazardMonster(e, out _, out _))
+                    hostiles.Add(actor);
+            }
+
+            if (WorldModel.TryClassifyGroundHazard(e, out var radius, out var weight))
+            {
+                rawHazards.Add(new GroundHazard(
+                    e.Id, e.Metadata ?? "", ExtractShortName(e.Metadata), e.Grid, radius, weight, dist));
+            }
+
+            var kind = ClassifyInteractable(e, safeArea, out var interactableNow);
+            if (interactableNow && kind != InteractableKind.None)
+            {
+                interactables.Add(new ProjectedInteractable(
+                    e.Id, e.Grid, dist, kind, ExtractShortName(e.Metadata), e.Metadata ?? "", true, e));
+            }
+        }
+
+        var synthesized = WorldModel.SynthesizeActionAndVelocityHazards(
+            rawHazards, entities, playerGrid, velocityTracker, latencyMs);
+        var hazards = new List<ProjectedHazard>(synthesized.Count);
+        for (int i = 0; i < synthesized.Count; i++)
+        {
+            var h = synthesized[i];
+            hazards.Add(new ProjectedHazard(h.EntityId, ClassifyHazardKind(h), h));
+        }
+
+        return new AgentFrame(
+            VirtualMs: virtualMs,
+            InGame: inGame,
+            AreaCode: safeArea,
+            AreaHash: areaHash,
+            PlayerGrid: playerGrid,
+            HpPct: vitals?.HpPct ?? 100f,
+            ManaPct: vitals?.ManaPct ?? 100f,
+            EsPct: vitals?.EsPct ?? 0f,
+            IsDead: vitals?.IsDead ?? false,
+            OccupiedBagCells: inventoryUi?.OccupiedCells ?? 0,
+            TotalBagCells: inventoryUi?.TotalCells ?? 60,
+            Ui: ui,
+            Hostiles: hostiles,
+            Bosses: bosses,
+            Hazards: hazards,
+            Interactables: interactables,
+            Terrain: terrain);
+    }
+
+    private static ProjectedHazardKind ClassifyHazardKind(GroundHazard h)
+    {
+        if (h.IsFromActorAction)
+            return ProjectedHazardKind.BossAction;
+        if (WorldModel.IsChasingHazardMetadata(h.Metadata))
+            return ProjectedHazardKind.ChasingActor;
+        if (h.Shape == HazardShapeKind.Line || h.Velocity.LengthSquared() >= 36f
+            || h.Metadata.Contains("Projectile", StringComparison.OrdinalIgnoreCase)
+            || h.Metadata.Contains("Proj", StringComparison.OrdinalIgnoreCase))
+            return ProjectedHazardKind.Projectile;
+        if (h.ThreatWeight >= 3.0f || h.TimeToImpactMs <= 300f)
+            return ProjectedHazardKind.BurstTelegraph;
+        return ProjectedHazardKind.GroundDegen;
+    }
+
+    private static bool ContainsAny(string text, string[] keywords)
+    {
+        for (int i = 0; i < keywords.Length; i++)
+        {
+            if (text.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string ExtractShortName(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return "";
+        var slash = meta.LastIndexOf('/');
+        var name = slash >= 0 ? meta[(slash + 1)..] : meta;
+        var at = name.IndexOf('@');
+        return at >= 0 ? name[..at] : name;
+    }
+}

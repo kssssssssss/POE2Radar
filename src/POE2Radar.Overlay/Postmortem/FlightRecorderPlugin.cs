@@ -740,12 +740,8 @@ public sealed class FlightRecorderService
                 }
             }
 
-            var isTownArea = areaCode.Contains("_town", StringComparison.OrdinalIgnoreCase);
-            var isStationaryTownUi = isTownArea && (
-                snap.InventoryUi is { IsVendorWindowOpen: true } or { IsInventoryOpen: true }
-                || snap.NpcDialog is { IsOpen: true }
-                || snap.ProgressionUi is { IsPassiveTreeOpen: true } or { IsSkillsPanelOpen: true } or { IsGemCutPanelOpen: true }
-                || snap.ModalOverlay is { IsOpen: true, Kind: "Stash" or "QuestReward" });
+            var townUi = POE2Radar.Core.Agent.PerceptionProjection.ProjectTownUi(
+                areaCode, snap.InventoryUi, snap.NpcDialog, snap.ProgressionUi, snap.ModalOverlay);
 
             watchdogEvidence = Watchdog.Observe(
                 virtualMs: virtualMs,
@@ -758,7 +754,7 @@ public sealed class FlightRecorderService
                 scriptLine: status?.CurrentLine ?? 0,
                 activeQuestCount: activeQuestCount,
                 combatDamageProgress: combatDamageProgress,
-                stationaryUiActive: isStationaryTownUi);
+                stationaryUiActive: townUi.IsStationaryTownUi);
 
             var forced = deathTriggered || faultTriggered || watchdogEvidence is { Triggered: true };
             if (!forced

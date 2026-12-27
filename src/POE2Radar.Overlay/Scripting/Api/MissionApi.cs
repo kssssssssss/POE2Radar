@@ -63,26 +63,6 @@ public sealed class MissionApi
     private DateTime _lastAutoSellUtc = DateTime.MinValue;
     private DateTime _autoSellBlockedUntilUtc = DateTime.MinValue;
 
-    private static readonly string[] EnRouteExcludeKeywords =
-    [
-        "Checkpoint", "Waypoint", "Portal", "Stash", "HealingWell",
-        "AreaTransition", "Blocker", "Bench", "ZombieCorpse", "Decoration",
-        "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
-        "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
-        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
-        "SummonAllyVarek", "VarekCrafting",
-        "RitualRuneObject", "RitualRuneLight", "BloodPool", "BossRitualForceField", "ForceField"
-    ];
-
-    private static readonly string[] EnRouteQuestObjectKeywords =
-    [
-        "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
-        "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
-        "Supply", "Supplies", "Cache", "Strongbox", "Smuggler", "Treasure",
-        "CorpseTree", "TreeOfSouls", "NailStake", "Shrine", "Altar", "Obelisk",
-        "RustKingInert", "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
-    ];
-
     private static readonly string[] SellProtectedItemKeywords =
     [
         "Quest", "任務", "任务", "Lute", "魯特琴", "鲁特琴", "Tools", "工具",
@@ -5025,41 +5005,32 @@ public sealed class MissionApi
         for (int i = 0; i < s.Entities.Count; i++)
         {
             var e = s.Entities[i];
-            if (!e.HasTargetableComponent || !e.IsTargetable || e.Opened || e.IsLocked || e.IconComplete) continue;
             if (attemptedIds.Contains(e.Id)) continue;
-            if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player
-                or Poe2Live.EntityCategory.Transition or Poe2Live.EntityCategory.Loot)
-                continue;
 
-            var meta = e.Metadata ?? "";
-            if (ContainsAnyKeyword(meta, EnRouteExcludeKeywords))
-                continue;
-
-            var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other
-                && e.Poi && !e.IconComplete;
-            var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Other
-                && ContainsAnyKeyword(meta, EnRouteQuestObjectKeywords);
-            var isValuableChest = e.Category == Poe2Live.EntityCategory.Chest
-                && (e.Poi || e.IsLarge
-                    || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
-                    || ContainsAnyKeyword(meta, ["Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash", "Casket", "Coffer", "Armour", "Weapon", "Basket", "Urn", "Barrel", "Corpse", "Stump", "Sarcophagus"]));
-            var isNearbyCommonChest = e.Category == Poe2Live.EntityCategory.Chest && !isValuableChest;
-            var isFieldQuestNpc = e.Category == Poe2Live.EntityCategory.Npc
-                && (e.HasQuestMarker || (e.Poi && !e.IconComplete) || !(s.AreaCode ?? "").Contains("_town", StringComparison.OrdinalIgnoreCase));
-
-            if (!isPoiObject && !isNamedQuestObj && !isValuableChest && !isNearbyCommonChest && !isFieldQuestNpc)
+            var kind = POE2Radar.Core.Agent.PerceptionProjection.ClassifyInteractable(e, s.AreaCode, out var interactableNow);
+            if (!interactableNow || kind is POE2Radar.Core.Agent.InteractableKind.None
+                or POE2Radar.Core.Agent.InteractableKind.TownNpc
+                or POE2Radar.Core.Agent.InteractableKind.Transition
+                or POE2Radar.Core.Agent.InteractableKind.Waypoint
+                or POE2Radar.Core.Agent.InteractableKind.Checkpoint)
                 continue;
 
             var dist = (e.Grid - s.PlayerGrid).Length();
-            // High-priority quest/boss-trigger objects (e.g. G1_5 Rust Obelisk QuestChestBase, Ritual Altars,
-            // Corpse Tree stakes) are often 70-160 cells from the arena checkpoint; scan across full live AOI!
-            var effectiveMaxDist = (isPoiObject || isNamedQuestObj) ? Math.Max(maxDist, 180.0)
-                : (isFieldQuestNpc ? Math.Max(maxDist, 90.0)
-                : (isNearbyCommonChest ? Math.Min(maxDist, 32.0) : Math.Max(maxDist, 52.0)));
+            var effectiveMaxDist = kind switch
+            {
+                POE2Radar.Core.Agent.InteractableKind.QuestOrPoiObject => Math.Max(maxDist, 180.0),
+                POE2Radar.Core.Agent.InteractableKind.FieldQuestNpc => Math.Max(maxDist, 90.0),
+                POE2Radar.Core.Agent.InteractableKind.CommonChest => Math.Min(maxDist, 32.0),
+                _ => Math.Max(maxDist, 52.0),
+            };
             if (dist > effectiveMaxDist) continue;
 
-            // Prioritize quest/POI doors & objects (PrisonerCartDoor) over generic chests
-            var prioBonus = (isNamedQuestObj || isPoiObject) ? -18.0 : (isFieldQuestNpc ? -10.0 : 0.0);
+            var prioBonus = kind switch
+            {
+                POE2Radar.Core.Agent.InteractableKind.QuestOrPoiObject => -18.0,
+                POE2Radar.Core.Agent.InteractableKind.FieldQuestNpc => -10.0,
+                _ => 0.0,
+            };
             var score = dist + prioBonus;
             if (score < bestScore)
             {
