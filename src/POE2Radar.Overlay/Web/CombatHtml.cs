@@ -131,9 +131,42 @@ h1{font-size:19px;color:#ff9e7d}
       <div class="checks">
         <label><input type="checkbox" id="pr_enabled"> 启用自动成长联动</label>
         <label><input type="checkbox" id="pr_skills"> 升级自动同步技能循环（零耗蓝兜底禁绑 LMB）</label>
-        <label><input type="checkbox" id="pr_passives"> 按构筑天赋树顺序自动加点引导</label>
-        <label><input type="checkbox" id="pr_equip"> 自动评估候选装备收益（检查属性需求与抗性安全）</label>
+        <label><input type="checkbox" id="pr_passives" onchange="syncProgAutoCheck('pr_passives','a_passives')"> 按构筑天赋树顺序自动加点引导</label>
+        <label><input type="checkbox" id="pr_equip" onchange="syncProgAutoCheck('pr_equip','a_equip')"> 自动评估候选装备收益（检查属性需求与抗性安全）</label>
         <label><input type="checkbox" id="pr_demoMode"> <span data-i18n="chk_demo_mode">仅演示模式（Demo Mode：使用示例角色与示例背包装备预览）</span></label>
+      </div>
+
+      <h3 data-i18n="sec_auto">4. 战斗引擎可选自动化功能（勾选即刻生效）</h3>
+      <div class="checks">
+        <label><input type="checkbox" id="a_townFullBag" onchange="onAutoOptionChanged()"> <span data-i18n="chk_town_fullbag">满包自动开传送门回城</span></label>
+        <label><input type="checkbox" id="a_sellTown" onchange="onAutoOptionChanged()"> <span data-i18n="chk_sell_town">回城自动前往商人卖装</span></label>
+        <label><input type="checkbox" id="a_disenchantTown" onchange="onAutoOptionChanged()"> <span data-i18n="chk_disenchant_town">回城优先自动分解蓝/黄装</span></label>
+        <label><input type="checkbox" id="a_openChests" onchange="onAutoOptionChanged()"> <span data-i18n="chk_open_chests">自动开启附近安全宝箱</span></label>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="a_passives" onchange="syncProgAutoCheck('a_passives','pr_passives')"> <span data-i18n="chk_auto_passives">自动加天赋树技能点</span></label>
+        <label><input type="checkbox" id="a_equip" onchange="syncProgAutoCheck('a_equip','pr_equip')"> <span data-i18n="chk_auto_equip">自动穿戴升级装备</span></label>
+        <label><input type="checkbox" id="a_cutGems" onchange="onAutoOptionChanged()"> <span data-i18n="chk_cut_gems">自动切割技能/辅助/精魂宝石并装备绑定</span></label>
+        <label><input type="checkbox" id="a_consumables" onchange="onAutoOptionChanged()"> <span data-i18n="chk_consumables">自动使用永久属性任务奖励（宝石花颅骨/专精之书/狼首等）</span></label>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="a_lootEnabled" onchange="onAutoOptionChanged()"> <b data-i18n="chk_auto_loot">启用自动拾取</b></label>
+        <label><input type="checkbox" id="a_lootQuest" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_quest">任务物品</span></label>
+        <label><input type="checkbox" id="a_lootCurrency" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_currency">通货</span></label>
+        <label><input type="checkbox" id="a_lootGems" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_gems">宝石</span></label>
+        <label><input type="checkbox" id="a_lootGold" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_gold">金币</span></label>
+        <label><input type="checkbox" id="a_lootEquip" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_equip">装备</span></label>
+        <label><input type="checkbox" id="a_lootFlasks" onchange="onAutoOptionChanged()"> <span data-i18n="chk_loot_flasks">药剂/护符</span></label>
+      </div>
+      <div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:6px">
+        <div class="field">
+          <label data-i18n="lbl_loot_wl">自定义拾取白名单（逗号或换行分隔，命中即强制拾取）</label>
+          <textarea id="a_lootWhitelist" rows="2" placeholder="Exalted Orb, Divine Orb, 崇高石, 寶石花顱骨" onchange="onAutoOptionChanged()"></textarea>
+        </div>
+        <div class="field">
+          <label data-i18n="lbl_loot_bl">自定义拾取黑名单（逗号或换行分隔，命中即跳过不捡）</label>
+          <textarea id="a_lootBlacklist" rows="2" placeholder="Scroll of Wisdom, 知識卷軸, Iron Ring" onchange="onAutoOptionChanged()"></textarea>
+        </div>
       </div>
 
       <div class="row">
@@ -179,7 +212,17 @@ const I18N = {
     btn_del: '删除自定义配置', plugin_ed_hdr: '自定义战斗插件编辑器 (JS 沙箱热重载)',
     btn_save_plugin: '保存并校验插件', btn_test_plugin: '▶ 沙箱试运行插件', btn_del_plugin: '删除插件',
     mode_manual: '🔒 手动锁定 (ManualLocked)', mode_auto: '🤖 构筑自动推荐 (AutoRecommend)',
-    chk_demo_mode: '仅演示模式（Demo Mode：显式使用示例角色与背包预览，关闭则仅用真实/导入状态）'
+    chk_demo_mode: '仅演示模式（Demo Mode：显式使用示例角色与背包预览，关闭则仅用真实/导入状态）',
+    sec_auto: '4. 战斗引擎可选自动化功能（勾选即刻生效）',
+    chk_town_fullbag: '满包自动开传送门回城', chk_sell_town: '回城自动前往商人卖装',
+    chk_disenchant_town: '回城优先自动分解蓝/黄装', chk_open_chests: '自动开启附近安全宝箱',
+    chk_auto_passives: '自动加天赋树技能点', chk_auto_equip: '自动穿戴升级装备',
+    chk_cut_gems: '自动切割技能/辅助/精魂宝石并装备绑定',
+    chk_consumables: '自动使用永久属性任务奖励（宝石花颅骨/专精之书/狼首等）',
+    chk_auto_loot: '启用自动拾取', chk_loot_quest: '任务物品', chk_loot_currency: '通货',
+    chk_loot_gems: '宝石', chk_loot_gold: '金币', chk_loot_equip: '装备', chk_loot_flasks: '药剂/护符',
+    lbl_loot_wl: '自定义拾取白名单（逗号或换行分隔，命中即强制拾取）',
+    lbl_loot_bl: '自定义拾取黑名单（逗号或换行分隔，命中即跳过不捡）'
   },
   en: {
     title: '⚔ Combat Module · Class Strategies / Custom Plugins / Smart Flask / Auto-Progression',
@@ -191,7 +234,17 @@ const I18N = {
     btn_del: 'Delete Custom', plugin_ed_hdr: 'Custom Combat Plugin Editor (Sandboxed JS)',
     btn_save_plugin: 'Save & Validate', btn_test_plugin: '▶ Test Plugin in Sandbox', btn_del_plugin: 'Delete Plugin',
     mode_manual: '🔒 Manual Lock (ManualLocked)', mode_auto: '🤖 Build Auto-Recommend (AutoRecommend)',
-    chk_demo_mode: 'Explicit Demo Mode (use sample gear preview; off = real/imported state only)'
+    chk_demo_mode: 'Explicit Demo Mode (use sample gear preview; off = real/imported state only)',
+    sec_auto: '4. Combat Engine Optional Automations (Live Next Tick)',
+    chk_town_fullbag: 'Auto Town Portal on Full Bag', chk_sell_town: 'Auto Vendor Sell in Town',
+    chk_disenchant_town: 'Auto Disenchant Magic/Rare in Town', chk_open_chests: 'Auto Open Nearby Safe Chests',
+    chk_auto_passives: 'Auto Allocate Passive Points', chk_auto_equip: 'Auto Equip Gear Upgrades',
+    chk_cut_gems: 'Auto Cut & Equip/Bind Skill/Support/Spirit Gems',
+    chk_consumables: 'Auto Use Permanent Stat Quest Rewards (Gembloom Skull / Books / etc.)',
+    chk_auto_loot: 'Enable Auto Loot', chk_loot_quest: 'Quest Items', chk_loot_currency: 'Currency',
+    chk_loot_gems: 'Gems', chk_loot_gold: 'Gold', chk_loot_equip: 'Equipment', chk_loot_flasks: 'Flasks/Charms',
+    lbl_loot_wl: 'Loot Whitelist (comma/newline separated, always pick up)',
+    lbl_loot_bl: 'Loot Blacklist (comma/newline separated, always skip)'
   }
 };
 
@@ -335,11 +388,102 @@ function selectProfile(p) {
   document.getElementById('pr_skills').checked = !!p.progression.autoSyncSkillsOnLevelUp;
   document.getElementById('pr_passives').checked = !!p.progression.autoAllocatePassives;
   document.getElementById('pr_equip').checked = !!p.progression.autoEquipUpgrades;
+  const a = p.automation || {};
+  document.getElementById('a_townFullBag').checked = a.autoTownOnFullBag !== false;
+  document.getElementById('a_sellTown').checked = a.autoSellInTown !== false;
+  document.getElementById('a_disenchantTown').checked = a.autoDisenchantInTown !== false;
+  document.getElementById('a_openChests').checked = a.autoOpenChests !== false;
+  document.getElementById('a_passives').checked = !!p.progression.autoAllocatePassives;
+  document.getElementById('a_equip').checked = !!p.progression.autoEquipUpgrades;
+  document.getElementById('a_cutGems').checked = a.autoCutAndEquipGems !== false;
+  document.getElementById('a_consumables').checked = a.autoUseConsumableRewards !== false;
+  document.getElementById('a_lootEnabled').checked = a.autoLootEnabled !== false;
+  document.getElementById('a_lootQuest').checked = a.lootQuestItems !== false;
+  document.getElementById('a_lootCurrency').checked = a.lootCurrency !== false;
+  document.getElementById('a_lootGems').checked = a.lootGems !== false;
+  document.getElementById('a_lootGold').checked = a.lootGold !== false;
+  document.getElementById('a_lootEquip').checked = a.lootEquipment !== false;
+  document.getElementById('a_lootFlasks').checked = a.lootFlasks !== false;
+  document.getElementById('a_lootWhitelist').value = Array.isArray(a.lootWhitelist) ? a.lootWhitelist.join(', ') : '';
+  document.getElementById('a_lootBlacklist').value = Array.isArray(a.lootBlacklist) ? a.lootBlacklist.join(', ') : '';
   renderProfileList();
 }
 
+function parseLootTokens(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw || '').split(/[\r\n,，;；]+/)) {
+    const s = part.trim();
+    if (!s) continue;
+    const key = s.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); out.push(s); }
+  }
+  return out;
+}
+
+function syncProgAutoCheck(srcId, dstId) {
+  const src = document.getElementById(srcId);
+  const dst = document.getElementById(dstId);
+  if (src && dst) dst.checked = src.checked;
+  onAutoOptionChanged();
+}
+
+function collectAutomationPayload() {
+  return {
+    autoTownOnFullBag: document.getElementById('a_townFullBag').checked,
+    autoSellInTown: document.getElementById('a_sellTown').checked,
+    autoDisenchantInTown: document.getElementById('a_disenchantTown').checked,
+    autoOpenChests: document.getElementById('a_openChests').checked,
+    autoAllocatePassives: document.getElementById('a_passives').checked,
+    autoEquipUpgrades: document.getElementById('a_equip').checked,
+    autoCutAndEquipGems: document.getElementById('a_cutGems').checked,
+    autoUseConsumableRewards: document.getElementById('a_consumables').checked,
+    autoLootEnabled: document.getElementById('a_lootEnabled').checked,
+    lootQuestItems: document.getElementById('a_lootQuest').checked,
+    lootCurrency: document.getElementById('a_lootCurrency').checked,
+    lootGems: document.getElementById('a_lootGems').checked,
+    lootGold: document.getElementById('a_lootGold').checked,
+    lootEquipment: document.getElementById('a_lootEquip').checked,
+    lootFlasks: document.getElementById('a_lootFlasks').checked,
+    lootWhitelist: parseLootTokens(document.getElementById('a_lootWhitelist').value),
+    lootBlacklist: parseLootTokens(document.getElementById('a_lootBlacklist').value)
+  };
+}
+
+async function onAutoOptionChanged() {
+  if (!selectedProfile || selectedProfile.id !== activeId) return;
+  const payload = collectAutomationPayload();
+  const r = await api('/api/combat/automation', payload);
+  if (r && r.ok) {
+    configMeta.configVersion = r.configVersion || configMeta.configVersion;
+    selectedProfile.automation = {
+      autoTownOnFullBag: r.autoTownOnFullBag,
+      autoSellInTown: r.autoSellInTown,
+      autoDisenchantInTown: r.autoDisenchantInTown,
+      autoOpenChests: r.autoOpenChests,
+      autoCutAndEquipGems: r.autoCutAndEquipGems,
+      autoUseConsumableRewards: r.autoUseConsumableRewards,
+      autoLootEnabled: r.autoLootEnabled,
+      lootQuestItems: r.lootQuestItems,
+      lootCurrency: r.lootCurrency,
+      lootGems: r.lootGems,
+      lootGold: r.lootGold,
+      lootEquipment: r.lootEquipment,
+      lootFlasks: r.lootFlasks,
+      lootWhitelist: r.lootWhitelist || [],
+      lootBlacklist: r.lootBlacklist || []
+    };
+    selectedProfile.progression.autoAllocatePassives = r.autoAllocatePassives;
+    selectedProfile.progression.autoEquipUpgrades = r.autoEquipUpgrades;
+    const idx = profiles.findIndex(x => x.id === selectedProfile.id);
+    if (idx >= 0) profiles[idx] = JSON.parse(JSON.stringify(selectedProfile));
+    renderEffectiveBanner();
+    toast(lang === 'zh' ? ('自动化选项已即刻生效 (v' + configMeta.configVersion + ')') : ('Automation updated live (v' + configMeta.configVersion + ')'));
+  }
+}
+
 function collectProfile() {
-  const base = selectedProfile ? JSON.parse(JSON.stringify(selectedProfile)) : { range: {}, evasion: {}, flasks: {}, progression: {}, rotation: [] };
+  const base = selectedProfile ? JSON.parse(JSON.stringify(selectedProfile)) : { range: {}, evasion: {}, flasks: {}, progression: {}, automation: {}, rotation: [] };
   base.id = document.getElementById('p_id').value.trim() || 'custom_profile';
   base.name = base.name || base.id;
   base.nameZh = document.getElementById('p_nameZh').value.trim() || base.name;
@@ -367,8 +511,25 @@ function collectProfile() {
   base.flasks.combatOnly = document.getElementById('f_combatOnly').checked;
   base.progression.enabled = document.getElementById('pr_enabled').checked;
   base.progression.autoSyncSkillsOnLevelUp = document.getElementById('pr_skills').checked;
-  base.progression.autoAllocatePassives = document.getElementById('pr_passives').checked;
-  base.progression.autoEquipUpgrades = document.getElementById('pr_equip').checked;
+  base.progression.autoAllocatePassives = document.getElementById('a_passives').checked;
+  base.progression.autoEquipUpgrades = document.getElementById('a_equip').checked;
+  base.automation = {
+    autoTownOnFullBag: document.getElementById('a_townFullBag').checked,
+    autoSellInTown: document.getElementById('a_sellTown').checked,
+    autoDisenchantInTown: document.getElementById('a_disenchantTown').checked,
+    autoOpenChests: document.getElementById('a_openChests').checked,
+    autoCutAndEquipGems: document.getElementById('a_cutGems').checked,
+    autoUseConsumableRewards: document.getElementById('a_consumables').checked,
+    autoLootEnabled: document.getElementById('a_lootEnabled').checked,
+    lootQuestItems: document.getElementById('a_lootQuest').checked,
+    lootCurrency: document.getElementById('a_lootCurrency').checked,
+    lootGems: document.getElementById('a_lootGems').checked,
+    lootGold: document.getElementById('a_lootGold').checked,
+    lootEquipment: document.getElementById('a_lootEquip').checked,
+    lootFlasks: document.getElementById('a_lootFlasks').checked,
+    lootWhitelist: parseLootTokens(document.getElementById('a_lootWhitelist').value),
+    lootBlacklist: parseLootTokens(document.getElementById('a_lootBlacklist').value)
+  };
   return base;
 }
 

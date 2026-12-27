@@ -528,6 +528,39 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
           </label>
           <span id="progPluginStatus" style="color:#9cf;font-family:Consolas,monospace">-</span>
         </div>
+        <div id="combatAutoPanel" style="margin-top:8px;padding-top:8px;border-top:1px solid #2b2b3d;font-size:11px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <strong style="color:#ffd08a" data-i18n="ca_title">⚙ 战斗引擎可选自动化（勾选即刻生效）</strong>
+            <span id="caMeta" style="color:#8ea6c8;font-family:Consolas,monospace"></span>
+            <span class="saved" id="caSaved" data-i18n="msg_saved">已保存！</span>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:5px;color:#dce5f5">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_townFullBag" checked onchange="saveCombatAutomation()"><span data-i18n="ca_town_fullbag">满包回城</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_sellTown" checked onchange="saveCombatAutomation()"><span data-i18n="ca_sell_town">回城卖装</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_disenchantTown" checked onchange="saveCombatAutomation()"><span data-i18n="ca_disenchant_town">回城分解蓝/黄装</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_openChests" checked onchange="saveCombatAutomation()"><span data-i18n="ca_open_chests">自动开安全宝箱</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_passives" checked onchange="saveCombatAutomation()"><span data-i18n="ca_passives">自动加天赋</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_equip" checked onchange="saveCombatAutomation()"><span data-i18n="ca_equip">自动换装</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_cutGems" checked onchange="saveCombatAutomation()"><span data-i18n="ca_cut_gems">自动切宝石/绑定</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_consumables" checked onchange="saveCombatAutomation()"><span data-i18n="ca_consumables">自动用属性奖励品</span></label>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px;color:#cfe2ff">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootEnabled" checked onchange="saveCombatAutomation()"><b data-i18n="ca_loot_enabled">自动拾取</b></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootQuest" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_quest">任务物品</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootCurrency" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_currency">通货</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootGems" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_gems">宝石</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootGold" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_gold">金币</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootEquip" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_equip">装备</span></label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="ca_lootFlasks" checked onchange="saveCombatAutomation()"><span data-i18n="ca_loot_flasks">药剂/护符</span></label>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <label style="color:#8ff5b0" data-i18n="ca_wl_lbl">白名单:</label>
+            <input type="text" id="ca_whitelist" data-i18n-ph="ca_wl_ph" placeholder="逗号分隔，命中强制拾取 (如 崇高石, Divine)" style="flex:1;min-width:170px;font-size:11px" onchange="saveCombatAutomation()">
+            <label style="color:#ff9b9b" data-i18n="ca_bl_lbl">黑名单:</label>
+            <input type="text" id="ca_blacklist" data-i18n-ph="ca_bl_ph" placeholder="逗号分隔，命中跳过 (如 知識卷軸, Iron Ring)" style="flex:1;min-width:170px;font-size:11px" onchange="saveCombatAutomation()">
+            <button class="btn btn-save" style="padding:2px 10px;font-size:11px" data-i18n="ca_save_lists" onclick="saveCombatAutomation()">保存名单</button>
+          </div>
+        </div>
       </div>
 
       <div class="dbg-card" style="margin-top:8px">
@@ -1198,6 +1231,14 @@ const I18N={
     cap_bg_kb:'后台按键',cap_bg_mouse:'后台鼠标',
     remote_ok:'Worker 在线',remote_err:'Worker 未连通',
     prog_plugin_lbl:'自动成长插件 (天赋/装备/技能)',prog_plugin_on:'已启用',prog_plugin_off:'已关闭',
+    ca_title:'⚙ 战斗引擎可选自动化（勾选即刻生效）',
+    ca_town_fullbag:'满包回城',ca_sell_town:'回城卖装',ca_disenchant_town:'回城分解蓝/黄装',
+    ca_open_chests:'自动开安全宝箱',ca_passives:'自动加天赋',ca_equip:'自动换装',
+    ca_cut_gems:'自动切宝石/绑定',ca_consumables:'自动用属性奖励品',
+    ca_loot_enabled:'自动拾取',ca_loot_quest:'任务物品',ca_loot_currency:'通货',
+    ca_loot_gems:'宝石',ca_loot_gold:'金币',ca_loot_equip:'装备',ca_loot_flasks:'药剂/护符',
+    ca_wl_lbl:'白名单:',ca_wl_ph:'逗号分隔，命中强制拾取 (如 崇高石, Divine)',
+    ca_bl_lbl:'黑名单:',ca_bl_ph:'逗号分隔，命中跳过 (如 知識卷軸, Iron Ring)',ca_save_lists:'保存名单',
     tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',tab_modes_runs:'🧭 模式与方案 ↗',tab_combat_module:'⚔ 战斗模块 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
     build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
     build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
@@ -1375,6 +1416,14 @@ const I18N={
     cap_bg_kb:'BG Keyboard',cap_bg_mouse:'BG Mouse',
     remote_ok:'Worker Online',remote_err:'Worker Unreachable',
     prog_plugin_lbl:'Auto-Progression Plugin (Passives/Gear/Skills)',prog_plugin_on:'ON',prog_plugin_off:'OFF',
+    ca_title:'⚙ Combat Engine Automations (Live Next Tick)',
+    ca_town_fullbag:'Full-Bag TP',ca_sell_town:'Town Sell',ca_disenchant_town:'Disenchant Magic/Rare',
+    ca_open_chests:'Open Chests',ca_passives:'Auto Passives',ca_equip:'Auto Equip',
+    ca_cut_gems:'Cut/Bind Gems',ca_consumables:'Use Stat Rewards',
+    ca_loot_enabled:'Auto Loot',ca_loot_quest:'Quest',ca_loot_currency:'Currency',
+    ca_loot_gems:'Gems',ca_loot_gold:'Gold',ca_loot_equip:'Equipment',ca_loot_flasks:'Flasks',
+    ca_wl_lbl:'Whitelist:',ca_wl_ph:'Comma-separated always-pickup names',
+    ca_bl_lbl:'Blacklist:',ca_bl_ph:'Comma-separated always-skip names',ca_save_lists:'Save Lists',
     tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',tab_modes_runs:'🧭 Modes & Runs ↗',tab_combat_module:'⚔ Combat Module ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
     build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
     build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
@@ -2626,6 +2675,7 @@ async function loadScriptsTab(){
   pollStrategyStatus();
   loadInputExecutionStatus();
   loadProgressionPluginStatus();
+  loadCombatAutomation();
 }
 function renderInputExecutionStatus(st){
   if(!st) return;
@@ -2736,6 +2786,78 @@ async function toggleProgressionPlugin(enabled){
     const r=await fetch('/api/plugins/progression/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!!enabled})});
     const res=await r.json();
     if(res && res.status) renderProgressionPluginStatus(res.status);
+  }catch{}
+}
+function parseCombatLootList(raw){
+  const seen=new Set(), out=[];
+  for(const part of String(raw||'').split(/[\r\n,，;；]+/)){
+    const s=part.trim(); if(!s) continue;
+    const k=s.toLowerCase();
+    if(!seen.has(k)){ seen.add(k); out.push(s); }
+  }
+  return out;
+}
+function renderCombatAutomation(d){
+  if(!d) return;
+  const setChk=(id,val)=>{ const el=$(id); if(el && val!==undefined) el.checked=!!val; };
+  setChk('ca_townFullBag',d.autoTownOnFullBag);
+  setChk('ca_sellTown',d.autoSellInTown);
+  setChk('ca_disenchantTown',d.autoDisenchantInTown);
+  setChk('ca_openChests',d.autoOpenChests);
+  setChk('ca_passives',d.autoAllocatePassives);
+  setChk('ca_equip',d.autoEquipUpgrades);
+  setChk('ca_cutGems',d.autoCutAndEquipGems);
+  setChk('ca_consumables',d.autoUseConsumableRewards);
+  setChk('ca_lootEnabled',d.autoLootEnabled);
+  setChk('ca_lootQuest',d.lootQuestItems);
+  setChk('ca_lootCurrency',d.lootCurrency);
+  setChk('ca_lootGems',d.lootGems);
+  setChk('ca_lootGold',d.lootGold);
+  setChk('ca_lootEquip',d.lootEquipment);
+  setChk('ca_lootFlasks',d.lootFlasks);
+  const wl=$('ca_whitelist'), bl=$('ca_blacklist');
+  if(wl && document.activeElement!==wl) wl.value=Array.isArray(d.lootWhitelist)?d.lootWhitelist.join(', '):'';
+  if(bl && document.activeElement!==bl) bl.value=Array.isArray(d.lootBlacklist)?d.lootBlacklist.join(', '):'';
+  const meta=$('caMeta');
+  if(meta) meta.textContent=`[${d.profileId||'-'} v${d.configVersion||1}]`;
+}
+async function loadCombatAutomation(){
+  try{
+    const r=await fetch('/api/combat/automation');
+    if(!r.ok) return;
+    renderCombatAutomation(await r.json());
+  }catch{}
+}
+async function saveCombatAutomation(){
+  const payload={
+    autoTownOnFullBag:!!$('ca_townFullBag')?.checked,
+    autoSellInTown:!!$('ca_sellTown')?.checked,
+    autoDisenchantInTown:!!$('ca_disenchantTown')?.checked,
+    autoOpenChests:!!$('ca_openChests')?.checked,
+    autoAllocatePassives:!!$('ca_passives')?.checked,
+    autoEquipUpgrades:!!$('ca_equip')?.checked,
+    autoCutAndEquipGems:!!$('ca_cutGems')?.checked,
+    autoUseConsumableRewards:!!$('ca_consumables')?.checked,
+    autoLootEnabled:!!$('ca_lootEnabled')?.checked,
+    lootQuestItems:!!$('ca_lootQuest')?.checked,
+    lootCurrency:!!$('ca_lootCurrency')?.checked,
+    lootGems:!!$('ca_lootGems')?.checked,
+    lootGold:!!$('ca_lootGold')?.checked,
+    lootEquipment:!!$('ca_lootEquip')?.checked,
+    lootFlasks:!!$('ca_lootFlasks')?.checked,
+    lootWhitelist:parseCombatLootList($('ca_whitelist')?.value||''),
+    lootBlacklist:parseCombatLootList($('ca_blacklist')?.value||'')
+  };
+  try{
+    const r=await fetch('/api/combat/automation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const res=await r.json();
+    if(r.ok && res){
+      renderCombatAutomation(res);
+      if($('caSaved')){
+        $('caSaved').classList.add('show');
+        setTimeout(()=>$('caSaved')?.classList.remove('show'),1500);
+      }
+    }
   }catch{}
 }
 function renderScriptList(){

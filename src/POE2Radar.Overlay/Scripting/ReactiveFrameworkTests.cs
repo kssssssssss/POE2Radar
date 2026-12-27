@@ -1,11 +1,23 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using Vector2 = System.Numerics.Vector2;
+using POE2Radar.Core;
 using POE2Radar.Core.Agent;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Automation;
+using POE2Radar.Overlay.Combat;
+using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Postmortem;
 using POE2Radar.Overlay.Runtime;
 using POE2Radar.Overlay.Simulation;
+using POE2Radar.Overlay.Web;
 
 namespace POE2Radar.Overlay.Scripting;
 
@@ -19,6 +31,8 @@ internal static class ReactiveFrameworkTests
         TestBehaviorTreeReactiveHaltHtnAndSupervisor();
         TestStrategyRunnerReactiveModeIntegration();
         TestDeterministicReplaySyntheticAndRealBlackbox();
+        TestAutomationOptionTogglesAndLootFilters();
+        TestCombatAutomationHttpApiAndLiveModeSync();
     }
 
     private static void Assert(bool condition, string message)
@@ -732,5 +746,495 @@ internal static class ReactiveFrameworkTests
                 return relRelease;
         }
         return null;
+    }
+
+    private static void TestAutomationOptionTogglesAndLootFilters()
+    {
+        var steps = new List<MissionStepSpec>
+        {
+            new("G1_12", "Interact", TargetPattern: "CanopyRitualAltar", Milestone: "ritual_done"),
+            new("G1_town", "TalkTo", TargetPattern: "Una", Milestone: "talk_una", DialogOption: "Continue"),
+        };
+        var altar = MakeEntity(4, new Vector2(68f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar");
+        var safeChest = MakeEntity(88, new Vector2(65f, 60f), Poe2Live.EntityCategory.Chest, "Metadata/Chests/Strongbox", rarity: Poe2Live.Rarity.Magic);
+        var unaNpc = MakeEntity(101, new Vector2(65f, 60f), Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una");
+        var renlyNpc = MakeEntity(102, new Vector2(67f, 60f), Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Renly");
+
+        var chestFrame = PerceptionProjection.Project(
+            virtualMs: 1000, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar, safeChest]);
+        var chestKernelOn = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default };
+        var chestOnTick = chestKernelOn.Step(chestFrame, LayeredCostmap.Build(chestFrame, 32), new AgentBlackboard(), steps);
+        Assert(chestOnTick.Band == SubsumptionBand.Loot && chestOnTick.Intent.Kind == AgentIntentKind.InteractEntity && chestOnTick.Intent.TargetEntityId == 88,
+            $"AutoOpenChests=true must open safe chest #88, got {chestOnTick.Band}/{chestOnTick.Intent.Kind}#{chestOnTick.Intent.TargetEntityId}");
+
+        var chestKernelOff = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoOpenChests = false } };
+        var chestOffTick = chestKernelOff.Step(chestFrame, LayeredCostmap.Build(chestFrame, 32), new AgentBlackboard(), steps);
+        Assert(chestOffTick.Band == SubsumptionBand.Objective && chestOffTick.Intent.Kind == AgentIntentKind.InteractEntity && chestOffTick.Intent.TargetEntityId == 4,
+            $"AutoOpenChests=false must skip chest #88 and interact with altar #4, got {chestOffTick.Band}/{chestOffTick.Intent.Kind}#{chestOffTick.Intent.TargetEntityId}");
+
+        var fullBagInv = new Poe2Live.InventoryUiInfo(true, false, 0, 0f, 0f, 0f, 0f, Array.Empty<Poe2Live.InventorySlotItem>(), OccupiedCells: 56, TotalCells: 60);
+        var fullBagFieldFrame = PerceptionProjection.Project(
+            virtualMs: 2000, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar], inventoryUi: fullBagInv);
+
+        var tpOn = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoTownOnFullBag = true } }
+            .Step(fullBagFieldFrame, LayeredCostmap.Build(fullBagFieldFrame, 32), new AgentBlackboard(), steps);
+        Assert(tpOn.Intent.Kind == AgentIntentKind.OpenTownPortal,
+            $"AutoTownOnFullBag=true must emit OpenTownPortal, got {tpOn.Intent.Kind}");
+
+        var tpOff = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoTownOnFullBag = false } }
+            .Step(fullBagFieldFrame, LayeredCostmap.Build(fullBagFieldFrame, 32), new AgentBlackboard(), steps);
+        Assert(tpOff.Intent.Kind == AgentIntentKind.InteractEntity && tpOff.Intent.TargetEntityId == 4,
+            $"AutoTownOnFullBag=false must suppress OpenTownPortal and run mission objective, got {tpOff.Intent.Kind}");
+
+        var townFullVendorOpen = new Poe2Live.InventoryUiInfo(true, true, 0, 0f, 0f, 0f, 0f, Array.Empty<Poe2Live.InventorySlotItem>(), OccupiedCells: 56, TotalCells: 60);
+        var townDialogOpen = new Poe2Live.NpcDialogInfo(true, "Una", Array.Empty<Poe2Live.UiNode>());
+        var townFullClosed = new Poe2Live.InventoryUiInfo(false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<Poe2Live.InventorySlotItem>(), OccupiedCells: 56, TotalCells: 60);
+
+        var townBb = new AgentBlackboard { InventoryFullLatched = true };
+        var disenchantKernel = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoDisenchantInTown = true, AutoSellInTown = true } };
+        var townTalkUnaFrame = PerceptionProjection.Project(
+            virtualMs: 3000, inGame: true, areaCode: "G1_town", areaHash: 0x5200u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [unaNpc, renlyNpc], inventoryUi: townFullClosed);
+        var talkUnaTick = disenchantKernel.Step(townTalkUnaFrame, LayeredCostmap.Build(townTalkUnaFrame, 32), townBb, steps);
+        Assert(talkUnaTick.Intent.Kind == AgentIntentKind.TalkNpc && talkUnaTick.Intent.TargetEntityId == 101,
+            $"AutoDisenchantInTown=true must talk to Una #101 first, got {talkUnaTick.Intent.Kind}#{talkUnaTick.Intent.TargetEntityId}");
+
+        var townDlgFrame = PerceptionProjection.Project(
+            virtualMs: 3100, inGame: true, areaCode: "G1_town", areaHash: 0x5200u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [unaNpc, renlyNpc], inventoryUi: townFullClosed, npcDialog: townDialogOpen);
+        var dlgDisenchantTick = disenchantKernel.Step(townDlgFrame, LayeredCostmap.Build(townDlgFrame, 32), townBb, steps);
+        Assert(dlgDisenchantTick.Intent.Kind == AgentIntentKind.SelectDialogOption && dlgDisenchantTick.Intent.Reason == "open_disenchant_window",
+            $"AutoDisenchantInTown dialog must select disenchant option, got {dlgDisenchantTick.Intent.Kind}:{dlgDisenchantTick.Intent.Reason}");
+
+        var townVendorFrame = PerceptionProjection.Project(
+            virtualMs: 3200, inGame: true, areaCode: "G1_town", areaHash: 0x5200u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [unaNpc, renlyNpc], inventoryUi: townFullVendorOpen);
+        var disenchantTick = disenchantKernel.Step(townVendorFrame, LayeredCostmap.Build(townVendorFrame, 32), townBb, steps);
+        Assert(disenchantTick.Intent.Kind == AgentIntentKind.DisenchantBagItems,
+            $"AutoDisenchantInTown with vendor open must emit DisenchantBagItems, got {disenchantTick.Intent.Kind}");
+
+        townBb.DisenchantDoneThisTrip = true;
+        var sellAfterDisenchantTick = disenchantKernel.Step(townVendorFrame, LayeredCostmap.Build(townVendorFrame, 32), townBb, steps);
+        Assert(sellAfterDisenchantTick.Intent.Kind == AgentIntentKind.SellBagItems,
+            $"After DisenchantDoneThisTrip=true, AutoSellInTown=true must emit SellBagItems, got {sellAfterDisenchantTick.Intent.Kind}");
+
+        var sellOnlyKernel = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoDisenchantInTown = false, AutoSellInTown = true } };
+        var sellOnlyTick = sellOnlyKernel.Step(townVendorFrame, LayeredCostmap.Build(townVendorFrame, 32), new AgentBlackboard { InventoryFullLatched = true }, steps);
+        Assert(sellOnlyTick.Intent.Kind == AgentIntentKind.SellBagItems,
+            $"AutoDisenchantInTown=false, AutoSellInTown=true must go straight to SellBagItems, got {sellOnlyTick.Intent.Kind}");
+
+        var neitherBb = new AgentBlackboard { InventoryFullLatched = true, TownProgressionDoneAreaHash = 0x5200u, TownConsumableCheckedAreaHash = 0x5200u };
+        var neitherKernel = new ReactiveAgentKernel
+        {
+            Options = AgentAutomationOptions.Default with
+            {
+                AutoDisenchantInTown = false,
+                AutoSellInTown = false,
+                AutoUseConsumableRewards = false,
+                AutoCutAndEquipGems = false,
+                AutoEquipUpgrades = false,
+                AutoAllocatePassives = false,
+            }
+        };
+        var neitherTick = neitherKernel.Step(townTalkUnaFrame, LayeredCostmap.Build(townTalkUnaFrame, 32), neitherBb, steps);
+        Assert(!neitherBb.InventoryFullLatched && neitherTick.Intent.Kind == AgentIntentKind.TalkNpc && neitherTick.Intent.TargetEntityId == 101,
+            $"With both disenchant & sell disabled, kernel must clear InventoryFullLatched and advance cleanly, latched={neitherBb.InventoryFullLatched}, intent={neitherTick.Intent.Kind}");
+
+        var questLabel = new Poe2Live.GroundLabelInfo(0x8100, "Metadata/Items/QuestItems/GembloomSkull", "寶石花顱骨", 900f, 600f, 140f, 28f, 1600f);
+        var questOnBb = new AgentBlackboard();
+        var questOnKernel = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoUseConsumableRewards = true } };
+        var questPickupFrame = PerceptionProjection.Project(
+            virtualMs: 4000, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar], groundLabels: [questLabel]);
+        var qpTick = questOnKernel.Step(questPickupFrame, LayeredCostmap.Build(questPickupFrame, 32), questOnBb, steps);
+        Assert(qpTick.Intent.Kind == AgentIntentKind.PickupLoot && questOnBb.PendingLootKind == LootKind.QuestItem,
+            $"Quest item drop must record PendingLootKind=QuestItem, got {qpTick.Intent.Kind}/{questOnBb.PendingLootKind}");
+
+        var questPickedFrame = PerceptionProjection.Project(
+            virtualMs: 4200, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar]);
+        var consumeTick = questOnKernel.Step(questPickedFrame, LayeredCostmap.Build(questPickedFrame, 32), questOnBb, steps);
+        Assert(questOnBb.HasPendingConsumableCheck && consumeTick.Intent.Kind == AgentIntentKind.UseConsumableReward,
+            $"Finishing QuestItem pickup with AutoUseConsumableRewards=true must emit UseConsumableReward, got {consumeTick.Intent.Kind}");
+
+        var questOffBb = new AgentBlackboard();
+        var questOffKernel = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoUseConsumableRewards = false } };
+        questOffKernel.Step(questPickupFrame, LayeredCostmap.Build(questPickupFrame, 32), questOffBb, steps);
+        var noConsumeTick = questOffKernel.Step(questPickedFrame, LayeredCostmap.Build(questPickedFrame, 32), questOffBb, steps);
+        Assert(!questOffBb.HasPendingConsumableCheck && noConsumeTick.Intent.Kind != AgentIntentKind.UseConsumableReward,
+            $"AutoUseConsumableRewards=false must not emit UseConsumableReward, got {noConsumeTick.Intent.Kind}");
+
+        var progUiUnspent = new Poe2Live.ProgressionUiInfo(
+            HasUnspentPassiveIndicator: true,
+            IsPassiveTreeOpen: false,
+            UnspentPassivePoints: 2,
+            UnconfirmedPassiveChanges: 0,
+            IsSkillsPanelOpen: false,
+            IsGemCutPanelOpen: false);
+        var townPassiveFrame = PerceptionProjection.Project(
+            virtualMs: 5000, inGame: true, areaCode: "G1_town", areaHash: 0x5300u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [unaNpc], progressionUi: progUiUnspent);
+        Assert(townPassiveFrame.HasUnspentPassivePoints, "AgentFrame must project HasUnspentPassivePoints=true when UnspentPassivePoints > 0");
+
+        var passiveOnTick = new ReactiveAgentKernel
+        {
+            Options = AgentAutomationOptions.Default with
+            {
+                AutoUseConsumableRewards = false,
+                AutoCutAndEquipGems = false,
+                AutoEquipUpgrades = false,
+                AutoAllocatePassives = true,
+            }
+        }.Step(townPassiveFrame, LayeredCostmap.Build(townPassiveFrame, 32), new AgentBlackboard(), steps);
+        Assert(passiveOnTick.Intent.Kind == AgentIntentKind.RunTownProgression,
+            $"AutoAllocatePassives=true with unspent points in town must emit RunTownProgression, got {passiveOnTick.Intent.Kind}");
+
+        var passiveAndGemOffTick = new ReactiveAgentKernel
+        {
+            Options = AgentAutomationOptions.Default with
+            {
+                AutoUseConsumableRewards = false,
+                AutoCutAndEquipGems = false,
+                AutoEquipUpgrades = false,
+                AutoAllocatePassives = false,
+            }
+        }.Step(townPassiveFrame, LayeredCostmap.Build(townPassiveFrame, 32), new AgentBlackboard(), steps);
+        Assert(passiveAndGemOffTick.Intent.Kind != AgentIntentKind.RunTownProgression,
+            $"All town progression toggles false must skip RunTownProgression, got {passiveAndGemOffTick.Intent.Kind}");
+
+        var townNoPassivesFrame = PerceptionProjection.Project(
+            virtualMs: 5100, inGame: true, areaCode: "G1_town", areaHash: 0x5301u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [unaNpc]);
+        var cutGemsOnTick = new ReactiveAgentKernel
+        {
+            Options = AgentAutomationOptions.Default with
+            {
+                AutoUseConsumableRewards = false,
+                AutoAllocatePassives = false,
+                AutoEquipUpgrades = false,
+                AutoCutAndEquipGems = true,
+            }
+        }.Step(townNoPassivesFrame, LayeredCostmap.Build(townNoPassivesFrame, 32), new AgentBlackboard(), steps);
+        Assert(cutGemsOnTick.Intent.Kind == AgentIntentKind.RunTownProgression,
+            $"AutoCutAndEquipGems=true on new town visit must emit RunTownProgression, got {cutGemsOnTick.Intent.Kind}");
+
+        var goldLbl = new Poe2Live.GroundLabelInfo(0x9001, "Metadata/Items/Currency/Gold", "50 Gold", 800f, 500f, 90f, 24f, 1600f);
+        var equipLbl = new Poe2Live.GroundLabelInfo(0x9002, "Metadata/Items/Weapons/TwoHandWeapons/Bows/ShortBow", "Rare Short Bow", 920f, 520f, 120f, 24f, 1600f);
+        var exaltedLbl = new Poe2Live.GroundLabelInfo(0x9003, "Metadata/Items/Currency/CurrencyAddModToRare", "Exalted Orb", 960f, 560f, 120f, 24f, 1600f);
+        var labels = new[] { goldLbl, equipLbl, exaltedLbl, questLabel };
+
+        var lootOffFrame = PerceptionProjection.Project(
+            virtualMs: 6000, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar], groundLabels: labels, lootFilter: new AgentLootFilter(Enabled: false));
+        Assert(lootOffFrame.LootItems.Count == 0, $"AutoLootEnabled=false must collect 0 loot items, got {lootOffFrame.LootItems.Count}");
+
+        var noGoldNoEquipFrame = PerceptionProjection.Project(
+            virtualMs: 6100, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar], groundLabels: labels,
+            lootFilter: new AgentLootFilter(Gold: false, Equipment: false, QuestItems: false));
+        Assert(noGoldNoEquipFrame.LootItems.Count == 1 && noGoldNoEquipFrame.LootItems[0].Label == "Exalted Orb",
+            $"Disabling Gold/Equipment/QuestItems must leave only Exalted Orb, got [{string.Join(",", noGoldNoEquipFrame.LootItems.Select(x => x.Label))}]");
+
+        var wlBlFrame = PerceptionProjection.Project(
+            virtualMs: 6200, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar], groundLabels: labels,
+            lootFilter: new AgentLootFilter(
+                Gold: false,
+                Equipment: false,
+                Currency: true,
+                QuestItems: false,
+                Whitelist: ["Short Bow", "Exalted Orb"],
+                Blacklist: ["exalted"]));
+        Assert(wlBlFrame.LootItems.Count == 1
+            && wlBlFrame.LootItems[0].Label == "Rare Short Bow"
+            && wlBlFrame.LootItems[0].Priority == 99,
+            $"Whitelist must force-pick Short Bow at priority 99 while Blacklist blocks Exalted Orb even if whitelisted, got [{string.Join(",", wlBlFrame.LootItems.Select(x => $"{x.Label}:p{x.Priority}"))}]");
+
+        var hazardOnlyBb = new AgentBlackboard();
+        var bloodPool = MakeEntity(301, new Vector2(60f, 60f), Poe2Live.EntityCategory.Other, "Metadata/Effects/Spells/ground_effects/BloodPool");
+        var inHazardFrame = PerceptionProjection.Project(
+            virtualMs: 7000, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar, bloodPool]);
+        var clearFrame = PerceptionProjection.Project(
+            virtualMs: 7200, inGame: true, areaCode: "G1_12", areaHash: 0x5101u,
+            playerGrid: new Vector2(60f, 60f), vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar]);
+        var settleKernel = new ReactiveAgentKernel();
+        settleKernel.Step(inHazardFrame, LayeredCostmap.Build(inHazardFrame, 32), hazardOnlyBb, steps);
+        var afterEmptyHazard = settleKernel.Step(clearFrame, LayeredCostmap.Build(clearFrame, 32), hazardOnlyBb, steps);
+        Assert(afterEmptyHazard.Intent.Kind != AgentIntentKind.WaitForLootSettle && hazardOnlyBb.LootSettleUntilMs == 0,
+            $"Stepping out of an empty hazard must not arm LootSettleUntilMs, got {afterEmptyHazard.Intent.Kind} settle={hazardOnlyBb.LootSettleUntilMs}");
+    }
+
+    private static void TestCombatAutomationHttpApiAndLiveModeSync()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "poe2radar_auto_api_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var hub = CombatConfigHub.CreateIsolated(dir);
+            int port;
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var autoRules = new AutoRuleEngine(Path.Combine(dir, "auto_rules.json"));
+            using var api = new ApiServer(
+                () => RadarState.Empty, watched, settings, pathing, autoRules,
+                port: port, combatHub: hub);
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            var initialText = http.GetStringAsync("/api/combat/automation").GetAwaiter().GetResult();
+            using (var initDoc = JsonDocument.Parse(initialText))
+            {
+                var r = initDoc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean(), "GET /api/combat/automation must return ok=true");
+                Assert(r.GetProperty("autoTownOnFullBag").GetBoolean()
+                    && r.GetProperty("autoDisenchantInTown").GetBoolean()
+                    && r.GetProperty("autoOpenChests").GetBoolean()
+                    && r.GetProperty("autoAllocatePassives").GetBoolean()
+                    && r.GetProperty("autoEquipUpgrades").GetBoolean()
+                    && r.GetProperty("autoCutAndEquipGems").GetBoolean()
+                    && r.GetProperty("autoUseConsumableRewards").GetBoolean()
+                    && r.GetProperty("autoLootEnabled").GetBoolean(),
+                    "Default automation toggles must all be true");
+            }
+
+            var verBefore = hub.ConfigVersion;
+            var postPayload = JsonSerializer.Serialize(new
+            {
+                autoTownOnFullBag = false,
+                autoDisenchantInTown = false,
+                autoOpenChests = false,
+                autoAllocatePassives = false,
+                autoEquipUpgrades = false,
+                autoCutAndEquipGems = false,
+                autoUseConsumableRewards = false,
+                lootGold = false,
+                lootEquipment = false,
+                lootWhitelist = new[] { "  Exalted Orb ", "exalted orb", "", "Divine Orb" },
+                lootBlacklist = new[] { "Scroll of Wisdom", "SCROLL OF WISDOM" },
+            });
+            var postResp = http.PostAsync("/api/combat/automation", new StringContent(postPayload, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            var postText = postResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Assert(postResp.IsSuccessStatusCode, $"POST /api/combat/automation failed: {postResp.StatusCode} {postText}");
+            using (var postDoc = JsonDocument.Parse(postText))
+            {
+                var r = postDoc.RootElement;
+                Assert(r.GetProperty("configVersion").GetInt32() > verBefore, "POST /api/combat/automation must bump configVersion");
+                Assert(!r.GetProperty("autoOpenChests").GetBoolean()
+                    && !r.GetProperty("autoTownOnFullBag").GetBoolean()
+                    && !r.GetProperty("autoDisenchantInTown").GetBoolean()
+                    && !r.GetProperty("autoAllocatePassives").GetBoolean()
+                    && !r.GetProperty("lootGold").GetBoolean(),
+                    "POST /api/combat/automation must update active profile toggles");
+                var wl = r.GetProperty("lootWhitelist").EnumerateArray().Select(e => e.GetString()).ToArray();
+                var bl = r.GetProperty("lootBlacklist").EnumerateArray().Select(e => e.GetString()).ToArray();
+                Assert(wl.SequenceEqual(["Exalted Orb", "Divine Orb"]),
+                    $"Whitelist must be trimmed & deduped, got [{string.Join(",", wl)}]");
+                Assert(bl.SequenceEqual(["Scroll of Wisdom"]),
+                    $"Blacklist must be trimmed & deduped, got [{string.Join(",", bl)}]");
+            }
+
+            var reloadedStore = new CombatProfileStore(Path.Combine(dir, "combat_profiles"));
+            var reloadedActive = reloadedStore.GetActive();
+            Assert(!reloadedActive.Automation.AutoOpenChests
+                && !reloadedActive.Automation.AutoDisenchantInTown
+                && !reloadedActive.Progression.AutoAllocatePassives
+                && reloadedActive.Automation.LootWhitelist.SequenceEqual(["Exalted Orb", "Divine Orb"])
+                && reloadedActive.Automation.LootBlacklist.SequenceEqual(["Scroll of Wisdom"]),
+                "Automation toggles and loot lists must persist across CombatProfileStore reload");
+
+            var combatPage = http.GetStringAsync("/combat").GetAwaiter().GetResult();
+            var dashPage = http.GetStringAsync("/").GetAwaiter().GetResult();
+            Assert(combatPage.Contains("a_disenchantTown", StringComparison.Ordinal) && combatPage.Contains("/api/combat/automation", StringComparison.Ordinal),
+                "/combat HTML must include automation checkboxes and API wiring");
+            Assert(dashPage.Contains("ca_disenchantTown", StringComparison.Ordinal) && dashPage.Contains("ca_whitelist", StringComparison.Ordinal) && dashPage.Contains("/api/combat/automation", StringComparison.Ordinal),
+                "Dashboard HTML must include compact automation checkboxes and whitelist/blacklist wiring");
+
+            var steps = new List<MissionStepSpec>
+            {
+                new("G1_12", "Interact", TargetPattern: "CanopyRitualAltar", Milestone: "ritual_done"),
+                new("G1_town", "TalkTo", TargetPattern: "Una", Milestone: "talk_una", DialogOption: "Continue"),
+            };
+            var vClock = new VirtualClock(new DateTime(2026, 12, 27, 9, 0, 0, DateTimeKind.Utc));
+            var recInput = new TestRecordingInput();
+            var mockRt = new MockClipboardRuntime(recInput, vClock);
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var world = new WorldModel(vClock);
+            var arbiter = new InputArbiter(recInput, vClock);
+            var nav = new NavigatorService(vClock);
+
+            int townProgCalls = 0;
+            AgentAutomationOptions lastTownOpts = default;
+            var mode = new ReactiveMissionMode(
+                "ReactiveSyncTest",
+                steps,
+                clock: vClock,
+                combatHub: hub,
+                runtime: mockRt,
+                onRunTownProgression: (opts, _) =>
+                {
+                    townProgCalls++;
+                    lastTownOpts = opts;
+                });
+
+            var altar = MakeEntity(4, new Vector2(68f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar");
+            var chest = MakeEntity(88, new Vector2(65f, 60f), Poe2Live.EntityCategory.Chest, "Metadata/Chests/Strongbox", rarity: Poe2Live.Rarity.Magic);
+            var fieldSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_12", AreaLevel: 10, AreaHash: 0x7001u,
+                MapVisible: false, PlayerGrid: new Vector2(60f, 60f), PlayerWorld: default,
+                PlayerName: "Test", PlayerLevel: 10, Vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                Entities: [altar, chest], Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: null,
+                ExploredCount: 0, IsCellExplored: static (_, _) => false, CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+            mockRt.CurrentSnapshot = fieldSnap;
+
+            mode.EvaluateTick(fieldSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult is { Band: SubsumptionBand.Objective, Intent.TargetEntityId: 4 },
+                $"With active profile autoOpenChests=false, ReactiveMissionMode must skip chest #88, got {mode.LastTickResult?.Band}/{mode.LastTickResult?.Intent.Kind}#{mode.LastTickResult?.Intent.TargetEntityId}");
+
+            hub.UpdateActiveProfile(p =>
+            {
+                p.Automation.AutoCutAndEquipGems = true;
+                p.Automation.AutoUseConsumableRewards = true;
+                p.Automation.AutoDisenchantInTown = true;
+                p.Automation.AutoTownOnFullBag = true;
+                p.Progression.AutoAllocatePassives = true;
+            }, out _);
+
+            var slotMagic = new Poe2Live.InventorySlotItem(0x1001, 0, 0, 2, 2, 100f, 100f, 80f, 80f);
+            var slotNormal = new Poe2Live.InventorySlotItem(0x1002, 2, 0, 2, 2, 200f, 100f, 80f, 80f);
+            var disenchantSnap = fieldSnap with
+            {
+                AreaCode = "G1_town",
+                AreaHash = 0x7002u,
+                Entities = [MakeEntity(101, new Vector2(65f, 60f), Poe2Live.EntityCategory.Npc, "Metadata/NPC/Act1/Una")],
+                InventoryUi = new Poe2Live.InventoryUiInfo(true, true, 100, 0f, 0f, 0f, 0f, [slotMagic, slotNormal], OccupiedCells: 56, TotalCells: 60, CanvasHeight: 1600f),
+            };
+            mockRt.CurrentSnapshot = disenchantSnap;
+            mockRt.ClipboardQueue.Enqueue("Item Class: Body Armours\nRarity: Magic\nStout Leather Vest\n--------\nItem Level: 8\n");
+            mockRt.ClipboardQueue.Enqueue("Item Class: Body Armours\nRarity: Normal\nLeather Vest\n--------\nItem Level: 8\n");
+
+            mode.Blackboard.InventoryFullLatched = true;
+            recInput.Clear();
+            mode.EvaluateTick(disenchantSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.DisenchantBagItems,
+                $"Expected DisenchantBagItems on magic slot, got {mode.LastTickResult?.Intent.Kind}");
+            var leftClicksAfterMagic = recInput.Actions.Count(a => a.Kind == "click" && a.Button == MouseButton.Left);
+            Assert(leftClicksAfterMagic == 1, $"Magic gear must be Ctrl+LeftClicked for disenchant, clicks={leftClicksAfterMagic}");
+
+            mode.EvaluateTick(disenchantSnap, world, arbiter, nav, storage, CancellationToken.None);
+            var leftClicksAfterNormal = recInput.Actions.Count(a => a.Kind == "click" && a.Button == MouseButton.Left);
+            Assert(leftClicksAfterNormal == 1, $"Normal white gear must NOT be disenchanted, clicks={leftClicksAfterNormal}");
+
+            mode.EvaluateTick(disenchantSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.Blackboard.DisenchantDoneThisTrip, "DisenchantBagItems must set DisenchantDoneThisTrip=true after scanning all slots");
+
+            mode.Blackboard.InventoryFullLatched = false;
+            var consumableSlot = new Poe2Live.InventorySlotItem(0x2001, 0, 0, 1, 1, 100f, 100f, 40f, 40f);
+            var townClosedInvSnap = disenchantSnap with
+            {
+                AreaHash = 0x7003u,
+                InventoryUi = new Poe2Live.InventoryUiInfo(false, false, 100, 0f, 0f, 0f, 0f, Array.Empty<Poe2Live.InventorySlotItem>(), OccupiedCells: 8, TotalCells: 60, CanvasHeight: 1600f),
+            };
+            mockRt.CurrentSnapshot = townClosedInvSnap;
+            recInput.Clear();
+            mode.EvaluateTick(townClosedInvSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.UseConsumableReward
+                && recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x49),
+                $"UseConsumableReward with closed inventory must tap 'I' (0x49), got {mode.LastTickResult?.Intent.Kind}");
+
+            var townOpenConsumableSnap = townClosedInvSnap with
+            {
+                InventoryUi = new Poe2Live.InventoryUiInfo(true, false, 100, 100f, 100f, 480f, 200f, [consumableSlot], OccupiedCells: 8, TotalCells: 60, CanvasHeight: 1600f),
+            };
+            mockRt.CurrentSnapshot = townOpenConsumableSnap;
+            mockRt.ClipboardQueue.Enqueue("Item Class: Quest Items\nRarity: Normal\nGembloom Skull\n--------\nRight click to gain +30 Spirit\n");
+            recInput.Clear();
+            mode.EvaluateTick(townOpenConsumableSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(recInput.Actions.Any(a => a.Kind == "click" && a.Button == MouseButton.Right),
+                "UseConsumableReward must right-click permanent stat consumable (Gembloom Skull)");
+
+            mode.EvaluateTick(townOpenConsumableSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(!mode.Blackboard.HasPendingConsumableCheck, "UseConsumableReward must clear HasPendingConsumableCheck once all slots are inspected");
+
+            mode.EvaluateTick(townClosedInvSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.RunTownProgression && townProgCalls == 1 && lastTownOpts.AutoCutAndEquipGems,
+                $"ReactiveMissionMode must invoke onRunTownProgression in town, calls={townProgCalls}, intent={mode.LastTickResult?.Intent.Kind}");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);
+
+    private sealed class TestRecordingInput : IScriptInput
+    {
+        public List<RecordedTestInputAction> Actions { get; } = new();
+
+        public void Clear() => Actions.Clear();
+        public void KeyDown(ushort vk) => Actions.Add(new("keydown", Vk: vk));
+        public void KeyUp(ushort vk) => Actions.Add(new("keyup", Vk: vk));
+        public void Tap(ushort vk, int holdMs, CancellationToken ct) => Actions.Add(new("tap", Vk: vk));
+        public void MouseMove(int screenX, int screenY) => Actions.Add(new("move", X: screenX, Y: screenY));
+        public void MouseDown(MouseButton button) => Actions.Add(new("mousedown", Button: button));
+        public void MouseUp(MouseButton button) => Actions.Add(new("mouseup", Button: button));
+        public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct)
+            => Actions.Add(new("click", Button: button, X: screenX, Y: screenY));
+        public void ReleaseAll() => Actions.Add(new("release"));
+    }
+
+    private sealed class MockClipboardRuntime : IScriptRuntime
+    {
+        private readonly IScriptInput _input;
+        private readonly IClock _clock;
+        private string? _lastClipboard;
+
+        public ScriptGameSnapshot CurrentSnapshot { get; set; } = new(
+            false, false, "", 0, 0, false, Vector2.Zero, default, "", 0, null,
+            Array.Empty<Poe2Live.EntityDot>(), Array.Empty<Poe2Live.Landmark>(),
+            null, 0, static (_, _) => false, null, 0, 0, 1920, 1080);
+
+        public Queue<string> ClipboardQueue { get; } = new();
+
+        public MockClipboardRuntime(IScriptInput input, IClock clock)
+        {
+            _input = input;
+            _clock = clock;
+        }
+
+        public ScriptGameSnapshot GetSnapshot() => CurrentSnapshot;
+        public IScriptInput Input => _input;
+        public IClock Clock => _clock;
+        public bool AutoRulesEnabled { get; set; }
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+        public void ClearClipboard() => _lastClipboard = null;
+        public string? ReadClipboardText() => ClipboardQueue.Count > 0 ? ClipboardQueue.Dequeue() : _lastClipboard;
+        public void SetClipboardText(string text) => _lastClipboard = text;
     }
 }

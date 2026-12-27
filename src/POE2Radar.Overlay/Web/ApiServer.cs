@@ -3210,6 +3210,30 @@ public sealed class ApiServer : IDisposable
     {
         switch (path)
         {
+            case "/api/combat/automation":
+            {
+                if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    var eff = _combatHub.ResolveActiveProfile(out var ver, out _);
+                    WriteBuildJson(ctx, BuildCombatAutomationPayload(eff, ver));
+                    return true;
+                }
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { error = "GET or POST required" }, 405);
+                    return true;
+                }
+                var doc = DeserializeBody(ctx);
+                if (doc is null)
+                {
+                    WriteBuildJson(ctx, new { ok = false, error = "Invalid automation JSON" }, 400);
+                    return true;
+                }
+                var saved = _combatHub.UpdateActiveProfile(p => ApplyAutomationPatch(p, doc), out var nextVer);
+                WriteBuildJson(ctx, BuildCombatAutomationPayload(saved, nextVer));
+                return true;
+            }
+
             case "/api/combat/profiles":
             {
                 var eff = _combatHub.ResolveActiveProfile(out var ver, out var src);
@@ -3961,6 +3985,120 @@ public sealed class ApiServer : IDisposable
         if (string.IsNullOrWhiteSpace(body)) return null;
         try { return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body); }
         catch { return null; }
+    }
+
+    private static object BuildCombatAutomationPayload(CombatStrategyProfile profile, int configVersion)
+    {
+        var auto = profile.Automation ?? new CombatAutomationPolicy();
+        var prog = profile.Progression ?? new AutoProgressionPolicy();
+        return new
+        {
+            ok = true,
+            profileId = profile.Id,
+            configVersion,
+            autoTownOnFullBag = auto.AutoTownOnFullBag,
+            autoSellInTown = auto.AutoSellInTown,
+            autoDisenchantInTown = auto.AutoDisenchantInTown,
+            autoOpenChests = auto.AutoOpenChests,
+            autoAllocatePassives = prog.AutoAllocatePassives,
+            autoEquipUpgrades = prog.AutoEquipUpgrades,
+            autoCutAndEquipGems = auto.AutoCutAndEquipGems,
+            autoUseConsumableRewards = auto.AutoUseConsumableRewards,
+            autoLootEnabled = auto.AutoLootEnabled,
+            lootQuestItems = auto.LootQuestItems,
+            lootCurrency = auto.LootCurrency,
+            lootGems = auto.LootGems,
+            lootGold = auto.LootGold,
+            lootEquipment = auto.LootEquipment,
+            lootFlasks = auto.LootFlasks,
+            lootWhitelist = auto.LootWhitelist ?? new List<string>(),
+            lootBlacklist = auto.LootBlacklist ?? new List<string>(),
+        };
+    }
+
+    private static void ApplyAutomationPatch(CombatStrategyProfile profile, Dictionary<string, JsonElement> doc)
+    {
+        var auto = profile.Automation ??= new CombatAutomationPolicy();
+        var prog = profile.Progression ??= new AutoProgressionPolicy();
+
+        if (TryReadBoolField(doc, "autoTownOnFullBag", out var v)) auto.AutoTownOnFullBag = v;
+        if (TryReadBoolField(doc, "autoSellInTown", out v)) auto.AutoSellInTown = v;
+        if (TryReadBoolField(doc, "autoDisenchantInTown", out v)) auto.AutoDisenchantInTown = v;
+        if (TryReadBoolField(doc, "autoOpenChests", out v)) auto.AutoOpenChests = v;
+        if (TryReadBoolField(doc, "autoAllocatePassives", out v)) prog.AutoAllocatePassives = v;
+        if (TryReadBoolField(doc, "autoEquipUpgrades", out v)) prog.AutoEquipUpgrades = v;
+        if (TryReadBoolField(doc, "autoCutAndEquipGems", out v)) auto.AutoCutAndEquipGems = v;
+        if (TryReadBoolField(doc, "autoUseConsumableRewards", out v)) auto.AutoUseConsumableRewards = v;
+        if (TryReadBoolField(doc, "autoLootEnabled", out v)) auto.AutoLootEnabled = v;
+        if (TryReadBoolField(doc, "lootQuestItems", out v)) auto.LootQuestItems = v;
+        if (TryReadBoolField(doc, "lootCurrency", out v)) auto.LootCurrency = v;
+        if (TryReadBoolField(doc, "lootGems", out v)) auto.LootGems = v;
+        if (TryReadBoolField(doc, "lootGold", out v)) auto.LootGold = v;
+        if (TryReadBoolField(doc, "lootEquipment", out v)) auto.LootEquipment = v;
+        if (TryReadBoolField(doc, "lootFlasks", out v)) auto.LootFlasks = v;
+
+        if (TryReadStringListField(doc, "lootWhitelist", out var wl))
+            auto.LootWhitelist = CombatProfileStore.NormalizeItemList(wl);
+        if (TryReadStringListField(doc, "lootBlacklist", out var bl))
+            auto.LootBlacklist = CombatProfileStore.NormalizeItemList(bl);
+    }
+
+    private static bool TryGetFieldIgnoreCase(Dictionary<string, JsonElement> doc, string key, out JsonElement element)
+    {
+        if (doc.TryGetValue(key, out element))
+            return true;
+        foreach (var kv in doc)
+        {
+            if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                element = kv.Value;
+                return true;
+            }
+        }
+        element = default;
+        return false;
+    }
+
+    private static bool TryReadBoolField(Dictionary<string, JsonElement> doc, string key, out bool value)
+    {
+        if (TryGetFieldIgnoreCase(doc, key, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            value = el.GetBoolean();
+            return true;
+        }
+        value = false;
+        return false;
+    }
+
+    private static bool TryReadStringListField(Dictionary<string, JsonElement> doc, string key, out List<string> items)
+    {
+        items = new List<string>();
+        if (!TryGetFieldIgnoreCase(doc, key, out var el))
+            return false;
+
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var child in el.EnumerateArray())
+            {
+                if (child.ValueKind == JsonValueKind.String)
+                {
+                    var s = child.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        items.Add(s);
+                }
+            }
+            return true;
+        }
+
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            var raw = el.GetString() ?? "";
+            var split = raw.Split([',', '，', ';', '；', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            items.AddRange(split);
+            return true;
+        }
+
+        return false;
     }
 
     private sealed class PostmortemDumpRequest
