@@ -196,6 +196,7 @@ internal static class ScriptSelfTest
         RunTest("79. Lachlann Live Blackbox 5 Root Causes: Surge/Ghost/Daemon Hazards, VSGE Decay, Skill IDs, Stale BossEffect & Charm Vendor", Test79_LachlannLiveBlackboxFiveRootCausesAndCharmVendor);
         RunTest("80. Universal Boss Fixes: HUD Debuff ESC Ban, Randomized SkillId Fallback, 12.5f Blast Radius, W+R Flame-Gas Combo & Pillar-Safe Orbit", Test80_UniversalBossEscHudExclusionFallbackBlastFlameGasAndPillarOrbit);
         RunTest("81. BlackboxRegressions: Completed Ritual IconComplete, Town UI Watchdog, VoodooKing P3 Hazards & JS API Static Guard", BlackboxRegressionTests.RunAll);
+        RunTest("82. ReactiveFramework: ACL Costmap, ContextSteering, Utility Inertia, BT ReactiveSequence, HTN, StrategyRunner & Real Blackbox Replay", ReactiveFrameworkTests.RunAll);
 
         if (listOnly)
         {

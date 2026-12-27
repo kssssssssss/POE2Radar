@@ -1,0 +1,486 @@
+using Vector2 = System.Numerics.Vector2;
+using POE2Radar.Core.Agent;
+using POE2Radar.Core.Combat;
+using POE2Radar.Core.Domain;
+using POE2Radar.Core.Game;
+using POE2Radar.Overlay.Postmortem;
+using POE2Radar.Overlay.Runtime;
+using POE2Radar.Overlay.Simulation;
+
+namespace POE2Radar.Overlay.Scripting;
+
+internal static class ReactiveFrameworkTests
+{
+    public static void RunAll()
+    {
+        TestPerceptionAclAndLayeredCostmap();
+        TestContextSteeringCornerEscapeAndInertia();
+        TestUtilityDecisionInertiaRuntimeAndCooldown();
+        TestBehaviorTreeReactiveHaltHtnAndSupervisor();
+        TestStrategyRunnerReactiveModeIntegration();
+        TestDeterministicReplaySyntheticAndRealBlackbox();
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+
+    private static Poe2Live.TerrainData BuildWalledArena(int width, int height, int wallRightX)
+    {
+        var walkable = new byte[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                var isBorder = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
+                var isWestWall = x <= wallRightX;
+                walkable[y * width + x] = (byte)(isBorder || isWestWall ? 0 : 1);
+            }
+        }
+        return new Poe2Live.TerrainData(walkable, width, height);
+    }
+
+    private static Poe2Live.EntityDot MakeEntity(
+        uint id,
+        Vector2 grid,
+        Poe2Live.EntityCategory category,
+        string metadata,
+        int hpCur = 0,
+        int hpMax = 0,
+        bool isBoss = false,
+        bool isTargetable = true,
+        bool hasTargetableComponent = true,
+        bool iconComplete = false,
+        Poe2Live.Rarity rarity = Poe2Live.Rarity.NonMonster,
+        Poe2Live.EntityActionState? action = null)
+    {
+        return new Poe2Live.EntityDot(
+            Id: id,
+            Address: (nint)id,
+            Grid: grid,
+            World: default,
+            Category: category,
+            Metadata: metadata,
+            HpCur: hpCur,
+            HpMax: hpMax,
+            Poi: false,
+            Reaction: 0,
+            Rarity: rarity,
+            Opened: false,
+            IsBoss: isBoss,
+            IsTargetable: isTargetable,
+            IsLocked: false,
+            IsLarge: isBoss,
+            Scale: 1f,
+            BaseSpeed: -1,
+            League: metadata.Contains("Ritual", StringComparison.OrdinalIgnoreCase)
+                ? Poe2Live.LeagueMechanic.Ritual
+                : Poe2Live.LeagueMechanic.None,
+            IconComplete: iconComplete,
+            HasQuestMarker: false,
+            Rotation: 0f,
+            Action: action,
+            ModelHeightWorld: 0f,
+            HasTargetableComponent: hasTargetableComponent);
+    }
+
+    private static void TestPerceptionAclAndLayeredCostmap()
+    {
+        var player = new Vector2(60f, 60f);
+        var terrain = BuildWalledArena(128, 128, wallRightX: 46);
+
+        var entities = new List<Poe2Live.EntityDot>
+        {
+            MakeEntity(1, new Vector2(72f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Leagues/Ritual/RitualRuneObject", hasTargetableComponent: false),
+            MakeEntity(2, new Vector2(74f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Act2/Objects/RitualTotemPillar", hasTargetableComponent: false),
+            MakeEntity(3, new Vector2(76f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar", iconComplete: true),
+            MakeEntity(4, new Vector2(82f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar", iconComplete: false),
+            MakeEntity(5, new Vector2(60f, 74f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Undead/Skeleton", hpCur: 100, hpMax: 100, rarity: Poe2Live.Rarity.Normal),
+            MakeEntity(6, new Vector2(68f, 52f), Poe2Live.EntityCategory.Other, "Metadata/Effects/Spells/ground_effects/BloodPool"),
+            MakeEntity(7, new Vector2(56f, 58f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/VoodooKingBoss3@11", hpCur: 900, hpMax: 1000, isBoss: true, rarity: Poe2Live.Rarity.Unique),
+            MakeEntity(8, new Vector2(59f, 59f), Poe2Live.EntityCategory.Other, "Metadata/Projectiles/Monsters/VoodooKing3SpellProj"),
+        };
+
+        var frame = PerceptionProjection.Project(
+            virtualMs: 1000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x1001u,
+            playerGrid: player,
+            vitals: new Poe2Live.Vitals(180, 200, 80, 100, 0, 0),
+            entities: entities,
+            terrain: terrain);
+
+        var actionableAltarIds = frame.Interactables
+            .Where(i => i.IsInteractableNow && i.Kind == InteractableKind.QuestOrPoiObject)
+            .Select(i => i.Id)
+            .ToList();
+        Assert(actionableAltarIds.Count == 1 && actionableAltarIds[0] == 4,
+            $"ACL must keep only active altar #4 and exclude decor/completed altars, got [{string.Join(",", actionableAltarIds)}]");
+
+        var costmap = LayeredCostmap.Build(frame, halfExtent: 48);
+        Assert(costmap.SampleLayer(new Vector2(45f, 60f), CostmapLayerKind.StaticWall) == 0f,
+            "StaticWall layer must report 0 clearance inside wall");
+        Assert(costmap.SampleLayer(new Vector2(60f, 74f), CostmapLayerKind.WildPack) > 0.5f,
+            "WildPack layer must carry skeleton pack repulsion");
+        Assert(costmap.SampleLayer(new Vector2(68f, 52f), CostmapLayerKind.GroundDegen) > 0.3f,
+            "GroundDegen layer must isolate blood pool degen");
+        Assert(costmap.SampleLayer(new Vector2(59f, 59f), CostmapLayerKind.BurstTelegraph) >= 1.0f,
+            "BurstTelegraph layer must flag VoodooKing3SpellProj as lethal burst");
+
+        var safeAnchor = costmap.FindSafestAnchor(player, 10f, 34f, stride: 4);
+        Assert(safeAnchor.HasValue, "LayeredCostmap must find a walkable safe anchor");
+        var safeSample = costmap.Sample(safeAnchor!.Value);
+        Assert(safeSample.WallClearance >= 3f && safeSample.BurstCost < 0.2f,
+            $"Safest anchor must avoid walls and bursts, got wall={safeSample.WallClearance}, burst={safeSample.BurstCost}");
+    }
+
+    private static void TestContextSteeringCornerEscapeAndInertia()
+    {
+        var player = new Vector2(50f, 60f);
+        var boss = new Vector2(62f, 60f);
+        var terrain = BuildWalledArena(128, 128, wallRightX: 46);
+        var entities = new List<Poe2Live.EntityDot>
+        {
+            MakeEntity(10, boss, Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Bosses/VoodooKingBoss3@11", hpCur: 1000, hpMax: 1000, isBoss: true, rarity: Poe2Live.Rarity.Unique),
+            MakeEntity(11, new Vector2(49f, 60f), Poe2Live.EntityCategory.Other, "Metadata/Effects/Spells/ground_effects/BloodPool"),
+        };
+
+        var frame = PerceptionProjection.Project(
+            virtualMs: 2000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x1002u,
+            playerGrid: player,
+            vitals: new Poe2Live.Vitals(160, 200, 100, 100, 0, 0),
+            entities: entities,
+            terrain: terrain);
+        var costmap = LayeredCostmap.Build(frame, halfExtent: 48);
+
+        var goal = new SteeringGoal(
+            AnchorGrid: null,
+            ThreatFocusGrid: boss,
+            PreferredMinRange: 26f,
+            PreferredMaxRange: 46f,
+            StepDistance: 12f,
+            LastHeading: Vector2.Zero,
+            InertiaBonus: 0.14f,
+            OrbitSign: 1);
+
+        var first = ContextSteering.Evaluate(frame, costmap, in goal);
+        Assert(first.HasMove, "ContextSteering must never stall to zero vector when pressed against a wall");
+        Assert(first.TargetGrid.X > 47f && MathF.Abs(first.Direction.Y) > 0.35f,
+            $"ContextSteering must slide tangentially out of wall corner instead of backing into West wall, got dir=({first.Direction.X:F2},{first.Direction.Y:F2}) target=({first.TargetGrid.X:F1},{first.TargetGrid.Y:F1})");
+        Assert(costmap.Sample(first.TargetGrid).WallClearance > 0f,
+            "ContextSteering target must remain in walkable space");
+
+        var perturbedAnchor = new Vector2(40f, 59.2f);
+        var noInertiaGoal = new SteeringGoal(
+            AnchorGrid: perturbedAnchor,
+            ThreatFocusGrid: null,
+            PreferredMinRange: 0f,
+            PreferredMaxRange: 0f,
+            StepDistance: 12f,
+            LastHeading: Vector2.Zero,
+            InertiaBonus: 0.18f);
+        var flippedWithoutInertia = ContextSteering.Evaluate(frame, costmap, in noInertiaGoal);
+        var heldWithInertia = ContextSteering.Evaluate(frame, costmap, noInertiaGoal with { LastHeading = new Vector2(0f, 1f) });
+        Assert(flippedWithoutInertia.Direction.Y < -0.2f && heldWithInertia.Direction.Y > 0.2f,
+            $"Directional inertia must hold South heading against minor North perturbation: noInertiaY={flippedWithoutInertia.Direction.Y:F2}, withInertiaY={heldWithInertia.Direction.Y:F2}");
+    }
+
+    private static void TestUtilityDecisionInertiaRuntimeAndCooldown()
+    {
+        var scoreA = 0.70f;
+        var scoreB = 0.74f;
+        var allowA = true;
+
+        var evaluators = new List<DecisionEvaluator<int>>
+        {
+            new(
+                ActionId: "A",
+                BaseWeight: 1.0f,
+                Considerations:
+                [
+                    new Consideration<int>("AllowA", _ => allowA ? 1f : 0f, new ResponseCurve(ResponseCurveKind.Step, Threshold: 0.5f)),
+                    new Consideration<int>("ScoreA", _ => scoreA, new ResponseCurve(ResponseCurveKind.Linear)),
+                ],
+                CooldownMs: 1000,
+                MaxRuntimeMs: 600,
+                InertiaBonus: 0.10f),
+            new(
+                ActionId: "B",
+                BaseWeight: 1.0f,
+                Considerations:
+                [
+                    new Consideration<int>("ScoreB", _ => scoreB, new ResponseCurve(ResponseCurveKind.Linear)),
+                ],
+                CooldownMs: 0,
+                MaxRuntimeMs: 0,
+                InertiaBonus: 0.05f),
+        };
+
+        var engine = new UtilityDecisionEngine<int>(evaluators);
+        var memory = new UtilityMemory();
+
+        scoreA = 0.80f;
+        scoreB = 0.60f;
+        var r0 = engine.Evaluate(0, memory, nowMs: 1000);
+        Assert(r0.ChosenActionId == "A", $"Expected initial choice A, got {r0.ChosenActionId}");
+
+        scoreA = 0.70f;
+        scoreB = 0.74f;
+        var r1 = engine.Evaluate(0, memory, nowMs: 1200);
+        Assert(r1.ChosenActionId == "A",
+            $"Action inertia (+0.10) should keep A over marginal B=0.74, got {r1.ChosenActionId}");
+
+        var r2 = engine.Evaluate(0, memory, nowMs: 1700);
+        Assert(r2.ChosenActionId == "B",
+            $"MaxRuntimeMs (600ms) must cap A at t=1700ms and switch to B, got {r2.ChosenActionId}");
+
+        scoreA = 0.98f;
+        scoreB = 0.50f;
+        var r3 = engine.Evaluate(0, memory, nowMs: 2100);
+        Assert(r3.ChosenActionId == "B",
+            $"CooldownMs (1000ms after ending at 1700ms) must block A at t=2100ms, got {r3.ChosenActionId}");
+
+        var r4 = engine.Evaluate(0, memory, nowMs: 2800);
+        Assert(r4.ChosenActionId == "A",
+            $"After cooldown expires at t=2800ms, A should win again, got {r4.ChosenActionId}");
+
+        allowA = false;
+        var r5 = engine.Evaluate(0, memory, nowMs: 2900);
+        Assert(r5.ChosenActionId == "B" && r5.Breakdown.First(b => b.ActionId == "A").Vetoed,
+            "Multiplicative zero consideration must immediately veto A");
+    }
+
+    private static void TestBehaviorTreeReactiveHaltHtnAndSupervisor()
+    {
+        var planner = new HtnMissionPlanner { BagFullThreshold = 0.85f };
+        var steps = new List<MissionStepSpec>
+        {
+            new("G1_12", "Interact", TargetPattern: "CanopyRitualAltar", Milestone: "ritual_done"),
+            new("G1_12", "EnterZone", TargetPattern: "G1_13", RequireCsv: "ritual_done", Milestone: "enter_g1_13"),
+        };
+
+        var bagFullNoBoss = new HtnWorldState("G1_12", false, 0.90f, new HashSet<string>(), false, HasVisibleBoss: false);
+        var maintPlan = planner.BuildPlan(bagFullNoBoss, steps);
+        Assert(maintPlan.Tasks.Count == 2 && maintPlan.Tasks[0].Operator == "OpenTownPortal" && maintPlan.Tasks[1].Operator == "SellInTown",
+            $"Bag full outside town without boss must inject OpenTownPortal -> SellInTown, got [{string.Join(",", maintPlan.Tasks.Select(t => t.Operator))}]");
+
+        var bagFullWithBoss = bagFullNoBoss with { HasVisibleBoss = true };
+        var bossPlan = planner.BuildPlan(bagFullWithBoss, steps);
+        Assert(bossPlan.CurrentTask?.Operator == "Interact",
+            $"Active boss must suppress town-return injection, got {bossPlan.CurrentTask?.Operator}");
+
+        var supervisor = new SupervisedActionRunner();
+        var f1 = supervisor.Tick("altar#4", nowMs: 0, postconditionMet: false, attemptTimeoutMs: 1000, maxRetries: 2);
+        var f2 = supervisor.Tick("altar#4", nowMs: 1050, postconditionMet: false, attemptTimeoutMs: 1000, maxRetries: 2);
+        var f3 = supervisor.Tick("altar#4", nowMs: 2100, postconditionMet: false, attemptTimeoutMs: 1000, maxRetries: 2);
+        var f4 = supervisor.Tick("altar#4", nowMs: 3150, postconditionMet: false, attemptTimeoutMs: 1000, maxRetries: 2);
+        Assert(f1.State == ActionLifecycleState.Active && f1.Directive == SupervisionDirective.Continue, "Initial supervised tick should be Active");
+        Assert(f2.State == ActionLifecycleState.TimedOut && f2.Directive == SupervisionDirective.Retry, "First timeout should emit Retry");
+        Assert(f3.State == ActionLifecycleState.TimedOut && f3.Directive == SupervisionDirective.EscalateCloseModal, "Final retry timeout should emit EscalateCloseModal");
+        Assert(f4.State == ActionLifecycleState.Failed && f4.Directive == SupervisionDirective.AbortAndReplan, "Exhausted retries must emit AbortAndReplan");
+
+        var kernel = new ReactiveAgentKernel();
+        var bb = new AgentBlackboard();
+        var altar = MakeEntity(4, new Vector2(64f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar");
+        var frameObj = PerceptionProjection.Project(
+            virtualMs: 5000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar],
+            terrain: null);
+        var tick1 = kernel.Step(frameObj, LayeredCostmap.Build(frameObj, 32), bb, steps);
+        Assert(tick1.Band == SubsumptionBand.Objective && tick1.Intent.Kind == AgentIntentKind.InteractEntity && tick1.Intent.TargetEntityId == 4,
+            $"Objective tick should interact with altar #4, got {tick1.Band}/{tick1.Intent.Kind}");
+        Assert(bb.ActionSupervisor.State == ActionLifecycleState.Active, "ActionSupervisor should track active altar goal");
+
+        var frameLowHp = PerceptionProjection.Project(
+            virtualMs: 5200,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(80, 200, 100, 100, 0, 0),
+            entities: [altar],
+            terrain: null);
+        var tick2 = kernel.Step(frameLowHp, LayeredCostmap.Build(frameLowHp, 32), bb, steps);
+        Assert(tick2.Band == SubsumptionBand.Survival && tick2.Intent.Kind == AgentIntentKind.UseLifeFlask,
+            $"Low HP (40%) must immediately preempt RUNNING objective band, got {tick2.Band}/{tick2.Intent.Kind}");
+        Assert(bb.HaltCount >= 1 && bb.ActionSupervisor.State == ActionLifecycleState.Preempted,
+            $"ReactiveFallback preemption must Halt objective node and preempt ActionSupervisor, halts={bb.HaltCount}, state={bb.ActionSupervisor.State}");
+    }
+
+    private static void TestStrategyRunnerReactiveModeIntegration()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "poe2radar_reactive_mode_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var fixedUtc = new DateTime(2026, 12, 27, 8, 0, 0, DateTimeKind.Utc);
+            var sim = new OfflineSimulatorRuntime(SimScenarios.ClearfellCampaign(), fixedUtc);
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var steps = new List<MissionStepSpec>
+            {
+                new("G1_town", "TalkTo", TargetPattern: "Una", Milestone: "talk_una"),
+                new("G1_town", "EnterZone", TargetPattern: "Clearfell|G1_2", Milestone: "enter_clearfell"),
+                new("G1_2", "KillBoss", TargetPattern: "Beira|Boss", Milestone: "kill_beira"),
+            };
+
+            var mode = new ReactiveMissionMode("ReactiveAct1", steps, clock: sim.Clock);
+            using var runner = new StrategyRunner(
+                sim,
+                storage,
+                mode,
+                ReactiveDelegatedCombatRoutine.Instance);
+
+            var traces = runner.RunTicks(maxTicks: 10, tickIntervalMs: 50);
+            Assert(traces.Count == 10, $"Expected 10 StrategyRunner ticks, got {traces.Count}");
+            Assert(mode.LastTickResult is not null, "ReactiveMissionMode must publish LastTickResult after stepping");
+            Assert(traces.Any(t => t.Actor == "ReactiveAct1"),
+                "StrategyRunner traces must record ticks driven by ReactiveMissionMode");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestDeterministicReplaySyntheticAndRealBlackbox()
+    {
+        var syntheticBundle = BuildSyntheticVoodooKingP3Bundle();
+        var mission = new List<MissionStepSpec>
+        {
+            new("G1_12", "Interact", TargetPattern: "CanopyBossRitualAltar|Ritual", Milestone: "ritual"),
+        };
+
+        var synA = DeterministicReplayHarness.ReplayBundle(syntheticBundle, mission);
+        var synB = DeterministicReplayHarness.ReplayBundle(syntheticBundle, mission);
+        Assert(synA.FramesReplayed == 12, $"Expected 12 synthetic frames, got {synA.FramesReplayed}");
+        Assert(string.Equals(synA.DigestSha256, synB.DigestSha256, StringComparison.Ordinal),
+            $"Synthetic blackbox replay must be byte-identical across runs: {synA.DigestSha256} vs {synB.DigestSha256}");
+        Assert(synA.HazardEvasionTicks > 0, "King P3 synthetic replay must trigger HazardDodge evasion");
+        Assert(synA.SurvivalFlaskTicks > 0, "King P3 low-HP synthetic frames must trigger Survival flask");
+        Assert(synA.InvalidDecorClicks == 0, $"Must never click RitualRuneObject/non-targetable altar, got {synA.InvalidDecorClicks}");
+
+        var realPath = LocateRealIncidentFile("inc_20261227_070319_692_playerdeath.json");
+        if (realPath is not null)
+        {
+            var realA = DeterministicReplayHarness.ReplayFile(realPath, mission);
+            var realB = DeterministicReplayHarness.ReplayFile(realPath, mission);
+            Assert(realA.FramesReplayed == 183, $"Expected 183 frames from real King P3 blackbox, got {realA.FramesReplayed}");
+            Assert(string.Equals(realA.DigestSha256, realB.DigestSha256, StringComparison.Ordinal),
+                $"Real 183-frame King P3 replay must be deterministic: {realA.DigestSha256} vs {realB.DigestSha256}");
+            Assert(realA.HazardEvasionTicks > 0,
+                $"Real King P3 blackbox replay must trigger HazardDodge evasion, got {realA.HazardEvasionTicks}");
+            Assert(realA.SurvivalFlaskTicks is >= 1 and <= 15,
+                $"One-shot flask cooldown must prevent per-tick flask spam in 12s fight, got {realA.SurvivalFlaskTicks}");
+            Assert(realA.InvalidDecorClicks == 0,
+                $"Real King P3 blackbox replay must emit 0 invalid decor clicks, got {realA.InvalidDecorClicks}");
+            Assert(realA.WallTimeMs < 5000,
+                $"Real 183-frame replay should finish well under 5s, took {realA.WallTimeMs}ms");
+        }
+    }
+
+    private static IncidentBundle BuildSyntheticVoodooKingP3Bundle()
+    {
+        var width = 128;
+        var height = 128;
+        var terrain = BuildWalledArena(width, height, wallRightX: 40);
+        var rle = TerrainRle.Encode(terrain.Walkable);
+
+        var frames = new List<FlightRecorderFrame>(12);
+        var baseUtc = new DateTime(2026, 12, 27, 7, 3, 10, DateTimeKind.Utc);
+
+        for (int i = 0; i < 12; i++)
+        {
+            var virtualMs = 1000L + i * 250L;
+            var hpCur = i >= 8 ? 72 : 186;
+            var hpPct = hpCur * 100f / 186f;
+            var entities = new List<RecordedEntityState>
+            {
+                new(100, "Monster", "Metadata/Monsters/Bosses/VoodooKing/VoodooKingBoss3@11", 68f, 60f, 950 - i * 10, 1000, true, false, true, "Unique", 1.2f, 0f,
+                    i is >= 2 and <= 5
+                        ? new RecordedEntityAction("skill_43437", 43437, "Startup", (i - 2) * 120f, 550f, 800f, 420f, 56f, 60f, "Cone", 36f, 15f, 50f)
+                        : null),
+                new(101, "Other", "Metadata/Projectiles/Monsters/VoodooKing3SpellProj", 62f - i * 0.4f, 60f, 0, 0, false, false, false, "NonMonster", 1f, 0f),
+                new(102, "Other", "Metadata/MiscellaneousObjects/ServerEffect", 56f, 60f, 0, 0, false, false, false, "NonMonster", 1f, 0f),
+                new(103, "Other", "Metadata/MiscellaneousObjects/ServerEffect", 56f, 60f, 0, 0, false, false, false, "NonMonster", 1f, 0f),
+                new(104, "Object", "Metadata/Terrain/Leagues/Ritual/RitualRuneObject", 57f, 62f, 0, 0, false, false, true, "NonMonster", 1f, 0f),
+                new(105, "Object", "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyBossRitualAltar", 58f, 63f, 0, 0, false, false, false, "NonMonster", 1f, 0f),
+            };
+
+            frames.Add(new FlightRecorderFrame(
+                TimestampUtc: baseUtc.AddMilliseconds(i * 250),
+                VirtualMs: virtualMs,
+                AreaCode: "G1_12",
+                AreaHash: 0xAABBCCDDu,
+                InGame: true,
+                IsFocused: true,
+                PlayerX: 55f,
+                PlayerY: 60f,
+                HpCur: hpCur,
+                HpMax: 186,
+                HpPct: hpPct,
+                ManaCur: 95f,
+                ManaMax: 100f,
+                ManaPct: 95f,
+                EsPct: 0f,
+                IsDead: false,
+                ActiveQuestCount: 1,
+                Entities: entities,
+                UnknownVisuals: Array.Empty<RecordedUnknownVisual>(),
+                ScriptRunning: true,
+                ScriptName: "00_act1_mission.js",
+                ScriptStep: "VoodooKingP3",
+                ScriptLine: 1,
+                ScriptPaused: false,
+                CallStack: Array.Empty<DebugFrame>(),
+                Variables: Array.Empty<DebugVariable>()));
+        }
+
+        return new IncidentBundle(
+            IncidentId: "inc_synthetic_voodooking_p3",
+            CreatedAtUtc: baseUtc,
+            TriggerKind: IncidentTriggerKind.PlayerDeath,
+            TriggerSummary: "synthetic_king_p3",
+            AreaCode: "G1_12",
+            AreaHash: 0xAABBCCDDu,
+            ScriptName: "00_act1_mission.js",
+            ScriptLine: 1,
+            ScriptStep: "VoodooKingP3",
+            WindowX: 0,
+            WindowY: 0,
+            WindowWidth: 1920,
+            WindowHeight: 1080,
+            Terrain: new FlightRecorderTerrain(width, height, rle),
+            Frames: frames,
+            CombatTraces: Array.Empty<CombatDecisionTrace>(),
+            DecisionTraces: Array.Empty<DecisionTrace>(),
+            UnknownVisualTelemetry: Array.Empty<string>(),
+            Watchdog: null,
+            ScriptLogs: Array.Empty<ScriptLogEntry>());
+    }
+
+    private static string? LocateRealIncidentFile(string fileName)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
+        {
+            var direct = Path.Combine(dir.FullName, "config", "incidents", fileName);
+            if (File.Exists(direct))
+                return direct;
+            var relRelease = Path.Combine(dir.FullName, "src", "POE2Radar.Overlay", "bin", "Release", "net10.0-windows", "config", "incidents", fileName);
+            if (File.Exists(relRelease))
+                return relRelease;
+        }
+        return null;
+    }
+}

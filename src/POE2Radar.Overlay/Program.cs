@@ -46,6 +46,40 @@ if (args.Contains("--selftest-offline"))
     return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunOfflineAll(filter, listOnly);
 }
 
+var replayBlackboxPath = ExtractOptionValue(args, "--replay-blackbox");
+if (replayBlackboxPath is not null)
+{
+    if (string.IsNullOrWhiteSpace(replayBlackboxPath))
+    {
+        Console.Error.WriteLine("[BLACKBOX-REPLAY] Missing incident JSON path after --replay-blackbox.");
+        return 1;
+    }
+    try
+    {
+        var report = POE2Radar.Overlay.Postmortem.DeterministicReplayHarness.ReplayFile(replayBlackboxPath);
+        Console.Write(POE2Radar.Overlay.Postmortem.DeterministicReplayHarness.FormatReport(report));
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"[BLACKBOX-REPLAY] Failed: {ex.Message}");
+        return 1;
+    }
+}
+
+static string? ExtractOptionValue(string[] cliArgs, string flag)
+{
+    var prefix = flag + "=";
+    for (int i = 0; i < cliArgs.Length; i++)
+    {
+        if (string.Equals(cliArgs[i], flag, StringComparison.OrdinalIgnoreCase))
+            return i + 1 < cliArgs.Length ? cliArgs[i + 1] : "";
+        if (cliArgs[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return cliArgs[i][prefix.Length..];
+    }
+    return null;
+}
+
 var bossTrainIdx = Array.FindIndex(args, a => string.Equals(a, "--boss-train", StringComparison.OrdinalIgnoreCase));
 if (bossTrainIdx >= 0)
 {

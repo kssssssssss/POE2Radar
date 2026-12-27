@@ -53,7 +53,8 @@ public sealed record DecisionEvaluator<TContext>(
     IReadOnlyList<Consideration<TContext>> Considerations,
     int CooldownMs = 0,
     int MaxRuntimeMs = 0,
-    float InertiaBonus = 0.08f);
+    float InertiaBonus = 0.08f,
+    bool OneShot = false);
 
 public sealed record FactorScore(string Name, float RawInput, float CurvedScore);
 
@@ -98,8 +99,17 @@ public sealed class UtilityMemory
         return elapsed >= cooldownMs ? 0L : cooldownMs - elapsed;
     }
 
-    public void CommitChoice(string? chosenActionId, long nowMs)
+    public void CommitChoice(string? chosenActionId, long nowMs, bool isOneShot = false)
     {
+        if (isOneShot && !string.IsNullOrEmpty(chosenActionId))
+        {
+            if (!string.IsNullOrEmpty(CurrentActionId) && !string.Equals(CurrentActionId, chosenActionId, StringComparison.Ordinal))
+                _lastEndedMs[CurrentActionId] = nowMs;
+            _lastEndedMs[chosenActionId] = nowMs;
+            CurrentActionId = null;
+            CurrentActionStartedMs = nowMs;
+            return;
+        }
         if (string.Equals(CurrentActionId, chosenActionId, StringComparison.Ordinal))
             return;
         if (!string.IsNullOrEmpty(CurrentActionId))
@@ -130,6 +140,7 @@ public sealed class UtilityDecisionEngine<TContext>
         var breakdown = new List<ActionScoreBreakdown>(_evaluators.Count);
         string? bestId = null;
         var bestScore = 0f;
+        var bestOneShot = false;
 
         for (int i = 0; i < _evaluators.Count; i++)
         {
@@ -193,11 +204,12 @@ public sealed class UtilityDecisionEngine<TContext>
             {
                 bestScore = finalScore;
                 bestId = eval.ActionId;
+                bestOneShot = eval.OneShot;
             }
         }
 
         if (commitChoice)
-            memory.CommitChoice(bestId, nowMs);
+            memory.CommitChoice(bestId, nowMs, bestOneShot);
 
         return new UtilityDecisionResult(bestId, bestScore, breakdown);
     }
@@ -225,6 +237,8 @@ public static class CombatUtilityPolicies
             BaseWeight: 1.25f,
             Considerations:
             [
+                new("hp_below_threshold", ctx => ctx.Frame.HpPct <= 65f ? 1f : 0f,
+                    new ResponseCurve(ResponseCurveKind.Step, Threshold: 0.5f)),
                 new("hp_deficit", ctx => 1f - ResponseCurve.Normalize(ctx.Frame.HpPct, 0f, 100f),
                     new ResponseCurve(ResponseCurveKind.Logistic, Slope: 14f, Threshold: 0.42f)),
                 new("not_dead", ctx => ctx.Frame.IsDead ? 0f : 1f,
@@ -233,7 +247,8 @@ public static class CombatUtilityPolicies
                     new ResponseCurve(ResponseCurveKind.Step, Threshold: 0.5f)),
             ],
             CooldownMs: 1200,
-            InertiaBonus: 0f);
+            InertiaBonus: 0f,
+            OneShot: true);
 
         var evade = new DecisionEvaluator<CombatUtilityContext>(
             ActionEvadeHazard,
@@ -245,8 +260,8 @@ public static class CombatUtilityPolicies
                 new("has_escape", ctx => ctx.Steering.HasMove ? 1f : 0f,
                     new ResponseCurve(ResponseCurveKind.Step, Threshold: 0.5f)),
             ],
-            CooldownMs: 180,
-            MaxRuntimeMs: 1800,
+            CooldownMs: 0,
+            MaxRuntimeMs: 0,
             InertiaBonus: 0.08f);
 
         var kite = new DecisionEvaluator<CombatUtilityContext>(

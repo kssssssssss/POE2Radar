@@ -78,7 +78,7 @@ public sealed class ReactiveAgentKernel
             new ConditionNode("NeedsLifeFlask", bb => !bb.Frame.Ui.IsTownArea && bb.Frame.HpPct <= 55f && bb.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, bb.Frame.VirtualMs) == 0),
             new ActionNode("UseLifeFlask", bb =>
             {
-                bb.UtilityMemory.CommitChoice(CombatUtilityPolicies.ActionUseLifeFlask, bb.Frame.VirtualMs);
+                bb.UtilityMemory.CommitChoice(CombatUtilityPolicies.ActionUseLifeFlask, bb.Frame.VirtualMs, isOneShot: true);
                 bb.ActiveIntent = new AgentIntent(
                     SubsumptionBand.Survival,
                     AgentIntentKind.UseLifeFlask,

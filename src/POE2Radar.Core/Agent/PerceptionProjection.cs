@@ -281,7 +281,7 @@ public static class PerceptionProjection
             || h.Metadata.Contains("Projectile", StringComparison.OrdinalIgnoreCase)
             || h.Metadata.Contains("Proj", StringComparison.OrdinalIgnoreCase))
             return ProjectedHazardKind.Projectile;
-        if (h.ThreatWeight >= 3.0f || h.TimeToImpactMs <= 300f)
+        if (h.ThreatWeight >= 3.0f || (h.TimeToImpactMs > 0f && h.TimeToImpactMs <= 300f))
             return ProjectedHazardKind.BurstTelegraph;
         return ProjectedHazardKind.GroundDegen;
     }

@@ -166,3 +166,20 @@ public sealed class ReactiveMissionMode : IBotMode
         }
     }
 }
+
+public sealed class ReactiveDelegatedCombatRoutine : ICombatRoutine
+{
+    public static readonly ReactiveDelegatedCombatRoutine Instance = new();
+
+    public string Name => "ReactiveDelegatedCombat";
+
+    public bool ShouldEngage(WorldModel world) => false;
+
+    public CombatActionResult EvaluateTick(
+        ScriptGameSnapshot snap,
+        WorldModel world,
+        InputArbiter arbiter,
+        NavigatorService navigator,
+        CancellationToken ct)
+        => new(false, "delegated_to_reactive_mode");
+}
