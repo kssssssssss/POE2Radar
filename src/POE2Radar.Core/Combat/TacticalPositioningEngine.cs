@@ -237,7 +237,8 @@ public static class TacticalPositioningEngine
                 preferredDirWeight: 28f,
                 bossAnchorPos: bossAnchorPos,
                 unpulledMobPositions: unpulledMobPositions,
-                arenaOriginPos: arenaOriginPos);
+                arenaOriginPos: arenaOriginPos,
+                enforceBossSweptKeepout: false);
 
             if (partial is { } p
                 && Vector2.Distance(p.Point, playerGrid) >= 3.0f
@@ -698,6 +699,7 @@ public static class TacticalPositioningEngine
             primaryTargetPos: bossPos,
             currentMinMonsterDist: MinMonsterDist(playerGrid, monsterPositions),
             keepoutPoints: keepoutPoints,
+            bossAnchorPos: bossPos,
             unpulledMobPositions: unpulledMobPositions,
             arenaOriginPos: arenaOriginPos);
 
@@ -1251,10 +1253,20 @@ public static class TacticalPositioningEngine
         bool penalizeCollinearRetreat = false,
         Vector2? bossAnchorPos = null,
         IReadOnlyList<Vector2>? unpulledMobPositions = null,
-        Vector2? arenaOriginPos = null)
+        Vector2? arenaOriginPos = null,
+        bool enforceBossSweptKeepout = true)
     {
         ScoredCandidate? best = null;
         var minClearance = MathF.Max(4f, rangePolicy.MinLandingMonsterClearance);
+        var curBossAnchorDist = bossAnchorPos is { } bAnchStart
+            ? Vector2.Distance(playerGrid, bAnchStart)
+            : float.PositiveInfinity;
+        var bossSweptKeepout = enforceBossSweptKeepout
+            && bossAnchorPos.HasValue
+            && curBossAnchorDist >= 16f
+            && rangePolicy.PreferredMinRange >= 16f
+            ? MathF.Min(15f, curBossAnchorDist - 3f)
+            : 0f;
         var pGx = (int)MathF.Round(playerGrid.X);
         var pGy = (int)MathF.Round(playerGrid.Y);
         var startWalkable = terrain is not null && terrain.IsWalkable(pGx, pGy);
@@ -1356,6 +1368,16 @@ public static class TacticalPositioningEngine
                         }
                     }
 
+                    // Hard swept Boss keepout across the ENTIRE movement segment (including cand at k == samples):
+                    // never roll or walk through/into an active Boss's melee envelope while kiting or escaping hazards!
+                    if (bossSweptKeepout > 0f
+                        && bossAnchorPos is { } bKeepPos
+                        && Vector2.Distance(pt, bKeepPos) < bossSweptKeepout)
+                    {
+                        sweptBossBlocked = true;
+                        break;
+                    }
+
                     if (k < samples)
                     {
                         for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
@@ -1379,6 +1401,14 @@ public static class TacticalPositioningEngine
                                     slotDanger += 0.45f;
                                 }
                                 continue;
+                            }
+
+                            // Non-emergency movement (OrbitStrafe / Kite, exitingHazardId == 0) must NEVER walk straight
+                            // across an active high-threat hazard (e.g. BossEffect / Surge) onto the Boss side!
+                            if (exitingHazardId == 0 && requireExitHazards && segClear <= 0f && h.ThreatWeight >= 2.0f)
+                            {
+                                blocked = true;
+                                break;
                             }
 
                             if (segClear <= 1.0f)

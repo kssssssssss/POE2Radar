@@ -1439,11 +1439,29 @@ public sealed class WorldModel
                     && effectAgeMs >= 350
                     && effectAgeMs <= 4500
                     && distToPlayer <= 14.5f;
+                var bossToEffect = e.Grid - nearestBoss.Grid;
+                var bossToPlayer = playerGrid - nearestBoss.Grid;
+                var bteLen = bossToEffect.Length();
+                var btpLen = bossToPlayer.Length();
+                var rayAlign = bteLen > 1f && btpLen > 1f
+                    ? Vector2.Dot(bossToEffect / bteLen, bossToPlayer / btpLen)
+                    : -1f;
                 var directImpactZone = (distToPlayer <= 6.5f && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f && effectAgeMs <= 2200;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
-                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
+                // Live-verified on Lachlann V4 (inc_20261227_022626 F194->F204): Boss spawns a static Effect halfway
+                // along the Boss->Player ray (2.5..22f from Boss) and unleashes a 35-42 cell linear cold wave even
+                // after the cast Action ends. Keep promoting it for 1200ms so AI sidesteps 90deg off the beam!
+                var freshBossRayWave = effectSpeed < 16f
+                    && effectAgeMs <= 1200
+                    && !targetedAtPlayerFeet
+                    && bteLen >= 2.5f
+                    && bteLen <= 22f
+                    && btpLen > bteLen
+                    && btpLen <= 46f
+                    && rayAlign >= 0.72f;
+                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile && !freshBossRayWave)
                     continue;
 
                 var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
@@ -1498,6 +1516,32 @@ public sealed class WorldModel
                     ? 4.4f
                     : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f);
 
+                if (freshBossRayWave)
+                {
+                    var rayDir = bossToEffect / bteLen;
+                    var waveTtc = (anyBossCasting || nearestBossCasting) ? MathF.Min(defaultTtcMs, 240f) : 240f;
+                    result.Add(new GroundHazard(
+                        EntityId: e.Id,
+                        Metadata: e.Metadata ?? "",
+                        ShortName: "BossEffectWave",
+                        Grid: nearestBoss.Grid,
+                        Radius: 6.0f,
+                        ThreatWeight: MathF.Max(threatWeight, 4.0f),
+                        DistanceFromPlayer: btpLen,
+                        Shape: HazardShapeKind.Line,
+                        Direction: rayDir,
+                        Length: 42f,
+                        HalfAngleRad: 0f,
+                        TimeToImpactMs: waveTtc,
+                        Velocity: default,
+                        IsFromActorAction: false));
+
+                    // Preserve BossEffectCone when Boss is actively casting within 24f; otherwise once player is
+                    // beyond the local impact circle, the 42f x 6.0f Line wave alone drives clean lateral escape.
+                    if (!(anyBossCasting || nearestBossCasting) && distToPlayer > circleRadius)
+                        continue;
+                }
+
                 // If spawned along the vector between a casting Boss and the player beyond direct impact radius,
                 // project a forward Cone sweep from the Boss through the effect; otherwise treat as an impact Circle.
                 if ((anyBossCasting || nearestBossCasting)
@@ -1506,14 +1550,10 @@ public sealed class WorldModel
                     && distToPlayer > circleRadius
                     && distToPlayer <= 24f)
                 {
-                    var bossToEffect = e.Grid - nearestBoss.Grid;
-                    var bossToPlayer = playerGrid - nearestBoss.Grid;
-                    var bteLen = bossToEffect.Length();
-                    var btpLen = bossToPlayer.Length();
                     if (bteLen > 1f && btpLen > 1f)
                     {
                         var coneDir = bossToEffect / bteLen;
-                        if (Vector2.Dot(coneDir, bossToPlayer / btpLen) >= 0.65f)
+                        if (rayAlign >= 0.65f)
                         {
                             var coneLen = MathF.Max(22f, btpLen + 4f);
                             result.Add(new GroundHazard(

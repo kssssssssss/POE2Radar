@@ -16993,6 +16993,52 @@ internal static class ScriptSelfTest
                     $"Part 2f: WifeGhost chase corridor must widen to >=9.5f / >=4.0f threat (got r={ghostHaz.Radius:F1}, w={ghostHaz.ThreatWeight:F1})");
             }
 
+            // Part 2g: Lachlann V4 — Swept Boss Keepout (never roll/walk through active Boss!) &
+            // Boss-to-Effect Linear Wave Ray (42f x 6.0f perpendicular-escapable Line even after cast ends)
+            {
+                // F194->F204 exact coordinates (shifted into openTerrain [0..160]):
+                // Boss at (100, 100), Effect#3221226505 at (89, 94) (d=12.5 from Boss),
+                // Player at F194 (78, 88.1) (on-axis d=25.0) and backed up to F204 (74, 76) (d=35.4, perp=8.6 < 6.0+3.4 margin)
+                var v4Boss = lachBoss80 with { Grid = new NumVec2(100f, 100f), Action = null };
+                var v4PlayerF194 = new NumVec2(78f, 88.1f);
+                var v4PlayerF204 = new NumVec2(74f, 76f);
+                var v4MidEff = new Poe2Live.EntityDot(
+                    Id: 3221226505u, Address: 0x6505, Grid: new NumVec2(89f, 94f), World: default,
+                    Category: Poe2Live.EntityCategory.Other, Metadata: "Metadata/Effects/Effect",
+                    HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.NonMonster, Opened: false, Scale: 1f);
+                var v4Tracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+                v4Tracker.ObserveOne(0, v4MidEff.Id, v4MidEff.Grid);
+                v4Tracker.ObserveOne(500, v4MidEff.Id, v4MidEff.Grid); // age 500ms <= 1200ms
+                var v4Haz = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [v4Boss, v4MidEff], v4PlayerF204, v4Tracker, 120f);
+                var v4Wave = v4Haz.FirstOrDefault(h => h.EntityId == v4MidEff.Id && h.Shape == HazardShapeKind.Line);
+                Assert(v4Wave.Shape == HazardShapeKind.Line && v4Wave.Length >= 42f && v4Wave.Radius >= 6.0f && v4Wave.ThreatWeight >= 4.0f
+                    && WorldModel.IsPointInsideHazard(v4PlayerF194, v4Wave, 0f)
+                    && WorldModel.IsPointInsideHazard(v4PlayerF204, v4Wave, 3.4f),
+                    $"Part 2g1: Fresh mid-ray BossEffect must synthesize 42f x 6.0f Line wave covering F194 (0f margin) & F204 d=35.4 (3.4f margin) even when Boss idle (got {v4Wave})");
+
+                // PlanHazardEscape on F220 setup: Player at (78, 78) with Boss SE at (100, 100) (d=31.1),
+                // BossEffect NW of player at (74, 74) -> escape MUST NOT cross or land within 15f of Boss!
+                var f220Player = new NumVec2(78f, 78f);
+                var f220BossPos = new NumVec2(100f, 100f);
+                var f220Haz = new GroundHazard(3221226507u, "Metadata/Effects/Effect", "BossEffect", new NumVec2(74f, 74f), 9.5f, 4.4f, 5.7f, TimeToImpactMs: 160f);
+                var rangePol80 = new POE2Radar.Core.Combat.CombatRangePolicy
+                {
+                    EngageRadius = 56f, PreferredMinRange = 20f, IdealBandMin = 24f, IdealBandMax = 44f, PreferredMaxRange = 54f,
+                    ForbidRollIntoMonsters = true, MinLandingMonsterClearance = 10f, MaxAcceptableLandingEnemies = 1,
+                };
+                var evaPol80 = new POE2Radar.Core.Combat.CombatEvasionPolicy
+                {
+                    Enabled = true, BaseHazardMargin = 3.4f, MaxHazardMargin = 4.4f, DodgeRollDistance = 10f,
+                };
+                var f220Plan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanHazardEscape(
+                    f220Player, openTerrain, [f220Haz], f220Haz, [f220BossPos], rangePol80, evaPol80,
+                    canDodgeRoll: true, bossAnchorPos: f220BossPos);
+                var sweptBossD = POE2Radar.Core.Combat.TacticalPositioningEngine.ComputeSweptMinMonsterDist(f220Player, f220Plan.TargetGrid, [f220BossPos]);
+                Assert(f220Plan.Kind != POE2Radar.Core.Combat.PositioningMoveKind.NoSafeEscape
+                    && sweptBossD >= 15.0f && NumVec2.Distance(f220Plan.TargetGrid, f220BossPos) >= 15.0f,
+                    $"Part 2g2: Hazard escape must NEVER cross/land <15f of active Boss (kind={f220Plan.Kind}, target={f220Plan.TargetGrid}, sweptBossD={sweptBossD:F1})");
+            }
+
             // =========================================================================
             // Part 3: Fresh (<=4.5s) Boss Cold Eruption 12.5f Radius vs >4.5s Decay
             // =========================================================================

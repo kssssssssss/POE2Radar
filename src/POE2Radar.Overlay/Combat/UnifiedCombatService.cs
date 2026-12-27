@@ -1447,7 +1447,7 @@ public sealed class UnifiedCombatService
                     session.BossArenaOriginGrid = preBoss.Grid;
                 }
             }
-            else if (session.LastKnownBossGrid is { } savedAnchor)
+            else if (preBossLookup.State != BossLookupState.ConfirmedDead && session.LastKnownBossGrid is { } savedAnchor)
             {
                 bossAnchorGrid = savedAnchor;
             }
@@ -1460,6 +1460,76 @@ public sealed class UnifiedCombatService
                 .FirstOrDefault();
             if (nearBoss.Id != 0)
                 bossAnchorGrid = nearBoss.Grid;
+        }
+        var bossFallbackRadius = spec.IsBossEncounter ? 90f : hostileScanRadius;
+        if (bossAnchorGrid is null && snap.Entities is { Count: > 0 })
+        {
+            var bestBossDistSq = bossFallbackRadius * bossFallbackRadius;
+            for (int i = 0; i < snap.Entities.Count; i++)
+            {
+                var ent = snap.Entities[i];
+                if (ent.Category != Poe2Live.EntityCategory.Monster || !ent.IsAlive || ent.IsFriendly)
+                    continue;
+                if (!ent.IsBoss && ent.Rarity != Poe2Live.Rarity.Unique)
+                    continue;
+                var dSq = NumVec2.DistanceSquared(ent.Grid, snap.PlayerGrid);
+                if (dSq <= bestBossDistSq)
+                {
+                    bestBossDistSq = dSq;
+                    bossAnchorGrid = ent.Grid;
+                }
+            }
+        }
+
+        // Always include active Boss anchor & any alive Boss/Unique within engagement range in monsterCoords
+        // even if the Boss temporarily drops IsTargetable or moves outside hostileScanRadius during a Boss fight,
+        // so PlanHazardEscape never sees a fake minMob=52.9 and rolls straight through the Boss!
+        if (bossAnchorGrid is not null || (spec.IsBossEncounter && snap.Entities is { Count: > 0 }))
+        {
+            List<NumVec2>? extraBossCoords = null;
+            void TryAddBossCoord(NumVec2 pos)
+            {
+                for (int i = 0; i < monsterCoords.Length; i++)
+                {
+                    if (NumVec2.DistanceSquared(monsterCoords[i], pos) <= 2.25f)
+                        return;
+                }
+                if (extraBossCoords is not null)
+                {
+                    for (int i = 0; i < extraBossCoords.Count; i++)
+                    {
+                        if (NumVec2.DistanceSquared(extraBossCoords[i], pos) <= 2.25f)
+                            return;
+                    }
+                }
+                (extraBossCoords ??= new List<NumVec2>(2)).Add(pos);
+            }
+
+            if (bossAnchorGrid is { } activeBossAnchor)
+                TryAddBossCoord(activeBossAnchor);
+            if (snap.Entities is { Count: > 0 })
+            {
+                var maxCoordDistSq = bossFallbackRadius * bossFallbackRadius;
+                for (int i = 0; i < snap.Entities.Count; i++)
+                {
+                    var ent = snap.Entities[i];
+                    if (ent.Category != Poe2Live.EntityCategory.Monster || !ent.IsAlive || ent.IsFriendly)
+                        continue;
+                    if (!ent.IsBoss && ent.Rarity != Poe2Live.Rarity.Unique)
+                        continue;
+                    if (NumVec2.DistanceSquared(ent.Grid, snap.PlayerGrid) <= maxCoordDistSq)
+                        TryAddBossCoord(ent.Grid);
+                }
+            }
+
+            if (extraBossCoords is { Count: > 0 })
+            {
+                var expanded = new NumVec2[monsterCoords.Length + extraBossCoords.Count];
+                Array.Copy(monsterCoords, expanded, monsterCoords.Length);
+                for (int i = 0; i < extraBossCoords.Count; i++)
+                    expanded[monsterCoords.Length + i] = extraBossCoords[i];
+                monsterCoords = expanded;
+            }
         }
         var arenaOriginGrid = spec.IsBossEncounter ? session.BossArenaOriginGrid : null;
         // Memory-wide unpulled wild map pack scan (36..160 cells from player, >45 cells from Boss, >52 cells from arena center):
@@ -3968,7 +4038,7 @@ public sealed class UnifiedCombatService
             for (int i = 0; i < snap.Entities.Count; i++)
             {
                 var e = snap.Entities[i];
-                if (e.Id == tid)
+                if (e.Id == tid && e.Category == Poe2Live.EntityCategory.Monster && !e.IsFriendly)
                 {
                     if (!e.IsAlive)
                     {
