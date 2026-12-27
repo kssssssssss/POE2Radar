@@ -249,6 +249,7 @@ public sealed class CombatConfigHub
             var p = !string.IsNullOrWhiteSpace(_manualProfileId)
                 ? (Profiles.Get(_manualProfileId) ?? Profiles.GetActive())
                 : Profiles.GetActive();
+            CombatProfileStore.NormalizeProfile(p);
             if (_pluginDisabled)
                 p.CustomPluginName = "";
             else if (!string.IsNullOrWhiteSpace(_manualPluginName))
@@ -256,6 +257,21 @@ public sealed class CombatConfigHub
             if (_liveSkillBarRotation is { Count: > 0 })
                 p.Rotation = _liveSkillBarRotation.Select(CloneSkillRule).ToList();
             return p;
+        }
+    }
+
+    public CombatStrategyProfile UpdateActiveProfile(Action<CombatStrategyProfile> mutate, out int version)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+        lock (_lock)
+        {
+            var profileId = !string.IsNullOrWhiteSpace(_manualProfileId) ? _manualProfileId : Profiles.ActiveId;
+            var profile = CombatProfileStore.NormalizeProfile(Profiles.Get(profileId) ?? Profiles.GetActive());
+            mutate(profile);
+            var saved = Profiles.Save(profile);
+            _configVersion++;
+            version = _configVersion;
+            return saved;
         }
     }
 

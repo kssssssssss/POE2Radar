@@ -18,7 +18,8 @@ public sealed record HtnWorldState(
     float BagFillRatio,
     IReadOnlySet<string> CompletedMilestones,
     bool HasBlockingModal,
-    bool HasVisibleBoss);
+    bool HasVisibleBoss,
+    bool AllowTownFullBag = true);
 
 public sealed record HtnPrimitiveTask(
     string TaskId,
@@ -46,7 +47,7 @@ public sealed class HtnMissionPlanner
     {
         var tasks = new List<HtnPrimitiveTask>(8);
 
-        if (state.InTown && state.BagFillRatio >= BagFullThreshold)
+        if (state.AllowTownFullBag && state.InTown && state.BagFillRatio >= BagFullThreshold)
         {
             tasks.Add(new HtnPrimitiveTask(
                 "town_maint:sell_in_town",
@@ -58,7 +59,7 @@ public sealed class HtnMissionPlanner
             return new HtnPlan(tasks, "town_bag_full_sell");
         }
 
-        if (!state.InTown && !state.HasVisibleBoss && state.BagFillRatio >= BagFullThreshold)
+        if (state.AllowTownFullBag && !state.InTown && !state.HasVisibleBoss && state.BagFillRatio >= BagFullThreshold)
         {
             tasks.Add(new HtnPrimitiveTask(
                 "town_maint:open_portal",

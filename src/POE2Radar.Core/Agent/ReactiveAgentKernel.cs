@@ -1,7 +1,25 @@
 using System.Numerics;
 using Vector2 = System.Numerics.Vector2;
+using POE2Radar.Core.Domain;
 
 namespace POE2Radar.Core.Agent;
+
+public readonly record struct AgentAutomationOptions(
+    bool AutoTownOnFullBag = true,
+    bool AutoSellInTown = true,
+    bool AutoDisenchantInTown = true,
+    bool AutoOpenChests = true,
+    bool AutoAllocatePassives = true,
+    bool AutoEquipUpgrades = true,
+    bool AutoCutAndEquipGems = true,
+    bool AutoUseConsumableRewards = true,
+    bool AutoLootEnabled = true)
+{
+    public AgentAutomationOptions()
+        : this(true, true, true, true, true, true, true, true, true) { }
+
+    public static readonly AgentAutomationOptions Default = new();
+}
 
 public sealed record AgentTickResult(
     SubsumptionBand Band,
@@ -26,6 +44,7 @@ public sealed class ReactiveAgentKernel
     public float CommonChestRadius { get; set; } = 16f;
     public int LootSettleMs { get; set; } = 550;
     public float SteeringStepCells { get; set; } = 14f;
+    public AgentAutomationOptions Options { get; set; } = AgentAutomationOptions.Default;
 
     public ReactiveAgentKernel(
         UtilityDecisionEngine<CombatUtilityContext>? combatUtility = null,
@@ -74,11 +93,27 @@ public sealed class ReactiveAgentKernel
             }
         }
 
+        if (frame.Ui.IsTownArea && Options.AutoUseConsumableRewards && bb.TownConsumableCheckedAreaHash != frame.AreaHash)
+        {
+            bb.TownConsumableCheckedAreaHash = frame.AreaHash;
+            bb.HasPendingConsumableCheck = true;
+        }
+
+        ReconcilePendingLoot(frame, bb);
+
+        var hadEngagedTarget = !frame.Ui.IsTownArea && PickPrimaryTarget(frame, EngageRadius).HasValue;
         var inCombatNow = !frame.Ui.IsTownArea
-            && (costmap.Sample(frame.PlayerGrid).TotalDangerCost >= 0.35f || PickPrimaryTarget(frame, EngageRadius).HasValue);
-        if (bb.WasInCombatLastTick && !inCombatNow && !frame.Ui.IsTownArea && !IsBagBlocked(frame, bb))
-            bb.LootSettleUntilMs = Math.Max(bb.LootSettleUntilMs, frame.VirtualMs + LootSettleMs);
-        bb.WasInCombatLastTick = inCombatNow;
+            && (costmap.Sample(frame.PlayerGrid).TotalDangerCost >= 0.35f || hadEngagedTarget);
+        if (hadEngagedTarget)
+        {
+            bb.WasInCombatLastTick = true;
+        }
+        else if (!inCombatNow)
+        {
+            if (bb.WasInCombatLastTick && !frame.Ui.IsTownArea && !IsBagBlocked(frame, bb) && Options.AutoLootEnabled)
+                bb.LootSettleUntilMs = Math.Max(bb.LootSettleUntilMs, frame.VirtualMs + LootSettleMs);
+            bb.WasInCombatLastTick = false;
+        }
 
         var ctx = new BtTickContext(frame, costmap, bb);
         var status = _rootTree.Tick(in ctx);
@@ -145,6 +180,7 @@ public sealed class ReactiveAgentKernel
             new ActionNode("RunOpportunistic", RunOpportunistic, onHalt: bb =>
             {
                 bb.PendingLootKey = "";
+                bb.PendingLootKind = LootKind.Other;
                 bb.PendingLootClickCount = 0;
                 bb.PendingChestEntityId = 0;
                 bb.ActionSupervisor.Cancel("preempted_by_higher_band");
@@ -153,8 +189,10 @@ public sealed class ReactiveAgentKernel
 
         var objectiveBand = new ReactiveSequence("Band.Objective",
         [
-            new ConditionNode("HasMissionSteps", ctx =>
-                ctx.Blackboard.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) && steps.Count > 0),
+            new ConditionNode("HasObjectiveWork", ctx =>
+                ShouldUseConsumableReward(ctx.Frame, ctx.Costmap, ctx.Blackboard)
+                || ShouldRunTownProgression(ctx.Frame, ctx.Blackboard)
+                || (ctx.Blackboard.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) && steps.Count > 0)),
             new ActionNode("RunHtnObjective", RunHtnObjective, onHalt: bb => bb.ActionSupervisor.Cancel("preempted_by_higher_band")),
         ]);
 
@@ -237,19 +275,78 @@ public sealed class ReactiveAgentKernel
         }
     }
 
+    private void ReconcilePendingLoot(AgentFrame frame, AgentBlackboard bb)
+    {
+        if (string.IsNullOrEmpty(bb.PendingLootKey))
+            return;
+
+        if (!Options.AutoLootEnabled)
+        {
+            bb.PendingLootKey = "";
+            bb.PendingLootKind = LootKind.Other;
+            bb.PendingLootClickCount = 0;
+            return;
+        }
+
+        for (int i = 0; i < frame.LootItems.Count; i++)
+        {
+            if (string.Equals(frame.LootItems[i].Key, bb.PendingLootKey, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        bb.ActionSupervisor.Tick($"loot:{bb.PendingLootKey}", frame.VirtualMs, postconditionMet: true);
+        if (bb.PendingLootKind == LootKind.QuestItem && Options.AutoUseConsumableRewards)
+            bb.HasPendingConsumableCheck = true;
+        bb.PendingLootKey = "";
+        bb.PendingLootKind = LootKind.Other;
+        bb.PendingLootClickCount = 0;
+        bb.ConsecutiveFullBagRejects = 0;
+    }
+
     private bool IsBagBlocked(AgentFrame frame, AgentBlackboard bb)
         => bb.InventoryFullLatched || frame.BagFillRatio >= _htnPlanner.BagFullThreshold;
+
+    private bool IsTownFullBagMaintenanceActive(AgentFrame frame, AgentBlackboard bb)
+        => frame.Ui.IsTownArea
+           && Options.AutoTownOnFullBag
+           && (Options.AutoSellInTown || (Options.AutoDisenchantInTown && !bb.DisenchantDoneThisTrip))
+           && IsBagBlocked(frame, bb);
+
+    private bool ShouldUseConsumableReward(AgentFrame frame, LayeredCostmap costmap, AgentBlackboard bb)
+    {
+        if (!Options.AutoUseConsumableRewards || !bb.HasPendingConsumableCheck || frame.HasActiveBoss)
+            return false;
+        if (frame.Ui.IsVendorOpen || frame.Ui.IsDialogOpen || IsTownFullBagMaintenanceActive(frame, bb))
+            return false;
+        var inCombatNow = !frame.Ui.IsTownArea
+            && (costmap.Sample(frame.PlayerGrid).TotalDangerCost >= 0.35f || PickPrimaryTarget(frame, EngageRadius).HasValue);
+        return !inCombatNow;
+    }
+
+    private bool ShouldRunTownProgression(AgentFrame frame, AgentBlackboard bb)
+    {
+        if (!frame.Ui.IsTownArea || bb.InventoryFullLatched || frame.Ui.IsVendorOpen || frame.Ui.IsDialogOpen)
+            return false;
+        if (IsTownFullBagMaintenanceActive(frame, bb))
+            return false;
+        var wantsPassives = Options.AutoAllocatePassives
+            && frame.HasUnspentPassivePoints
+            && bb.TownPassiveCheckedAreaHash != frame.AreaHash;
+        var wantsTownSetup = (Options.AutoCutAndEquipGems || Options.AutoEquipUpgrades)
+            && bb.TownProgressionDoneAreaHash != frame.AreaHash;
+        return wantsPassives || wantsTownSetup;
+    }
 
     private bool HasOpportunisticWork(AgentFrame frame, LayeredCostmap costmap, AgentBlackboard bb)
     {
         var bagBlocked = IsBagBlocked(frame, bb);
-        if (FindNextLoot(frame, bb.BlacklistedLootKeys, LootPickupRadius, goldOnly: bagBlocked).HasValue)
+        if (Options.AutoLootEnabled && FindNextLoot(frame, bb.BlacklistedLootKeys, LootPickupRadius, goldOnly: bagBlocked).HasValue)
             return true;
-        if (!bagBlocked && FindNearbySafeChest(frame, costmap, bb.BlacklistedInteractableIds).HasValue)
+        if (!bagBlocked && Options.AutoOpenChests && FindNearbySafeChest(frame, costmap, bb.BlacklistedInteractableIds).HasValue)
             return true;
-        if (!bagBlocked && bb.PendingChestEntityId != 0)
+        if (!bagBlocked && Options.AutoOpenChests && bb.PendingChestEntityId != 0)
             return true;
-        return !bagBlocked && frame.VirtualMs < bb.LootSettleUntilMs;
+        return !bagBlocked && Options.AutoLootEnabled && frame.VirtualMs < bb.LootSettleUntilMs;
     }
 
     private BtStatus RunOpportunistic(BtTickContext ctx)
@@ -273,35 +370,18 @@ public sealed class ReactiveAgentKernel
             {
                 bb.ActionSupervisor.Tick($"chest:{bb.PendingChestEntityId}", frame.VirtualMs, postconditionMet: true);
                 bb.PendingChestEntityId = 0;
-                bb.LootSettleUntilMs = Math.Max(bb.LootSettleUntilMs, frame.VirtualMs + LootSettleMs);
-            }
-        }
-
-        if (!string.IsNullOrEmpty(bb.PendingLootKey))
-        {
-            var stillThere = false;
-            for (int i = 0; i < frame.LootItems.Count; i++)
-            {
-                if (string.Equals(frame.LootItems[i].Key, bb.PendingLootKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    stillThere = true;
-                    break;
-                }
-            }
-            if (!stillThere)
-            {
-                bb.ActionSupervisor.Tick($"loot:{bb.PendingLootKey}", frame.VirtualMs, postconditionMet: true);
-                bb.PendingLootKey = "";
-                bb.PendingLootClickCount = 0;
-                bb.ConsecutiveFullBagRejects = 0;
+                if (Options.AutoLootEnabled)
+                    bb.LootSettleUntilMs = Math.Max(bb.LootSettleUntilMs, frame.VirtualMs + LootSettleMs);
             }
         }
 
         var bagBlocked = IsBagBlocked(frame, bb);
-        var candidate = FindNextLoot(frame, bb.BlacklistedLootKeys, LootPickupRadius, goldOnly: bagBlocked);
+        var candidate = Options.AutoLootEnabled
+            ? FindNextLoot(frame, bb.BlacklistedLootKeys, LootPickupRadius, goldOnly: bagBlocked)
+            : null;
         if (candidate is { } item)
         {
-            var isGold = item.Kind == POE2Radar.Core.Domain.LootKind.Gold;
+            var isGold = item.Kind == LootKind.Gold;
             var samePending = string.Equals(bb.PendingLootKey, item.Key, StringComparison.OrdinalIgnoreCase);
             if (samePending && !isGold && (item.HasScreenPoint || item.Distance <= 14f))
             {
@@ -310,6 +390,7 @@ public sealed class ReactiveAgentKernel
                 {
                     bb.BlacklistedLootKeys.Add(item.Key);
                     bb.PendingLootKey = "";
+                    bb.PendingLootKind = LootKind.Other;
                     bb.PendingLootClickCount = 0;
                     bb.ConsecutiveFullBagRejects++;
                     bb.InventoryFullLatched = true;
@@ -333,6 +414,7 @@ public sealed class ReactiveAgentKernel
             {
                 bb.BlacklistedLootKeys.Add(item.Key);
                 bb.PendingLootKey = "";
+                bb.PendingLootKind = LootKind.Other;
                 bb.PendingLootClickCount = 0;
                 if (!isGold)
                 {
@@ -343,6 +425,7 @@ public sealed class ReactiveAgentKernel
             }
 
             bb.PendingLootKey = item.Key;
+            bb.PendingLootKind = item.Kind;
             bb.ActiveIntent = new AgentIntent(
                 SubsumptionBand.Loot,
                 AgentIntentKind.PickupLoot,
@@ -358,35 +441,38 @@ public sealed class ReactiveAgentKernel
 
         if (!bagBlocked)
         {
-            var chest = FindNearbySafeChest(frame, costmap, bb.BlacklistedInteractableIds);
-            if (chest is { } box)
+            if (Options.AutoOpenChests)
             {
-                var goalKey = $"chest:{box.Id}";
-                var fb = bb.ActionSupervisor.Tick(goalKey, frame.VirtualMs, postconditionMet: false, attemptTimeoutMs: 3200, maxRetries: 2);
-                if (fb.Directive == SupervisionDirective.EscalateCloseModal)
+                var chest = FindNearbySafeChest(frame, costmap, bb.BlacklistedInteractableIds);
+                if (chest is { } box)
                 {
-                    bb.ActiveIntent = new AgentIntent(SubsumptionBand.Interrupt, AgentIntentKind.DismissModal, Reason: fb.Detail);
+                    var goalKey = $"chest:{box.Id}";
+                    var fb = bb.ActionSupervisor.Tick(goalKey, frame.VirtualMs, postconditionMet: false, attemptTimeoutMs: 3200, maxRetries: 2);
+                    if (fb.Directive == SupervisionDirective.EscalateCloseModal)
+                    {
+                        bb.ActiveIntent = new AgentIntent(SubsumptionBand.Interrupt, AgentIntentKind.DismissModal, Reason: fb.Detail);
+                        return BtStatus.Running;
+                    }
+                    if (fb.Directive == SupervisionDirective.AbortAndReplan)
+                    {
+                        bb.BlacklistedInteractableIds.Add(box.Id);
+                        bb.PendingChestEntityId = 0;
+                        return BtStatus.Failure;
+                    }
+
+                    bb.PendingChestEntityId = box.Id;
+                    bb.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Loot,
+                        AgentIntentKind.InteractEntity,
+                        TargetGrid: box.Grid,
+                        TargetEntityId: box.Id,
+                        Label: box.ShortName,
+                        Reason: $"chest:{box.Kind}:{box.ShortName}");
                     return BtStatus.Running;
                 }
-                if (fb.Directive == SupervisionDirective.AbortAndReplan)
-                {
-                    bb.BlacklistedInteractableIds.Add(box.Id);
-                    bb.PendingChestEntityId = 0;
-                    return BtStatus.Failure;
-                }
-
-                bb.PendingChestEntityId = box.Id;
-                bb.ActiveIntent = new AgentIntent(
-                    SubsumptionBand.Loot,
-                    AgentIntentKind.InteractEntity,
-                    TargetGrid: box.Grid,
-                    TargetEntityId: box.Id,
-                    Label: box.ShortName,
-                    Reason: $"chest:{box.Kind}:{box.ShortName}");
-                return BtStatus.Running;
             }
 
-            if (frame.VirtualMs < bb.LootSettleUntilMs)
+            if (Options.AutoLootEnabled && frame.VirtualMs < bb.LootSettleUntilMs)
             {
                 bb.ActiveIntent = new AgentIntent(
                     SubsumptionBand.Loot,
@@ -440,6 +526,25 @@ public sealed class ReactiveAgentKernel
     {
         var frame = ctx.Frame;
         var bb = ctx.Blackboard;
+
+        if (ShouldUseConsumableReward(frame, ctx.Costmap, bb))
+        {
+            bb.ActiveIntent = new AgentIntent(
+                SubsumptionBand.Objective,
+                AgentIntentKind.UseConsumableReward,
+                Reason: "consume_quest_reward");
+            return BtStatus.Running;
+        }
+
+        if (ShouldRunTownProgression(frame, bb))
+        {
+            bb.ActiveIntent = new AgentIntent(
+                SubsumptionBand.Objective,
+                AgentIntentKind.RunTownProgression,
+                Reason: "town_progression");
+            return BtStatus.Running;
+        }
+
         if (!bb.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) || steps.Count == 0)
             return BtStatus.Failure;
 
@@ -480,7 +585,8 @@ public sealed class ReactiveAgentKernel
             BagFillRatio: effectiveBagFill,
             CompletedMilestones: bb.CompletedMilestones,
             HasBlockingModal: frame.Ui.HasBlockingModal,
-            HasVisibleBoss: frame.HasActiveBoss);
+            HasVisibleBoss: frame.HasActiveBoss,
+            AllowTownFullBag: Options.AutoTownOnFullBag);
 
         var plan = _htnPlanner.BuildPlan(worldState, steps);
         if (plan.CurrentTask is not { } task)
@@ -540,23 +646,59 @@ public sealed class ReactiveAgentKernel
 
         if (string.Equals(task.Operator, "SellInTown", StringComparison.OrdinalIgnoreCase))
         {
-            if (frame.Ui.IsVendorOpen)
+            if (Options.AutoDisenchantInTown && !bb.DisenchantDoneThisTrip)
             {
-                bb.ActiveIntent = new AgentIntent(
-                    SubsumptionBand.Objective,
-                    AgentIntentKind.SellBagItems,
-                    Label: task.TaskId,
-                    Reason: "sell_bag_items");
-                return BtStatus.Running;
+                if (frame.Ui.IsVendorOpen)
+                {
+                    bb.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Objective,
+                        AgentIntentKind.DisenchantBagItems,
+                        Label: task.TaskId,
+                        Reason: "disenchant_bag_items");
+                    return BtStatus.Running;
+                }
+                if (frame.Ui.IsDialogOpen)
+                {
+                    bb.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Objective,
+                        AgentIntentKind.SelectDialogOption,
+                        Label: "Disenchant Items|分解物品|拆解物品",
+                        Reason: "open_disenchant_window");
+                    return BtStatus.Running;
+                }
+                task = task with { TargetPattern = "Una|烏娜|乌娜" };
             }
-            if (frame.Ui.IsDialogOpen)
+            else if (Options.AutoSellInTown)
             {
-                bb.ActiveIntent = new AgentIntent(
-                    SubsumptionBand.Objective,
-                    AgentIntentKind.SelectDialogOption,
-                    Label: "Sell Items|出售物品|販賣物品|交易|Trade|Purchase|Buy",
-                    Reason: "open_vendor_window");
-                return BtStatus.Running;
+                if (frame.Ui.IsVendorOpen)
+                {
+                    bb.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Objective,
+                        AgentIntentKind.SellBagItems,
+                        Label: task.TaskId,
+                        Reason: "sell_bag_items");
+                    return BtStatus.Running;
+                }
+                if (frame.Ui.IsDialogOpen)
+                {
+                    bb.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Objective,
+                        AgentIntentKind.SelectDialogOption,
+                        Label: "Sell Items|出售物品|販賣物品|交易|Trade|Purchase|Buy",
+                        Reason: "open_vendor_window");
+                    return BtStatus.Running;
+                }
+                task = task with { TargetPattern = "Renly|Una|Finn" };
+            }
+            else
+            {
+                bb.InventoryFullLatched = false;
+                bb.ConsecutiveFullBagRejects = 0;
+                plan = _htnPlanner.BuildPlan(worldState with { AllowTownFullBag = false }, steps);
+                if (plan.CurrentTask is not { } nextTask)
+                    return BtStatus.Success;
+                task = nextTask;
+                bb.ActiveHtnTask = task.TaskId;
             }
         }
 

@@ -93,7 +93,7 @@ public sealed class CombatProfileStore
                         var text = File.ReadAllText(file, Encoding.UTF8);
                         var parsed = JsonSerializer.Deserialize<CombatStrategyProfile>(text, Json);
                         if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.Id))
-                            _profiles[parsed.Id] = parsed;
+                            _profiles[parsed.Id] = NormalizeProfile(parsed);
                     }
                     catch { }
                 }
@@ -167,7 +167,36 @@ public sealed class CombatProfileStore
     }
 
     private static CombatStrategyProfile Clone(CombatStrategyProfile p)
-        => JsonSerializer.Deserialize<CombatStrategyProfile>(JsonSerializer.Serialize(p, Json), Json) ?? p;
+        => NormalizeProfile(JsonSerializer.Deserialize<CombatStrategyProfile>(JsonSerializer.Serialize(p, Json), Json) ?? p);
+
+    public static List<string> NormalizeItemList(IEnumerable<string>? items)
+    {
+        var result = new List<string>();
+        if (items is null) return result;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in items)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var trimmed = raw.Trim();
+            if (seen.Add(trimmed))
+                result.Add(trimmed);
+        }
+        return result;
+    }
+
+    public static CombatStrategyProfile NormalizeProfile(CombatStrategyProfile p)
+    {
+        p.Range ??= new();
+        p.Evasion ??= new();
+        p.Flasks ??= new();
+        p.Flasks.UtilityFlasks ??= new();
+        p.Progression ??= new();
+        p.Automation ??= new();
+        p.Automation.LootWhitelist = NormalizeItemList(p.Automation.LootWhitelist);
+        p.Automation.LootBlacklist = NormalizeItemList(p.Automation.LootBlacklist);
+        p.Rotation ??= new();
+        return p;
+    }
 
     public IReadOnlyList<CombatStrategyProfile> List()
     {

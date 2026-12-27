@@ -70,6 +70,23 @@ public readonly record struct ProjectedLoot(
     int ScreenX,
     int ScreenY);
 
+public readonly record struct AgentLootFilter(
+    bool Enabled = true,
+    bool QuestItems = true,
+    bool Currency = true,
+    bool Gems = true,
+    bool Gold = true,
+    bool Equipment = true,
+    bool Flasks = true,
+    IReadOnlyList<string>? Whitelist = null,
+    IReadOnlyList<string>? Blacklist = null)
+{
+    public AgentLootFilter()
+        : this(true, true, true, true, true, true, true, null, null) { }
+
+    public static readonly AgentLootFilter Default = new();
+}
+
 public readonly record struct TownUiState(
     bool IsTownArea,
     bool IsVendorOpen,
@@ -105,7 +122,8 @@ public sealed record AgentFrame(
     IReadOnlyList<ProjectedInteractable> Interactables,
     IReadOnlyList<string> CompletedInteractableMetadatas,
     IReadOnlyList<ProjectedLoot> LootItems,
-    Poe2Live.TerrainData? Terrain)
+    Poe2Live.TerrainData? Terrain,
+    bool HasUnspentPassivePoints = false)
 {
     public bool HasActiveBoss => Bosses.Count > 0;
     public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
@@ -236,10 +254,12 @@ public static class PerceptionProjection
         int windowY = 0,
         int windowWidth = 1920,
         int windowHeight = 1080,
-        IReadOnlyList<string>? preferredWeaponTypes = null)
+        IReadOnlyList<string>? preferredWeaponTypes = null,
+        AgentLootFilter? lootFilter = null)
     {
         var safeArea = areaCode ?? "";
         var ui = ProjectTownUi(safeArea, inventoryUi, npcDialog, progressionUi, modalOverlay);
+        var activeLootFilter = lootFilter ?? AgentLootFilter.Default;
 
         var hostiles = new List<ProjectedActor>(16);
         var bosses = new List<ProjectedActor>(2);
@@ -250,18 +270,14 @@ public static class PerceptionProjection
         var rawHazards = new List<GroundHazard>(16);
         var seenLootKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (groundLabels is { Count: > 0 } && !ui.IsTownArea)
+        if (activeLootFilter.Enabled && groundLabels is { Count: > 0 } && !ui.IsTownArea)
         {
             var winW = Math.Max(800, windowWidth);
             var winH = Math.Max(600, windowHeight);
             for (int i = 0; i < groundLabels.Count; i++)
             {
                 var lb = groundLabels[i];
-                var cls = LootClassifier.Classify(
-                    lb.Metadata,
-                    lb.Text,
-                    preferredWeaponTypes: preferredWeaponTypes);
-                if (!cls.ShouldPickup)
+                if (!TryClassifyFilteredLoot(lb.Metadata, lb.Text, in activeLootFilter, preferredWeaponTypes, out var cls))
                     continue;
 
                 var scale = winH / Math.Max(1.0, lb.CanvasHeight > 0f ? lb.CanvasHeight : 1600.0);
@@ -335,17 +351,18 @@ public static class PerceptionProjection
                 completedInteractables.Add(e.Metadata);
             }
 
-            if (!ui.IsTownArea
+            if (activeLootFilter.Enabled
+                && !ui.IsTownArea
                 && dist <= 52f
                 && (e.Category == Poe2Live.EntityCategory.Loot
                     || (e.Metadata ?? "").Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
                     || (e.Metadata ?? "").Contains("/Items/", StringComparison.OrdinalIgnoreCase)))
             {
-                var cls = LootClassifier.Classify(e.Metadata ?? "", "", preferredWeaponTypes: preferredWeaponTypes);
+                var shortName = ExtractShortName(e.Metadata);
                 var key = $"ent:{e.Id}";
-                if (cls.ShouldPickup && seenLootKeys.Add(key))
+                if (TryClassifyFilteredLoot(e.Metadata ?? "", shortName, in activeLootFilter, preferredWeaponTypes, out var cls)
+                    && seenLootKeys.Add(key))
                 {
-                    var shortName = ExtractShortName(e.Metadata);
                     lootItems.Add(new ProjectedLoot(
                         Key: key,
                         EntityId: e.Id,
@@ -401,7 +418,74 @@ public static class PerceptionProjection
             Interactables: interactables,
             CompletedInteractableMetadatas: completedInteractables,
             LootItems: lootItems,
-            Terrain: terrain);
+            Terrain: terrain,
+            HasUnspentPassivePoints: progressionUi is { UnspentPassivePoints: > 0 } or { HasUnspentPassiveIndicator: true });
+    }
+
+    private static bool TryClassifyFilteredLoot(
+        string? metadata,
+        string? label,
+        in AgentLootFilter filter,
+        IReadOnlyList<string>? preferredWeaponTypes,
+        out ClassifiedLoot classified)
+    {
+        var meta = metadata ?? "";
+        var text = label ?? "";
+        if (!filter.Enabled)
+        {
+            classified = new ClassifiedLoot(LootKind.Other, 0, false, "", text, meta);
+            return false;
+        }
+
+        if (MatchesCustomList(meta, text, filter.Blacklist))
+        {
+            classified = new ClassifiedLoot(LootKind.Other, 0, false, "", text, meta);
+            return false;
+        }
+
+        var raw = LootClassifier.Classify(
+            meta,
+            text,
+            pickupGold: filter.Gold,
+            pickupCurrency: filter.Currency,
+            pickupGems: filter.Gems,
+            pickupEquipment: filter.Equipment,
+            pickupFlasks: filter.Flasks,
+            preferredWeaponTypes: preferredWeaponTypes);
+
+        if (MatchesCustomList(meta, text, filter.Whitelist))
+        {
+            classified = raw with { Priority = 99, ShouldPickup = true };
+            return true;
+        }
+
+        if (raw.Kind == LootKind.QuestItem && !filter.QuestItems)
+        {
+            classified = raw with { ShouldPickup = false };
+            return false;
+        }
+
+        classified = raw;
+        return raw.ShouldPickup;
+    }
+
+    private static bool MatchesCustomList(string metadata, string label, IReadOnlyList<string>? patterns)
+    {
+        if (patterns is null || patterns.Count == 0)
+            return false;
+        for (int i = 0; i < patterns.Count; i++)
+        {
+            var token = patterns[i];
+            if (string.IsNullOrWhiteSpace(token))
+                continue;
+            var trimmed = token.Trim();
+            if (metadata.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+                || label.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ProjectedHazardKind ClassifyHazardKind(GroundHazard h)

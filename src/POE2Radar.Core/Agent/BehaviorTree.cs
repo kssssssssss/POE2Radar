@@ -40,6 +40,9 @@ public enum AgentIntentKind
     ExploreFrontier,
     OpenTownPortal,
     SellBagItems,
+    DisenchantBagItems,
+    UseConsumableReward,
+    RunTownProgression,
 }
 
 public sealed record AgentIntent(
@@ -69,9 +72,15 @@ public sealed class AgentBlackboard
     public HashSet<uint> BlacklistedInteractableIds { get; } = new();
     public HashSet<string> BlacklistedLootKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string PendingLootKey { get; set; } = "";
+    public POE2Radar.Core.Domain.LootKind PendingLootKind { get; set; } = POE2Radar.Core.Domain.LootKind.Other;
     public int PendingLootClickCount { get; set; }
     public uint PendingChestEntityId { get; set; }
     public bool InventoryFullLatched { get; set; }
+    public bool DisenchantDoneThisTrip { get; set; }
+    public bool HasPendingConsumableCheck { get; set; }
+    public uint TownProgressionDoneAreaHash { get; set; }
+    public uint TownConsumableCheckedAreaHash { get; set; }
+    public uint TownPassiveCheckedAreaHash { get; set; }
     public int ConsecutiveFullBagRejects { get; set; }
     public bool WasInCombatLastTick { get; set; }
     public long LootSettleUntilMs { get; set; }
@@ -111,6 +120,7 @@ public sealed class AgentBlackboard
         BlacklistedInteractableIds.Clear();
         BlacklistedLootKeys.Clear();
         PendingLootKey = "";
+        PendingLootKind = POE2Radar.Core.Domain.LootKind.Other;
         PendingLootClickCount = 0;
         PendingChestEntityId = 0;
         WasInCombatLastTick = false;
@@ -130,8 +140,13 @@ public sealed class AgentBlackboard
         BlacklistedInteractableIds.Clear();
         BlacklistedLootKeys.Clear();
         PendingLootKey = "";
+        PendingLootKind = POE2Radar.Core.Domain.LootKind.Other;
         PendingLootClickCount = 0;
         PendingChestEntityId = 0;
+        DisenchantDoneThisTrip = false;
+        TownProgressionDoneAreaHash = 0;
+        TownConsumableCheckedAreaHash = 0;
+        TownPassiveCheckedAreaHash = 0;
         WasInCombatLastTick = false;
         LootSettleUntilMs = 0;
         ActionSupervisor.Cancel("zone_changed");

@@ -132,6 +132,25 @@ public sealed class AutoProgressionPolicy
     public bool RequireResistanceSafe { get; set; } = true;
 }
 
+public sealed class CombatAutomationPolicy
+{
+    public bool AutoTownOnFullBag { get; set; } = true;
+    public bool AutoSellInTown { get; set; } = true;
+    public bool AutoDisenchantInTown { get; set; } = true;
+    public bool AutoOpenChests { get; set; } = true;
+    public bool AutoCutAndEquipGems { get; set; } = true;
+    public bool AutoUseConsumableRewards { get; set; } = true;
+    public bool AutoLootEnabled { get; set; } = true;
+    public bool LootQuestItems { get; set; } = true;
+    public bool LootCurrency { get; set; } = true;
+    public bool LootGems { get; set; } = true;
+    public bool LootGold { get; set; } = true;
+    public bool LootEquipment { get; set; } = true;
+    public bool LootFlasks { get; set; } = true;
+    public List<string> LootWhitelist { get; set; } = new();
+    public List<string> LootBlacklist { get; set; } = new();
+}
+
 public sealed class CombatStrategyProfile
 {
     public string Id { get; set; } = "deadeye_ranged_kite";
@@ -148,6 +167,7 @@ public sealed class CombatStrategyProfile
     public CombatEvasionPolicy Evasion { get; set; } = new();
     public SmartFlaskPolicy Flasks { get; set; } = new();
     public AutoProgressionPolicy Progression { get; set; } = new();
+    public CombatAutomationPolicy Automation { get; set; } = new();
     public List<CombatSkillRule> Rotation { get; set; } = new();
 
     public static List<CombatStrategyProfile> CreateBuiltInPresets() =>
