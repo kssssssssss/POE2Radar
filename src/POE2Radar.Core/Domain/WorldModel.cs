@@ -758,11 +758,129 @@ public sealed class WorldModel
 
                 if (isSurgeMonsterHazard)
                 {
+                    var surgeThreat = MathF.Max(hazard.ThreatWeight, 4.2f);
+                    var surgeTtc = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 180f;
+                    var surgeVel = velocityTracker is not null && hazard.EntityId != 0
+                        ? velocityTracker.GetVelocity(hazard.EntityId)
+                        : Vector2.Zero;
                     result.Add(hazard with
                     {
-                        Radius = MathF.Max(hazard.Radius, 10.0f),
-                        ThreatWeight = MathF.Max(hazard.ThreatWeight, 4.0f),
-                        TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 180f,
+                        Radius = MathF.Max(hazard.Radius, 15.5f),
+                        ThreatWeight = surgeThreat,
+                        TimeToImpactMs = surgeTtc,
+                        Velocity = surgeVel,
+                    });
+
+                    // Live-verified on Lachlann V3 (inc_20261227_021232 F138-F140):
+                    // BitterGuyWifeSurge / Child1Surge_ / Child2Surge dealt 8 hits (-424 HP) including a lethal
+                    // cold wave at d=17.8..21.4 along the Surge->player axis. Synthesize a perpendicular-escapable
+                    // Line wave (length=24f, radius=6.5f) for fresh Surges (age <= 1800ms) within 28f of player.
+                    var surgeAgeMs = velocityTracker is not null && hazard.EntityId != 0
+                        ? velocityTracker.GetTrackedAgeMs(hazard.EntityId)
+                        : 0L;
+                    var toPlayer = playerGrid - hazard.Grid;
+                    var distToPlayer = toPlayer.Length();
+                    if (surgeAgeMs <= 1800 && distToPlayer <= 28f)
+                    {
+                        var waveDir = Vector2.Zero;
+                        var surgeSpeed = surgeVel.Length();
+                        if (surgeSpeed >= 3.0f)
+                        {
+                            waveDir = surgeVel / surgeSpeed;
+                        }
+                        else if (distToPlayer > 0.5f)
+                        {
+                            var toPlayerDir = toPlayer / distToPlayer;
+                            if (entities is { Count: > 0 } && hazard.EntityId != 0)
+                            {
+                                for (var eIdx = 0; eIdx < entities.Count; eIdx++)
+                                {
+                                    var se = entities[eIdx];
+                                    if (se.Id != hazard.EntityId)
+                                        continue;
+                                    if (se.HasRotation && MathF.Abs(se.Rotation) >= 1e-4f)
+                                    {
+                                        var rotDir = new Vector2(MathF.Cos(se.Rotation), MathF.Sin(se.Rotation));
+                                        if (Vector2.Dot(rotDir, toPlayerDir) >= 0.35f)
+                                            waveDir = rotDir;
+                                    }
+                                    break;
+                                }
+                            }
+
+                            if (waveDir.LengthSquared() < 1e-4f)
+                            {
+                                waveDir = velocityTracker is not null && hazard.EntityId != 0
+                                    ? velocityTracker.GetOrLatchHazardDirection(hazard.EntityId, toPlayerDir)
+                                    : toPlayerDir;
+                            }
+                        }
+
+                        if (waveDir.LengthSquared() > 1e-4f)
+                        {
+                            result.Add(hazard with
+                            {
+                                ShortName = $"{hazard.ShortName}:Wave",
+                                Shape = HazardShapeKind.Line,
+                                Direction = waveDir,
+                                Length = 24f,
+                                Radius = 6.5f,
+                                ThreatWeight = surgeThreat,
+                                TimeToImpactMs = surgeTtc,
+                                Velocity = surgeVel,
+                            });
+                        }
+                    }
+
+                    continue;
+                }
+
+                // Live-verified on Lachlann V3 (probes 011104 & 021130): BitterGuyWifeChasingDaemon & BitterGuyWifeGhost
+                // chase the player rapidly and deal -165 HP bursts at d=3.1..3.2. Widen both base circle & chase corridor
+                // to 9.5f (threat=4.0f) so AI begins evading well before contact.
+                if (isChasingMonsterHazard)
+                {
+                    var chaseRadius = MathF.Max(hazard.Radius, 9.5f);
+                    var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.0f);
+                    var vel = velocityTracker is not null && hazard.EntityId != 0
+                        ? velocityTracker.GetVelocity(hazard.EntityId)
+                        : Vector2.Zero;
+                    var speed = vel.Length();
+                    if (speed >= 3.0f)
+                    {
+                        var velDir = vel / speed;
+                        var toPlayer = playerGrid - hazard.Grid;
+                        var toPlayerLen = toPlayer.Length();
+                        var projAlong = Vector2.Dot(velDir, toPlayer);
+                        var ttcMs = projAlong > 0f
+                            ? MathF.Max(0f, ((projAlong - chaseRadius) / speed) * 1000f - effLatencyMs)
+                            : 220f;
+                        var chasingPlayer = projAlong > 0f && toPlayerLen > 0.5f
+                            && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.50f;
+                        if (chasingPlayer)
+                        {
+                            var latencyLead = MathF.Min(speed * (effLatencyMs / 1000f), 4.0f);
+                            var corridorLen = Math.Clamp(speed * 0.75f, 9.0f, 16.0f) + latencyLead;
+                            result.Add(hazard with
+                            {
+                                Shape = HazardShapeKind.Line,
+                                Direction = velDir,
+                                Length = corridorLen,
+                                Radius = MathF.Max(MathF.Min(chaseRadius, 10.5f), 9.5f),
+                                ThreatWeight = chaseWeight,
+                                TimeToImpactMs = ttcMs,
+                                Velocity = vel,
+                            });
+                            continue;
+                        }
+                    }
+
+                    result.Add(hazard with
+                    {
+                        Radius = chaseRadius,
+                        ThreatWeight = chaseWeight,
+                        TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f,
+                        Velocity = vel,
                     });
                     continue;
                 }
@@ -802,52 +920,6 @@ public sealed class WorldModel
                                 TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 260f,
                             });
                         }
-                        continue;
-                    }
-
-                    // Live-verified on Lachlann (G1_7 probe 011104): BitterGuyWifeChasingDaemon & BitterGuyWifeGhost
-                    // chase the player at ~7 cells/s and deal -81 HP bursts at close range. Project a forward chase
-                    // corridor when moving toward the player even below the 6 cells/s projectile threshold!
-                    if (isChasingMonsterHazard)
-                    {
-                        var chaseRadius = MathF.Max(hazard.Radius, 7.5f);
-                        var chaseWeight = MathF.Max(hazard.ThreatWeight, 3.8f);
-                        if (speed >= 3.0f)
-                        {
-                            var velDir = vel / speed;
-                            var toPlayer = playerGrid - hazard.Grid;
-                            var toPlayerLen = toPlayer.Length();
-                            var projAlong = Vector2.Dot(velDir, toPlayer);
-                            var ttcMs = projAlong > 0f
-                                ? MathF.Max(0f, ((projAlong - chaseRadius) / speed) * 1000f - effLatencyMs)
-                                : 220f;
-                            var chasingPlayer = projAlong > 0f && toPlayerLen > 0.5f
-                                && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.50f;
-                            if (chasingPlayer)
-                            {
-                                var latencyLead = MathF.Min(speed * (effLatencyMs / 1000f), 4.0f);
-                                var corridorLen = Math.Clamp(speed * 0.75f, 9.0f, 16.0f) + latencyLead;
-                                result.Add(hazard with
-                                {
-                                    Shape = HazardShapeKind.Line,
-                                    Direction = velDir,
-                                    Length = corridorLen,
-                                    Radius = MathF.Max(MathF.Min(chaseRadius, 7.5f), 6.5f),
-                                    ThreatWeight = MathF.Max(chaseWeight, 3.9f),
-                                    TimeToImpactMs = ttcMs,
-                                    Velocity = vel,
-                                });
-                                continue;
-                            }
-                        }
-
-                        result.Add(hazard with
-                        {
-                            Radius = chaseRadius,
-                            ThreatWeight = chaseWeight,
-                            TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f,
-                            Velocity = vel,
-                        });
                         continue;
                     }
 
@@ -1063,6 +1135,17 @@ public sealed class WorldModel
                 {
                     hazardGrid = e.Grid;
                     length = act.Range > 1f ? act.Range : (isBossActor ? 36f : 22f);
+                    // When an unmapped Boss action has no reliable facing rotation (rot=NaN/0, so dir falls back to
+                    // playerGrid - e.Grid), cap fallback Cone range to 24f so long-range kiting at d=28..45 is never
+                    // trapped in an arena-wide 39.4f tracking cone (while keeping close-range 15f melee slams intact).
+                    var isKnownProfile = Poe2Live.IsKnownSkillFrameProfile(act.SkillId);
+                    if (isBossActor
+                        && !isKnownProfile
+                        && act.DestinationGrid is null
+                        && (!e.HasRotation || MathF.Abs(e.Rotation) < 1e-4f))
+                    {
+                        length = MathF.Min(length, 24f);
+                    }
                     halfAngleRad = (act.HalfAngleDeg > 1f ? act.HalfAngleDeg : (isBossActor ? 50f : 42f)) * MathF.PI / 180f;
                     radius = length;
                 }
@@ -1556,10 +1639,10 @@ public sealed class WorldModel
             }
             else
             {
-                // Live-verified on Lachlann (G1_7 probe 011104): BitterGuyWifeChasingDaemon / BitterGuyWifeGhost
-                // chase the player and deal -81 HP bursts; velocity projection extends corridor in SynthesizeActionAndVelocityHazards.
-                baseRadius = isChasingHazard ? 7.5f : 8.0f;
-                threatWeight = 3.8f;
+                // Live-verified on Lachlann (G1_7 probes 011104 & 021130): BitterGuyWifeChasingDaemon / BitterGuyWifeGhost
+                // chase the player rapidly and deal -165 HP bursts; velocity projection extends 9.5f corridor in SynthesizeActionAndVelocityHazards.
+                baseRadius = isChasingHazard ? 9.5f : 8.0f;
+                threatWeight = isChasingHazard ? 4.0f : 3.8f;
             }
         }
         else if (isOther && meta.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase))

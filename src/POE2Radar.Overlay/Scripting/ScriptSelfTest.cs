@@ -16919,17 +16919,78 @@ internal static class ScriptSelfTest
                     && stActive is { Phase: Poe2Live.ActorActionPhase.Active },
                     $"Part 2b: Randomized Boss skill_{randSkillId} must stay Startup@120ms and Active@900ms (start={stStart?.Phase}, active={stActive?.Phase})");
 
-                // Synthesize directional Cone at d=28 AND close-range melee Circle at d=10 even if Rotation points oblique!
-                var bossMid = lachBoss80 with { Grid = new NumVec2(108f, 80f), Rotation = float.NaN, Action = stStart };
+                // Synthesize directional 36-cell Cone at d=28 when Rotation is known, cap at 24f when Rotation is missing,
+                // and emit close-range >=15-cell melee Circle at d=10 even if Rotation points oblique!
+                var bossMid = lachBoss80 with { Grid = new NumVec2(108f, 80f), Rotation = MathF.PI, Action = stStart };
                 var hazMid = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [bossMid], playerPos80, null, latencyBudgetMs: 120f);
                 Assert(hazMid.Count == 1 && hazMid[0].Shape == HazardShapeKind.Cone && hazMid[0].Length >= 36f
                     && WorldModel.IsPointInsideHazard(playerPos80, hazMid[0], 0f),
-                    $"Part 2c: Unmapped Boss skill_{randSkillId} at d=28 must synthesize 36-cell Cone covering player");
+                    $"Part 2c: Unmapped Boss skill_{randSkillId} at d=28 with facing Rotation must synthesize 36-cell Cone covering player");
+
+                var bossNoRotMid = lachBoss80 with { Grid = new NumVec2(108f, 80f), Rotation = float.NaN, Action = stStart };
+                var hazNoRotMid = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [bossNoRotMid], playerPos80, null, latencyBudgetMs: 120f);
+                Assert(hazNoRotMid.Count == 1 && hazNoRotMid[0].Shape == HazardShapeKind.Cone && hazNoRotMid[0].Length <= 24.01f
+                    && !WorldModel.IsPointInsideHazard(playerPos80, hazNoRotMid[0], 0f),
+                    $"Part 2c2: Unmapped Boss skill_{randSkillId} without Rotation must cap fallback Cone at 24f (not cover d=28), got len={hazNoRotMid[0].Length:F1}");
 
                 var bossCloseOblique = lachBoss80 with { Grid = new NumVec2(90f, 80f), Rotation = 0f, Action = stActive }; // facing East away from player at (80,80), d=10
                 var hazClose = WorldModel.SynthesizeActionAndVelocityHazards(Array.Empty<GroundHazard>(), [bossCloseOblique], playerPos80, null, latencyBudgetMs: 120f);
                 Assert(hazClose.Any(h => h.Shape == HazardShapeKind.Circle && h.Radius >= 15f && WorldModel.IsPointInsideHazard(playerPos80, h, 0f)),
                     $"Part 2d: Close-range Boss slam at d=10 must synthesize >=15-cell melee Circle even when Rotation is oblique");
+            }
+
+            // Part 2e: Unmapped Boss channel/walk holding 0x0080 open past 1800ms (e.g. skill_62973 @ 7953ms)
+            // MUST cap Active at 1800ms and stop emitting an infinite tracking cone!
+            {
+                var tr62973 = default(Poe2Live.ActorActionTrack);
+                _ = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000099u, 0.120f, 62973), ref tr62973, vClock.UtcNow, isBossOrUnique: true);
+                var st1750 = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000099u, 1.750f, 62973), ref tr62973, vClock.UtcNow.AddMilliseconds(1630), isBossOrUnique: true);
+                var st2200 = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000099u, 2.200f, 62973), ref tr62973, vClock.UtcNow.AddMilliseconds(2080), isBossOrUnique: true);
+                var st7953 = Poe2Live.DecodeActorActionState(MakeActorBuf80(0x00401080u, 0x50000099u, 7.953f, 62973), ref tr62973, vClock.UtcNow.AddMilliseconds(7833), isBossOrUnique: true);
+                Assert(st1750 is { Phase: Poe2Live.ActorActionPhase.Active } && st2200 is null && st7953 is null,
+                    $"Part 2e: Unmapped Boss skill_62973 must stay Active <=1800ms and stop emitting Active past 1800ms (1750={st1750?.Phase}, 2200={st2200?.Phase}, 7953={st7953?.Phase})");
+            }
+
+            // Part 2f: Lachlann V3 Surge (15.5f Circle + latched 24f x 6.5f perpendicular-escapable Line wave)
+            // and ChasingDaemon/WifeGhost (9.5f radius, threat >= 4.0f) threat envelope widening
+            {
+                var surgePos = new NumVec2(708.5f, 1125.5f);
+                var surgePlayerNorth = new NumVec2(708.5f, 1104.1f); // exact V3 lethal hit d=21.4 north!
+                var surgeEnt = new Poe2Live.EntityDot(
+                    Id: 1073, Address: 0x1073, Grid: surgePos, World: default,
+                    Category: Poe2Live.EntityCategory.Monster,
+                    Metadata: "Metadata/Monsters/BitterGuy/BitterGuyWifeSurge@7",
+                    HpCur: 1305, HpMax: 1305, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                    IsBoss: false, IsTargetable: true, Scale: 1f);
+                var surgeBase = new GroundHazard(surgeEnt.Id, surgeEnt.Metadata, "BitterGuyWifeSurge", surgePos, 10.0f, 4.0f, 21.4f);
+                var surgeTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+                surgeTracker.ObserveOne(0, surgeEnt.Id, surgePos);
+                var surgeSynth = WorldModel.SynthesizeActionAndVelocityHazards([surgeBase], [lachBoss80, surgeEnt], surgePlayerNorth, surgeTracker, 120f);
+                var surgeCircle = surgeSynth.FirstOrDefault(h => h.EntityId == surgeEnt.Id && h.Shape == HazardShapeKind.Circle);
+                var surgeWave = surgeSynth.FirstOrDefault(h => h.EntityId == surgeEnt.Id && h.Shape == HazardShapeKind.Line);
+                Assert(surgeCircle.Radius >= 15.5f && surgeCircle.ThreatWeight >= 4.2f
+                    && surgeWave.Shape == HazardShapeKind.Line && surgeWave.Length >= 24f && surgeWave.Radius >= 6.5f
+                    && WorldModel.IsPointInsideHazard(surgePlayerNorth, surgeWave, 0f),
+                    $"Part 2f: Fresh Surge must emit >=15.5f Circle and 24f x 6.5f Line wave covering d=21.4 north (circle={surgeCircle.Radius:F1}/{surgeCircle.ThreatWeight:F1}, wave={surgeWave.Shape}/{surgeWave.Length:F1}x{surgeWave.Radius:F1})");
+
+                // After sidestepping 10 cells East off the north-south axis, the latched wave stays fixed -> clear!
+                var playerSidesteppedEast = new NumVec2(718.5f, 1104.1f);
+                surgeTracker.ObserveOne(200, surgeEnt.Id, surgePos);
+                var surgeAfterStep = WorldModel.SynthesizeActionAndVelocityHazards([surgeBase], [lachBoss80, surgeEnt], playerSidesteppedEast, surgeTracker, 120f);
+                var waveAfterStep = surgeAfterStep.First(h => h.EntityId == surgeEnt.Id && h.Shape == HazardShapeKind.Line);
+                Assert(!WorldModel.IsPointInsideHazard(playerSidesteppedEast, waveAfterStep, 0f),
+                    $"Part 2f: Sidestepping East 10 cells must clear latched Surge Line wave (dir={waveAfterStep.Direction})");
+
+                // ChasingDaemon / WifeGhost widened to 9.5f (threat >= 4.0f) on both circle & corridor
+                var ghostEnt = surgeEnt with { Id = 1076, Grid = new NumVec2(720f, 1104.1f), Metadata = "Metadata/Monsters/BitterGuy/BitterGuyWifeGhost@7" };
+                var ghostBase = new GroundHazard(ghostEnt.Id, ghostEnt.Metadata, "BitterGuyWifeGhost", ghostEnt.Grid, 7.5f, 3.8f, 11.5f);
+                var ghostTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+                ghostTracker.ObserveOne(0, ghostEnt.Id, new NumVec2(721f, 1104.1f));
+                ghostTracker.ObserveOne(100, ghostEnt.Id, new NumVec2(720f, 1104.1f)); // 10 cells/s west toward player
+                var ghostSynth = WorldModel.SynthesizeActionAndVelocityHazards([ghostBase], [lachBoss80, ghostEnt], surgePlayerNorth, ghostTracker, 120f);
+                var ghostHaz = ghostSynth.First(h => h.EntityId == ghostEnt.Id);
+                Assert(ghostHaz.Shape == HazardShapeKind.Line && ghostHaz.Radius >= 9.5f && ghostHaz.ThreatWeight >= 4.0f,
+                    $"Part 2f: WifeGhost chase corridor must widen to >=9.5f / >=4.0f threat (got r={ghostHaz.Radius:F1}, w={ghostHaz.ThreatWeight:F1})");
             }
 
             // =========================================================================

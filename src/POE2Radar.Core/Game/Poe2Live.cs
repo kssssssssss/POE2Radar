@@ -1199,6 +1199,12 @@ public sealed class Poe2Live
     };
 
     /// <summary>
+    /// Returns true if <paramref name="skillId"/> has a live-calibrated entry in <see cref="KnownSkillFrameProfiles"/>.
+    /// </summary>
+    public static bool IsKnownSkillFrameProfile(int skillId)
+        => skillId > 0 && KnownSkillFrameProfiles.ContainsKey(skillId);
+
+    /// <summary>
     /// Resolves calibrated Startup/Active/Recovery frame data for a live SkillId, falling back
     /// from known live-measured profiles to online EMA duration calibration, then a universal
     /// Boss-aware fallback profile (since PoE2 randomizes numeric SkillIds across instances!).
@@ -1343,9 +1349,17 @@ public sealed class Poe2Live
             if (elapsedMs > track.PeakElapsedMs)
                 track.PeakElapsedMs = elapsedMs;
 
+            const float UnmappedBossActiveCapMs = 1800f;
             var isMappedSkill = skillId > 0 && KnownSkillFrameProfiles.ContainsKey(skillId);
             var isUnmappedBossCast = isBossOrUnique && frameOverride is null && !isMappedSkill;
+            // Live-verified on Lachlann V3 (inc_20261227_021232 F0-F3): unmapped Boss walk/channel actions
+            // (e.g. skill_62973 holding 0x0080 open for 7,953ms) must never lock the AI in an infinite Active cone.
+            // Keep track state updated above so elapsedMs never resets, and stop emitting Active past 1800ms.
+            if (isUnmappedBossCast && elapsedMs > UnmappedBossActiveCapMs)
+                return null;
+
             var isUncalibratedLongCast = isBossOrUnique
+                && elapsedMs <= UnmappedBossActiveCapMs
                 && (isUnmappedBossCast || elapsedMs > startupMs + activeMs + recoveryMs);
             var phase = elapsedMs < startupMs
                 ? ActorActionPhase.Startup

@@ -18,6 +18,7 @@ public sealed class TargetVelocityTracker
     private readonly Dictionary<uint, long> _lastReversalMs = new();
     private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
     private readonly HashSet<uint> _bossTargetedFeetEffects = new();
+    private readonly Dictionary<uint, NumVec2> _latchedHazardDirs = new();
     private long _latestObservedMs;
     private bool _hasObserved;
 
@@ -83,6 +84,7 @@ public sealed class TargetVelocityTracker
         _lastReversalMs.Clear();
         _oscBounds.Clear();
         _bossTargetedFeetEffects.Clear();
+        _latchedHazardDirs.Clear();
         _latestObservedMs = 0;
         _hasObserved = false;
     }
@@ -119,6 +121,26 @@ public sealed class TargetVelocityTracker
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Returns a fixed directional axis for a fresh wave hazard (e.g. Lachlann Surge), latching
+    /// <paramref name="candidateDir"/> on first observation so subsequent ticks do not rotate the corridor
+    /// to chase the player after a clean perpendicular sidestep.
+    /// </summary>
+    public NumVec2 GetOrLatchHazardDirection(uint entityId, NumVec2 candidateDir)
+    {
+        if (entityId == 0)
+            return candidateDir;
+        if (_latchedHazardDirs.TryGetValue(entityId, out var latched))
+            return latched;
+        if (candidateDir.LengthSquared() > 1e-4f)
+        {
+            var norm = NumVec2.Normalize(candidateDir);
+            _latchedHazardDirs[entityId] = norm;
+            return norm;
+        }
+        return candidateDir;
     }
 
     /// <summary>
