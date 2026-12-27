@@ -1043,12 +1043,12 @@ public static partial class Poe2ItemTextParser
 
         var emptySlotMagicOrBetter = curEquip is null
             && !string.Equals(shopItem.Rarity, "Normal", StringComparison.OrdinalIgnoreCase);
-        // Never leave jewellery/gear slots empty when we have plenty of gold (e.g. Ruby/Sapphire Ring +25% Res, Lapis Amulet)
+        // Never leave jewellery/gear slots empty when we have gold (e.g. Sapphire Ring, Lapis Amulet, Charm)
         var emptySlotFillableWithGold = curEquip is null
             && baseDecision.ShouldEquip
-            && playerGold >= 150
-            && (baseDecision.ScoreDelta >= 5.0
-                || baseDecision.TargetSlot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 or EquipmentSlot.Amulet or EquipmentSlot.Belt);
+            && playerGold >= 100
+            && (baseDecision.ScoreDelta >= 3.0
+                || baseDecision.TargetSlot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 or EquipmentSlot.Amulet or EquipmentSlot.Belt or EquipmentSlot.Helm or EquipmentSlot.BodyArmour or EquipmentSlot.Gloves or EquipmentSlot.Boots);
         // Never fight bare-handed: if MainHand is completely empty, allow buying even a Normal build-matching weapon
         // (lower priority than Magic/Rare/Premium upgrades so vendor scan always picks the best Wand/Bow first).
         var emptyMainHandWeapon = curEquip is null
@@ -1056,7 +1056,7 @@ public static partial class Poe2ItemTextParser
             && baseDecision.ShouldEquip;
 
         var allowPremiumBuy = hasPremiumAffix && baseDecision.Verdict is SwapVerdict.Upgrade or SwapVerdict.Sidegrade;
-        if (allowPremiumBuy || emptyMainHandWeapon || emptySlotFillableWithGold || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 14.0 || emptySlotMagicOrBetter)))
+        if (allowPremiumBuy || emptyMainHandWeapon || emptySlotFillableWithGold || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 7.0 || emptySlotMagicOrBetter)))
         {
             var tagZh = skillLevelGain >= 1 ? $"+{skillLevelGain} 技能等级"
                 : (msGain >= 5.0 && baseDecision.TargetSlot == EquipmentSlot.Boots ? $"+{candStats.MovementSpeedPct:F0}% 移动速度"

@@ -835,13 +835,15 @@ public sealed class WorldModel
                     continue;
                 }
 
-                // Live-verified on Lachlann V3 (probes 011104 & 021130): BitterGuyWifeChasingDaemon & BitterGuyWifeGhost
-                // chase the player rapidly and deal -165 HP bursts at d=3.1..3.2. Widen both base circle & chase corridor
-                // to 9.5f (threat=4.0f) so AI begins evading well before contact.
+                // Live-verified on Lachlann V3 & V14: BitterGuyWifeChasingDaemon & BitterGuyWifeGhost
+                // chase rapidly and unleash a ~13-cell Cold Nova (-144/-165 HP). Give ChasingDaemon a 13.5f
+                // keepout radius & longer chase corridor so AI dodges well before detonation!
                 if (isChasingMonsterHazard)
                 {
-                    var chaseRadius = MathF.Max(hazard.Radius, 9.5f);
-                    var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.0f);
+                    var isDaemonNova = !string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase);
+                    var chaseRadius = MathF.Max(hazard.Radius, isDaemonNova ? 13.5f : 10.5f);
+                    var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.2f);
                     var vel = velocityTracker is not null && hazard.EntityId != 0
                         ? velocityTracker.GetVelocity(hazard.EntityId)
                         : Vector2.Zero;
@@ -854,19 +856,21 @@ public sealed class WorldModel
                         var projAlong = Vector2.Dot(velDir, toPlayer);
                         var ttcMs = projAlong > 0f
                             ? MathF.Max(0f, ((projAlong - chaseRadius) / speed) * 1000f - effLatencyMs)
-                            : 220f;
+                            : 200f;
                         var chasingPlayer = projAlong > 0f && toPlayerLen > 0.5f
-                            && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.50f;
+                            && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.45f;
                         if (chasingPlayer)
                         {
-                            var latencyLead = MathF.Min(speed * (effLatencyMs / 1000f), 4.0f);
-                            var corridorLen = Math.Clamp(speed * 0.75f, 9.0f, 16.0f) + latencyLead;
+                            var latencyLead = MathF.Min(speed * (effLatencyMs / 1000f), 4.5f);
+                            var corridorLen = isDaemonNova
+                                ? Math.Clamp(speed * 0.85f, 12.0f, 20.0f) + latencyLead
+                                : Math.Clamp(speed * 0.75f, 9.5f, 16.5f) + latencyLead;
                             result.Add(hazard with
                             {
                                 Shape = HazardShapeKind.Line,
                                 Direction = velDir,
                                 Length = corridorLen,
-                                Radius = MathF.Max(MathF.Min(chaseRadius, 10.5f), 9.5f),
+                                Radius = isDaemonNova ? MathF.Max(chaseRadius, 12.0f) : MathF.Max(MathF.Min(chaseRadius, 10.5f), 9.5f),
                                 ThreatWeight = chaseWeight,
                                 TimeToImpactMs = ttcMs,
                                 Velocity = vel,
@@ -903,11 +907,11 @@ public sealed class WorldModel
                     // the ice if standing directly inside (rawClearance <= 0f), preventing -30% Chill slow stacks!
                     if (isVisibleServerGroundEffect && speed < 4f && movedCells < 1.0f)
                     {
-                        if (trackedAgeMs > 2500)
+                        if (trackedAgeMs > 3200)
                         {
                             result.Add(hazard with
                             {
-                                Radius = MathF.Min(hazard.Radius, 4.2f),
+                                Radius = MathF.Min(hazard.Radius, 4.4f),
                                 ThreatWeight = 1.1f,
                                 TimeToImpactMs = 600f,
                             });
@@ -916,7 +920,7 @@ public sealed class WorldModel
                         {
                             result.Add(hazard with
                             {
-                                Radius = MathF.Max(hazard.Radius, 7.8f),
+                                Radius = MathF.Max(hazard.Radius, 8.2f),
                                 ThreatWeight = 3.2f,
                                 TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f,
                             });
@@ -1451,18 +1455,31 @@ public sealed class WorldModel
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f && effectAgeMs <= 2200;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
-                // Live-verified on Lachlann V4 (inc_20261227_022626 F194->F204): Boss spawns a static Effect halfway
-                // along the Boss->Player ray (2.5..22f from Boss) and unleashes a 35-42 cell linear cold wave even
-                // after the cast Action ends. Keep promoting it for 1200ms so AI sidesteps 90deg off the beam!
+                // Live-verified on Lachlann V4/V13/V14 (F121->F123 -142HP at bteLen=37.8, btpLen=50.0, d=12.7):
+                // Long-range Boss ground fissures spawn advancing Effect nodes along the Boss->Player ray out to
+                // 46+ cells from Boss and detonate ~150ms later (-85..-142 HP). When Boss is casting, cover full
+                // ranged kite band (btpLen<=62f); when idle, keep strict mid-ray IFF (bteLen<=22f, distToPlayer>6.5f)
+                // so static feet-targeted circles (r=12.5f) and distant idle effects are never misclassified!
+                var bossCastingNow = anyBossCasting || nearestBossCasting;
                 var freshBossRayWave = effectSpeed < 16f
-                    && effectAgeMs <= 1200
+                    && effectAgeMs <= (bossCastingNow ? 1600 : 1200)
                     && !targetedAtPlayerFeet
                     && bteLen >= 2.5f
-                    && bteLen <= 22f
+                    && bteLen <= (bossCastingNow ? 46f : 22f)
                     && btpLen > bteLen
-                    && btpLen <= 46f
+                    && btpLen <= (bossCastingNow ? 62f : 46f)
+                    && (bossCastingNow || distToPlayer > 6.5f)
                     && rayAlign >= 0.72f;
-                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile && !freshBossRayWave)
+                var incomingRayNodeClose = bossCastingNow
+                    && effectSpeed < 16f
+                    && effectAgeMs <= 1600
+                    && !targetedAtPlayerFeet
+                    && distToPlayer <= 14.5f
+                    && bteLen >= 2.5f
+                    && btpLen > bteLen
+                    && btpLen <= 64f
+                    && rayAlign >= 0.70f;
+                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile && !freshBossRayWave && !incomingRayNodeClose)
                     continue;
 
                 var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
@@ -1517,28 +1534,29 @@ public sealed class WorldModel
                     ? 4.4f
                     : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f);
 
-                if (freshBossRayWave)
+                if (freshBossRayWave || incomingRayNodeClose)
                 {
-                    var rayDir = bossToEffect / bteLen;
-                    var waveTtc = (anyBossCasting || nearestBossCasting) ? MathF.Min(defaultTtcMs, 240f) : 240f;
+                    var rayDir = bteLen > 0.5f ? bossToEffect / bteLen : (btpLen > 0.5f ? bossToPlayer / btpLen : Vector2.UnitX);
+                    var waveTtc = distToPlayer <= 18f ? 150f : ((anyBossCasting || nearestBossCasting) ? MathF.Min(defaultTtcMs, 220f) : 220f);
+                    var waveLen = MathF.Max(48f, btpLen + 14f);
                     result.Add(new GroundHazard(
                         EntityId: e.Id,
                         Metadata: e.Metadata ?? "",
                         ShortName: "BossEffectWave",
                         Grid: nearestBoss.Grid,
-                        Radius: 6.0f,
-                        ThreatWeight: MathF.Max(threatWeight, 4.0f),
+                        Radius: 7.0f,
+                        ThreatWeight: MathF.Max(threatWeight, 4.1f),
                         DistanceFromPlayer: btpLen,
                         Shape: HazardShapeKind.Line,
                         Direction: rayDir,
-                        Length: 42f,
+                        Length: waveLen,
                         HalfAngleRad: 0f,
                         TimeToImpactMs: waveTtc,
                         Velocity: default,
                         IsFromActorAction: false));
 
                     // Preserve BossEffectCone when Boss is actively casting within 24f; otherwise once player is
-                    // beyond the local impact circle, the 42f x 6.0f Line wave alone drives clean lateral escape.
+                    // beyond the local impact circle, the full-range Line wave drives clean 90deg lateral escape.
                     if (!(anyBossCasting || nearestBossCasting) && distToPlayer > circleRadius)
                         continue;
                 }

@@ -705,6 +705,57 @@
       "UpgradePriority": 14,
       "Notes": "Boosts frontline Skeletal Warrior survivability on bosses.",
       "NotesZh": "强化前排骷髅战士首领战存活能力。"
+    },
+    {
+      "Id": "concentrated_area",
+      "Name": "Concentrated Area",
+      "NameZh": "集中效应（纵火者火弹增伤）",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 10 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "AoE", "Offense"],
+      "SupportedTags": ["AoE", "Minion", "Spell"],
+      "UpgradePriority": 10,
+      "Notes": "High-value INT support for Skeletal Arsonist firebomb AoE boss damage.",
+      "NotesZh": "高性价比智慧辅助，直接放大骷髅纵火者火焰弹范围伤害（不占敏捷上限）。"
+    },
+    {
+      "Id": "fire_infusion_1",
+      "Name": "Fire Infusion",
+      "NameZh": "火焰灌注（纵火者火焰增伤）",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 10, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Fire", "Offense"],
+      "SupportedTags": ["Fire", "Minion", "Attack", "Projectile"],
+      "UpgradePriority": 10,
+      "Notes": "Strong early STR support adding 25% more Fire damage to Skeletal Arsonist bombs.",
+      "NotesZh": "强力力量辅助，为骷髅纵火者火焰投弹提供额外火焰总增伤。"
+    },
+    {
+      "Id": "multishot_1",
+      "Name": "Scattershot / Multishot I",
+      "NameZh": "散射/多重射击（多投射物）",
+      "Kind": "Support",
+      "Role": "Offense",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 10, "Dexterity": 0, "Intelligence": 0 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "Projectile", "Minion"],
+      "SupportedTags": ["Projectile", "Minion"],
+      "UpgradePriority": 10,
+      "Notes": "Core STR projectile support for Skeletal Arsonist (3 firebombs per throw!) or Skeletal Sniper.",
+      "NotesZh": "骷髅纵火者/狙击手核心力量辅助，单次投掷多发火焰弹大幅提升覆盖与爆发。"
     }
   ],
   "Stages": [
@@ -873,24 +924,24 @@
       "AreaPrefixes": ["G1_"],
       "SkillSetups": [
         {
-          "SkillId": "contagion",
-          "Purpose": "Clear",
+          "SkillId": "skeletal_arsonist",
+          "Purpose": "Boss",
           "Priority": 1,
           "Required": true,
           "BossOnly": false,
-          "SupportOrder": ["swift_affliction_1"],
-          "MinSockets": 1,
-          "JewellerPriority": 3
+          "SupportOrder": ["minion_damage_1", "concentrated_area", "multishot_1", "fire_infusion_1", "martial_tempo_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 1
         },
         {
-          "SkillId": "essence_drain",
-          "Purpose": "Clear",
+          "SkillId": "skeletal_sniper",
+          "Purpose": "Boss",
           "Priority": 2,
           "Required": true,
           "BossOnly": false,
-          "SupportOrder": ["swift_affliction_1", "chain_1"],
+          "SupportOrder": ["minion_damage_1", "multishot_1", "martial_tempo_1", "pierce_1"],
           "MinSockets": 2,
-          "JewellerPriority": 1
+          "JewellerPriority": 2
         },
         {
           "SkillId": "flame_wall",
@@ -900,27 +951,47 @@
           "BossOnly": false,
           "SupportOrder": ["fortress_1"],
           "MinSockets": 1,
-          "JewellerPriority": 2
+          "JewellerPriority": 3
         },
         {
-          "SkillId": "frost_bomb",
-          "Purpose": "Boss",
+          "SkillId": "contagion",
+          "Purpose": "Clear",
           "Priority": 4,
-          "Required": false,
-          "BossOnly": true,
-          "SupportOrder": [],
+          "Required": true,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1"],
           "MinSockets": 1,
           "JewellerPriority": 4
         },
         {
-          "SkillId": "explosive_spear",
-          "Purpose": "Utility",
+          "SkillId": "essence_drain",
+          "Purpose": "Clear",
           "Priority": 5,
+          "Required": false,
+          "BossOnly": false,
+          "SupportOrder": ["swift_affliction_1", "chain_1"],
+          "MinSockets": 2,
+          "JewellerPriority": 5
+        },
+        {
+          "SkillId": "frost_bomb",
+          "Purpose": "Boss",
+          "Priority": 6,
           "Required": false,
           "BossOnly": true,
           "SupportOrder": [],
           "MinSockets": 1,
-          "JewellerPriority": 5
+          "JewellerPriority": 6
+        },
+        {
+          "SkillId": "explosive_spear",
+          "Purpose": "Utility",
+          "Priority": 7,
+          "Required": false,
+          "BossOnly": true,
+          "SupportOrder": [],
+          "MinSockets": 1,
+          "JewellerPriority": 7
         }
       ],
       "SpiritOrderDefault": ["skeletal_arsonist", "skeletal_sniper", "raging_spirits"],

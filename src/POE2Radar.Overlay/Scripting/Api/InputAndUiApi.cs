@@ -83,17 +83,17 @@ public sealed class InputApi
         moveMouse(s.WindowX + clientX, s.WindowY + clientY);
     }
 
-    public void click(int screenX, int screenY, string button = "LMB", int holdMs = 40)
+    public void click(int screenX, int screenY, string button = "LMB", int holdMs = 40, bool allowModal = false)
     {
         var btn = ParseButton(button);
-        if (!_ctx.EnsureInputReady($"click({screenX}, {screenY}, {button})", needsMouse: true)) return;
+        if (!_ctx.EnsureInputReady($"click({screenX}, {screenY}, {button})", needsMouse: true, allowModalOverlay: allowModal)) return;
         _ctx.EffectiveInput.MouseClick(screenX, screenY, btn, holdMs, _ctx.CancellationToken);
     }
 
-    public void clickClient(int clientX, int clientY, string button = "LMB", int holdMs = 40)
+    public void clickClient(int clientX, int clientY, string button = "LMB", int holdMs = 40, bool allowModal = false)
     {
         var s = _ctx.Snap();
-        click(s.WindowX + clientX, s.WindowY + clientY, button, holdMs);
+        click(s.WindowX + clientX, s.WindowY + clientY, button, holdMs, allowModal);
     }
 
     public void releaseAll() => _ctx.EffectiveInput.ReleaseAll();

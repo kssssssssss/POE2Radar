@@ -70,26 +70,28 @@ public static class LootClassifier
 
     private static readonly string[] FlaskKeywords =
     [
-        "/Flasks/", "Flask", "藥劑", "药剂", "Charm", "Talisman", "護符", "护符", "魔符"
+        "/Flasks/", "Flask", "藥劑", "药剂", "Charm", "Talisman", "護符", "护符", "咒符", "魔符"
     ];
 
     private static readonly string[] EquipmentKeywords =
     [
         "/Weapons/", "/Armours/", "/Rings/", "/Amulets/", "/Belts/", "/Quivers/", "/Jewels/",
-        "Bow", "Quiver", "Crossbow", "Wand", "Staff", "Sceptre", "Mace", "Quarterstaff", "Spear", "Shield",
+        "Bow", "Quiver", "Crossbow", "Wand", "Staff", "Sceptre", "Mace", "Quarterstaff", "Spear", "Shield", "Buckler", "Focus", "Dagger", "Sword", "Axe", "Claw", "Flail",
         "Helm", "Hood", "Mask", "Circlet", "Cap", "Crown",
         "Vest", "Garb", "Jacket", "Armour", "Robe", "Coat", "Cuirass", "Mail", "Brigandine",
         "Gloves", "Gauntlets", "Mitts", "Bracers", "Wraps",
         "Boots", "Greaves", "Shoes", "Sandals", "Slippers",
         "Ring", "Amulet", "Belt", "Sash", "Jewel",
-        "弓", "箭袋", "弩", "法杖", "權杖", "权杖", "頭盔", "头盔", "兜帽", "胸甲", "護甲", "护甲", "外套", "長袍", "长袍",
-        "手套", "護手", "护手", "長靴", "长靴", "鞋子", "護脛", "护胫", "戒指", "指環", "指环", "項鍊", "项链", "護身符", "护身符", "腰帶", "腰带", "珠寶", "珠宝"
+        "弓", "箭袋", "弩", "法杖", "權杖", "权杖", "法器", "聚能器", "匕首", "短劍", "長劍", "巨劍", "劍", "剑", "斧", "爪", "錘", "鎚", "锤", "細杖", "细杖", "長杖", "长杖", "戰杖", "战杖", "長矛", "长矛", "連枷", "盾",
+        "頭盔", "头盔", "兜帽", "法帽", "頭環", "头环", "巨盔", "胸甲", "護甲", "护甲", "外套", "長袍", "长袍", "法袍", "鎖甲", "锁甲",
+        "手套", "護手", "护手", "腕甲", "裹手", "長靴", "长靴", "鞋子", "便鞋", "護脛", "护胫",
+        "戒指", "指環", "指环", "項鍊", "项链", "護身符", "护身符", "腰帶", "腰带", "珠寶", "珠宝"
     ];
 
     private static readonly string[] OffClassWeaponKeywords =
     [
-        "Bow", "Quiver", "Crossbow", "Mace", "Quarterstaff", "Staff", "Spear", "Flail", "Axe", "Sword", "Shield", "Buckler",
-        "弓", "箭袋", "弩", "錘", "锤", "細杖", "细杖", "長杖", "长杖", "長矛", "长矛", "連枷", "斧", "劍", "剑", "盾"
+        "Bow", "Quiver", "Crossbow", "Mace", "Quarterstaff", "Staff", "Spear", "Flail", "Axe", "Sword", "Dagger", "Claw", "Shield", "Buckler",
+        "弓", "箭袋", "弩", "錘", "鎚", "锤", "細杖", "细杖", "長杖", "长杖", "戰杖", "战杖", "長矛", "长矛", "連枷", "斧", "劍", "剑", "匕首", "爪", "盾"
     ];
 
     public static ClassifiedLoot Classify(
@@ -127,12 +129,16 @@ public static class LootClassifier
 
         if (ContainsAny(combined, FlaskKeywords))
         {
-            // User directive: ALWAYS pick up Magic/Blue+ Flasks & Charms (e.g. 緊湊/良質/大型/紅玉/藍寶石/解凍護符)
-            // even during fast en-route sprints (prio 89 >= enRouteMinPrio 86)!
-            var isValuableFlaskOrCharm = combined.Contains("Charm", StringComparison.OrdinalIgnoreCase)
+            // User directive: ALWAYS pick up Charms (護符/咒符/Charm, prio=93) and Magic/Blue+ Flasks (prio=89)
+            // immediately even during fast en-route sprints!
+            var isCharm = combined.Contains("Charm", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("護符", StringComparison.Ordinal) || combined.Contains("护符", StringComparison.Ordinal)
-                || combined.Contains("魔符", StringComparison.Ordinal)
-                || combined.Contains("Magic", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("咒符", StringComparison.Ordinal) || combined.Contains("魔符", StringComparison.Ordinal)
+                || combined.Contains("Talisman", StringComparison.OrdinalIgnoreCase);
+            if (isCharm)
+                return new ClassifiedLoot(LootKind.Flask, 93, pickupFlasks, "护符", text, meta);
+
+            var isValuableFlask = combined.Contains("Magic", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("Rare", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("Unique", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("良質", StringComparison.Ordinal) || combined.Contains("良质", StringComparison.Ordinal)
@@ -140,9 +146,9 @@ public static class LootClassifier
                 || combined.Contains("巨型", StringComparison.Ordinal) || combined.Contains("終極", StringComparison.Ordinal)
                 || text.Contains("的", StringComparison.Ordinal) || text.Contains("之", StringComparison.Ordinal)
                 || text.Contains(" of ", StringComparison.OrdinalIgnoreCase);
-            return isValuableFlaskOrCharm
-                ? new ClassifiedLoot(LootKind.Flask, 89, pickupFlasks, "魔法药剂/护符", text, meta)
-                : new ClassifiedLoot(LootKind.Flask, 72, pickupFlasks, "药剂/护符", text, meta);
+            return isValuableFlask
+                ? new ClassifiedLoot(LootKind.Flask, 89, pickupFlasks, "魔法药剂", text, meta)
+                : new ClassifiedLoot(LootKind.Flask, 72, pickupFlasks, "药剂", text, meta);
         }
 
         if (ContainsAny(combined, EquipmentKeywords))
@@ -155,7 +161,11 @@ public static class LootClassifier
 
             var matchesEmptySlot = MatchesEmptySlot(combined, emptyEquipmentSlots);
             var isPreferredWeapon = preferredWeaponTypes is { Count: > 0 }
-                && preferredWeaponTypes.Any(w => !string.IsNullOrWhiteSpace(w) && combined.Contains(w, StringComparison.OrdinalIgnoreCase));
+                && (preferredWeaponTypes.Any(w => !string.IsNullOrWhiteSpace(w) && combined.Contains(w, StringComparison.OrdinalIgnoreCase))
+                    || (preferredWeaponTypes.Any(w => w.Contains("Bow", StringComparison.OrdinalIgnoreCase))
+                        && (combined.Contains("Quiver", StringComparison.OrdinalIgnoreCase) || combined.Contains("箭袋", StringComparison.Ordinal)))
+                    || (preferredWeaponTypes.Any(w => w.Contains("Wand", StringComparison.OrdinalIgnoreCase) || w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase))
+                        && (combined.Contains("Focus", StringComparison.OrdinalIgnoreCase) || combined.Contains("法器", StringComparison.Ordinal))));
             var isJewelleryOrBoots = combined.Contains("Ring", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("Amulet", StringComparison.OrdinalIgnoreCase)
                 || combined.Contains("Belt", StringComparison.OrdinalIgnoreCase)
@@ -178,20 +188,25 @@ public static class LootClassifier
                 return new ClassifiedLoot(LootKind.Equipment, 88, pickupEquipment, "召唤权杖", text, meta);
 
             if (matchesEmptySlot)
-                return new ClassifiedLoot(LootKind.Equipment, 85, pickupEquipment, "空槽位必捡装备", text, meta);
+                return new ClassifiedLoot(LootKind.Equipment, 92, pickupEquipment, "空槽位必捡装备", text, meta);
 
-            if (isPreferredWeapon)
-                return new ClassifiedLoot(LootKind.Equipment, 82, pickupEquipment, "本职业武器", text, meta);
-
-            if (isJewelleryOrBoots)
-                return new ClassifiedLoot(LootKind.Equipment, 78, pickupEquipment, "首饰/移速鞋", text, meta);
-
-            var hasObservedSlots = emptyEquipmentSlots is not null;
-            var isOffClassWeapon = hasObservedSlots && preferredWeaponTypes is { Count: > 0 } && ContainsAny(combined, OffClassWeaponKeywords);
+            var isOffClassWeapon = preferredWeaponTypes is { Count: > 0 }
+                && !isPreferredWeapon
+                && ContainsAny(combined, OffClassWeaponKeywords);
             if (isOffClassWeapon && !string.IsNullOrWhiteSpace(text))
                 return new ClassifiedLoot(LootKind.Equipment, 20, false, "非本职业白/蓝武器(跳过)", text, meta);
 
-            var looksMagic = text.Contains("之", StringComparison.Ordinal) || text.Contains(" of ", StringComparison.OrdinalIgnoreCase);
+            if (isPreferredWeapon)
+                return new ClassifiedLoot(LootKind.Equipment, 88, pickupEquipment, "本职业武器", text, meta);
+
+            if (isJewelleryOrBoots)
+                return new ClassifiedLoot(LootKind.Equipment, 87, pickupEquipment, "首饰/移速鞋", text, meta);
+
+            var looksMagic = text.Contains("之", StringComparison.Ordinal) || text.Contains("的", StringComparison.Ordinal) || text.Contains(" of ", StringComparison.OrdinalIgnoreCase);
+            if (looksMagic)
+                return new ClassifiedLoot(LootKind.Equipment, 84, pickupEquipment, "魔法装备", text, meta);
+
+            var hasObservedSlots = emptyEquipmentSlots is not null;
             if (hasObservedSlots && !string.IsNullOrWhiteSpace(text) && !looksMagic)
                 return new ClassifiedLoot(LootKind.Equipment, 25, false, "已有栏位白装(跳过)", text, meta);
 
@@ -217,6 +232,9 @@ public static class LootClassifier
                 return true;
             if (s.Equals("Amulet", StringComparison.OrdinalIgnoreCase)
                 && (combined.Contains("Amulet", StringComparison.OrdinalIgnoreCase) || combined.Contains("項鍊", StringComparison.Ordinal) || combined.Contains("项链", StringComparison.Ordinal) || combined.Contains("護身符", StringComparison.Ordinal)))
+                return true;
+            if (s.StartsWith("Charm", StringComparison.OrdinalIgnoreCase)
+                && (combined.Contains("Charm", StringComparison.OrdinalIgnoreCase) || combined.Contains("護符", StringComparison.Ordinal) || combined.Contains("护符", StringComparison.Ordinal) || combined.Contains("咒符", StringComparison.Ordinal)))
                 return true;
             if (s.Equals("Belt", StringComparison.OrdinalIgnoreCase)
                 && (combined.Contains("Belt", StringComparison.OrdinalIgnoreCase) || combined.Contains("Sash", StringComparison.OrdinalIgnoreCase) || combined.Contains("腰帶", StringComparison.Ordinal) || combined.Contains("腰带", StringComparison.Ordinal)))

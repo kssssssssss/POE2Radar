@@ -406,10 +406,25 @@ public sealed class NavigatorService
                 }
 
                 var (sx, sy) = ComputeSafeScreenPoint(snap, destVec.X, destVec.Y);
+                var liveMouse = arbiter.Capabilities.OccupiesPhysicalMouse;
+                var hybrid = arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
                 arbiter.Execute(priority, inp =>
                 {
                     inp.MouseMove(sx, sy);
-                    inp.Tap(DodgeRollVk, 40, ct);
+                    if (liveMouse)
+                    {
+                        if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(24);
+                        else Thread.Sleep(24);
+                        ct.ThrowIfCancellationRequested();
+                        inp.MouseMove(sx, sy);
+                        if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(6);
+                        else Thread.Sleep(6);
+                        ct.ThrowIfCancellationRequested();
+                    }
+                    if (liveMouse && hybrid)
+                        SendInputNative.Tap(DodgeRollVk, 45, ct);
+                    else
+                        inp.Tap(DodgeRollVk, 40, ct);
                 }, ct);
 
                 return new NavStepResult(

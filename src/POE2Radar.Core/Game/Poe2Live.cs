@@ -3057,7 +3057,7 @@ public sealed class Poe2Live
         return new SkillBarUiInfo(slots, pickerOpen, pickerTiles, canvasH);
     }
 
-    private static readonly string[] GemCutEngraveKeywords = ["銘刻", "铭刻", "切割", "Engrave", "Cut Gem", "升級", "升级", "Upgrade"];
+    private static readonly string[] GemCutEngraveKeywords = ["銘刻", "铭刻", "雕刻", "切割", "確認", "确认", "Engrave", "Cut Gem", "Confirm", "升級", "升级", "Upgrade"];
     private static readonly string[] GemCutAllGemsKeywords = ["所有寶石", "所有宝石", "All Gems"];
     private static readonly string[] GemCutAllValidKeywords = ["全部有效", "All Valid", "全部可用"];
 
@@ -3131,7 +3131,9 @@ public sealed class Poe2Live
                      && !n.Text.Contains("Gemcutting", StringComparison.OrdinalIgnoreCase))
             {
                 var r = new UiRect(n.X, n.Y, Math.Max(n.Width, 120f), Math.Max(n.Height, 40f));
-                if (engraveBtn is null && n.Y >= gy + 900f)
+                // Live-verified on TW PoE2 1.0 (gemcut_engrave_btn.png): clicking a gem card transforms
+                // the bottom third of THAT CARD into the [銘刻] button (y ~ gy+180..gy+1100), not only y >= gy+900!
+                if (engraveBtn is null && n.Y >= gy + 160f)
                     engraveBtn = r;
                 engraveBtnAnyY ??= r;
             }
@@ -3447,9 +3449,11 @@ public sealed class Poe2Live
                 var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
                 if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
                 {
-                    var cw = MathF.Min(78f, (charmRight - charmLeft) * 0.45f);
+                    // PoE2 has 3 side-by-side charm slots below Belt; ONLY the leftmost slot (1st third) is unlocked by default!
+                    var span = charmRight - charmLeft;
+                    var cw = MathF.Min(78f, span * 0.30f);
                     var ch = MathF.Min(110f, charmBottom - charmTop);
-                    var cx = (charmLeft + charmRight - cw) * 0.5f;
+                    var cx = charmLeft + span * 0.03f;
                     var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
                     equipSlots["Charm1"] = new EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
                 }

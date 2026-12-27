@@ -124,10 +124,17 @@ public static class BossStrategyRegistry
 
         new("a1_lachlann", "Lachlann of Endless Lament", "无尽哀伤·拉克兰", 1,
             ["Lachlann", "BitterGuy", "GraveyardBoss", "拉克蘭", "拉克兰"],
-            PreferredMinRange: 36f, PreferredMaxRange: 54f, KiteHpPct: 52f, HazardMarginBonus: 9.0f,
+            PreferredMinRange: 32f, PreferredMaxRange: 54f, KiteHpPct: 52f, HazardMarginBonus: 9.0f,
             OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 950, PrimaryElement: "Cold",
-            TacticalNoteZh: "远程保持 36-54 格远离拉克兰脚下冰缓池，高频 950ms 绕场边干净地面侧移输出，绝不近身踩冰减速吃双砸。",
+            TacticalNoteZh: "远程保持 32-54 格远离拉克兰脚下冰缓池，高频 950ms 利用整个大墓园绕干净地面侧移输出，绝不近身踩冰减速吃双砸。",
             GearTipZh: "必须堆高冰霜抗性（蓝玉戒指）与最大生命，防止冰缓叠高吃双砸秒杀。"),
+
+        new("a1_crowbell", "The Crowbell", "悬铃巨鸦·鸦钟", 1,
+            ["CrowBell", "Crowbell", "鴉鐘", "鸦钟", "懸鈴巨鴉", "悬铃巨鸦"],
+            PreferredMinRange: 26f, PreferredMaxRange: 52f, KiteHpPct: 50f, HazardMarginBonus: 7.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1100, PrimaryElement: "Physical",
+            TacticalNoteZh: "多阶段三区追击首领！保持 26-52 格远程环绕风筝，躲避跳跃重砸与巨钟冲击波，首领转场后及时跟进下一区（击杀奖励+2永久天赋点）。",
+            GearTipZh: "确保主力骷髅纵火者与狙击手全部满编并连辅助宝石，补齐护符与高生命/护盾装备。"),
 
         new("a1_king_in_mists", "The King in the Mists", "迷雾之王", 1,
             ["KingInTheMists", "King in the Mists", "MistKing", "VoodooKing", "FreythornBoss", "迷霧之王", "迷雾之王"],

@@ -238,10 +238,12 @@ public static class SkillAliasCatalog
             ["Rapid Attacks", "疾速攻擊", "疾速攻击", "快速攻擊"], []),
         new("elemental_armament_1", "Elemental Armament I", "support",
             ["Elemental Armament", "元素武裝", "元素武装"], []),
-        new("multishot_1", "Multishot I", "support",
-            ["Multishot", "多重射擊", "多重射击"], []),
+        new("multishot_1", "Scattershot / Multishot I", "support",
+            ["Scattershot", "Multishot", "散射", "多重射擊", "多重射击"], []),
         new("concentrated_area", "Concentrated Area", "support",
-            ["Concentrated Area", "Concentrated Effect", "集中效應", "集中效应", "集中範圍"], []),
+            ["Concentrated Area", "Concentrated Effect", "集中效應", "集中效应", "集中範圍", "集中范围"], []),
+        new("fire_infusion_1", "Fire Infusion", "support",
+            ["Fire Infusion", "火焰灌注", "火焰注能"], []),
         new("lightning_infusion", "Lightning Infusion", "support",
             ["Lightning Infusion", "閃電灌注", "闪电灌注"], []),
         new("cold_infusion", "Cold Infusion", "support",
@@ -532,27 +534,90 @@ public static class CombatPrepPlanner
                         || string.Equals(profile.ClassName, "Witch", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(profile.ClassName, "Sorceress", StringComparison.OrdinalIgnoreCase));
 
-                // 1) Missing active skill from current stage (unlocked for char level & uncut gem level)
+                // 0) Persistent Skeleton / Spectre minions in PoE2 are engraved from UNCUT SKILL GEMS
+                //    (e.g. Skeletal Arsonist at Tier 3 / Lv 3 Uncut Skill Gem, Skeletal Sniper at Tier 1),
+                //    even though they reserve Spirit once socketed! Prioritize missing ranged core minions
+                //    (Arsonist / Sniper / Spectre) FIRST!
                 GemSpec? pick = null;
-                foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
+                var isUpgrade = false;
+                foreach (var spiritId in stage.SpiritOrderDefault)
                 {
-                    var spec = profile.FindGem(setup.SkillId);
-                    if (spec is null || spec.Kind != GemKind.Active) continue;
-                    if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
-                    if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) continue;
-                    if (plannedSkillIds.Contains(spec.Id)) continue;
-                    if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
-                        || IsSkillBoundOnBar(skillBar, spec, spec.Id)
-                        || AlreadyInBagCut(spec)) continue;
-                    pick = spec;
+                    var mSpec = profile.FindGem(spiritId);
+                    if (mSpec is null) continue;
+                    if (mSpec.Tags.Any(t => t.Equals("ItemGranted", StringComparison.OrdinalIgnoreCase))) continue;
+                    var isSkillCutMinion = mSpec.Tags.Any(t =>
+                        t.Equals("Skeleton", StringComparison.OrdinalIgnoreCase)
+                        || t.Equals("Spectre", StringComparison.OrdinalIgnoreCase));
+                    if (!isSkillCutMinion) continue;
+                    if (mSpec.Id.Contains("warrior", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (mSpec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
+                    if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(mSpec.UnlockLevel)) continue;
+                    if (plannedSkillIds.Contains(mSpec.Id)) continue;
+                    if (IsSkillOwnedInPanel(skillsPanel, mSpec, mSpec.Id)
+                        || IsSkillBoundOnBar(skillBar, mSpec, mSpec.Id)
+                        || AlreadyInBagCut(mSpec)) continue;
+                    pick = mSpec;
                     break;
                 }
 
+                // 0.5) High-tier Uncut Skill Gems (Lv >= 3): once all REQUIRED core active skills (e.g. Contagion / Flame Wall)
+                //      are already owned, ALWAYS upgrade existing core ranged persistent minions (Skeletal Arsonist FIRST,
+                //      then Skeletal Sniper) BEFORE spending a high-level gem on optional active spells like Essence Drain or Frost Bomb!
+                var hasMissingRequiredActive = stage.SkillSetups.Any(setup =>
+                {
+                    if (!setup.Required) return false;
+                    var spec = profile.FindGem(setup.SkillId);
+                    if (spec is null || spec.Kind != GemKind.Active) return false;
+                    if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) return false;
+                    if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) return false;
+                    if (plannedSkillIds.Contains(spec.Id)) return false;
+                    return !IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
+                        && !IsSkillBoundOnBar(skillBar, spec, spec.Id)
+                        && !AlreadyInBagCut(spec);
+                });
+                if (pick is null && !hasMissingRequiredActive && skillsPanel is { Rows.Count: > 0 } && bg.Parsed.GemLevel >= 3)
+                {
+                    foreach (var spiritId in stage.SpiritOrderDefault)
+                    {
+                        var mSpec = profile.FindGem(spiritId);
+                        if (mSpec is null || mSpec.Id.Contains("warrior", StringComparison.OrdinalIgnoreCase)) continue;
+                        var isSkillCutMinion = mSpec.Tags.Any(t =>
+                            t.Equals("Skeleton", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("Spectre", StringComparison.OrdinalIgnoreCase));
+                        if (!isSkillCutMinion) continue;
+                        var mRow = skillsPanel.Rows.FirstOrDefault(r => !r.IsItemGranted && SkillAliasCatalog.NameMatchesSpec(r.Title, mSpec, mSpec.Id));
+                        if (mRow is not null && mRow.GemLevel < bg.Parsed.GemLevel && plannedSkillIds.Add($"upg:{mSpec.Id}"))
+                        {
+                            pick = mSpec;
+                            isUpgrade = true;
+                            break;
+                        }
+                    }
+                }
+
+                // 1) Missing active skill from current stage (unlocked for char level & uncut gem level)
+                if (pick is null)
+                {
+                    foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
+                    {
+                        var spec = profile.FindGem(setup.SkillId);
+                        if (spec is null || spec.Kind != GemKind.Active) continue;
+                        if (skipSpearOnlySkills && spec.Id.Contains("spear", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
+                        if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) continue;
+                        if (plannedSkillIds.Contains(spec.Id)) continue;
+                        if (IsSkillOwnedInPanel(skillsPanel, spec, spec.Id)
+                            || IsSkillBoundOnBar(skillBar, spec, spec.Id)
+                            || AlreadyInBagCut(spec)) continue;
+                        pick = spec;
+                        break;
+                    }
+                }
+
                 // 2) If all active skills for stage are already owned, check if a higher-level uncut gem can upgrade one.
-                //    Live PoE2 meta: prioritize upgrading persistent minion gems (e.g. Skeletal Sniper: Lv1 90->Lv3 50->Lv4 41 Spirit!)
+                //    Live PoE2 meta: prioritize upgrading persistent minion gems (e.g. Skeletal Arsonist / Sniper)
                 //    and core damage skills (Essence Drain / Flame Wall), while avoiding upgrading Contagion early (mana spike).
-                var isUpgrade = false;
                 if (pick is null && skillsPanel is { Rows.Count: > 0 } && bg.Parsed.GemLevel > 1)
                 {
                     foreach (var spiritId in stage.SpiritOrderDefault)
@@ -607,6 +672,9 @@ public static class CombatPrepPlanner
                     var spec = profile.FindGem(spiritId);
                     if (spec is null || spec.Kind != GemKind.Spirit) continue;
                     if (spec.Tags.Any(t => t.Equals("ItemGranted", StringComparison.OrdinalIgnoreCase))) continue;
+                    // Skeleton / Spectre minions are engraved from Uncut Skill Gems, NOT Uncut Spirit Gems!
+                    if (spec.Tags.Any(t => t.Equals("Skeleton", StringComparison.OrdinalIgnoreCase)
+                        || t.Equals("Spectre", StringComparison.OrdinalIgnoreCase))) continue;
                     if (spec.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel)) continue;
                     if (bg.Parsed.GemLevel > 0 && bg.Parsed.GemLevel < EstimateRequiredUncutGemTier(spec.UnlockLevel)) continue;
                     if (plannedSkillIds.Contains(spec.Id)) continue;
@@ -783,10 +851,13 @@ public static class CombatPrepPlanner
                 }
             }
 
-            // 2) Minion-tagged support -> prefer persistent minion row with open socket
+            // 2) Minion-tagged support -> prefer core ranged persistent minion rows (Arsonist/Sniper/Spectre) BEFORE melee Warrior!
             if (targetRow is null && IsMinionTaggedSupport(bg.Parsed))
             {
-                foreach (var row in skillsPanel.Rows.Where(r => r.IsMinionRow))
+                var orderedMinionRows = skillsPanel.Rows
+                    .Where(r => r.IsMinionRow)
+                    .OrderBy(r => r.IsItemGranted ? 2 : (r.Title.Contains("縱火", StringComparison.Ordinal) || r.Title.Contains("纵火", StringComparison.Ordinal) || r.Title.Contains("Arsonist", StringComparison.OrdinalIgnoreCase) ? 0 : 1));
+                foreach (var row in orderedMinionRows)
                 {
                     var openSock = row.SupportSockets.FirstOrDefault(s => !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
                     if (openSock is not null)
@@ -798,10 +869,14 @@ public static class CombatPrepPlanner
                 }
             }
 
-            // 3) General fallback -> highest-priority equipped skill row with an open socket
+            // 3) General fallback -> prioritize core ranged minions & real gem skills BEFORE item-granted basic weapon attacks!
             if (targetRow is null)
             {
-                foreach (var row in skillsPanel.Rows)
+                var orderedFallbackRows = skillsPanel.Rows
+                    .OrderBy(r => r.IsItemGranted ? 3
+                        : (r.Title.Contains("縱火", StringComparison.Ordinal) || r.Title.Contains("纵火", StringComparison.Ordinal) || r.Title.Contains("Arsonist", StringComparison.OrdinalIgnoreCase) ? 0
+                        : (r.Title.Contains("狙擊", StringComparison.Ordinal) || r.Title.Contains("狙击", StringComparison.Ordinal) || r.Title.Contains("Sniper", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("烈焰", StringComparison.Ordinal) || r.Title.Contains("Flame", StringComparison.OrdinalIgnoreCase) ? 1 : 2)));
+                foreach (var row in orderedFallbackRows)
                 {
                     var openSock = row.SupportSockets.FirstOrDefault(s => !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
                     if (openSock is not null)

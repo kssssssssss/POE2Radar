@@ -70,13 +70,15 @@ public sealed class MissionApi
         "Posting", "Noticeboard", "Lore", "OldForestGlyph", "Inert",
         "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
         "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
-        "SummonAllyVarek", "VarekCrafting"
+        "SummonAllyVarek", "VarekCrafting",
+        "RitualRuneObject", "RitualRuneLight", "BloodPool", "BossRitualForceField", "ForceField"
     ];
 
     private static readonly string[] EnRouteQuestObjectKeywords =
     [
         "PrisonerCartDoor", "CaravanDoor", "WagonDoor", "CartDoor",
         "CampsiteChest", "CampChest", "QuestChest", "TutorialChest", "AbandonedStash",
+        "Supply", "Supplies", "Cache", "Strongbox", "Smuggler", "Treasure",
         "CorpseTree", "TreeOfSouls", "NailStake", "Shrine", "Altar", "Obelisk",
         "RustKingInert", "Ritual", "Memorial", "Guillotine", "Cage", "Lever", "QuestObject"
     ];
@@ -1164,10 +1166,9 @@ public sealed class MissionApi
 
                     var curSnap = _ctx.Snap();
                     var curInv = curSnap.InventoryUi;
-                    // Attempt 0 prefers clicking the HUD create_portal_button if visible;
-                    // if that failed to spawn a portal (or HUD button is unavailable), Attempts 1..2
-                    // ALWAYS fall back to native SendInput Town Portal hotkey ('T' by default).
-                    var useHudButton = tpTry == 0
+                    // Attempts 0..1 prefer clicking the HUD create_portal_button if visible (since 'T' can be
+                    // bound to an active command skill like Skeletal Arsonist!); attempt 2 falls back to hotkey 'T'.
+                    var useHudButton = tpTry <= 1
                         && curInv?.PortalHudButton is { Width: > 10f, Height: > 10f }
                         && curSnap.WindowWidth > 0 && curSnap.WindowHeight > 0;
 
@@ -1338,61 +1339,81 @@ public sealed class MissionApi
                     || sn.Contains("WeaponCache", StringComparison.OrdinalIgnoreCase);
             }
 
-            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
-                ?? _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
-                ?? _world.findNpcs(DefaultVendorPattern).FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
-                ?? _world.findNpcs().FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
-                ?? _world.findNpcs().FirstOrDefault(n => n.targetable);
-            if (vendor is not null)
+            var candidateVendors = new List<ScriptEntity>();
+            void AddVendors(IEnumerable<ScriptEntity> list)
             {
-                _ctx.Log($"[MISSION][SELL] 前往城镇商人 {vendor.shortName} (#{vendor.id}, d={vendor.dist:F1}) 出售无用装备");
-                var vr = _nav.interact(
-                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)vendor.id },
-                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["arriveDist"] = 18.0,
-                        ["expectZoneChange"] = false,
-                        ["timeoutMs"] = 18_000,
-                    });
+                foreach (var n in list)
+                {
+                    if (n.targetable && !IsNonVendorStoryNpc(n) && candidateVendors.All(c => c.id != n.id))
+                        candidateVendors.Add(n);
+                }
+            }
+            AddVendors(_world.findNpcs(vendorPattern));
+            AddVendors(_world.findNpcs(DefaultVendorPattern));
+            AddVendors(_world.findNpcs());
 
+            if (candidateVendors.Count > 0)
+            {
                 if (_ctx.DryRun)
                     return new { ok = true, identified = 0, equipped = 0, sold = 0, returned = false, reason = "dry_run_preview" };
 
-                if (ReadBoolProp(vr, "ok"))
+                // Try up to 2 vendors (and up to 3 re-interacts per vendor): if the first click triggers a
+                // story/quest turn-in dialog that closes after clicking '繼續', immediately re-interact with the
+                // SAME vendor to open the actual Buy/Sell window so we NEVER leave town with a full bag!
+                for (int vIdx = 0; vIdx < Math.Min(2, candidateVendors.Count) && !vendorOpened; vIdx++)
                 {
-                    var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1600);
-                    while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
-                        _ctx.Sleep(100);
+                    var vendor = candidateVendors[vIdx];
+                    _ctx.Log($"[MISSION][SELL] 前往城镇商人 {vendor.shortName} (#{vendor.id}, d={vendor.dist:F1}) 出售无用装备");
 
-                    if (!_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                    for (int attempt = 0; attempt < 3 && !vendorOpened; attempt++)
                     {
-                        _nav.interact(
+                        var vr = _nav.interact(
                             new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)vendor.id },
                             new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                             {
-                                ["arriveDist"] = 10.0,
+                                ["arriveDist"] = attempt == 0 ? 18.0 : 12.0,
                                 ["expectZoneChange"] = false,
-                                ["retries"] = 2,
-                                ["timeoutMs"] = 9_000,
+                                ["retries"] = attempt == 0 ? 3 : 2,
+                                ["timeoutMs"] = attempt == 0 ? 18_000 : 9_000,
                             });
-                        var waitDlg2 = _ctx.Clock.UtcNow.AddMilliseconds(1400);
-                        while (_ctx.Clock.UtcNow < waitDlg2 && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                        if (!ReadBoolProp(vr, "ok"))
+                            continue;
+
+                        var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1600);
+                        while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
                             _ctx.Sleep(100);
-                    }
 
-                    for (int click = 0; click < 4 && _ui.isDialogOpen() && !IsVendorOrInventoryOpen(); click++)
-                    {
-                        if (ReadBoolProp(_ui.selectDialog(DefaultVendorSellOptionPattern, 320), "ok"))
+                        if (IsVendorOrInventoryOpen())
+                        {
+                            vendorOpened = true;
                             break;
-                        if (!ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 260), "ok"))
+                        }
+
+                        var advancedQuestDialog = false;
+                        for (int click = 0; click < 8 && _ui.isDialogOpen() && !IsVendorOrInventoryOpen(); click++)
+                        {
+                            if (ReadBoolProp(_ui.selectDialog(DefaultVendorSellOptionPattern, 350), "ok"))
+                                break;
+                            if (ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 320), "ok"))
+                            {
+                                advancedQuestDialog = true;
+                                _ctx.Sleep(250);
+                                continue;
+                            }
                             break;
+                        }
+
+                        var waitVendor = _ctx.Clock.UtcNow.AddMilliseconds(1500);
+                        while (_ctx.Clock.UtcNow < waitVendor && !IsVendorOrInventoryOpen())
+                            _ctx.Sleep(100);
+
+                        vendorOpened = IsVendorOrInventoryOpen();
+                        if (!vendorOpened && advancedQuestDialog)
+                        {
+                            _ctx.Log($"[MISSION][SELL] 与 {vendor.shortName} 完成了任务/剧情对话，重新交互以打开商店出售装备 (attempt={attempt + 2}/3)");
+                            _ctx.Sleep(350);
+                        }
                     }
-
-                    var waitVendor = _ctx.Clock.UtcNow.AddMilliseconds(1500);
-                    while (_ctx.Clock.UtcNow < waitVendor && !IsVendorOrInventoryOpen())
-                        _ctx.Sleep(100);
-
-                    vendorOpened = IsVendorOrInventoryOpen();
                 }
 
                 // Safe Ctrl+Click sell loop: ONLY sell exact Ctrl+C classified unwanted gear (protects Currency/Gems/
@@ -2292,7 +2313,16 @@ public sealed class MissionApi
             {
                 if (entry.IsNowEmpty || entry.Parsed is null) continue;
                 if (entry.Parsed.Category == Poe2ItemCategory.Gem)
+                {
                     hasBagGems = true;
+                    // Never auto-stash Uncut or Cut Gems during town trips before PrepareCombat has a chance to
+                    // engrave, upgrade, equip, or socket them!
+                    if (entry.Parsed.IsUncutGem || entry.Parsed.IsCutGem)
+                    {
+                        keepCount++;
+                        continue;
+                    }
+                }
                 if (entry.KeepForStash || entry.Parsed.IsStashCandidate)
                     scannedStashTargets.Add((entry.ScreenX, entry.ScreenY));
                 else if (entry.Parsed.IsSellableGear)
@@ -2905,6 +2935,21 @@ public sealed class MissionApi
             }
             if (!purchased)
             {
+                // Fallback when PoE2 vendor ignores Ctrl+Click: pick item with LMB and drop straight into an open bag cell!
+                var curInvFb = _ctx.Snap().InventoryUi;
+                if (curInvFb is { IsVendorWindowOpen: true, FreeCells: >= 2 } && TryFindEmptyBagCellScreenPt(snap, curInvFb, scale, winW, winH, out var dropSx, out var dropSy))
+                {
+                    _ctx.EffectiveInput.MouseMove(cand.Sx, cand.Sy); _ctx.Sleep(35);
+                    _ctx.EffectiveInput.MouseClick(cand.Sx, cand.Sy, MouseButton.Left, 45, _ctx.CancellationToken); _ctx.Sleep(180);
+                    _ctx.EffectiveInput.MouseMove(dropSx, dropSy); _ctx.Sleep(35);
+                    _ctx.EffectiveInput.MouseClick(dropSx, dropSy, MouseButton.Left, 45, _ctx.CancellationToken); _ctx.Sleep(240);
+                    postInv = _ctx.Snap().InventoryUi;
+                    if (postInv is not null && (postInv.Gold < goldPre || postInv.Items.Count > countPre))
+                        purchased = true;
+                }
+            }
+            if (!purchased)
+            {
                 _ctx.Log($"[MISSION][SHOP] 尝试购买 \"{cand.Item.Name}\" 未成交（可能金币不足 {goldPre}）");
                 continue;
             }
@@ -3009,6 +3054,40 @@ public sealed class MissionApi
         return bought;
     }
 
+    private static bool TryFindEmptyBagCellScreenPt(
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        double scale,
+        int winW,
+        int winH,
+        out int sx,
+        out int sy)
+    {
+        sx = 0; sy = 0;
+        if (inv.GridWidth <= 100f || inv.GridHeight <= 100f)
+            return false;
+        var occ = new bool[5, 12];
+        foreach (var it in inv.Items)
+        {
+            for (int r = Math.Max(0, it.Row); r < Math.Min(5, it.Row + Math.Max(1, it.CellsH)); r++)
+                for (int c = Math.Max(0, it.Col); c < Math.Min(12, it.Col + Math.Max(1, it.CellsW)); c++)
+                    occ[r, c] = true;
+        }
+        var cellW = inv.GridWidth / 12.0;
+        var cellH = inv.GridHeight / 5.0;
+        for (int c = 0; c < 12; c++)
+        {
+            for (int r = 0; r < 5; r++)
+            {
+                if (occ[r, c]) continue;
+                sx = snap.WindowX + Math.Clamp((int)Math.Round((inv.GridAbsX + (c + 0.5) * cellW) * scale), 12, winW - 12);
+                sy = snap.WindowY + Math.Clamp((int)Math.Round((inv.GridAbsY + (r + 0.5) * cellH) * scale), 12, winH - 12);
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static bool TryResolveEquipmentSlotRect(
         IReadOnlyDictionary<string, Poe2Live.EquipmentSlotRect> equipSlots,
         EquipmentSlot slot,
@@ -3028,9 +3107,11 @@ public sealed class MissionApi
             var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
             if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
             {
-                var cw = MathF.Min(78f, (charmRight - charmLeft) * 0.45f);
+                // PoE2 has 3 charm boxes below Belt; ONLY the leftmost 1st third is unlocked by default!
+                var span = charmRight - charmLeft;
+                var cw = MathF.Min(78f, span * 0.30f);
                 var ch = MathF.Min(110f, charmBottom - charmTop);
-                var cx = (charmLeft + charmRight - cw) * 0.5f;
+                var cx = charmLeft + span * 0.03f;
                 var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
                 rect = new Poe2Live.EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
                 return true;
@@ -3461,6 +3542,21 @@ public sealed class MissionApi
             if (bagGems.Count == 0)
                 return;
 
+            // If we hold any Uncut Skill/Support/Spirit Gem, open Skills panel (G) briefly first if Rows are stale/empty
+            // so PlanUncutGemEngraving sees live gem levels (for Arsonist upgrades!), open support sockets, and Str/Dex/Int caps!
+            if (bagGems.Any(b => b.Parsed.IsUncutGem)
+                && (_ctx.Snap().ProgressionUi?.SkillsPanel?.Rows.Count ?? 0) == 0
+                && _ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
+            {
+                if (TapUiKey(SkillsKeyVk, 50, "mission.prepareCombat.peek_skills_for_cut"))
+                {
+                    openedSkills = true;
+                    var waitPeek = _ctx.Clock.UtcNow.AddMilliseconds(800);
+                    while (_ctx.Clock.UtcNow < waitPeek && (_ctx.Snap().ProgressionUi?.SkillsPanel?.Rows.Count ?? 0) == 0)
+                        _ctx.Sleep(80);
+                }
+            }
+
             // 2a) Uncut Skill / Spirit / Support Gem Engraving (UiRoot[57/58/59])
             var cutProg = _ctx.Snap().ProgressionUi;
             var cutPlan = CombatPrepPlanner.PlanUncutGemEngraving(
@@ -3586,10 +3682,15 @@ public sealed class MissionApi
                     _ctx.EffectiveInput.MouseMove(cx, cy);
                     _ctx.Sleep(35);
                     _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
-                    _ctx.Sleep(240);
+                    // Wait for slow-poll ProgressionUi to refresh with EngraveButtonRect visible (up to 650ms)
+                    var waitBtn = _ctx.Clock.UtcNow.AddMilliseconds(650);
+                    do
+                    {
+                        _ctx.Sleep(110);
+                        gcSnap = _ctx.Snap();
+                        gc = gcSnap.ProgressionUi?.GemCutting;
+                    } while (_ctx.Clock.UtcNow < waitBtn && gc is { IsOpen: true } && gc.EngraveButtonRect is not { IsValid: true });
 
-                    gcSnap = _ctx.Snap();
-                    gc = gcSnap.ProgressionUi?.GemCutting;
                     if (gc is { IsOpen: true })
                     {
                         if (gc.EngraveButtonRect is { IsValid: true } engRect)
@@ -3602,9 +3703,18 @@ public sealed class MissionApi
                         }
                         else
                         {
-                            _ctx.Log($"[MISSION][GEM-CUT] 选中卡片 \"{card.Name}\" @({cx},{cy}) (未检出铭刻按钮，尝试双击卡片)");
-                            // Double-click fallback on selected card
-                            _ctx.EffectiveInput.MouseClick(cx, cy, MouseButton.Left, 45, _ctx.CancellationToken);
+                            // Live-verified on TW PoE2 1.0: clicking a gem card reveals the [銘刻] button inside
+                            // the bottom ~24% of the card itself (center of bottom strip, ~AbsY + Height * 0.80f).
+                            var inCardBtnRect = new Poe2Live.UiRect(
+                                card.Rect.AbsX,
+                                card.Rect.AbsY + card.Rect.Height * 0.72f,
+                                card.Rect.Width,
+                                MathF.Max(20f, card.Rect.Height * 0.26f));
+                            var (ibx, iby) = CanvasRectToScreenPixel(gcSnap, inCardBtnRect, gc.CanvasHeight);
+                            _ctx.Log($"[MISSION][GEM-CUT] 选中卡片 \"{card.Name}\" @({cx},{cy}) -> 点击卡内铭刻按钮 @({ibx},{iby})");
+                            _ctx.EffectiveInput.MouseMove(ibx, iby);
+                            _ctx.Sleep(35);
+                            _ctx.EffectiveInput.MouseClick(ibx, iby, MouseButton.Left, 55, _ctx.CancellationToken);
                         }
                     }
 
@@ -3708,31 +3818,20 @@ public sealed class MissionApi
                         _ctx.Sleep(100);
                     }
                     var targetRect = eq.TargetEmptySlotRect;
-                    if (targetRect.AbsY > 1260f)
+                    if (!targetRect.IsValid || targetRect.AbsY < 210f || targetRect.AbsY > 1240f)
                     {
-                        // Scroll Skills panel down reliably via both scrollbar track click (right edge of G) and mouse wheel
-                        var (sbx, sby) = CanvasRectToScreenPixel(snapNow, new Poe2Live.UiRect(955f, 1080f, 24f, 60f), ch);
-                        _ctx.EffectiveInput.MouseClick(sbx, sby, MouseButton.Left, 40, _ctx.CancellationToken);
-                        _ctx.Sleep(220);
-                        var (scx, scy) = CanvasRectToScreenPixel(snapNow, new Poe2Live.UiRect(260f, 650f, 120f, 120f), ch);
-                        _ctx.EffectiveInput.MouseMove(scx, scy);
-                        _ctx.Sleep(30);
-                        SendInputNative.MouseWheel(-600);
-                        _ctx.Sleep(180);
-                        var scrolledSp = _ctx.Snap().ProgressionUi?.SkillsPanel;
-                        if (scrolledSp is { EmptySkillGemSlots.Count: > 0 })
+                        var visEmpty = ScrollSkillsPanelUntilRectVisible(spPanel =>
                         {
-                            var visSlot = scrolledSp.EmptySkillGemSlots.FirstOrDefault(r => r.AbsY >= 200f && r.AbsY <= 1260f);
-                            if (visSlot.IsValid) targetRect = visSlot;
-                        }
-                        if (!targetRect.IsValid || targetRect.AbsY > 1260f)
-                        {
-                            // Verified fallback: row-6 empty skill socket position when scrolled to bottom
-                            targetRect = new Poe2Live.UiRect(145f, 725f, 76f, 76f);
-                        }
+                            if (spPanel is not { EmptySkillGemSlots.Count: > 0 }) return null;
+                            var inView = spPanel.EmptySkillGemSlots.FirstOrDefault(r => r.IsValid && r.AbsY >= 210f && r.AbsY <= 1240f);
+                            return inView.IsValid ? inView : spPanel.EmptySkillGemSlots[0];
+                        });
+                        if (visEmpty is { IsValid: true })
+                            targetRect = visEmpty.Value;
                     }
 
-                    if (targetRect.IsValid && targetRect.AbsY >= 160f && targetRect.AbsY <= 1280f)
+                    // Safety: NEVER fall back to a hardcoded screen coordinate that could overwrite/swap out an occupied skill gem!
+                    if (targetRect.IsValid && targetRect.AbsY >= 210f && targetRect.AbsY <= 1250f)
                     {
                         var (tx, ty) = CanvasRectToScreenPixel(_ctx.Snap(), targetRect, ch);
                         _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
@@ -3759,6 +3858,7 @@ public sealed class MissionApi
                 if (equipped)
                 {
                     skillsEquipped++;
+                    _lastSpiritExhaustedKey = "";
                     bagByIdx.Remove(eq.BagIndex);
                     _ctx.Log($"[MISSION][GEM-EQUIP] 已装备技能宝石 \"{eq.GemName}\" (技能栏行数 {rowsBefore}->{rowsAfter})");
                 }
@@ -3781,10 +3881,19 @@ public sealed class MissionApi
                 if (!_ctx.EnsureInputReady($"mission.socket_support({spStep.SupportName})", needsMouse: true, allowModalOverlay: true))
                     break;
 
+                var visibleSock = ScrollSkillsPanelUntilRectVisible(spPanel =>
+                    spPanel?.Rows.FirstOrDefault(r => r.RowIndex == spStep.TargetRowIndex)?
+                        .SupportSockets.FirstOrDefault(s => s.SocketIndex == spStep.TargetSocketIndex)?.Rect);
+                if (visibleSock is not { IsValid: true } sockRect || sockRect.AbsY < 200f || sockRect.AbsY > 1260f)
+                {
+                    _ctx.Log($"[MISSION][SUPPORT] 技能 \"{spStep.TargetSkillTitle}\" 辅助孔滚动后仍不在可视区域，跳过避免误点");
+                    continue;
+                }
+
                 var snapNow = _ctx.Snap();
                 var skPanel = snapNow.ProgressionUi?.SkillsPanel;
                 var ch = skPanel?.CanvasHeight ?? 1600f;
-                var (tx, ty) = CanvasRectToScreenPixel(snapNow, spStep.TargetSocketRect, ch);
+                var (tx, ty) = CanvasRectToScreenPixel(snapNow, sockRect, ch);
 
                 _ctx.Log($"[MISSION][SUPPORT] {spStep.ReasonZh}");
                 _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
@@ -3880,9 +3989,18 @@ public sealed class MissionApi
                 if (!_ctx.EnsureInputReady($"mission.spirit_minus({nextRec.SkillTitle})", needsMouse: true, allowModalOverlay: true))
                     break;
 
+                var visibleMinus = ScrollSkillsPanelUntilRectVisible(spPanel =>
+                    spPanel?.Rows.FirstOrDefault(r => r.RowIndex == nextRec.RowIndex)?.MinusButtonRect);
+                if (visibleMinus is not { IsValid: true } minusRect || minusRect.AbsY < 200f || minusRect.AbsY > 1260f)
+                {
+                    reclaimStoppedRows.Add(nextRec.RowIndex);
+                    continue;
+                }
+                snap = _ctx.Snap();
+                sp = snap.ProgressionUi?.SkillsPanel ?? sp;
                 var beforeCount = nextRec.CurrentCount;
                 var beforeSpirit = sp.SpiritAvailable;
-                var (mx, my) = CanvasRectToScreenPixel(snap, nextRec.MinusButtonRect, sp.CanvasHeight);
+                var (mx, my) = CanvasRectToScreenPixel(snap, minusRect, sp.CanvasHeight);
                 _ctx.Log($"[MISSION][SPIRIT] {nextRec.ReasonZh}");
                 _ctx.EffectiveInput.MouseMove(mx, my);
                 _ctx.Sleep(35);
@@ -3945,9 +4063,19 @@ public sealed class MissionApi
                 if (!_ctx.EnsureInputReady($"mission.spirit_plus({next.SkillTitle})", needsMouse: true, allowModalOverlay: true))
                     break;
 
+                var visiblePlus = ScrollSkillsPanelUntilRectVisible(spPanel =>
+                    spPanel?.Rows.FirstOrDefault(r => r.RowIndex == next.RowIndex)?.PlusButtonRect);
+                if (visiblePlus is not { IsValid: true } plusRect || plusRect.AbsY < 200f || plusRect.AbsY > 1260f)
+                {
+                    _ctx.Log($"[MISSION][SPIRIT] 召唤物 \"{next.SkillTitle}\" '+' 按钮滚动后仍不在可视区，标记跳过");
+                    exhaustedRows.Add(next.RowIndex);
+                    continue;
+                }
+                snap = _ctx.Snap();
+                sp = snap.ProgressionUi?.SkillsPanel ?? sp;
                 var beforeCount = next.CurrentCount;
                 var beforeSpirit = sp.SpiritAvailable;
-                var (px, py) = CanvasRectToScreenPixel(snap, next.PlusButtonRect, sp.CanvasHeight);
+                var (px, py) = CanvasRectToScreenPixel(snap, plusRect, sp.CanvasHeight);
 
                 _ctx.Log($"[MISSION][SPIRIT] {next.ReasonZh}");
                 _ctx.EffectiveInput.MouseMove(px, py);
@@ -3991,6 +4119,61 @@ public sealed class MissionApi
                 CloseCombatPrepPanelsCleanly();
         }
         return allocated;
+    }
+
+    /// <summary>
+    /// Scrolls PoE2's Skills panel (<c>G</c>) up or down with the mouse wheel until the target rect
+    /// (empty skill slot, support socket, or minion +/- button) sits safely inside the visible viewport
+    /// (<c>AbsY in [210..1240]</c> on 1600p virtual canvas), re-reading fresh UI coordinates after each step.
+    /// </summary>
+    private Poe2Live.UiRect? ScrollSkillsPanelUntilRectVisible(Func<Poe2Live.SkillsPanelUiInfo?, Poe2Live.UiRect?> resolveRect)
+    {
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            var snap = _ctx.Snap();
+            var sp = snap.ProgressionUi?.SkillsPanel;
+            if (sp is null || !sp.IsOpen)
+                return null;
+            var rect = resolveRect(sp);
+            if (rect is not { IsValid: true })
+                return null;
+            if (rect.Value.AbsY >= 210f && rect.Value.AbsY <= 1240f)
+                return rect.Value;
+
+            if (!_ctx.IsLiveNativeInput)
+                return rect.Value;
+
+            var ch = sp.CanvasHeight > 100f ? sp.CanvasHeight : 1600f;
+            var prevY = rect.Value.AbsY;
+            var (scx, scy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(340f, 650f, 120f, 120f), ch);
+            _ctx.EffectiveInput.MouseMove(scx, scy);
+            _ctx.Sleep(30);
+            // AbsY < 210 -> row is scrolled ABOVE viewport -> wheel UP (+480); AbsY > 1240 -> BELOW -> wheel DOWN (-480).
+            var wheelDelta = prevY < 210f ? 480 : -480;
+            SendInputNative.MouseWheel(wheelDelta);
+            _ctx.Sleep(180);
+
+            // Fallback when PoE2 ignores synthetic MouseWheel on G panel: drag the right-edge scrollbar thumb!
+            var afterWheel = resolveRect(_ctx.Snap().ProgressionUi?.SkillsPanel);
+            if (afterWheel is { IsValid: true } aw && MathF.Abs(aw.AbsY - prevY) < 4f)
+            {
+                var dragFromY = prevY < 210f ? 980f : 320f;
+                var dragToY = prevY < 210f
+                    ? MathF.Max(220f, 980f - (attempt + 1) * 180f)
+                    : MathF.Min(1140f, 320f + (attempt + 1) * 180f);
+                var (sbx, sby1) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(956f, dragFromY, 8f, 8f), ch);
+                var (_, sby2) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(956f, dragToY, 8f, 8f), ch);
+                _ctx.EffectiveInput.MouseMove(sbx, sby1);
+                _ctx.Sleep(40);
+                _ctx.EffectiveInput.MouseDown(MouseButton.Left);
+                _ctx.Sleep(60);
+                _ctx.EffectiveInput.MouseMove(sbx, sby2);
+                _ctx.Sleep(100);
+                _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+                _ctx.Sleep(220);
+            }
+        }
+        return resolveRect(_ctx.Snap().ProgressionUi?.SkillsPanel);
     }
 
     private int TryBindSkillBarClosedLoop(BuildProfile profile, BuildStage stage, int charLevel)
@@ -4856,17 +5039,22 @@ public sealed class MissionApi
             var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Other
                 && ContainsAnyKeyword(meta, EnRouteQuestObjectKeywords);
             var isValuableChest = e.Category == Poe2Live.EntityCategory.Chest
-                && (e.Poi || e.IsLarge || e.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique);
+                && (e.Poi || e.IsLarge
+                    || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
+                    || ContainsAnyKeyword(meta, ["Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash", "Casket", "Coffer", "Armour", "Weapon", "Basket", "Urn", "Barrel", "Corpse", "Stump", "Sarcophagus"]));
+            var isNearbyCommonChest = e.Category == Poe2Live.EntityCategory.Chest && !isValuableChest;
             var isFieldQuestNpc = e.Category == Poe2Live.EntityCategory.Npc
-                && (e.HasQuestMarker || (e.Poi && !e.IconComplete));
+                && (e.HasQuestMarker || (e.Poi && !e.IconComplete) || !(s.AreaCode ?? "").Contains("_town", StringComparison.OrdinalIgnoreCase));
 
-            if (!isPoiObject && !isNamedQuestObj && !isValuableChest && !isFieldQuestNpc)
+            if (!isPoiObject && !isNamedQuestObj && !isValuableChest && !isNearbyCommonChest && !isFieldQuestNpc)
                 continue;
 
             var dist = (e.Grid - s.PlayerGrid).Length();
             // High-priority quest/boss-trigger objects (e.g. G1_5 Rust Obelisk QuestChestBase, Ritual Altars,
             // Corpse Tree stakes) are often 70-160 cells from the arena checkpoint; scan across full live AOI!
-            var effectiveMaxDist = (isPoiObject || isNamedQuestObj) ? Math.Max(maxDist, 180.0) : maxDist;
+            var effectiveMaxDist = (isPoiObject || isNamedQuestObj) ? Math.Max(maxDist, 180.0)
+                : (isFieldQuestNpc ? Math.Max(maxDist, 90.0)
+                : (isNearbyCommonChest ? Math.Min(maxDist, 32.0) : Math.Max(maxDist, 52.0)));
             if (dist > effectiveMaxDist) continue;
 
             // Prioritize quest/POI doors & objects (PrisonerCartDoor) over generic chests

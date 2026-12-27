@@ -50,7 +50,11 @@
             "height": 10,
             "radius": 0,
             "label": "CenterTomb"
-          }
+          },
+          { "kind": "circle", "x": 46, "y": 46, "radius": 3.5, "label": "MausoleumPillarNW" },
+          { "kind": "circle", "x": 94, "y": 46, "radius": 3.5, "label": "MausoleumPillarNE" },
+          { "kind": "circle", "x": 46, "y": 94, "radius": 3.5, "label": "MausoleumPillarSW" },
+          { "kind": "circle", "x": 94, "y": 94, "radius": 3.5, "label": "MausoleumPillarSE" }
         ]
       },
       "phases": [
@@ -355,26 +359,20 @@
         "physical": 0
       },
       "arena": {
-        "gridWidth": 140,
-        "gridHeight": 140,
+        "gridWidth": 210,
+        "gridHeight": 210,
         "shape": "rect",
-        "roomMinX": 26,
-        "roomMaxX": 114,
-        "roomMinY": 26,
-        "roomMaxY": 114,
-        "centerX": 70,
-        "centerY": 70,
-        "radius": 44,
-        "playerSpawn": [42, 70],
-        "bossSpawn": [92, 70],
+        "roomMinX": 14,
+        "roomMaxX": 196,
+        "roomMinY": 14,
+        "roomMaxY": 196,
+        "centerX": 105,
+        "centerY": 105,
+        "radius": 88,
+        "playerSpawn": [155, 105],
+        "bossSpawn": [60, 105],
         "obstacles": [
-          {
-            "kind": "circle",
-            "x": 70,
-            "y": 70,
-            "radius": 5.5,
-            "label": "CenterMemorialPillar"
-          }
+          { "kind": "rect", "x": 105, "y": 105, "width": 44, "height": 42, "radius": 0, "label": "CenterMemorialMonument" }
         ]
       },
       "phases": [
@@ -687,7 +685,11 @@
             "height": 8,
             "radius": 0,
             "label": "GallowsScaffold"
-          }
+          },
+          { "kind": "rect", "x": 45, "y": 46, "width": 8, "height": 3, "radius": 0, "label": "VillageBarricadeNW" },
+          { "kind": "rect", "x": 85, "y": 46, "width": 8, "height": 3, "radius": 0, "label": "VillageBarricadeNE" },
+          { "kind": "rect", "x": 45, "y": 88, "width": 8, "height": 3, "radius": 0, "label": "VillageBarricadeSW" },
+          { "kind": "rect", "x": 85, "y": 88, "width": 8, "height": 3, "radius": 0, "label": "VillageBarricadeSE" }
         ]
       },
       "phases": [
@@ -835,7 +837,14 @@
         "radius": 42,
         "playerSpawn": [44, 70],
         "bossSpawn": [92, 70],
-        "obstacles": []
+        "obstacles": [
+          { "kind": "circle", "x": 70, "y": 36, "radius": 2.8, "label": "ManorColumnN" },
+          { "kind": "circle", "x": 100, "y": 53, "radius": 2.8, "label": "ManorColumnNE" },
+          { "kind": "circle", "x": 100, "y": 87, "radius": 2.8, "label": "ManorColumnSE" },
+          { "kind": "circle", "x": 70, "y": 104, "radius": 2.8, "label": "ManorColumnS" },
+          { "kind": "circle", "x": 40, "y": 87, "radius": 2.8, "label": "ManorColumnSW" },
+          { "kind": "circle", "x": 40, "y": 53, "radius": 2.8, "label": "ManorColumnNW" }
+        ]
       },
       "phases": [
         {
