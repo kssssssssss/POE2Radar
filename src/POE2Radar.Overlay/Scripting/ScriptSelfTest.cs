@@ -33,30 +33,57 @@ namespace POE2Radar.Overlay.Scripting;
 /// </summary>
 internal static class ScriptSelfTest
 {
-    public static int RunAll()
+    public static int RunAll(string? filter = null, bool listOnly = false)
     {
-        return RunSuite(offlineOnly: false);
+        return RunSuite(offlineOnly: false, filter: filter, listOnly: listOnly);
     }
 
-    public static int RunOfflineAll()
+    public static int RunOfflineAll(string? filter = null, bool listOnly = false)
     {
-        return RunSuite(offlineOnly: true);
+        return RunSuite(offlineOnly: true, filter: filter, listOnly: listOnly);
     }
 
-    private static int RunSuite(bool offlineOnly)
+    private static int RunSuite(bool offlineOnly, string? filter = null, bool listOnly = false)
     {
+        var filterTokens = string.IsNullOrWhiteSpace(filter)
+            ? Array.Empty<string>()
+            : filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        bool MatchesFilter(string name)
+        {
+            if (filterTokens.Length == 0)
+                return true;
+            for (int i = 0; i < filterTokens.Length; i++)
+            {
+                if (name.Contains(filterTokens[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         Console.WriteLine("==========================================");
         Console.WriteLine(offlineOnly
             ? "  POE2Radar 纯离线自动化测试套件 (--selftest-offline)"
             : "  POE2Radar 自动化测试套件 (--selftest)");
+        if (filterTokens.Length > 0)
+            Console.WriteLine($"  Filter: {string.Join(", ", filterTokens)}");
         Console.WriteLine("==========================================\n");
 
         var passed = 0;
         var failed = 0;
         var skipped = 0;
+        var matched = 0;
 
         void RunTest(string name, Action body)
         {
+            if (!MatchesFilter(name))
+                return;
+            matched++;
+            if (listOnly)
+            {
+                Console.WriteLine($"  {name}");
+                return;
+            }
             var sw = Stopwatch.StartNew();
             try
             {
@@ -75,6 +102,8 @@ internal static class ScriptSelfTest
 
         void SkipTest(string message)
         {
+            if (!MatchesFilter(message))
+                return;
             skipped++;
             Console.WriteLine($"  [SKIP] {message}");
         }
@@ -166,6 +195,18 @@ internal static class ScriptSelfTest
         RunTest("78. Combat Prep: Uncut Gem Engraving, Cut Skill Equip, Support Socketing, Spirit Minions & Skill Bar Binding", Test78_CombatPrepGemsSupportsSpiritAndSkillBarBinding);
         RunTest("79. Lachlann Live Blackbox 5 Root Causes: Surge/Ghost/Daemon Hazards, VSGE Decay, Skill IDs, Stale BossEffect & Charm Vendor", Test79_LachlannLiveBlackboxFiveRootCausesAndCharmVendor);
         RunTest("80. Universal Boss Fixes: HUD Debuff ESC Ban, Randomized SkillId Fallback, 12.5f Blast Radius, W+R Flame-Gas Combo & Pillar-Safe Orbit", Test80_UniversalBossEscHudExclusionFallbackBlastFlameGasAndPillarOrbit);
+        RunTest("81. BlackboxRegressions: Completed Ritual IconComplete, Town UI Watchdog, VoodooKing P3 Hazards & JS API Static Guard", BlackboxRegressionTests.RunAll);
+
+        if (listOnly)
+        {
+            Console.WriteLine($"\n匹配测试数: {matched}");
+            return matched > 0 || filterTokens.Length == 0 ? 0 : 1;
+        }
+        if (filterTokens.Length > 0 && matched == 0)
+        {
+            Console.Error.WriteLine($"\n[FAIL] 过滤条件未匹配任何测试: {filter}");
+            return 1;
+        }
 
         Console.WriteLine(offlineOnly
             ? $"\n离线测试汇总: {passed} 通过, {failed} 失败, {skipped} 跳过"

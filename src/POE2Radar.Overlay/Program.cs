@@ -15,8 +15,36 @@ using POE2Radar.Overlay.Web;
 Console.OutputEncoding = Encoding.UTF8;
 DisableConsoleQuickEdit();
 
+static (string? Filter, bool ListOnly) ParseSelfTestArgs(string[] cliArgs)
+{
+    string? filter = null;
+    var listOnly = false;
+    for (int i = 0; i < cliArgs.Length; i++)
+    {
+        var a = cliArgs[i];
+        if (string.Equals(a, "--list", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(a, "--list-tests", StringComparison.OrdinalIgnoreCase))
+        {
+            listOnly = true;
+        }
+        else if (string.Equals(a, "--filter", StringComparison.OrdinalIgnoreCase) && i + 1 < cliArgs.Length)
+        {
+            filter = string.IsNullOrEmpty(filter) ? cliArgs[++i] : $"{filter},{cliArgs[++i]}";
+        }
+        else if (a.StartsWith("--filter=", StringComparison.OrdinalIgnoreCase))
+        {
+            var val = a["--filter=".Length..];
+            filter = string.IsNullOrEmpty(filter) ? val : $"{filter},{val}";
+        }
+    }
+    return (filter, listOnly);
+}
+
 if (args.Contains("--selftest-offline"))
-    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunOfflineAll();
+{
+    var (filter, listOnly) = ParseSelfTestArgs(args);
+    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunOfflineAll(filter, listOnly);
+}
 
 var bossTrainIdx = Array.FindIndex(args, a => string.Equals(a, "--boss-train", StringComparison.OrdinalIgnoreCase));
 if (bossTrainIdx >= 0)
@@ -271,7 +299,10 @@ if (witchIdx >= 0)
 }
 
 if (args.Contains("--selftest"))
-    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunAll();
+{
+    var (filter, listOnly) = ParseSelfTestArgs(args);
+    return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunAll(filter, listOnly);
+}
 
 var treeServerIdx = Array.FindIndex(args, a => string.Equals(a, "--tree-server", StringComparison.OrdinalIgnoreCase));
 if (treeServerIdx >= 0)
