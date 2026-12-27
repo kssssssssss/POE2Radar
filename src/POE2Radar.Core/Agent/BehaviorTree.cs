@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using Vector2 = System.Numerics.Vector2;
 
@@ -43,12 +44,15 @@ public sealed record AgentIntent(
     string Label = "",
     string Reason = "");
 
+public readonly record struct BtTickContext(
+    AgentFrame Frame,
+    LayeredCostmap Costmap,
+    AgentBlackboard Blackboard);
+
 public sealed class AgentBlackboard
 {
     private readonly Dictionary<string, object?> _values = new(StringComparer.Ordinal);
 
-    public AgentFrame Frame { get; set; } = null!;
-    public LayeredCostmap Costmap { get; set; } = null!;
     public UtilityMemory UtilityMemory { get; } = new();
     public SupervisedActionRunner ActionSupervisor { get; } = new();
     public HashSet<string> CompletedMilestones { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -65,14 +69,14 @@ public sealed class AgentBlackboard
 
     public void Set<T>(string key, T value) => _values[key] = value;
 
-    public bool TryGet<T>(string key, out T value)
+    public bool TryGet<T>(string key, [MaybeNullWhen(false)] out T value)
     {
         if (_values.TryGetValue(key, out var raw) && raw is T typed)
         {
             value = typed;
             return true;
         }
-        value = default!;
+        value = default;
         return false;
     }
 
@@ -87,44 +91,44 @@ public sealed class AgentBlackboard
 public interface IBtNode
 {
     string Name { get; }
-    BtStatus Tick(AgentBlackboard bb);
+    BtStatus Tick(in BtTickContext ctx);
     void Halt(AgentBlackboard bb);
 }
 
 public sealed class ConditionNode : IBtNode
 {
-    private readonly Func<AgentBlackboard, bool> _predicate;
+    private readonly Func<BtTickContext, bool> _predicate;
 
     public string Name { get; }
 
-    public ConditionNode(string name, Func<AgentBlackboard, bool> predicate)
+    public ConditionNode(string name, Func<BtTickContext, bool> predicate)
     {
         Name = name;
         _predicate = predicate;
     }
 
-    public BtStatus Tick(AgentBlackboard bb) => _predicate(bb) ? BtStatus.Success : BtStatus.Failure;
+    public BtStatus Tick(in BtTickContext ctx) => _predicate(ctx) ? BtStatus.Success : BtStatus.Failure;
     public void Halt(AgentBlackboard bb) { }
 }
 
 public sealed class ActionNode : IBtNode
 {
-    private readonly Func<AgentBlackboard, BtStatus> _tick;
+    private readonly Func<BtTickContext, BtStatus> _tick;
     private readonly Action<AgentBlackboard>? _onHalt;
     private bool _wasRunning;
 
     public string Name { get; }
 
-    public ActionNode(string name, Func<AgentBlackboard, BtStatus> tick, Action<AgentBlackboard>? onHalt = null)
+    public ActionNode(string name, Func<BtTickContext, BtStatus> tick, Action<AgentBlackboard>? onHalt = null)
     {
         Name = name;
         _tick = tick;
         _onHalt = onHalt;
     }
 
-    public BtStatus Tick(AgentBlackboard bb)
+    public BtStatus Tick(in BtTickContext ctx)
     {
-        var status = _tick(bb);
+        var status = _tick(ctx);
         _wasRunning = status == BtStatus.Running;
         return status;
     }
@@ -151,22 +155,22 @@ public sealed class ReactiveSequence : IBtNode
         _children = children;
     }
 
-    public BtStatus Tick(AgentBlackboard bb)
+    public BtStatus Tick(in BtTickContext ctx)
     {
         for (int i = 0; i < _children.Count; i++)
         {
-            var status = _children[i].Tick(bb);
+            var status = _children[i].Tick(in ctx);
             if (status == BtStatus.Failure)
             {
-                HaltFrom(bb, i + 1);
+                HaltFrom(ctx.Blackboard, i + 1);
                 if (_runningIndex == i)
-                    _children[i].Halt(bb);
+                    _children[i].Halt(ctx.Blackboard);
                 _runningIndex = -1;
                 return BtStatus.Failure;
             }
             if (status == BtStatus.Running)
             {
-                HaltFrom(bb, i + 1);
+                HaltFrom(ctx.Blackboard, i + 1);
                 _runningIndex = i;
                 return BtStatus.Running;
             }
@@ -202,26 +206,26 @@ public sealed class ReactiveFallback : IBtNode
         _children = children;
     }
 
-    public BtStatus Tick(AgentBlackboard bb)
+    public BtStatus Tick(in BtTickContext ctx)
     {
         for (int i = 0; i < _children.Count; i++)
         {
-            var status = _children[i].Tick(bb);
+            var status = _children[i].Tick(in ctx);
             if (status == BtStatus.Success)
             {
-                HaltExcept(bb, i);
+                HaltExcept(ctx.Blackboard, i);
                 _runningIndex = -1;
                 return BtStatus.Success;
             }
             if (status == BtStatus.Running)
             {
-                HaltExcept(bb, i);
+                HaltExcept(ctx.Blackboard, i);
                 _runningIndex = i;
                 return BtStatus.Running;
             }
         }
 
-        HaltFrom(bb, 0);
+        HaltFrom(ctx.Blackboard, 0);
         _runningIndex = -1;
         return BtStatus.Failure;
     }

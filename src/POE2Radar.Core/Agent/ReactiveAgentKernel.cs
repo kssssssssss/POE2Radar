@@ -37,8 +37,6 @@ public sealed class ReactiveAgentKernel
         AgentBlackboard bb,
         IReadOnlyList<MissionStepSpec>? mission = null)
     {
-        bb.Frame = frame;
-        bb.Costmap = costmap;
         bb.ActiveIntent = new AgentIntent(SubsumptionBand.Idle, AgentIntentKind.None);
         bb.LastCombatScores = null;
         bb.LastSteering = null;
@@ -58,7 +56,8 @@ public sealed class ReactiveAgentKernel
                 frame.IsDead ? "dead" : "not_in_game");
         }
 
-        var status = _rootTree.Tick(bb);
+        var ctx = new BtTickContext(frame, costmap, bb);
+        var status = _rootTree.Tick(in ctx);
         var intent = bb.ActiveIntent;
         var summary = string.IsNullOrEmpty(intent.Reason) ? intent.Kind.ToString() : $"{intent.Kind}:{intent.Reason}";
         return new AgentTickResult(
@@ -75,24 +74,24 @@ public sealed class ReactiveAgentKernel
     {
         var survivalBand = new ReactiveSequence("Band.Survival",
         [
-            new ConditionNode("NeedsLifeFlask", bb => !bb.Frame.Ui.IsTownArea && bb.Frame.HpPct <= 55f && bb.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, bb.Frame.VirtualMs) == 0),
-            new ActionNode("UseLifeFlask", bb =>
+            new ConditionNode("NeedsLifeFlask", ctx => !ctx.Frame.Ui.IsTownArea && ctx.Frame.HpPct <= 55f && ctx.Blackboard.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, ctx.Frame.VirtualMs) == 0),
+            new ActionNode("UseLifeFlask", ctx =>
             {
-                bb.UtilityMemory.CommitChoice(CombatUtilityPolicies.ActionUseLifeFlask, bb.Frame.VirtualMs, isOneShot: true);
-                bb.ActiveIntent = new AgentIntent(
+                ctx.Blackboard.UtilityMemory.CommitChoice(CombatUtilityPolicies.ActionUseLifeFlask, ctx.Frame.VirtualMs, isOneShot: true);
+                ctx.Blackboard.ActiveIntent = new AgentIntent(
                     SubsumptionBand.Survival,
                     AgentIntentKind.UseLifeFlask,
-                    Reason: $"hp={bb.Frame.HpPct:F1}%");
+                    Reason: $"hp={ctx.Frame.HpPct:F1}%");
                 return BtStatus.Success;
             }),
         ]);
 
         var interruptBand = new ReactiveSequence("Band.Interrupt",
         [
-            new ConditionNode("HasBlockingModal", bb => bb.Frame.Ui.HasBlockingModal),
-            new ActionNode("DismissBlockingModal", bb =>
+            new ConditionNode("HasBlockingModal", ctx => ctx.Frame.Ui.HasBlockingModal),
+            new ActionNode("DismissBlockingModal", ctx =>
             {
-                bb.ActiveIntent = new AgentIntent(
+                ctx.Blackboard.ActiveIntent = new AgentIntent(
                     SubsumptionBand.Interrupt,
                     AgentIntentKind.DismissModal,
                     Reason: "blocking_modal");
@@ -102,16 +101,16 @@ public sealed class ReactiveAgentKernel
 
         var combatAndEvadeBand = new ReactiveSequence("Band.CombatAndEvade",
         [
-            new ConditionNode("InDangerOrCombat", bb =>
-                !bb.Frame.Ui.IsTownArea
-                && (bb.Costmap.Sample(bb.Frame.PlayerGrid).TotalDangerCost >= 0.35f || bb.Frame.HasActiveBoss || bb.Frame.Hostiles.Count > 0)),
+            new ConditionNode("InDangerOrCombat", ctx =>
+                !ctx.Frame.Ui.IsTownArea
+                && (ctx.Costmap.Sample(ctx.Frame.PlayerGrid).TotalDangerCost >= 0.35f || ctx.Frame.HasActiveBoss || ctx.Frame.Hostiles.Count > 0)),
             new ActionNode("EvaluateCombatUtility", EvaluateCombatUtility, onHalt: bb => bb.UtilityMemory.Reset()),
         ]);
 
         var objectiveBand = new ReactiveSequence("Band.Objective",
         [
-            new ConditionNode("HasMissionSteps", bb =>
-                bb.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) && steps.Count > 0),
+            new ConditionNode("HasMissionSteps", ctx =>
+                ctx.Blackboard.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) && steps.Count > 0),
             new ActionNode("RunHtnObjective", RunHtnObjective, onHalt: bb => bb.ActionSupervisor.Cancel("preempted_by_higher_band")),
         ]);
 
@@ -124,11 +123,13 @@ public sealed class ReactiveAgentKernel
         ]);
     }
 
-    private BtStatus EvaluateCombatUtility(AgentBlackboard bb)
+    private BtStatus EvaluateCombatUtility(BtTickContext ctx)
     {
-        var frame = bb.Frame;
+        var frame = ctx.Frame;
+        var costmap = ctx.Costmap;
+        var bb = ctx.Blackboard;
         var primary = PickPrimaryTarget(frame);
-        var safeAnchor = bb.Costmap.FindSafestAnchor(frame.PlayerGrid, 10f, 36f, stride: 4);
+        var safeAnchor = costmap.FindSafestAnchor(frame.PlayerGrid, 10f, 36f, stride: 4);
         var steeringGoal = new SteeringGoal(
             AnchorGrid: safeAnchor,
             ThreatFocusGrid: primary?.Grid,
@@ -137,10 +138,10 @@ public sealed class ReactiveAgentKernel
             StepDistance: SteeringStepCells,
             LastHeading: bb.LastHeading,
             OrbitSign: bb.OrbitSign);
-        var steering = ContextSteering.Evaluate(frame, bb.Costmap, in steeringGoal);
+        var steering = ContextSteering.Evaluate(frame, costmap, in steeringGoal);
         bb.LastSteering = steering;
 
-        var utilCtx = new CombatUtilityContext(frame, bb.Costmap, steering, primary, PreferredMinRange, PreferredMaxRange);
+        var utilCtx = new CombatUtilityContext(frame, costmap, steering, primary, PreferredMinRange, PreferredMaxRange);
         var scores = _combatUtility.Evaluate(utilCtx, bb.UtilityMemory, frame.VirtualMs);
         bb.LastCombatScores = scores;
 
@@ -191,12 +192,13 @@ public sealed class ReactiveAgentKernel
         }
     }
 
-    private BtStatus RunHtnObjective(AgentBlackboard bb)
+    private BtStatus RunHtnObjective(BtTickContext ctx)
     {
+        var frame = ctx.Frame;
+        var costmap = ctx.Costmap;
+        var bb = ctx.Blackboard;
         if (!bb.TryGet<IReadOnlyList<MissionStepSpec>>("mission", out var steps) || steps.Count == 0)
             return BtStatus.Failure;
-
-        var frame = bb.Frame;
         var worldState = new HtnWorldState(
             AreaCode: frame.AreaCode,
             InTown: frame.Ui.IsTownArea,
@@ -258,7 +260,7 @@ public sealed class ReactiveAgentKernel
             }
         }
 
-        var steer = ContextSteering.Evaluate(frame, bb.Costmap, new SteeringGoal(
+        var steer = ContextSteering.Evaluate(frame, costmap, new SteeringGoal(
             AnchorGrid: null,
             ThreatFocusGrid: null,
             PreferredMinRange: 0f,

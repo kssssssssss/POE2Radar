@@ -132,7 +132,7 @@ internal static class ReactiveFrameworkTests
 
         var safeAnchor = costmap.FindSafestAnchor(player, 10f, 34f, stride: 4);
         Assert(safeAnchor.HasValue, "LayeredCostmap must find a walkable safe anchor");
-        var safeSample = costmap.Sample(safeAnchor!.Value);
+        var safeSample = costmap.Sample(safeAnchor.GetValueOrDefault());
         Assert(safeSample.WallClearance >= 3f && safeSample.BurstCost < 0.2f,
             $"Safest anchor must avoid walls and bursts, got wall={safeSample.WallClearance}, burst={safeSample.BurstCost}");
     }
