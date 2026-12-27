@@ -93,6 +93,13 @@ if (HasFlag(args, "--probe-passives"))
 if (HasFlag(args, "--probe-inventory"))
     return RunProbeInventory(process, reader);
 
+if (HasFlag(args, "--probe-structs"))
+{
+    var (gs, igs, ai, _) = ResolveChain(process, reader);
+    if (gs == 0 || igs == 0 || ai == 0) { Console.Error.WriteLine("Not in-game."); return 1; }
+    return POE2Radar.Research.MemoryStructProbe.Run(reader, gs, ai);
+}
+
 if (HasFlag(args, "--probe-skills"))
     return RunProbeSkills(process, reader, TryGetIntArg(args, "--root"));
 

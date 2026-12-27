@@ -432,6 +432,8 @@ public static class Poe2
         public const int PassiveCanvasPivotYOff        = 0x10C; // ✓ live validated 2026-12-21 (float 18575.045 == Height/2, world (0,0) canvas anchor Y)
         public const int PassiveCanvasZoomOff          = 0x118; // ✓ live validated 2026-12-21 (float 0.160 at default zoom)
         public const int InventoryPanelIndex           = 36;    // ✓ live validated 2026-12-24 (UiRoot[36], "背包", client_area=[36.2], 12x5 grid=[36.5.39], gold=[36.5.6.1])
+        public const int StashPanelIndex               = 37;    // ✓ live validated 2026-12-27 (UiRoot[37], "倉庫")
+        public const int VendorSellWindowIndex         = 38;    // ✓ live validated 2026-12-27 (UiRoot[38], "商人" NPC trade/sell/disenchant panel)
         public const int SkillsPanelIndex              = 50;    // ✓ live validated 2026-12-26 (UiRoot[50], "技能", support cap=[50.2.0.0], rows=[50.2.0.1.1.0])
         public const int GemCutSkillPanelIndex         = 57;    // ✓ live validated 2026-12-26 (UiRoot[57], "寶石切割 / 技能寶石")
         public const int GemCutSupportPanelIndex       = 58;    // ✓ live validated 2026-12-26 (UiRoot[58], "寶石切割 / 輔助寶石")
@@ -451,5 +453,90 @@ public static class Poe2
     public static class QuestStateOffsets
     {
         public const int ServerDataQuestStatesMap = 0;
+    }
+
+    public static class PersistentServerData
+    {
+        public const int RealServerDataVec = 0x48;
+        public const int PlayerInventoriesVec = 0x320;
+        public const int InventoryEntryStride = 0x18;
+        public const int InventorySlotIdOffset = 0x00;
+        public const int InventoryPtrOffset = 0x08;
+    }
+
+    public static class InventorySlotIds
+    {
+        public const int MainBackpack = 1;
+        public const int BodyArmour = 2;
+        public const int MainHand = 3;
+        public const int OffHand = 4;
+        public const int Helm = 5;
+        public const int Amulet = 6;
+        public const int Ring1 = 7;
+        public const int Ring2 = 8;
+        public const int Gloves = 9;
+        public const int Boots = 10;
+        public const int Belt = 11;
+        public const int Flasks = 12;
+        public const int Cursor = 13;
+        public const int Weapon2Main = 15;
+        public const int Weapon2Off = 16;
+        public const int SkillGems = 47;
+    }
+
+    public static class ServerInventory
+    {
+        public const int TotalBoxesX = 0x150;
+        public const int TotalBoxesY = 0x154;
+        public const int GridCellsVec = 0x170;
+        public const int ItemsMapHead = 0x188;
+        public const int ItemsMapSize = 0x190;
+    }
+
+    public static class ServerInventorySlot
+    {
+        public const int ItemEntityPtr = 0x00;
+        public const int MinX = 0x08;
+        public const int MinY = 0x0C;
+        public const int MaxX = 0x10;
+        public const int MaxY = 0x14;
+        public const int ServerSlotId = 0x18;
+    }
+
+    public static class UiInventoryItem
+    {
+        public const int ItemEntityPtr = 0x4E0;
+    }
+
+    public static class BaseComponent
+    {
+        public const int InternalStructPtr = 0x10;
+        public const int VisualIdentityPtr = 0x18;
+        public const int InternalCellWidth = 0x10;
+        public const int InternalCellHeight = 0x11;
+        public const int InternalDisplayName = 0x30;
+    }
+
+    public static class StackComponent
+    {
+        public const int StackSize = 0x18;
+    }
+
+    public static class ModsComponent
+    {
+        public const int ImplicitModsVec = 0x18;
+        public const int IsIdentified = 0x90;
+        public const int Rarity = 0x94;
+        public const int ExplicitModsVec = 0xB8;
+        public const int ItemLevel = 0x240;
+        public const int RequiredLevel = 0x244;
+        public const int ModEntryStride = 0x40;
+        public const int ModValuesVec = 0x00;
+        public const int ModDatRowPtr = 0x28;
+    }
+
+    public static class SkillGemComponent
+    {
+        public const int Level = 0x24;
     }
 }

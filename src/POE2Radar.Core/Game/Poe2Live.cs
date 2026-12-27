@@ -10,7 +10,7 @@ namespace POE2Radar.Core.Game;
 /// <see cref="TryResolve"/> at the start of each tick; everything else takes the resolved
 /// AreaInstance / InGameState.</para>
 /// </summary>
-public sealed class Poe2Live
+public sealed partial class Poe2Live
 {
     private readonly MemoryReader _reader;
     private readonly nint _gameStateSlot;
@@ -3301,6 +3301,12 @@ public sealed class Poe2Live
         {
             vendorEl = Ptr(first + Poe2.UiElementTextAndRect.NpcBuyWindowIndex * 8);
             vendorOpen = vendorEl != 0 && IsVisible(vendorEl);
+        }
+        if (!vendorOpen && count > Poe2.UiElementTextAndRect.VendorSellWindowIndex)
+        {
+            var sellEl = Ptr(first + Poe2.UiElementTextAndRect.VendorSellWindowIndex * 8);
+            if (sellEl != 0 && IsVisible(sellEl))
+                vendorOpen = true;
         }
 
         // UiRoot[103] -> HUDRight -> create_portal_button: PoE2's built-in Town Portal skill HUD button
