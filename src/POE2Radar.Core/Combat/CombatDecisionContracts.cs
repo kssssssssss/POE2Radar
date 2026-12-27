@@ -1,4 +1,5 @@
 using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Domain;
 
 namespace POE2Radar.Core.Combat;
 
@@ -95,7 +96,8 @@ public sealed record CombatEngagementSpec(
     float? OverrideKiteHpPct = null,
     float? OverrideHazardMargin = null,
     int? OverrideHoldMs = null,
-    float SearchRadius = 220f);
+    float SearchRadius = 220f,
+    BossTacticalProfile? OverrideBossProfile = null);
 
 public sealed record CombatCandidateRecord(
     string Bucket,

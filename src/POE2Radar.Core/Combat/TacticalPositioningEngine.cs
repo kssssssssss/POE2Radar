@@ -129,14 +129,26 @@ public static class TacticalPositioningEngine
         Vector2? bossAnchorPos = null,
         bool forceRollEscalation = false,
         IReadOnlyList<Vector2>? unpulledMobPositions = null,
-        Vector2? arenaOriginPos = null)
+        Vector2? arenaOriginPos = null,
+        int preferredOrbitSign = 1)
     {
         var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
         var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 5f, 12f);
         var currentMinMob = MinMonsterDist(playerGrid, monsterPositions);
         ReadOnlySpan<float> stepDistances = [rollDist, 12f, 16f, 22f];
 
-        var awayDir = ComputePreferredEscapeDir(playerGrid, triggerHazard, monsterPositions, bossAnchorPos);
+        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase);
+        var isFeetTargetedCircle = !isGroundTrail
+            && triggerHazard.Shape == HazardShapeKind.Circle
+            && triggerHazard.Radius <= 12.5f
+            && Vector2.Distance(playerGrid, triggerHazard.Grid) <= 4.5f
+            && arenaOriginPos.HasValue
+            && Vector2.Distance(playerGrid, arenaOriginPos.Value) > 24f;
+        var awayDir = ComputePreferredEscapeDir(
+            playerGrid, triggerHazard, monsterPositions, bossAnchorPos, terrain, arenaOriginPos, preferredOrbitSign, hazards);
+        var prefWeight = triggerHazard.Shape == HazardShapeKind.Cone
+            ? 36f
+            : (isGroundTrail ? 42f : (isFeetTargetedCircle ? 38f : 12f));
 
         // A roll has fixed travel. A safe walking target 16 cells away can still leave
         // an 8-cell roll inside an incoming attack. Test the actual landing first when requested.
@@ -154,7 +166,9 @@ public static class TacticalPositioningEngine
             requireExitHazards: true,
             currentMinMonsterDist: currentMinMob,
             keepoutPoints: keepoutPoints,
-            preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f,
+            preferredDirWeight: prefWeight,
+            penalizeCollinearRetreat: isFeetTargetedCircle && bossAnchorPos.HasValue,
+            primaryTargetPos: isFeetTargetedCircle ? bossAnchorPos : null,
             bossAnchorPos: bossAnchorPos,
             unpulledMobPositions: unpulledMobPositions,
             arenaOriginPos: arenaOriginPos);
@@ -176,14 +190,66 @@ public static class TacticalPositioningEngine
                 requireExitHazards: true,
                 currentMinMonsterDist: currentMinMob,
                 keepoutPoints: keepoutPoints,
-                preferredDirWeight: triggerHazard.Shape == HazardShapeKind.Cone ? 36f : 12f,
+                preferredDirWeight: prefWeight,
+                penalizeCollinearRetreat: isFeetTargetedCircle && bossAnchorPos.HasValue,
+                primaryTargetPos: isFeetTargetedCircle ? bossAnchorPos : null,
                 bossAnchorPos: bossAnchorPos,
                 unpulledMobPositions: unpulledMobPositions,
                 arenaOriginPos: arenaOriginPos);
         }
 
         if (best is null)
-            return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, MinMonsterDist(playerGrid, monsterPositions), CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance), 0f, "no_safe_hazard_exit");
+        {
+            // Gradient-descent & corner-alcove escape fallback: when pinned inside a large hazard circle
+            // or a 3-sided arena alcove whose only exit passes near the Boss (e.g. Asinia corner trap at
+            // (862.5,287.5) under 8 Soul Mortars), relax ForbidRollIntoMonsters and include a shorter 6-cell
+            // step so the character breaks out of the alcove instead of freezing motionless until death!
+            var curTriggerClearance = WorldModel.ComputeHazardClearance(playerGrid, triggerHazard);
+            ReadOnlySpan<float> fallbackSteps = [6f, rollDist, 12f, 16f, 22f];
+            var cornerEscapeRange = new CombatRangePolicy
+            {
+                EngageRadius = rangePolicy.EngageRadius,
+                PreferredMinRange = rangePolicy.PreferredMinRange,
+                IdealBandMin = rangePolicy.IdealBandMin,
+                IdealBandMax = rangePolicy.IdealBandMax,
+                PreferredMaxRange = rangePolicy.PreferredMaxRange,
+                ForbidRollIntoMonsters = false,
+                MinLandingMonsterClearance = MathF.Min(rangePolicy.MinLandingMonsterClearance, 3.5f),
+                MaxAcceptableLandingEnemies = Math.Max(rangePolicy.MaxAcceptableLandingEnemies, 2),
+                RollOnlyOnEmergencyOrHazard = rangePolicy.RollOnlyOnEmergencyOrHazard,
+                KiteHpPct = rangePolicy.KiteHpPct,
+                KiteCooldownMs = rangePolicy.KiteCooldownMs,
+            };
+            var partial = EvaluateContextSteering(
+                playerGrid,
+                terrain,
+                hazards,
+                triggerHazard.EntityId,
+                monsterPositions,
+                awayDir,
+                fallbackSteps,
+                safetyMargin: 0.5f,
+                cornerEscapeRange,
+                evasionPolicy,
+                requireExitHazards: false,
+                currentMinMonsterDist: currentMinMob,
+                keepoutPoints: keepoutPoints,
+                preferredDirWeight: 28f,
+                bossAnchorPos: bossAnchorPos,
+                unpulledMobPositions: unpulledMobPositions,
+                arenaOriginPos: arenaOriginPos);
+
+            if (partial is { } p
+                && Vector2.Distance(p.Point, playerGrid) >= 3.0f
+                && WorldModel.ComputeHazardClearance(p.Point, triggerHazard) >= curTriggerClearance + 1.5f)
+            {
+                best = p;
+            }
+            else
+            {
+                return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, MinMonsterDist(playerGrid, monsterPositions), CountMonstersWithin(playerGrid, monsterPositions, rangePolicy.MinLandingMonsterClearance), 0f, "no_safe_hazard_exit");
+            }
+        }
 
         // TTC-tiered decision:
         // Compute tightest Time-To-Impact and worst walk-exit time across all threatening hazards.
@@ -225,11 +291,16 @@ public static class TacticalPositioningEngine
                 : CountMonstersWithin(playerGrid, monsterPositions, 7.5f) >= 2);
 
         var walkOutAmple = minTtcMs > maxWalkExitMs + 140f && minTtcMs > 430f;
-        // Control Effort Cost: never burn a 600ms-cooldown Dodge Roll on a tiny edge graze (exitMs <= 80ms)
-        // that a single micro-step clears comfortably before impact.
-        if (!isFastLineCharge && maxWalkExitMs <= 80f && minTtcMs > maxWalkExitMs + 45f)
+        // Control Effort Cost: never burn a Dodge Roll on a tiny edge graze (exitMs <= 35ms, ~0.9 cells)
+        // or low-threat pool with ample time; roll immediately on genuine imminent BossEffect/Boss projectiles
+        // (ThreatWeight >= 3.2 && ttc <= 260ms && exitMs > 35ms).
+        var isHighThreatImminent = triggerHazard.ThreatWeight >= 3.2f && minTtcMs <= 260f && maxWalkExitMs > 35f;
+        if (!isFastLineCharge && !isHighThreatImminent && maxWalkExitMs <= 80f && minTtcMs > maxWalkExitMs + 45f
+            && (triggerHazard.ThreatWeight < 3.2f || maxWalkExitMs <= 35f))
             walkOutAmple = true;
-        var ttcUrgent = minTtcMs <= 430f || maxWalkExitMs + 130f >= minTtcMs;
+        var ttcUrgent = minTtcMs <= 430f || maxWalkExitMs + 130f >= minTtcMs || isHighThreatImminent;
+        if (isHighThreatImminent)
+            walkOutAmple = false;
         if (isFastLineCharge && minTtcMs <= 1050f)
         {
             walkOutAmple = false;
@@ -1574,6 +1645,19 @@ public static class TacticalPositioningEngine
                     const float tetherSoftMax = 55f;
                     var safeInwardFloor = MathF.Max(rangePolicy.PreferredMinRange * 0.85f, 18f);
 
+                    // Live-verified on Draven (blackbox inc_20261226_225133 f=180..200): when escaping FireWake or
+                    // ServerEffect (requireExitHazards), primaryTargetPos is null so nothing stopped hazard escape
+                    // from diving straight into Draven's point-blank shotgun face (d=31 -> d=11 -> -129 HP)!
+                    // Strongly repel candBossDist < safeInwardFloor during hazard escapes without blocking LOS repositioning.
+                    if (requireExitHazards && rangePolicy.PreferredMinRange >= 16f && candBossDist < safeInwardFloor)
+                    {
+                        var deficit = safeInwardFloor - candBossDist;
+                        slotDanger += Math.Clamp(0.35f + deficit * 0.05f, 0.35f, 0.90f);
+                        score -= 180f + deficit * 45f;
+                        if (candBossDist < curBossDist - 0.5f)
+                            score -= 320f;
+                    }
+
                     if (curBossDist > 46f)
                     {
                         if (deltaBossDist > 0.5f)
@@ -1650,42 +1734,49 @@ public static class TacticalPositioningEngine
                 //    on safe melee clearance so we orbit inside the cleared arena without stepping into melee range.
                 if (arenaOriginPos is { } arenaCenter)
                 {
-                    const float arenaSoftRadius = 68f;
-                    const float arenaHardRadius = 92f;
+                    const float arenaSoftRadius = 64f;
+                    const float arenaHardRadius = 88f;
                     var curArenaDist = Vector2.Distance(playerGrid, arenaCenter);
                     var candArenaDist = Vector2.Distance(cand, arenaCenter);
                     if (candArenaDist > arenaSoftRadius && candArenaDist > curArenaDist + 0.5f)
                     {
                         var outwardDelta = candArenaDist - curArenaDist;
-                        var outwardWeight = candArenaDist > arenaHardRadius ? 260f : 95f;
-                        score -= (candArenaDist - arenaSoftRadius) * 26f + outwardDelta * outwardWeight;
-                        slotDanger += candArenaDist > arenaHardRadius ? 0.80f : 0.40f;
+                        var outwardWeight = candArenaDist > arenaHardRadius ? 260f : 115f;
+                        score -= (candArenaDist - arenaSoftRadius) * 28f + outwardDelta * outwardWeight;
+                        slotDanger += candArenaDist > arenaHardRadius ? 0.80f : 0.45f;
                     }
                     else if (curArenaDist > arenaSoftRadius
                         && candArenaDist < curArenaDist - 0.5f
                         && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange * 0.65f, 15f))
                     {
-                        score += 140f + MathF.Min(curArenaDist - candArenaDist, 16f) * 20f;
-                        slotInterest += 0.35f;
+                        score += 155f + MathF.Min(curArenaDist - candArenaDist, 16f) * 22f;
+                        slotInterest += 0.40f;
                     }
                 }
 
-                // 8-direction dual-ring Obstacle Clearance openness score (heavily penalizes wall-hugging & corner alcoves)
+                // 8-direction dual-ring Obstacle Clearance openness score + soft lookahead tie-breaker
+                // (never add slotDanger from lookahead so valid escapes/LOS steps near pillars or small arenas aren't masked!)
                 if (terrain is not null)
                 {
                     var openness = ComputeOpenSpaceScore(terrain, cand);
                     score += openness * (evasionPolicy.WallClearanceWeight * 16f);
-                    if (openness < 0.65f)
+                    if (requireExitHazards && arenaOriginPos.HasValue)
                     {
-                        var wallDeficit = 0.65f - openness;
-                        score -= wallDeficit * 420f;
-                        slotDanger += wallDeficit * 0.55f;
+                        var aheadOpenness = ComputeOpenSpaceScore(terrain, cand + dir * 10f);
+                        if (aheadOpenness < 0.55f)
+                            score -= (0.55f - aheadOpenness) * 90f;
                     }
-                    if (openness < 0.42f)
+                    if (openness < 0.68f)
                     {
-                        var cornerDeficit = 0.42f - openness;
-                        score -= cornerDeficit * 950f;
-                        slotDanger += Math.Clamp(cornerDeficit * 1.4f, 0f, 0.65f);
+                        var wallDeficit = 0.68f - openness;
+                        score -= wallDeficit * 480f;
+                        slotDanger += wallDeficit * 0.60f;
+                    }
+                    if (openness < 0.45f)
+                    {
+                        var cornerDeficit = 0.45f - openness;
+                        score -= cornerDeficit * 1050f;
+                        slotDanger += Math.Clamp(cornerDeficit * 1.4f, 0f, 0.70f);
                     }
                     if (playerOpenness < 0.65f)
                     {
@@ -1906,12 +1997,115 @@ public static class TacticalPositioningEngine
         Vector2 playerGrid,
         GroundHazard triggerHazard,
         IReadOnlyList<Vector2> monsterPositions,
-        Vector2? bossAnchorPos = null)
+        Vector2? bossAnchorPos = null,
+        Poe2Live.TerrainData? terrain = null,
+        Vector2? arenaOriginPos = null,
+        int preferredOrbitSign = 1,
+        IReadOnlyList<GroundHazard>? allHazards = null)
     {
         var hasFarBoss = bossAnchorPos is { } anchorPt && Vector2.Distance(playerGrid, anchorPt) > 46f;
         var toBossAnchor = hasFarBoss && bossAnchorPos is { } bPt && Vector2.DistanceSquared(bPt, playerGrid) > 0.25f
             ? Vector2.Normalize(bPt - playerGrid)
             : Vector2.Zero;
+
+        // Multi-segment ground burn trail rule (e.g. Draven's FireWake line of 5-8 consecutive circles):
+        // Live blackbox proved tangential arena orbit can run PARALLEL down the entire 50-cell FireWake trail (-63 HP)!
+        // Fit the trail axis across nearby same-name circles and step PERPENDICULAR to clear all segments in 1 step.
+        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase);
+        if (isGroundTrail && allHazards is { Count: > 1 })
+        {
+            var axisSum = Vector2.Zero;
+            Vector2? refDir = null;
+            for (var i = 0; i < allHazards.Count; i++)
+            {
+                var h = allHazards[i];
+                if (h.EntityId == triggerHazard.EntityId
+                    || !string.Equals(h.ShortName, triggerHazard.ShortName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var delta = h.Grid - triggerHazard.Grid;
+                var lenSq = delta.LengthSquared();
+                if (lenSq < 4f || lenSq > 784f) // 2..28 cells
+                    continue;
+                var u = delta / MathF.Sqrt(lenSq);
+                if (refDir is null)
+                    refDir = u;
+                else if (Vector2.Dot(u, refDir.Value) < 0f)
+                    u = -u;
+                axisSum += u;
+            }
+            if (axisSum.LengthSquared() > 0.04f)
+            {
+                var axis = Vector2.Normalize(axisSum);
+                var perpA = new Vector2(-axis.Y, axis.X);
+                var perpB = new Vector2(axis.Y, -axis.X);
+                var scoreA = 0f;
+                var scoreB = 0f;
+                if (terrain is not null)
+                {
+                    scoreA += ComputeOpenSpaceScore(terrain, playerGrid + perpA * 10f)
+                        + 0.5f * ComputeOpenSpaceScore(terrain, playerGrid + perpA * 18f);
+                    scoreB += ComputeOpenSpaceScore(terrain, playerGrid + perpB * 10f)
+                        + 0.5f * ComputeOpenSpaceScore(terrain, playerGrid + perpB * 18f);
+                }
+                if (bossAnchorPos is { } bPosTrail)
+                {
+                    if (Vector2.Distance(playerGrid + perpA * 10f, bPosTrail) < 15f) scoreA -= 0.8f;
+                    if (Vector2.Distance(playerGrid + perpB * 10f, bPosTrail) < 15f) scoreB -= 0.8f;
+                }
+                if (arenaOriginPos is { } aOrig)
+                {
+                    scoreA -= Vector2.Distance(playerGrid + perpA * 10f, aOrig) * 0.01f;
+                    scoreB -= Vector2.Distance(playerGrid + perpB * 10f, aOrig) * 0.01f;
+                }
+                return scoreA >= scoreB ? perpA : perpB;
+            }
+        }
+
+        // Chained feet-targeted ground explosion rule (Asinia Triple Ritual / Draven Ground Slams / Geonor Beams):
+        // Never retreat radially away from the Boss into walls/corners where wave #2/#3 pins you dead!
+        // Instead orbit tangentially around the open arena center, picking the tangent with highest forward wall-openness
+        // and biasing slightly inward whenever outside the open central arena ring.
+        if (!isGroundTrail
+            && triggerHazard.Shape == HazardShapeKind.Circle
+            && triggerHazard.Radius <= 12.5f
+            && Vector2.Distance(playerGrid, triggerHazard.Grid) <= 4.5f
+            && arenaOriginPos.HasValue
+            && Vector2.Distance(playerGrid, arenaOriginPos.Value) > 24f)
+        {
+            var center = arenaOriginPos ?? bossAnchorPos!.Value;
+            var radial = playerGrid - center;
+            var radialLen = radial.Length();
+            if (radialLen > 2.5f)
+            {
+                var radUnit = radial / radialLen;
+                var towardCenter = -radUnit;
+                var tanPos = new Vector2(-radUnit.Y, radUnit.X);
+                var tanNeg = new Vector2(radUnit.Y, -radUnit.X);
+                var prefTan = preferredOrbitSign >= 0 ? tanPos : tanNeg;
+                var altTan = preferredOrbitSign >= 0 ? tanNeg : tanPos;
+
+                var prefScore = 0.12f; // slight continuity bonus so chained waves keep orbiting in one clean arc
+                var altScore = 0f;
+                if (terrain is not null)
+                {
+                    prefScore += ComputeOpenSpaceScore(terrain, playerGrid + prefTan * 14f)
+                        + 0.6f * ComputeOpenSpaceScore(terrain, playerGrid + prefTan * 24f);
+                    altScore += ComputeOpenSpaceScore(terrain, playerGrid + altTan * 14f)
+                        + 0.6f * ComputeOpenSpaceScore(terrain, playerGrid + altTan * 24f);
+                }
+                if (bossAnchorPos is { } bPos)
+                {
+                    // Prefer the tangent that doesn't walk straight into melee range of the Boss
+                    var dPref = Vector2.Distance(playerGrid + prefTan * 12f, bPos);
+                    var dAlt = Vector2.Distance(playerGrid + altTan * 12f, bPos);
+                    if (dPref < 14f) prefScore -= 0.45f;
+                    if (dAlt < 14f) altScore -= 0.45f;
+                }
+                var chosenTan = prefScore >= altScore ? prefTan : altTan;
+                var inwardBias = radialLen > 34f ? 0.30f : (radialLen > 22f ? 0.14f : 0f);
+                return Vector2.Normalize(chosenTan * (1f - inwardBias) + towardCenter * inwardBias);
+            }
+        }
 
         if (triggerHazard.Shape == HazardShapeKind.Line && triggerHazard.Direction.LengthSquared() > 1e-4f)
         {

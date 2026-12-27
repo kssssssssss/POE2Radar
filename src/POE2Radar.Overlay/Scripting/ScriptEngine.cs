@@ -904,7 +904,7 @@ public sealed class ScriptEngine : IDisposable
         var skipHosts = new HashSet<string>(StringComparer.Ordinal)
         {
             "log", "sleep", "waitUntil", "isRunning", "game", "player", "world", "nav", "combat", "input", "ui", "quest", "build", "loot", "mission", "script",
-            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "SellInTown", "PrepareCombat", "RespawnAtCheckpoint", "AllocatePassives", "CheckAndAllocatePassives", "RunMission",
+            "KillBoss", "NavTo", "TalkTo", "Interact", "EnterZone", "LootNearby", "SellInTown", "RefreshShopOnLevelUp", "PrepareCombat", "RespawnAtCheckpoint", "AllocatePassives", "CheckAndAllocatePassives", "RunMission",
         };
 
         foreach (var scope in info.CurrentScopeChain)
@@ -980,6 +980,7 @@ public sealed class ScriptEngine : IDisposable
         engine.SetValue("EnterZone", new Func<string, IDictionary<string, object?>?, object>((p, o) => api.Mission.enterZone(p, o)));
         engine.SetValue("LootNearby", new Func<IDictionary<string, object?>?, object>(o => api.Mission.lootNearby(o)));
         engine.SetValue("SellInTown", new Func<IDictionary<string, object?>?, object>(o => api.Mission.sellInTown(o)));
+        engine.SetValue("RefreshShopOnLevelUp", new Func<IDictionary<string, object?>?, object>(o => api.Mission.refreshShopOnLevelUp(o)));
         engine.SetValue("PrepareCombat", new Func<IDictionary<string, object?>?, object>(o => api.Mission.prepareCombat(o)));
         engine.SetValue("RespawnAtCheckpoint", new Func<IDictionary<string, object?>?, object>(o => api.Mission.respawnAtCheckpoint(o)));
         engine.SetValue("AllocatePassives", new Func<IDictionary<string, object?>?, object>(o => api.Mission.allocatePassives(o)));

@@ -665,6 +665,8 @@ public sealed class CombatApi
             $"{report.BossNameZh} | {report.OutcomeReason} | {report.DurationSec}s | DPS={report.BossHpPerSec}%/s | minHP={report.MinPlayerHpPct}% | dodged={report.HazardsDodged} | {string.Join("；", report.DiagnosisZh)}");
 
         _ctx.Log($"[BOSS-ANALYSIS] {report.BossNameZh} 战报: 结果={report.OutcomeReason}, 耗时={report.DurationSec}s, Boss血量={report.StartBossHpPct}%->{report.EndBossHpPct}% ({report.BossHpPerSec}%/s), 最低血线={report.MinPlayerHpPct}%, 躲技能={report.HazardsDodged}次, 环绕={report.OrbitMoves}次");
+        var emptyFlaskNote = res.FirstEmptyLifeFlaskSec.HasValue ? $", 首次空血瓶={res.FirstEmptyLifeFlaskSec.Value:F1}s" : "";
+        _ctx.Log($"[BOSS-UNDODGED] 未躲掉技能统计 (受击={res.TotalUndodgedHits}次, 累计掉血=-{res.TotalDamageTaken}HP, 喝血瓶={res.LifeFlasksUsed}次{emptyFlaskNote}): {res.UndodgedHitsSummary}");
         if (diagnosis.Length > 0) _ctx.Log($"[BOSS-DIAG] 战斗诊断: {string.Join(" | ", diagnosis)}");
         if (gearTips.Length > 0) _ctx.Log($"[BOSS-GEAR] 装备/构筑建议: {string.Join(" | ", gearTips)}");
 
@@ -748,6 +750,11 @@ public sealed class CombatApi
             hazardsDodgedConfirmed = res.HazardsDodgedConfirmed,
             hazardsDodgeFailedHit = res.HazardsDodgeFailedHit,
             hazardsDodgeUnconfirmed = res.HazardsDodgeUnconfirmed,
+            totalUndodgedHits = res.TotalUndodgedHits,
+            totalDamageTaken = res.TotalDamageTaken,
+            lifeFlasksUsed = res.LifeFlasksUsed,
+            firstEmptyLifeFlaskSec = res.FirstEmptyLifeFlaskSec,
+            undodgedHitsSummary = res.UndodgedHitsSummary,
             profileId = cfg.Id,
             configVersion = cfgVer,
             pluginName = plug,

@@ -133,7 +133,23 @@ public sealed class NavApi
                 var remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
                 _ctx.Runtime.SetScriptPathHighlight(remaining, label);
 
-                var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid);
+        var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out var hadVisibleLookahead);
+                if (!hadVisibleLookahead)
+                {
+                    // Cached route vertex was behind a wall/cliff (e.g. U-turn corridor or client knockback);
+                    // invalidate cache and replan cleanly from current live position so we never click into walls!
+                    InvalidateCache();
+                    var freshPts = GetOrComputePath(s, t, destVec, out var freshIdx, out var freshProj);
+                    if (freshPts != null && freshPts.Count > 1)
+                    {
+                        points = freshPts;
+                        startIdx = freshIdx;
+                        projPos = freshProj;
+                        remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
+                        _ctx.Runtime.SetScriptPathHighlight(remaining, label);
+                        chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out _);
+                    }
+                }
                 nextX = chosen.X;
                 nextY = chosen.Y;
                 _ctx.Runtime.SetScriptLookahead(chosen);
@@ -215,6 +231,10 @@ public sealed class NavApi
         var lastProgressAt = _ctx.Clock.UtcNow;
         var lastEnRouteTickAt = DateTime.MinValue;
         var lastPos = startSnap.PlayerGrid;
+        var netAnchorPos = startSnap.PlayerGrid;
+        var netAnchorAt = _ctx.Clock.UtcNow;
+        var netAnchorRemArc = ComputeRemainingArcLength(startSnap.PlayerGrid);
+        int circleRecoveries = 0;
         int steps = 0;
         int stuckRecoveries = 0;
         int terrainRefreshRetries = 0;
@@ -303,6 +323,9 @@ public sealed class NavApi
                     s = _ctx.Snap();
                     lastProgressAt = _ctx.Clock.UtcNow;
                     lastPos = s.PlayerGrid;
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = ComputeRemainingArcLength(s.PlayerGrid);
                     lastEnRouteTickAt = _ctx.Clock.UtcNow;
 
                     // Never rush forward past surviving monsters: re-engage up to 3 consecutive clear passes.
@@ -329,6 +352,59 @@ public sealed class NavApi
                     s = _ctx.Snap();
                     lastProgressAt = _ctx.Clock.UtcNow;
                     lastPos = s.PlayerGrid;
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = ComputeRemainingArcLength(s.PlayerGrid);
+                }
+            }
+
+            // Anti-circling / oscillation watchdog: moving >2.5 cells every 1.8s in a 30-cell loop
+            // resets point-stall checks while making zero net progress along the global route.
+            // Detect <34-cell net displacement AND <20-cell remaining-path reduction over 8s and break out!
+            if (!_ctx.DryRun)
+            {
+                var curRemArc = ComputeRemainingArcLength(s.PlayerGrid);
+                var netDisp = (s.PlayerGrid - netAnchorPos).Length();
+                var arcGain = (float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
+                    ? (netAnchorRemArc - curRemArc)
+                    : 0f;
+                if (netDisp >= 34f || arcGain >= 22f)
+                {
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = curRemArc;
+                    circleRecoveries = 0;
+                }
+                else if (
+                    ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
+                        || ReferenceEquals(_ctx.EffectiveInput.Capabilities, InputCapabilities.Virtual))
+                        && !s.IsFocused)
+                    || _ctx.LastPauseEndedUtc > netAnchorAt
+                    || (_ctx.IsLiveNativeInput
+                        && _ctx.EffectiveInput.Capabilities.OccupiesPhysicalMouse
+                        && SendInputNative.IsUserMouseYielding(_ctx.Clock.UtcNow)))
+                {
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                }
+                else if ((_ctx.Clock.UtcNow - netAnchorAt).TotalMilliseconds >= 8000.0)
+                {
+                    circleRecoveries++;
+                    _ctx.Log($"[NAV][ANTI-CIRCLE] 检测到原地转圈/往返振荡 (#{circleRecoveries}/4: 8s 净位移={netDisp:F1}格, 路径推进={arcGain:F1}格, 剩余={curRemArc:F0}格)，标记动态障碍并重算全局路径");
+                    if (circleRecoveries > 4)
+                    {
+                        clearHighlight();
+                        return new { arrived = false, reason = "circling_aborted", dist = Math.Round(dist, 1), steps };
+                    }
+                    MarkDynamicObstacleAhead(s, destX, destY, radius: 5);
+                    _ctx.Runtime.RequestTerrainRefresh();
+                    PerformCornerUnstuck(s, destX, destY, circleRecoveries + 1);
+                    InvalidateCache();
+                    netAnchorPos = _ctx.Snap().PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = ComputeRemainingArcLength(netAnchorPos);
+                    lastProgressAt = _ctx.Clock.UtcNow;
+                    _ctx.Sleep(180);
+                    continue;
                 }
             }
 
@@ -1034,28 +1110,48 @@ public sealed class NavApi
 
         if (cacheValid && _cachedPoints != null)
         {
-            // Monotonic arc-length projection + Cross-Track Error evaluation over the simplified global route.
+            // Monotonic arc-length projection with strict arc-length window (<= 75 cells ahead) AND walkable LOS!
+            // Without arc-length cap + LOS, U-turn corridors / cliffs allow bestSeg to jump across a thin wall
+            // onto a far-future segment (<36 cells Euclidean) and permanently lock _cachedPathIdx across the wall.
+            var rawPx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+            var rawPy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+            var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
+
             var searchStart = Math.Clamp(_cachedPathIdx, 0, Math.Max(0, _cachedPoints.Count - 2));
-            var searchEnd = Math.Min(_cachedPoints.Count - 2, searchStart + 36);
             var bestSeg = searchStart;
             var bestCte = float.MaxValue;
             var bestProj = new NumVec2(_cachedPoints[searchStart].X, _cachedPoints[searchStart].Y);
+            var foundVisibleSeg = false;
+            var scannedArc = 0f;
 
-            for (int i = searchStart; i <= searchEnd; i++)
+            for (int i = searchStart; i <= _cachedPoints.Count - 2; i++)
             {
                 var a = new NumVec2(_cachedPoints[i].X, _cachedPoints[i].Y);
                 var b = new NumVec2(_cachedPoints[i + 1].X, _cachedPoints[i + 1].Y);
+                if (i > searchStart && scannedArc > 75f)
+                    break;
+                scannedArc += (b - a).Length();
+
                 var proj = ProjectPointOnSegment(s.PlayerGrid, a, b);
                 var cte = (proj - s.PlayerGrid).Length();
+                if (cte > CrossTrackReplanThreshold)
+                    continue;
+
+                var gx = Math.Clamp((int)MathF.Round(proj.X), 0, t.Width - 1);
+                var gy = Math.Clamp((int)MathF.Round(proj.Y), 0, t.Height - 1);
+                if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, gx, gy))
+                    continue;
+
                 if (cte < bestCte)
                 {
                     bestCte = cte;
                     bestSeg = i;
                     bestProj = proj;
+                    foundVisibleSeg = true;
                 }
             }
 
-            if (bestCte <= CrossTrackReplanThreshold)
+            if (foundVisibleSeg && bestCte <= CrossTrackReplanThreshold)
             {
                 _cachedPathIdx = Math.Max(_cachedPathIdx, bestSeg);
                 startIdx = _cachedPathIdx;
@@ -1179,12 +1275,27 @@ public sealed class NavApi
         foreach (var idx in _dynamicBlocked.Keys)
         {
             if ((uint)idx < (uint)merged.Length)
-                merged[idx] = (byte)Math.Min(255, merged[idx] + 45);
+                merged[idx] = (byte)Math.Min(255, merged[idx] + 220);
         }
         return merged;
     }
 
-    private void MarkDynamicObstacleAhead(ScriptGameSnapshot s, double destX, double destY)
+    private float ComputeRemainingArcLength(NumVec2 playerGrid)
+    {
+        if (_cachedPoints is not { Count: > 1 } pts)
+            return float.NaN;
+        var idx = Math.Clamp(_cachedPathIdx, 0, pts.Count - 1);
+        var sum = (new NumVec2(pts[idx].X, pts[idx].Y) - playerGrid).Length();
+        for (int i = idx; i < pts.Count - 1; i++)
+        {
+            var dx = pts[i + 1].X - pts[i].X;
+            var dy = pts[i + 1].Y - pts[i].Y;
+            sum += MathF.Sqrt(dx * dx + dy * dy);
+        }
+        return sum;
+    }
+
+    private void MarkDynamicObstacleAhead(ScriptGameSnapshot s, double destX, double destY, int radius = 4)
     {
         if (s.Terrain is not { } t) return;
         EnsureDynamicBlockedFresh(s.AreaHash, t.Revision);
@@ -1196,14 +1307,14 @@ public sealed class NavApi
         dir /= len;
 
         var expireAt = _ctx.Clock.UtcNow.AddSeconds(DynamicBlockedTtlSec);
-        var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * 5f);
-        var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * 5f);
-        for (int dy = -3; dy <= 3; dy++)
+        var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * 6f);
+        var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * 6f);
+        for (int dy = -radius; dy <= radius; dy++)
         {
             var ny = cy + dy;
             if ((uint)ny >= (uint)t.Height) continue;
             var row = ny * t.Width;
-            for (int dx = -3; dx <= 3; dx++)
+            for (int dx = -radius; dx <= radius; dx++)
             {
                 var nx = cx + dx;
                 if ((uint)nx >= (uint)t.Width) continue;
@@ -1224,8 +1335,10 @@ public sealed class NavApi
         int startIdx,
         NumVec2 projectedPos,
         NumVec2 playerGrid,
-        float stepGrid)
+        float stepGrid,
+        out bool hadVisibleLookahead)
     {
+        hadVisibleLookahead = false;
         var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
         var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
         var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
@@ -1288,7 +1401,10 @@ public sealed class NavApi
             var c = candidates[i];
             if (c.Dist > stepGrid + 6f) continue;
             if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
+            {
+                hadVisibleLookahead = true;
                 return (c.X, c.Y);
+            }
         }
 
         // 2) Fallback: farthest candidate with standard walkable LOS (narrow doorways)
@@ -1297,7 +1413,10 @@ public sealed class NavApi
             var c = candidates[i];
             if (c.Dist > stepGrid + 6f) continue;
             if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
+            {
+                hadVisibleLookahead = true;
                 return (c.X, c.Y);
+            }
         }
 
         // 3) Corner-pinched fallback: pick first forward route vertex at least minLookahead away (never click own feet!)

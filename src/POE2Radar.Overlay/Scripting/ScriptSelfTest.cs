@@ -15683,8 +15683,8 @@ internal static class ScriptSelfTest
         Assert(CombatPrepPlanner.PlanSpiritAllocation(witchProfile, stageEd, baseSkillsPanel).Count == 0,
             "Part 2c: SpiritAvailable=10 (<20) must NOT plan any minion '+' clicks");
         var spiritPlan60 = CombatPrepPlanner.PlanSpiritAllocation(witchProfile, stageEd, baseSkillsPanel with { SpiritAvailable = 60 });
-        Assert(spiritPlan60.Count == 2 && spiritPlan60[0].SkillTitle == "骷髏戰士" && spiritPlan60[1].SkillTitle == "骷髏狙擊手",
-            $"Part 2d: SpiritAvailable=60 must order 骷髏戰士 -> 骷髏狙擊手 per stage SpiritOrderDefault (got {string.Join(",", spiritPlan60.Select(x => x.SkillTitle))})");
+        Assert(spiritPlan60.Count == 1 && spiritPlan60[0].SkillTitle == "骷髏狙擊手",
+            $"Part 2d: SpiritAvailable=60 must allocate ranged 骷髏狙擊手 only (never waste paid Spirit on melee 骷髏戰士), got [{string.Join(",", spiritPlan60.Select(x => x.SkillTitle))}]");
 
         // =========================================================================
         // Part 3: Full Closed-Loop Mocked MissionApi.prepareCombat() + Idempotency
@@ -15713,6 +15713,7 @@ internal static class ScriptSelfTest
             var contagionEquipped = false;
             var contagionSupportOccupied = false;
             var warriorCount = 2;
+            var sniperCount = 1;
             var spiritAvail = 60;
             var barIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -15749,6 +15750,7 @@ internal static class ScriptSelfTest
             var emptySkillSlotRect = new Poe2Live.UiRect(122, 1059, 98, 98);
             var contagionSupSockRect = new Poe2Live.UiRect(273, 1072, 72, 72);
             var warriorPlusRect = new Poe2Live.UiRect(754, 273, 24, 24);
+            var sniperPlusRect = new Poe2Live.UiRect(754, 493, 24, 24);
 
             static bool Hit(Poe2Live.UiRect r, int x, int y) =>
                 x >= r.AbsX - 6 && x <= r.AbsX + r.Width + 6 && y >= r.AbsY - 6 && y <= r.AbsY + r.Height + 6;
@@ -15822,6 +15824,15 @@ internal static class ScriptSelfTest
                         }
                     }
 
+                    if (skillsOpen && Hit(sniperPlusRect, x, y))
+                    {
+                        if (spiritAvail >= 30)
+                        {
+                            spiritAvail -= 30;
+                            sniperCount++;
+                        }
+                        return;
+                    }
                     if (skillsOpen && Hit(warriorPlusRect, x, y))
                     {
                         if (spiritAvail >= 30)
@@ -15872,7 +15883,7 @@ internal static class ScriptSelfTest
                         [new(0, new(273, 124, 72, 72), false)]),
                     new(73, "骷髏戰士", 2, "", true, true, warriorCount, warriorPlusRect, new(692, 273, 24, 24), new(122, 331, 98, 98),
                         [new(0, new(273, 344, 72, 72), false)]),
-                    new(137, "骷髏狙擊手", 1, "號令：毒氣箭矢", false, true, 1, new(754, 493, 24, 24), new(692, 493, 24, 24), new(122, 619, 98, 98),
+                    new(137, "骷髏狙擊手", 1, "號令：毒氣箭矢", false, true, sniperCount, sniperPlusRect, new(692, 493, 24, 24), new(122, 619, 98, 98),
                         [new(0, new(273, 632, 72, 72), false)]),
                     new(138, "屍術矢", 1, "", false, false, 0, null, null, new(122, 839, 98, 98),
                         [new(0, new(273, 852, 72, 72), false)]),
@@ -15948,8 +15959,8 @@ internal static class ScriptSelfTest
 
             Assert(ok1 && engraved1 == 1 && equipped1 == 1 && supported1 == 1 && spirit1 == 2 && bound1 == 3,
                 $"Part 3a: prepareCombat must engrave 1 uncut gem ({engraved1}), equip 1 cut skill ({equipped1}), socket 1 support ({supported1}), allocate 2 spirit minions ({spirit1}), and bind 3 bar skills ({bound1})");
-            Assert(contagionEquipped && contagionSupportOccupied && warriorCount == 4 && spiritAvail == 0,
-                $"Part 3b: Real state must reflect Contagion equipped+supported, Warriors=4 ({warriorCount}), Spirit=0 ({spiritAvail})");
+            Assert(contagionEquipped && contagionSupportOccupied && sniperCount == 3 && warriorCount == 2 && spiritAvail == 0,
+                $"Part 3b: Real state must reflect Contagion equipped+supported, Snipers=3 ({sniperCount}), Warriors untouched=2 ({warriorCount}), Spirit=0 ({spiritAvail})");
             Assert(barIcons["LMB"].Contains("MoveOnly") && barIcons["RMB"].Contains("ChaosBolt")
                    && !string.IsNullOrEmpty(barIcons["Q"]) && !string.IsNullOrEmpty(barIcons["W"]) && !string.IsNullOrEmpty(barIcons["E"]),
                 $"Part 3c: LMB MoveOnly and RMB ChaosBolt must stay intact while Q/W/E are bound (Q={barIcons["Q"]}, W={barIcons["W"]}, E={barIcons["E"]})");

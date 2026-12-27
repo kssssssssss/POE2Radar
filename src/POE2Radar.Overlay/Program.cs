@@ -18,6 +18,86 @@ DisableConsoleQuickEdit();
 if (args.Contains("--selftest-offline"))
     return POE2Radar.Overlay.Scripting.ScriptSelfTest.RunOfflineAll();
 
+var bossTrainIdx = Array.FindIndex(args, a => string.Equals(a, "--boss-train", StringComparison.OrdinalIgnoreCase));
+if (bossTrainIdx >= 0)
+{
+    string bossSelector = "all";
+    if (bossTrainIdx + 1 < args.Length && !args[bossTrainIdx + 1].StartsWith("--", StringComparison.Ordinal))
+        bossSelector = args[bossTrainIdx + 1];
+
+    string className = "witch";
+    int level = 0;
+    int runs = 10;
+    bool learn = false;
+    int baseSeed = 42001;
+    string? outPath = null;
+    string? modulesPath = null;
+
+    for (int i = 0; i < args.Length; i++)
+    {
+        var arg = args[i];
+        if (string.Equals(arg, "--class", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            className = args[++i];
+        else if (arg.StartsWith("--class=", StringComparison.OrdinalIgnoreCase))
+            className = arg["--class=".Length..];
+        else if (string.Equals(arg, "--level", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out var lv1))
+        {
+            level = lv1;
+            i++;
+        }
+        else if (arg.StartsWith("--level=", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg["--level=".Length..], out var lv2))
+            level = lv2;
+        else if (string.Equals(arg, "--runs", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out var r1))
+        {
+            runs = r1;
+            i++;
+        }
+        else if (arg.StartsWith("--runs=", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg["--runs=".Length..], out var r2))
+            runs = r2;
+        else if (string.Equals(arg, "--learn", StringComparison.OrdinalIgnoreCase))
+            learn = true;
+        else if (string.Equals(arg, "--seed", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out var s1))
+        {
+            baseSeed = s1;
+            i++;
+        }
+        else if (arg.StartsWith("--seed=", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg["--seed=".Length..], out var s2))
+            baseSeed = s2;
+        else if (string.Equals(arg, "--out", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            outPath = args[++i];
+        else if (arg.StartsWith("--out=", StringComparison.OrdinalIgnoreCase))
+            outPath = arg["--out=".Length..];
+        else if (string.Equals(arg, "--modules", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            modulesPath = args[++i];
+        else if (arg.StartsWith("--modules=", StringComparison.OrdinalIgnoreCase))
+            modulesPath = arg["--modules=".Length..];
+    }
+
+    try
+    {
+        var opts = new BossTrainOptions(
+            BossSelector: bossSelector,
+            ClassName: className,
+            Level: level,
+            Runs: runs,
+            Learn: learn,
+            BaseSeed: baseSeed,
+            OutJsonPath: outPath,
+            CustomModulesPath: modulesPath);
+        var report = BossArenaTrainingLab.Run(opts, msg => Console.WriteLine(msg));
+        Console.WriteLine();
+        Console.Write(BossArenaTrainingLab.FormatSummaryTable(report));
+        if (!string.IsNullOrWhiteSpace(outPath))
+            Console.WriteLine($"[BOSS-LAB] Report written to: {Path.GetFullPath(outPath)}");
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"[BOSS-LAB] ERROR: {ex.Message}");
+        return 2;
+    }
+}
+
 var benchIdx = Array.FindIndex(args, a => string.Equals(a, "--qa-combat-bench", StringComparison.OrdinalIgnoreCase));
 if (benchIdx >= 0)
 {

@@ -392,10 +392,11 @@ public sealed class Poe2Live
         IReadOnlyList<InventorySlotItem>? VendorShopItems = null,
         bool HasCursorItem = false,
         int CursorItemCellsW = 0,
-        int CursorItemCellsH = 0)
+        int CursorItemCellsH = 0,
+        IReadOnlyList<UiNode>? VendorShopTabs = null)
     {
         public static readonly InventoryUiInfo Empty = new(
-            false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, 1600f, null, null, null, false, 0, 0);
+            false, false, 0, 0f, 0f, 0f, 0f, Array.Empty<InventorySlotItem>(), 0, 60, 1600f, null, null, null, false, 0, 0, null);
 
         public bool HasItemScan => IsInventoryOpen && Items.Count > 0;
         public int FreeCells => Math.Max(0, TotalCells - OccupiedCells);
@@ -3517,8 +3518,9 @@ public sealed class Poe2Live
                 if (occupied[idx]) occupiedCells++;
         }
 
+        IReadOnlyList<UiNode>? vendorShopTabs = null;
         IReadOnlyList<InventorySlotItem>? vendorShopItems = vendorOpen && vendorEl != 0
-            ? ReadVendorShopItems(vendorEl)
+            ? ReadVendorShopItems(vendorEl, out vendorShopTabs)
             : null;
 
         // Live-verified on PoE2: UiRoot[135] is the cursor-held item container.
@@ -3561,15 +3563,17 @@ public sealed class Poe2Live
             VendorShopItems: vendorShopItems,
             HasCursorItem: hasCursorItem,
             CursorItemCellsW: cursorCellsW,
-            CursorItemCellsH: cursorCellsH);
+            CursorItemCellsH: cursorCellsH,
+            VendorShopTabs: vendorShopTabs);
     }
 
     /// <summary>
-    /// Reads live vendor stock item slots from visible <c>UiRoot[86]</c> (<c>NPCBuyWindow</c>):
+    /// Reads live vendor stock item slots and clickable shop tab buttons from visible <c>UiRoot[86]</c> (<c>NPCBuyWindow</c>):
     /// live-verified hierarchy <c>NPCBuyWindow -> TabContainer -> pages_container -> visible page -> grid -> item widgets</c>.
     /// </summary>
-    private IReadOnlyList<InventorySlotItem>? ReadVendorShopItems(nint vendorEl)
+    private IReadOnlyList<InventorySlotItem>? ReadVendorShopItems(nint vendorEl, out IReadOnlyList<UiNode>? shopTabs)
     {
+        shopTabs = null;
         var vx = ReadFiniteFloat(vendorEl + Poe2.UiElementTextAndRect.PosX);
         var vy = ReadFiniteFloat(vendorEl + Poe2.UiElementTextAndRect.PosY);
         var topKids = ReadUiChildPtrs(vendorEl, 32);
@@ -3608,6 +3612,46 @@ public sealed class Poe2Live
             }
         }
         if (pagesContainer == 0) return null;
+
+        // Discover clickable vendor shop tabs positioned above pages_container (e.g. Weapons/Armour Tab 1, Jewellery/Flasks Tab 2)
+        var rawTabs = new List<UiNode>();
+        void CollectShopTabs(nint parentEl, float pAbsX, float pAbsY, int depth)
+        {
+            if (depth > 3) return;
+            var kids = ReadUiChildPtrs(parentEl, 16);
+            for (int c = 0; c < kids.Count; c++)
+            {
+                var ch = kids[c];
+                if (ch == pagesContainer || !IsVisible(ch)) continue;
+                var cx = pAbsX + ReadFiniteFloat(ch + Poe2.UiElementTextAndRect.PosX);
+                var cy = pAbsY + ReadFiniteFloat(ch + Poe2.UiElementTextAndRect.PosY);
+                var cw = ReadFiniteFloat(ch + Poe2.UiElementTextAndRect.Width);
+                var chH = ReadFiniteFloat(ch + Poe2.UiElementTextAndRect.Height);
+                var grandKids = ReadUiChildPtrs(ch, 16);
+                if (cy < pagesAbsY + 14f && cw >= 36f && cw <= 260f && chH >= 24f && chH <= 96f && grandKids.Count <= 4)
+                {
+                    var label = ReadUiStdWString(ch + Poe2.UiElement.ElementName) ?? "";
+                    rawTabs.Add(new UiNode(ch, label, cx, cy, cw, chH, true, depth));
+                }
+                else
+                {
+                    CollectShopTabs(ch, cx, cy, depth + 1);
+                }
+            }
+        }
+        CollectShopTabs(tabContainer, tabAbsX, tabAbsY, 0);
+        if (rawTabs.Count > 1)
+        {
+            rawTabs.Sort((a, b) => a.X.CompareTo(b.X));
+            var dedupTabs = new List<UiNode>();
+            foreach (var tb in rawTabs)
+            {
+                if (dedupTabs.Count == 0 || MathF.Abs(tb.X - dedupTabs[^1].X) >= 24f)
+                    dedupTabs.Add(tb);
+            }
+            if (dedupTabs.Count > 1)
+                shopTabs = dedupTabs;
+        }
 
         // Walk visible active page -> grid container (first child with >= 2 visible item-sized widgets)
         var pages = ReadUiChildPtrs(pagesContainer, 8);

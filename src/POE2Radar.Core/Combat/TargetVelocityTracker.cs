@@ -14,6 +14,7 @@ public sealed class TargetVelocityTracker
     private readonly Dictionary<uint, Queue<(long TimeMs, NumVec2 Pos)>> _history = new();
     private readonly Dictionary<uint, long> _lastReversalMs = new();
     private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
+    private readonly HashSet<uint> _bossTargetedFeetEffects = new();
     private long _latestObservedMs;
     private bool _hasObserved;
 
@@ -60,8 +61,34 @@ public sealed class TargetVelocityTracker
         _history.Clear();
         _lastReversalMs.Clear();
         _oscBounds.Clear();
+        _bossTargetedFeetEffects.Clear();
         _latestObservedMs = 0;
         _hasObserved = false;
+    }
+
+    /// <summary>
+    /// Tracks dynamic Boss-fight ground effects that spawn directly on top of the player's feet
+    /// (e.g. Asinia's 1.95s Triple Ritual Circle, Lachlann/Geonor delayed ground telegraphs) so
+    /// evasion keeps pushing the player past the full blast radius even as dist increases past 5.5 cells.
+    /// </summary>
+    public bool MarkOrCheckBossTargetedFeetEffect(uint entityId, float distToPlayer, float spawnDistThreshold = 5.5f)
+    {
+        if (entityId == 0)
+            return distToPlayer <= spawnDistThreshold;
+        if (distToPlayer <= spawnDistThreshold)
+        {
+            _bossTargetedFeetEffects.Add(entityId);
+            return true;
+        }
+        return _bossTargetedFeetEffects.Contains(entityId);
+    }
+
+    public long GetTrackedAgeMs(uint entityId)
+    {
+        if (!_hasObserved || !_history.TryGetValue(entityId, out var q) || q.Count < 2)
+            return 0;
+        var oldest = q.Peek().TimeMs;
+        return Math.Max(0, _latestObservedMs - oldest);
     }
 
     /// <summary>

@@ -42,6 +42,13 @@ public sealed record PlannedSpiritIncrease(
     int Priority,
     string ReasonZh);
 
+public sealed record PlannedSpiritDecrease(
+    int RowIndex,
+    string SkillTitle,
+    int CurrentCount,
+    Poe2Live.UiRect MinusButtonRect,
+    string ReasonZh);
+
 public sealed record PlannedSkillBarBinding(
     string TargetKey,
     Poe2Live.UiRect TargetSlotRect,
@@ -223,6 +230,8 @@ public static class SkillAliasCatalog
         // Supports (EN + TW + CN)
         new("swift_affliction_1", "Swift Affliction I", "support",
             ["Swift Affliction", "極速苦痛", "迅速折磨", "極速腐化", "极速苦痛", "极速腐化"], []),
+        new("fortress_1", "Fortress I", "support",
+            ["Fortress", "圓形陣地", "圆形阵地", "堡壘", "堡垒", "要塞", "壁壘", "壁垒"], []),
         new("chain_1", "Chain I", "support",
             ["Chain", "連鎖", "连锁"], []),
         new("rapid_attacks_1", "Rapid Attacks I", "support",
@@ -829,6 +838,43 @@ public static class CombatPrepPlanner
     /// Plans persistent minion Spirit <c>+</c> allocations in <c>UiRoot[50]</c> ordered by the build stage's
     /// <see cref="BuildStage.SpiritOrderDefault"/>. Returns empty if unused Spirit is below 20.
     /// </summary>
+    public static IReadOnlyList<PlannedSpiritDecrease> PlanSpiritReclaimFromMelee(
+        BuildProfile profile,
+        BuildStage stage,
+        Poe2Live.SkillsPanelUiInfo? skillsPanel)
+    {
+        var plan = new List<PlannedSpiritDecrease>();
+        if (skillsPanel is null || skillsPanel.Rows.Count == 0)
+            return plan;
+
+        var warriorSpec = profile.FindGem("skeletal_warrior");
+        var hasRangedOrCoreMinion = skillsPanel.Rows.Any(r =>
+            r.IsMinionRow
+            && !SkillAliasCatalog.NameMatchesSpec(r.Title, warriorSpec, "skeletal_warrior"));
+        if (!hasRangedOrCoreMinion)
+            return plan;
+
+        foreach (var row in skillsPanel.Rows)
+        {
+            if (!row.IsMinionRow || row.MinusButtonRect is not { IsValid: true })
+                continue;
+            if (!SkillAliasCatalog.NameMatchesSpec(row.Title, warriorSpec, "skeletal_warrior"))
+                continue;
+            // Rattling Sceptre grants free melee warriors (typically 2); click '-' whenever count > 2
+            // to reclaim ALL wasted Spirit from melee skeletons and funnel it into ranged Arsonists/Snipers!
+            if (row.MinionCount > 2)
+            {
+                plan.Add(new PlannedSpiritDecrease(
+                    row.RowIndex,
+                    row.Title,
+                    row.MinionCount,
+                    row.MinusButtonRect.Value,
+                    $"收回浪费在近战废物 \"{row.Title}\" (当前 {row.MinionCount}) 上的精魂，全部转给远程主力召唤物"));
+            }
+        }
+        return plan;
+    }
+
     public static IReadOnlyList<PlannedSpiritIncrease> PlanSpiritAllocation(
         BuildProfile profile,
         BuildStage stage,
@@ -843,16 +889,25 @@ public static class CombatPrepPlanner
             .ToList();
         if (minionRows.Count == 0) return plan;
 
+        var warriorSpec = profile.FindGem("skeletal_warrior");
+        var hasRangedOrCoreMinion = minionRows.Any(r =>
+            !SkillAliasCatalog.NameMatchesSpec(r.Title, warriorSpec, "skeletal_warrior"));
+
         var added = new HashSet<int>();
         int prio = 0;
 
-        // First follow stage SpiritOrderDefault priority
+        // First follow stage SpiritOrderDefault priority (strictly NEVER dump paid Spirit into melee Skeletal Warriors
+        // once any ranged/core persistent minion like Skeletal Arsonist / Sniper / Spectre is equipped!)
         foreach (var spiritId in stage.SpiritOrderDefault)
         {
+            if (hasRangedOrCoreMinion && string.Equals(spiritId, "skeletal_warrior", StringComparison.OrdinalIgnoreCase))
+                continue;
             var spec = profile.FindGem(spiritId);
             foreach (var row in minionRows)
             {
                 if (added.Contains(row.RowIndex)) continue;
+                if (hasRangedOrCoreMinion && SkillAliasCatalog.NameMatchesSpec(row.Title, warriorSpec, "skeletal_warrior"))
+                    continue;
                 if (!SkillAliasCatalog.NameMatchesSpec(row.Title, spec, spiritId)) continue;
                 added.Add(row.RowIndex);
                 plan.Add(new PlannedSpiritIncrease(
@@ -861,9 +916,11 @@ public static class CombatPrepPlanner
             }
         }
 
-        // Then any remaining persistent minion rows
+        // Then any remaining non-warrior persistent minion rows (never waste leftover Spirit on melee Skeletal Warriors!)
         foreach (var row in minionRows)
         {
+            if (hasRangedOrCoreMinion && SkillAliasCatalog.NameMatchesSpec(row.Title, warriorSpec, "skeletal_warrior"))
+                continue;
             if (!added.Add(row.RowIndex)) continue;
             plan.Add(new PlannedSpiritIncrease(
                 row.RowIndex, row.Title, row.MinionCount, row.PlusButtonRect!.Value, prio++,
@@ -1207,8 +1264,8 @@ public static class CombatPrepPlanner
                 Name = displayName,
                 Key = key,
                 Role = isDefaultBasic ? "clear" : role,
-                CooldownMs = isFlameWall ? 4500
-                    : isCommand ? 4000
+                CooldownMs = isFlameWall ? 3400
+                    : isCommand ? 4200
                     : isOffering ? 5500
                     : isEssenceDrain ? 3500
                     : isContagion ? 5000

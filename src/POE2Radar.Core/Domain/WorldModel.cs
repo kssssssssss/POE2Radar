@@ -604,7 +604,8 @@ public sealed class WorldModel
         "Cleave", "Sweep", "Swipe", "Smash", "Crush", "Charge", "Rush", "Lunge",
         "Leap", "Stomp", "Quake", "Tremor", "Cone", "Boulder", "Spike",
         "Vomit", "Bile", "Warning", "Indicator", "Danger",
-        "Guillotine", "Solstice", "Avalanche", "Purge", "Thorngrip", "BloodTele", "BlazingLance"
+        "Guillotine", "Solstice", "Avalanche", "Purge", "Thorngrip", "BloodTele", "BlazingLance",
+        "FlameWave", "Ghostflame"
     ];
 
     private static readonly string[] GroundEffectHazardKeywords =
@@ -615,7 +616,15 @@ public sealed class WorldModel
         "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood",
         "Water", "Frost", "Ice", "Crystal", "Spike", "Swirl", "Warning",
         "Rune", "Sigil", "Effects/", "Projectiles/", "Swollen", "Miller", "Bloat", "Putrid",
-        "Ghostflame", "BoneWall", "Icicle", "ColdGround", "Degen", "Toad", "Effigy"
+        "Ghostflame", "Icicle", "ColdGround", "Degen", "Toad", "Effigy"
+    ];
+
+    private static readonly string[] BossOrHeavyProjectileKeywords =
+    [
+        "Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball",
+        "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear",
+        "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing",
+        "Executioner", "Geonor", "IronCount", "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
@@ -729,8 +738,43 @@ public sealed class WorldModel
                 var hazard = existingHazards[i];
                 if (velocityTracker is not null && hazard.EntityId != 0)
                 {
+                    var isServerEffect = !string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase);
+                    var trackedAgeMs = velocityTracker.GetTrackedAgeMs(hazard.EntityId);
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
+
+                    // Live-verified on Draven (G1_8 blackboxes inc_20261226_222934 & 224634):
+                    // Permanent arena grave markers persist 15+s at moved=0. Treating them as 17-cell circles blocks the
+                    // whole arena, while ignoring them completely lets us stand at d=1.4 on top of a grave and eat -52 HP!
+                    // Keep a compact 2.6-cell keepout on >4.5s static ServerEffects (~5.4 cells w/ margin), while giving
+                    // fresh <=4.5s explosive runes their full 8.8-cell high-threat radius.
+                    if (isServerEffect && speed < 4f && trackedAgeMs > 4500)
+                    {
+                        result.Add(hazard with
+                        {
+                            Radius = 2.6f,
+                            ThreatWeight = 2.0f,
+                            TimeToImpactMs = 500f,
+                        });
+                        continue;
+                    }
+                    if (!string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.Contains("InvisibleProj", StringComparison.OrdinalIgnoreCase)
+                        && speed < 4f && trackedAgeMs > 2500)
+                        continue;
+
+                    if (isServerEffect && speed < 4f && trackedAgeMs >= 260)
+                    {
+                        result.Add(hazard with
+                        {
+                            Radius = MathF.Max(hazard.Radius, 8.8f),
+                            ThreatWeight = MathF.Max(hazard.ThreatWeight, 3.8f),
+                            TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 180f,
+                        });
+                        continue;
+                    }
+
                     if (speed >= 6f)
                     {
                         var velDir = vel / speed;
@@ -756,19 +800,30 @@ public sealed class WorldModel
                         var looksLikeProjectile = !string.IsNullOrEmpty(hazard.Metadata)
                             && ContainsAnyIgnoreCase(hazard.Metadata, ProjectileHazardKeywords);
                         var isBossOrHeavyProjectile = looksLikeProjectile
-                            && ContainsAnyIgnoreCase(hazard.Metadata, ["Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball", "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear"]);
+                            && ContainsAnyIgnoreCase(hazard.Metadata, BossOrHeavyProjectileKeywords);
                         var toPlayerLen = toPlayer.Length();
+                        var aimCosThreshold = isBossOrHeavyProjectile ? 0.64f : 0.72f;
+                        var perpDistToRay = toPlayerLen > 0.5f
+                            ? MathF.Abs(velDir.X * toPlayer.Y - velDir.Y * toPlayer.X)
+                            : 0f;
                         var headedTowardPlayer = projAlong > 0f && toPlayerLen > 0.5f
-                            && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= 0.72f;
+                            && Vector2.Dot(velDir, toPlayer / toPlayerLen) >= aimCosThreshold;
+                        // Also catch close side-grazing Boss projectiles (e.g. CleaveBalls at d=3.1 where cos < 0.64
+                        // yet perpendicular distance to flight line is <= 10 cells): previously these fell through to
+                        // Circle + shiftedGrid (+11.4 cells), teleporting past the player ("haz=clear(11)" -> -24HP death!).
+                        var closeBossCorridorThreat = isBossOrHeavyProjectile
+                            && toPlayerLen <= 22f
+                            && projAlong > -1.5f
+                            && perpDistToRay <= 6.0f;
 
-                        if (isBossOrHeavyProjectile && speed >= 12f && headedTowardPlayer)
+                        if (isBossOrHeavyProjectile && speed >= 12f && (headedTowardPlayer || closeBossCorridorThreat))
                         {
-                            // Proactive corridor ONLY for Boss/heavy projectiles actually aimed toward the player
+                            // Proactive corridor ONLY for Boss/heavy projectiles actually aimed toward or grazing the player
                             // (ignores the 7/8 shards in a 360-degree RustKing fan that are flying away from us!).
                             shape = HazardShapeKind.Line;
                             length = Math.Clamp(speed * 0.75f, 16f, 38f);
-                            radius = MathF.Max(MathF.Min(hazard.Radius, 6.0f), 4.8f);
-                            threatWeight = MathF.Max(hazard.ThreatWeight, 3.2f);
+                            radius = MathF.Max(MathF.Min(hazard.Radius, 5.2f), 4.4f);
+                            threatWeight = MathF.Max(hazard.ThreatWeight, 3.6f);
                         }
                         else if (looksLikeProjectile && speed >= 18f && headedTowardPlayer)
                         {
@@ -797,15 +852,27 @@ public sealed class WorldModel
                             ? hazard.Direction
                             : velDir;
 
+                        // CRITICAL (Draven CleaveBalls blackbox inc_20261226_223823): fast projectiles (~95 cells/s)
+                        // produce shiftLen = 11.4 cells. Shifting a Line's START origin forward by 11.4 cells teleports
+                        // the corridor PAST the player, leaving a 12-cell blind spot ("haz=clear(13)" while taking -116HP)!
+                        // For Line corridors, anchor Grid at hazard.Grid and add shiftLen to Length instead!
+                        // Never shift a Circle hazard PAST the player along its flight path (prevents fast projectiles
+                        // from teleporting 11+ cells behind the player and reading as safe).
+                        if (shape != HazardShapeKind.Line && projAlong > 0f && shiftLen > projAlong)
+                            shiftedGrid = hazard.Grid + velDir * projAlong;
+
+                        var finalGrid = shape == HazardShapeKind.Line ? hazard.Grid : shiftedGrid;
+                        var finalLength = shape == HazardShapeKind.Line ? (length + shiftLen) : length;
+
                         result.Add(hazard with
                         {
-                            Grid = shiftedGrid,
+                            Grid = finalGrid,
                             Radius = radius,
                             ThreatWeight = threatWeight,
-                            DistanceFromPlayer = Vector2.Distance(playerGrid, shiftedGrid),
+                            DistanceFromPlayer = Vector2.Distance(playerGrid, finalGrid),
                             Shape = shape,
                             Direction = direction,
-                            Length = length,
+                            Length = finalLength,
                             TimeToImpactMs = ttcMs,
                             Velocity = vel,
                         });
@@ -965,29 +1032,108 @@ public sealed class WorldModel
             }
         }
 
+        // Frame-1 Boss projectile proactive corridor (Draven CleaveBalls / Asinia SoulMortar):
+        // Fast ~95 cells/s Boss volleys arrive 75ms after spawning, BEFORE VelocityTracker gets a 2nd frame!
+        // On Frame 1 (Velocity ~ 0), infer outward trajectory from nearest Boss -> projectile and project a Line corridor immediately.
+        if (activeBosses is { Count: > 0 } && result.Count > 0)
+        {
+            for (var i = 0; i < result.Count; i++)
+            {
+                var h = result[i];
+                if (h.Shape != HazardShapeKind.Circle || h.Velocity.LengthSquared() >= 16f)
+                    continue;
+                if (string.IsNullOrEmpty(h.Metadata)
+                    || !ContainsAnyIgnoreCase(h.Metadata, ProjectileHazardKeywords)
+                    || !ContainsAnyIgnoreCase(h.Metadata, BossOrHeavyProjectileKeywords))
+                    continue;
+                var toPlayer = playerGrid - h.Grid;
+                var distToPlayer = toPlayer.Length();
+                if (distToPlayer < 0.5f || distToPlayer > 36f)
+                    continue;
+
+                var bestBoss = activeBosses[0];
+                var bestBossDist = Vector2.Distance(h.Grid, bestBoss.Grid);
+                for (var bIdx = 1; bIdx < activeBosses.Count; bIdx++)
+                {
+                    var bd = Vector2.Distance(h.Grid, activeBosses[bIdx].Grid);
+                    if (bd < bestBossDist)
+                    {
+                        bestBossDist = bd;
+                        bestBoss = activeBosses[bIdx];
+                    }
+                }
+                if (bestBossDist < 2.0f || bestBossDist > 34f)
+                    continue;
+
+                var outDir = Vector2.Normalize(h.Grid - bestBoss.Grid);
+                if (Vector2.Dot(outDir, toPlayer / distToPlayer) >= 0.52f)
+                {
+                    result[i] = h with
+                    {
+                        Shape = HazardShapeKind.Line,
+                        Direction = outDir,
+                        Length = 36f,
+                        Radius = MathF.Max(h.Radius, 4.8f),
+                        ThreatWeight = MathF.Max(h.ThreatWeight, 3.8f),
+                        TimeToImpactMs = h.TimeToImpactMs > 0f ? MathF.Min(h.TimeToImpactMs, 130f) : 130f,
+                    };
+                }
+            }
+        }
+
+        // Boss Apparitions (e.g. WifeMonsterApparition in Draven's arena / HusbandMonsterApparition in Asinia's):
+        // They teleport next to the player and unleash massive ~95 HP slams/cleaves without normal Boss Action flags!
+        if (activeBosses is { Count: > 0 })
+        {
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (e.IsFriendly || !e.IsAlive || string.IsNullOrEmpty(e.Metadata))
+                    continue;
+                if (!e.Metadata.Contains("Apparition", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var dApp = Vector2.Distance(e.Grid, playerGrid);
+                if (dApp > 24f)
+                    continue;
+                result.Add(new GroundHazard(
+                    EntityId: e.Id,
+                    Metadata: e.Metadata,
+                    ShortName: ExtractShortName(e.Metadata),
+                    Grid: e.Grid,
+                    Radius: 11.5f,
+                    ThreatWeight: 4.2f,
+                    DistanceFromPlayer: dApp,
+                    Shape: HazardShapeKind.Circle,
+                    Direction: Vector2.Zero,
+                    Length: 0f,
+                    HalfAngleRad: 0f,
+                    TimeToImpactMs: 150f,
+                    Velocity: Vector2.Zero,
+                    IsFromActorAction: true));
+            }
+        }
+
         // Generic Effect Instancing (Metadata/Effects/Effect, id >= 0xC0000000, reaction == 0, excluding PermanentEffect):
         // During active Boss fights, promote dynamic generic effects spawned in the close-range danger zone
         // or concurrent with a Boss cast into multi-shape (Line / Cone / Circle) evasion hazards.
+        // IMPORTANT: keep strict Boss causal link and realistic 9.5f circle radius so player's own Flame Wall /
+        // Gas Arrow / Contagion effects NEVER become 20-cell self-dodge zones that starve Boss DPS!
         if (activeBosses is { Count: > 0 })
         {
-            var hasApparitionMeteorBoss = false;
-            var hasLargeDelayedAoeBoss = false;
-            for (var bIdx = 0; bIdx < activeBosses.Count; bIdx++)
+            List<Vector2>? friendlyMinionPositions = null;
+            for (var fIdx = 0; fIdx < entities.Count; fIdx++)
             {
-                var bm = activeBosses[bIdx].Metadata ?? "";
-                if (bm.Contains("WifeMonster", StringComparison.OrdinalIgnoreCase)
-                    || bm.Contains("Apparition", StringComparison.OrdinalIgnoreCase))
+                var fe = entities[fIdx];
+                if (fe.IsFriendly
+                    && fe.Category != Poe2Live.EntityCategory.Player
+                    && fe.Grid.LengthSquared() >= 1f
+                    && !string.IsNullOrEmpty(fe.Metadata)
+                    && (fe.Metadata.Contains("PlayerSummoned", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Skeleton", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Minion", StringComparison.OrdinalIgnoreCase)))
                 {
-                    hasApparitionMeteorBoss = true;
-                    hasLargeDelayedAoeBoss = true;
-                }
-                else if (bm.Contains("HusbandMonster", StringComparison.OrdinalIgnoreCase)
-                    || bm.Contains("Executioner", StringComparison.OrdinalIgnoreCase)
-                    || bm.Contains("IronCount", StringComparison.OrdinalIgnoreCase)
-                    || bm.Contains("PutridWolf", StringComparison.OrdinalIgnoreCase)
-                    || bm.Contains("Geonor", StringComparison.OrdinalIgnoreCase))
-                {
-                    hasLargeDelayedAoeBoss = true;
+                    friendlyMinionPositions ??= new List<Vector2>(8);
+                    friendlyMinionPositions.Add(fe.Grid);
                 }
             }
 
@@ -1000,6 +1146,24 @@ public sealed class WorldModel
                     continue;
                 if (existingHazardIds is not null && existingHazardIds.Contains(e.Id))
                     continue;
+
+                // Live-verified in Draven blackbox: friendly SkeletonArcherPlayerSummoned spawns an attached
+                // Metadata/Effects/Effect with isFriendly=false at the exact same grid coordinate (dist=0)!
+                // Exclude dynamic effects co-located (<=1.2 cells) with friendly summoned minions ONLY (never Player!).
+                if (friendlyMinionPositions is not null)
+                {
+                    var onFriendly = false;
+                    for (var fp = 0; fp < friendlyMinionPositions.Count; fp++)
+                    {
+                        if (Vector2.DistanceSquared(e.Grid, friendlyMinionPositions[fp]) <= 1.44f) // 1.2 cells
+                        {
+                            onFriendly = true;
+                            break;
+                        }
+                    }
+                    if (onFriendly)
+                        continue;
+                }
 
                 var distToPlayer = Vector2.Distance(e.Grid, playerGrid);
                 var nearestBoss = activeBosses[0];
@@ -1019,28 +1183,35 @@ public sealed class WorldModel
                     { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
                 var effectVel = velocityTracker is not null ? velocityTracker.GetVelocity(e.Id) : Vector2.Zero;
                 var effectSpeed = effectVel.Length();
+                var effectAgeMs = velocityTracker is not null ? velocityTracker.GetTrackedAgeMs(e.Id) : 0;
+
+                // Permanent static arena props (e.g. Draven's 4 grave markers persisting 15+ seconds) are NOT
+                // impending delayed explosions; real Boss delayed AoEs (Asinia 1.95s, Draven 1.88s) expire <= 4.2s.
+                if (effectSpeed < 16f && effectAgeMs > 4500)
+                    continue;
+
                 var toPlayerFromEff = playerGrid - e.Grid;
                 var incomingFastProjectile = effectSpeed >= 16f
                     && distToPlayer <= 28f
                     && toPlayerFromEff.LengthSquared() > 1f
                     && Vector2.Dot(effectVel / effectSpeed, Vector2.Normalize(toPlayerFromEff)) >= 0.45f;
 
-                // IFF threat attribution gate (reduces FAR on friendly/minion/ambient Metadata/Effects/Effect):
-                // Require causal Boss attribution (Boss casting, within 22 cells of Boss, or fast incoming projectile)
-                // so player cast flashes, minion sparks, and footstep particles at dp<=6.5 while Boss is far & idle
-                // NEVER trigger self-dodge Space roll loops.
-                // Delayed ground detonations (e.g. WifeMonsterApparition Bone Ring / Meteor, Executioner / Geonor slams)
-                // linger on the floor 1-2s AFTER the Boss finishes its cast animation; keep tracking them until despawn.
                 var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
-                var directImpactZone = distToPlayer <= 6.5f && bossCausalLink;
+                // Live-verified on Asinia (G1_9): Boss-targeted delayed ground AoEs (1.95s Triple Ritual Circle,
+                // Lachlann/Geonor ground telegraphs) spawn directly on the player's feet (dist <= 5.5f) even when
+                // Boss.Action is null and distToBoss > 22f; player wand flashes spawn at dist >= 10.5f and < 250ms.
+                var targetedAtPlayerFeet = velocityTracker is not null
+                    && (bossCausalLink || effectAgeMs >= 260)
+                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, 6.0f);
+                var persistentDelayedAoE = velocityTracker is not null
+                    && effectAgeMs >= 350
+                    && effectAgeMs <= 4500
+                    && distToPlayer <= 11.0f;
+                var directImpactZone = (distToPlayer <= 6.5f && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
                 var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f;
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
-                var delayedArenaDetonation = hasLargeDelayedAoeBoss
-                    && distToPlayer >= 4.0f
-                    && distToPlayer <= 26f
-                    && minBossDist <= 68f;
-                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile && !delayedArenaDetonation)
+                if (!directImpactZone && !nearBossOrigin && !concurrentWithBossCast && !incomingFastProjectile)
                     continue;
 
                 var scale = Math.Clamp(e.Scale > 0.01f ? e.Scale : 1f, 0.8f, 2.5f);
@@ -1059,10 +1230,10 @@ public sealed class WorldModel
                     var shift = effectVel * (effLatencyMs / 1000f);
                     var shiftLen = shift.Length();
                     if (shiftLen > 12f)
-                        shift *= 12f / shiftLen;
-                    var origin = e.Grid + shift;
-                    var radius = MathF.Max(5.5f, 5.5f * scale);
-                    var length = Math.Clamp(effectSpeed * 0.65f, 14f, 34f);
+                        shiftLen = 12f;
+                    var origin = e.Grid;
+                    var radius = MathF.Max(4.6f, 4.6f * scale);
+                    var length = Math.Clamp(effectSpeed * 0.65f, 14f, 34f) + shiftLen;
                     var along = Vector2.Dot(velDir, playerGrid - e.Grid);
                     var lineTtc = along > 0f
                         ? MathF.Max(0f, ((along - radius) / effectSpeed) * 1000f - effLatencyMs)
@@ -1086,12 +1257,12 @@ public sealed class WorldModel
                     continue;
                 }
 
-                var circleRadius = hasApparitionMeteorBoss
-                    ? Math.Clamp(20.0f * scale, 19.0f, 25.0f)
-                    : (hasLargeDelayedAoeBoss
-                        ? Math.Clamp(14.5f * scale, 13.5f, 20.0f)
-                        : Math.Clamp(9.5f * scale, 8.5f, 16f));
-                var threatWeight = (anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f;
+                var circleRadius = Math.Clamp(8.0f * scale, 7.2f, 11.0f);
+                if (targetedAtPlayerFeet || persistentDelayedAoE)
+                    circleRadius = MathF.Max(circleRadius, 9.0f);
+                var threatWeight = (targetedAtPlayerFeet || persistentDelayedAoE)
+                    ? 4.4f
+                    : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f);
 
                 // If spawned along the vector between a casting Boss and the player beyond direct impact radius,
                 // project a forward Cone sweep from the Boss through the effect; otherwise treat as an impact Circle.
@@ -1156,7 +1327,8 @@ public sealed class WorldModel
         => e.Id >= Poe2.EntityList.DynamicEffectIdThreshold
         && e.Reaction == 0
         && e.Category == Poe2Live.EntityCategory.Other
-        && Poe2Live.IsDynamicGenericEffectMetadata(e.Metadata);
+        && (Poe2Live.IsDynamicGenericEffectMetadata(e.Metadata)
+            || string.Equals(e.Metadata, "Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase));
 
     private static float DistanceToRaySegment(Vector2 rel, Vector2 unitRayDir, float segLen)
     {
@@ -1202,16 +1374,17 @@ public sealed class WorldModel
         var meta = e.Metadata;
         if (string.IsNullOrEmpty(meta)) return false;
 
-        if (e.Category == Poe2Live.EntityCategory.Monster && !e.IsAlive)
+        if (e.Category == Poe2Live.EntityCategory.Monster && (!e.IsAlive || IsDestructibleWallMonster(e)))
             return false;
 
         if (ContainsAnyIgnoreCase(meta, BenignHazardExclusions) || ContainsBenignLight(meta))
             return false;
 
-        // Generic dynamic Metadata/Effects/Effect entities are evaluated with Boss-fight context
-        // (close-range danger zone or concurrent Boss cast) inside SynthesizeActionAndVelocityHazards
-        // so non-boss ambient hit sparks never cause false-positive evasion.
-        if (Poe2Live.IsDynamicGenericEffectMetadata(meta))
+        // Generic dynamic Metadata/Effects/Effect and Metadata/Effects/BeamEffect entities (e.g. graveyard
+        // sunbeams / ambient tethers in G1_6/G1_7/G1_9) are evaluated with Boss-fight context inside
+        // SynthesizeActionAndVelocityHazards so ambient decorations never repel navigation into loops!
+        if (Poe2Live.IsDynamicGenericEffectMetadata(meta)
+            || meta.Equals("Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase))
             return false;
 
         var isOther = e.Category == Poe2Live.EntityCategory.Other;
@@ -1226,17 +1399,24 @@ public sealed class WorldModel
             baseRadius = 7.2f;
             threatWeight = 3.2f;
         }
+        else if (isOther && meta.Contains("FireWake", StringComparison.OrdinalIgnoreCase))
+        {
+            // Compact real FireWake hitbox (4.2f; live blackbox hits occur at 2.3..5.6 cells, zero at >= 8)
+            // so paired with 2.6-2.8f boss margin we get ~7.0f total radius instead of an arena-filling 10.2f wall!
+            baseRadius = 4.2f;
+            threatWeight = 3.2f;
+        }
+        else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
+        {
+            var isBossOrHeavyProjectile = ContainsAnyIgnoreCase(meta, BossOrHeavyProjectileKeywords);
+            baseRadius = isBossOrHeavyProjectile ? 4.5f : 3.2f;
+            threatWeight = isBossOrHeavyProjectile ? 3.5f : 1.5f;
+        }
         else if ((isOther || isUntargetableObject || isUntargetableMonster || isVolatileMonster)
             && ContainsAnyIgnoreCase(meta, HighThreatHazardKeywords))
         {
             baseRadius = 11f;
             threatWeight = 3.0f;
-        }
-        else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
-        {
-            var isBossOrHeavyProjectile = ContainsAnyIgnoreCase(meta, ["Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball", "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear"]);
-            baseRadius = isBossOrHeavyProjectile ? 6.0f : 3.2f;
-            threatWeight = isBossOrHeavyProjectile ? 3.0f : 1.5f;
         }
         else if (isOther && meta.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase))
         {
@@ -1526,8 +1706,43 @@ public sealed class WorldModel
             _blacklist.Remove(expired[i]);
     }
 
+    public static bool IsDestructibleWallMonster(Poe2Live.EntityDot e)
+    {
+        if (e.Category != Poe2Live.EntityCategory.Monster || e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique)
+            return false;
+        if (!e.IsAlive || e.HpMax <= 0)
+            return false;
+        var meta = e.Metadata;
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("BoneWall", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BoneCage", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("PrisonWall", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("IceWall", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsNonCombatPropMonster(Poe2Live.EntityDot e)
+    {
+        if (e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique)
+            return false;
+        var meta = e.Metadata;
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("Arena_Blocker", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("ArenaBlocker", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Blocker_Visual", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BlockerVisual", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("WallAnimated", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("InvisibleWall", StringComparison.OrdinalIgnoreCase)
+            || (e.HpMax <= 0 && meta.Contains("Visual", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static bool IsHostileMonster(Poe2Live.EntityDot e)
-        => e.Category == Poe2Live.EntityCategory.Monster && e.IsAlive && !e.IsFriendly && e.IsTargetable;
+        => e.Category == Poe2Live.EntityCategory.Monster
+        && e.IsAlive
+        && !e.IsFriendly
+        && e.IsTargetable
+        && !IsNonCombatPropMonster(e);
 
     private static bool IsBossLike(Poe2Live.EntityDot e)
         => e.Category == Poe2Live.EntityCategory.Monster && (e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique);

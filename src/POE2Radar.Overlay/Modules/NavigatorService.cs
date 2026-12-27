@@ -482,16 +482,30 @@ public sealed class NavigatorService
                 && (destVec - _cachedDest).Length() <= CacheDestTolerance
                 && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs)
             {
-                // Monotonic Pure Pursuit progress search: scan forward from _cachedPathIdx so minor detours
-                // never snap tracking backward onto earlier waypoints.
+                // Monotonic Pure Pursuit progress search with strict arc-length cap (<= 75 cells) + walkable LOS
+                // so U-turns / cliff walls never snap _cachedPathIdx across a wall onto a far-future segment.
+                var rawPx = Math.Clamp((int)MathF.Round(snap.PlayerGrid.X), 0, terrain.Width - 1);
+                var rawPy = Math.Clamp((int)MathF.Round(snap.PlayerGrid.Y), 0, terrain.Height - 1);
+                var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
                 var searchStart = Math.Clamp(_cachedPathIdx, 0, cached.Count - 1);
-                var searchEnd = Math.Min(cached.Count - 1, searchStart + 40);
                 var nearestIdx = searchStart;
                 var nearestDist = float.MaxValue;
-                for (var i = searchStart; i <= searchEnd; i++)
+                var scannedArc = 0f;
+                for (var i = searchStart; i < cached.Count; i++)
                 {
                     var pt = cached[i];
+                    if (i > searchStart)
+                    {
+                        var prev = cached[i - 1];
+                        scannedArc += MathF.Sqrt((pt.X - prev.X) * (pt.X - prev.X) + (pt.Y - prev.Y) * (pt.Y - prev.Y));
+                        if (scannedArc > 75f)
+                            break;
+                    }
                     var d = (new NumVec2(pt.X, pt.Y) - snap.PlayerGrid).Length();
+                    if (d > CachePlayerDeviationTolerance)
+                        continue;
+                    if (!AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y))
+                        continue;
                     if (d < nearestDist)
                     {
                         nearestDist = d;

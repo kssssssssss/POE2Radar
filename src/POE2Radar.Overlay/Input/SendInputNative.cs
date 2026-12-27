@@ -573,6 +573,15 @@ internal static class SendInputNative
         }
     }
 
+    public static void MouseWheel(int delta)
+    {
+        const uint MOUSEEVENTF_WHEEL = 0x0800;
+        var inputs = new INPUT[1];
+        inputs[0].type = INPUT_MOUSE;
+        inputs[0].U.mi = new MOUSEINPUT { mouseData = unchecked((uint)delta), dwFlags = MOUSEEVENTF_WHEEL };
+        SendInput(1, inputs, Marshal.SizeOf<INPUT>());
+    }
+
     /// <summary>Release every key and mouse button currently tracked as held down.</summary>
     public static void ReleaseAll()
     {

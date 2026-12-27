@@ -834,7 +834,11 @@ public static partial class Poe2ItemTextParser
             return new VendorPurchaseDecision(false, baseDecision.TargetSlot, 0, baseDecision.ReasonZh, baseDecision.ReasonEn);
 
         var candStats = shopItem.Equipment.Stats;
-        var curEquip = (baseDecision.TargetSlot == EquipmentSlot.Ring2 ? equippedSecondary : equippedPrimary)?.Equipment;
+        var curEquip = baseDecision.TargetSlot == EquipmentSlot.Ring2
+            ? equippedSecondary?.Equipment
+            : (baseDecision.TargetSlot == EquipmentSlot.OffHand && equippedOffHandContext is not null
+                ? equippedOffHandContext.Equipment
+                : equippedPrimary?.Equipment);
         var curStats = curEquip?.Stats;
 
         var isMinionOrSpell = profile.ClassName.Equals("Witch", StringComparison.OrdinalIgnoreCase)
@@ -844,6 +848,10 @@ public static partial class Poe2ItemTextParser
                 || w.Contains("Sceptre", StringComparison.OrdinalIgnoreCase)
                 || w.Contains("Staff", StringComparison.OrdinalIgnoreCase));
 
+        var minionLevelGain = isMinionOrSpell
+            ? (candStats.MinionSkillLevels + candStats.AllSkillLevels)
+              - ((curStats?.MinionSkillLevels ?? 0) + (curStats?.AllSkillLevels ?? 0))
+            : 0;
         var candRelevantSkillLevels = isMinionOrSpell
             ? candStats.MinionSkillLevels + candStats.SpellSkillLevels + candStats.AllSkillLevels
             : candStats.ProjectileSkillLevels + candStats.AllSkillLevels;
@@ -869,19 +877,28 @@ public static partial class Poe2ItemTextParser
         if (!baseDecision.ShouldEquip && (baseDecision.ReasonEn.Contains("Quiver", StringComparison.OrdinalIgnoreCase) || baseDecision.ReasonEn.Contains("offhand", StringComparison.OrdinalIgnoreCase)))
             return new VendorPurchaseDecision(false, baseDecision.TargetSlot, 0, baseDecision.ReasonZh, baseDecision.ReasonEn);
 
-        var hasPremiumAffix = skillLevelGain >= 1
+        // User directive: +Max Spirit & +Minion Skill Levels on Sceptres/Amulets/Helms/Body are top priority!
+        var hasPremiumAffix = minionLevelGain >= 1
+            || skillLevelGain >= 1
             || (baseDecision.TargetSlot == EquipmentSlot.Boots && candStats.MovementSpeedPct >= 10.0 && msGain >= 5.0)
-            || (isMinionOrSpell && spiritGain >= 20);
+            || (isMinionOrSpell && spiritGain >= 10);
 
         var priorityScore = baseDecision.ScoreDelta
+            + Math.Max(0, minionLevelGain) * 140.0
             + skillLevelGain * 85.0
             + Math.Max(0.0, msGain) * 5.0
-            + Math.Max(0, spiritGain) * 1.2
+            + Math.Max(0, spiritGain) * 3.5
             + Math.Max(0.0, lifeGain) * 0.6
             + Math.Max(0.0, resGain) * 0.5;
 
         var emptySlotMagicOrBetter = curEquip is null
             && !string.Equals(shopItem.Rarity, "Normal", StringComparison.OrdinalIgnoreCase);
+        // Never leave jewellery/gear slots empty when we have plenty of gold (e.g. Ruby/Sapphire Ring +25% Res, Lapis Amulet)
+        var emptySlotFillableWithGold = curEquip is null
+            && baseDecision.ShouldEquip
+            && playerGold >= 150
+            && (baseDecision.ScoreDelta >= 5.0
+                || baseDecision.TargetSlot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 or EquipmentSlot.Amulet or EquipmentSlot.Belt);
         // Never fight bare-handed: if MainHand is completely empty, allow buying even a Normal build-matching weapon
         // (lower priority than Magic/Rare/Premium upgrades so vendor scan always picks the best Wand/Bow first).
         var emptyMainHandWeapon = curEquip is null
@@ -889,11 +906,11 @@ public static partial class Poe2ItemTextParser
             && baseDecision.ShouldEquip;
 
         var allowPremiumBuy = hasPremiumAffix && baseDecision.Verdict is SwapVerdict.Upgrade or SwapVerdict.Sidegrade;
-        if (allowPremiumBuy || emptyMainHandWeapon || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 14.0 || emptySlotMagicOrBetter)))
+        if (allowPremiumBuy || emptyMainHandWeapon || emptySlotFillableWithGold || (baseDecision.ShouldEquip && (baseDecision.ScoreDelta >= 14.0 || emptySlotMagicOrBetter)))
         {
             var tagZh = skillLevelGain >= 1 ? $"+{skillLevelGain} 技能等级"
                 : (msGain >= 5.0 && baseDecision.TargetSlot == EquipmentSlot.Boots ? $"+{candStats.MovementSpeedPct:F0}% 移动速度"
-                : (spiritGain >= 20 ? $"+{spiritGain} 精魂" : (emptyMainHandWeapon ? "补齐空主手武器" : $"评分 +{baseDecision.ScoreDelta:F1}")));
+                : (spiritGain >= 20 ? $"+{spiritGain} 精魂" : (emptyMainHandWeapon ? "补齐空主手武器" : (emptySlotFillableWithGold ? "补齐空装备栏" : $"评分 +{baseDecision.ScoreDelta:F1}"))));
             return new VendorPurchaseDecision(true, baseDecision.TargetSlot, priorityScore,
                 $"商店高价值提升 [{baseDecision.TargetSlot}] ({tagZh}): {shopItem.Name}",
                 $"Vendor upgrade [{baseDecision.TargetSlot}] ({tagZh}): {shopItem.Name}",
@@ -1447,7 +1464,12 @@ public static partial class Poe2ItemTextParser
 
         // Movement speed & Spirit
         if (ContainsAny(line, ["Movement Speed", "移動速度", "移动速度"])) { moveSpeed += val; return; }
-        if (ContainsAny(line, ["Spirit", "精魂"]) && !isPct) { spirit += (int)Math.Round(val); return; }
+        if (ContainsAny(line, ["Spirit", "精魂"]))
+        {
+            if (!isPct) spirit += (int)Math.Round(val);
+            else if (spirit <= 0) spirit += (int)Math.Round(val);
+            return;
+        }
 
         // Life / Mana / Regen
         if (ContainsAny(line, ["Life Regeneration", "Regenerate", "生命回復", "生命回复"]) && ContainsAny(line, ["Life", "生命"]))

@@ -53,7 +53,8 @@ public sealed record SimSkillSlot(
     bool IsEmpty = false,
     float MovementDistance = 0f,
     string EmptyOrBlockedReason = "",
-    string SkillCategory = "");
+    string SkillCategory = "",
+    string Element = "Physical");
 
 /// <summary>
 /// Scenario-owned persistent minion specification for opt-in minion combat simulation.
@@ -73,7 +74,8 @@ public sealed record SimMinionSpec(
     bool Enabled = true,
     bool Unlocked = true,
     string SourceItemId = "",
-    int MaxCap = 0);
+    int MaxCap = 0,
+    string Element = "Physical");
 
 /// <summary>
 /// Opt-in configuration for independent, lethal minion and Witch combo simulation.
@@ -187,7 +189,15 @@ public sealed record StrictHazardSpec(
     long DetonateAtMs,
     long FadeAtMs,
     int Damage,
-    bool TrackPlayerOnSpawn = false);
+    bool TrackPlayerOnSpawn = false,
+    string SkillTag = "",
+    string Element = "Physical",
+    int TickIntervalMs = 0,
+    long TrackUntilMs = -1,
+    float CullBelowHpPct = 0f,
+    float SlowMultiplier = 1f,
+    float? VisualScaleOverride = null,
+    bool DodgeIframeAvoidable = false);
 
 public sealed record StrictBossActionSpec(
     long TriggerAtMs,
@@ -203,7 +213,12 @@ public sealed record StrictBossActionSpec(
     bool AimAtPlayerOnStart = true,
     float FixedAngleRad = float.NaN,
     bool IsChargeDash = false,
-    float ChargeSpeed = 36f);
+    float ChargeSpeed = 36f,
+    string Element = "Physical",
+    float CullBelowHpPct = 0f,
+    bool ReverseDirection = false,
+    bool LeapToDest = false,
+    bool UnavoidableByIframe = false);
 
 public sealed record StrictHostileProjectileSpec(
     uint Id,
@@ -217,7 +232,9 @@ public sealed record StrictHostileProjectileSpec(
     bool AimAtPlayerOnSpawn = true,
     float FixedDirX = 1f,
     float FixedDirY = 0f,
-    float MaxRange = 80f);
+    float MaxRange = 80f,
+    string SkillTag = "",
+    string Element = "Physical");
 
 public sealed record StrictUnknownVisualSpec(
     uint EntityId,
@@ -249,7 +266,34 @@ public sealed record StrictEnemySpec(
     int StrafeReverseIntervalMs = 0,
     long TempMissingStartMs = -1,
     long TempMissingEndMs = -1,
-    IReadOnlyList<StrictBossActionSpec>? BossActions = null);
+    IReadOnlyList<StrictBossActionSpec>? BossActions = null,
+    int FireRes = 0,
+    int ColdRes = 0,
+    int LightningRes = 0,
+    int ChaosRes = 0,
+    int PhysicalMitPct = 0,
+    string MeleeElement = "Physical",
+    float MeleeRange = 7.5f);
+
+public readonly record struct BossArenaEnemyView(
+    uint Id,
+    string Metadata,
+    float X,
+    float Y,
+    int HpCur,
+    int HpMax,
+    bool IsBoss,
+    bool IsAlive,
+    bool IsTargetable,
+    bool HasActiveAction);
+
+public interface IBossArenaPhysicsHook
+{
+    void OnStep(BossArenaSimContext ctx, int dtMs);
+    void OnEnemyDamaged(BossArenaSimContext ctx, uint enemyId, int prevHp, ref int newHp);
+    void OnEnemyKilled(BossArenaSimContext ctx, uint enemyId, string metadata);
+    void OnPlayerDamaged(BossArenaSimContext ctx, string skillId, string element, int rawDmg, int mitigatedDmg, bool wasFatal);
+}
 
 public sealed record StrictScenarioConfig(
     string Name,
@@ -290,7 +334,14 @@ public sealed record StrictScenarioConfig(
     bool EnableMinionPhysics = false,
     MinionSimConfig? MinionConfig = null,
     IReadOnlyList<StrictHostileProjectileSpec>? HostileProjectiles = null,
-    IReadOnlyList<StrictUnknownVisualSpec>? UnknownVisuals = null);
+    IReadOnlyList<StrictUnknownVisualSpec>? UnknownVisuals = null,
+    int PlayerFireRes = 0,
+    int PlayerColdRes = 0,
+    int PlayerLightningRes = 0,
+    int PlayerChaosRes = 0,
+    int PlayerEsMax = 0,
+    IBossArenaPhysicsHook? BossArenaHook = null,
+    float PlayerWalkSpeedCellsPerSec = 20f);
 
 public sealed record StrictSimulationMetrics(
     string ScenarioName,
@@ -427,6 +478,14 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     private readonly List<TempMinionRuntime> _tempMinions = new();
     private int _playerHpMax;
     private int _playerManaMax;
+    private int _playerEsMax;
+    private int _esCur;
+    private long _lastPlayerDamageAtMs = -10_000;
+    private float _esRechargeAccum;
+    private float _activePlayerSlowMult = 1f;
+    private double _minPlayerHpPct = 100.0;
+    private int _dynamicBossActionSeq = 5000;
+    private readonly BossArenaSimContext? _arenaCtx;
     private int _playerLevelOverride;
     private int _minionUnitSeq;
     private int _corpsesNearby;
@@ -453,6 +512,9 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         _minionCfg = cfg.MinionConfig ?? new MinionSimConfig();
         _playerHpMax = cfg.PlayerHpMax;
         _playerManaMax = cfg.PlayerManaMax;
+        _playerEsMax = Math.Max(0, cfg.PlayerEsMax);
+        _esCur = _playerEsMax;
+        _arenaCtx = cfg.BossArenaHook is not null ? new BossArenaSimContext(this) : null;
         _playerLevelOverride = _minionPhysicsActive ? _minionCfg.PlayerLevel : 0;
         _clock = new VirtualClock(SimEpochUtc, AdvanceVirtualMs);
         _input = new StrictSimInput(this);
@@ -488,6 +550,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
 
     public bool IsPlayerDead { get { lock (_lock) return _playerDied; } }
     public int CurrentHp { get { lock (_lock) return _hpCur; } }
+    public int CurrentEs { get { lock (_lock) return _esCur; } }
+    public double MinPlayerHpPct { get { lock (_lock) return Math.Round(_minPlayerHpPct, 1); } }
     public NumVec2 PlayerPos { get { lock (_lock) return new NumVec2(_px, _py); } }
     public long VirtualElapsedMs { get { lock (_lock) return _virtualMs; } }
 
@@ -691,7 +755,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             dots.Add(new Poe2Live.EntityDot(
                 e.Spec.Id, (nint)(0x2000 + e.Spec.Id),
                 new NumVec2(e.X, e.Y), ToWorld(e.X, e.Y),
-                Poe2Live.EntityCategory.Monster, e.Spec.Metadata,
+                Poe2Live.EntityCategory.Monster, e.CurrentMetadata,
                 e.HpCur, e.Spec.HpMax, e.Spec.IsBoss, 0, e.Spec.Rarity, false,
                 e.Spec.IsBoss, e.IsTargetable,
                 Rotation: e.Rotation, Action: e.CurrentAction));
@@ -707,7 +771,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 new NumVec2(h.X, h.Y), ToWorld(h.X, h.Y),
                 Poe2Live.EntityCategory.Other, h.Spec.Metadata,
                 0, 0, false, 0, Poe2Live.Rarity.NonMonster, false,
-                false, false, false, false, Scale: Math.Max(0.5f, h.Spec.Radius / 10f)));
+                false, false, false, false, Scale: h.Spec.VisualScaleOverride ?? Math.Max(0.5f, h.Spec.Radius / 10f)));
         }
 
         for (int i = 0; i < _hostileProjectiles.Count; i++)
@@ -764,7 +828,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             PlayerWorld: ToWorld(_px, _py),
             PlayerName: playerName,
             PlayerLevel: playerLevel,
-            Vitals: new Poe2Live.Vitals(_hpCur, _playerHpMax, _manaCur, _playerManaMax, 0, 0),
+            Vitals: new Poe2Live.Vitals(_hpCur, _playerHpMax, _manaCur, _playerManaMax, _esCur, _playerEsMax),
             Entities: dots,
             Landmarks: Array.Empty<Poe2Live.Landmark>(),
             Terrain: _terrain,
@@ -930,6 +994,23 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         if (_manaCur < _playerManaMax && _virtualMs % 500 < dtMs)
             _manaCur = Math.Min(_playerManaMax, _manaCur + 2);
 
+        if (_playerEsMax > 0 && _esCur < _playerEsMax && (_virtualMs - _lastPlayerDamageAtMs) >= 3500)
+        {
+            _esRechargeAccum += _playerEsMax * 0.18f * dtSec;
+            if (_esRechargeAccum >= 1f)
+            {
+                var gain = (int)MathF.Floor(_esRechargeAccum);
+                _esRechargeAccum -= gain;
+                _esCur = Math.Min(_playerEsMax, _esCur + gain);
+            }
+        }
+
+        if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
+        {
+            _cfg.BossArenaHook.OnStep(_arenaCtx, dtMs);
+            if (_playerDied) return;
+        }
+
         // Update enemies (bidirectional strafing, stop/reverse patterns, chase attribution, lethal melee, boss actions)
         for (int i = 0; i < _enemies.Count; i++)
         {
@@ -1008,11 +1089,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
 
             bool inBossActionMovementLock = e.CurrentAction is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
 
-            if (!inBossActionMovementLock && e.Spec.MoveSpeed > 0f && e.IsTargetable)
+            var effMoveSpeed = e.Spec.MoveSpeed * e.MoveSpeedMultiplier;
+            var effMeleeRange = e.Spec.MeleeRange > 0.5f ? e.Spec.MeleeRange : MeleeContactRange;
+            if (!inBossActionMovementLock && effMoveSpeed > 0f && e.IsTargetable)
             {
-                if (distBefore > MeleeContactRange && distBefore < 80f)
+                if (distBefore > effMeleeRange && distBefore < 80f)
                 {
-                    var step = MathF.Min(distBefore - MeleeContactRange, e.Spec.MoveSpeed * dtSec);
+                    var step = MathF.Min(distBefore - effMeleeRange, effMoveSpeed * dtSec);
                     var nx = e.X + (dx / distBefore) * step;
                     var ny = e.Y + (dy / distBefore) * step;
                     if (IsWalkable(nx, ny))
@@ -1024,13 +1107,14 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                             _enemyChasedCloserCells += (distBefore - distAfter);
                     }
                 }
-                else if (distBefore <= MeleeContactRange)
+                else if (distBefore <= effMeleeRange)
                 {
                     e.MeleeAccumMs += dtMs;
                     if (e.MeleeAccumMs >= e.Spec.MeleeIntervalMs)
                     {
                         e.MeleeAccumMs -= e.Spec.MeleeIntervalMs;
-                        ApplyLethalDamageLocked((int)e.Spec.MeleeDamage, $"melee:{e.Spec.Metadata}@{_virtualMs}ms");
+                        var meleeTag = e.Spec.IsBoss ? "BossMelee" : $"AddMelee:{ExtractShortMeta(e.CurrentMetadata)}";
+                        ApplyElementalDamageToPlayerLocked((int)e.Spec.MeleeDamage, e.Spec.MeleeElement, $"melee:{e.CurrentMetadata}@{_virtualMs}ms", meleeTag);
                     }
                 }
             }
@@ -1051,7 +1135,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         if (_hostileProjectiles.Count > 0 && !_playerDied)
             StepHostileProjectilesLocked(dtSec);
 
-        // Update hazards (visible telegraph -> detonation settlement -> fade)
+        // Update hazards (visible telegraph -> tracking/detonation/degen ticks -> fade)
+        float slowestMult = 1f;
         for (int i = 0; i < _hazards.Count; i++)
         {
             var h = _hazards[i];
@@ -1063,16 +1148,60 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 RecordPreDeathLocked($"[{_virtualMs}ms] HAZARD_VISIBLE id={h.Spec.Id} ({h.X:F1},{h.Y:F1}) r={h.Spec.Radius} playerDist={h.PlayerDistAtVisible:F1}");
             }
 
+            if (h.VisibleRecorded && !h.Detonated && h.Spec.TrackUntilMs > h.Spec.VisibleAtMs && _virtualMs <= h.Spec.TrackUntilMs)
+            {
+                var tdx = _px - h.X;
+                var tdy = _py - h.Y;
+                var tDist = MathF.Sqrt(tdx * tdx + tdy * tdy);
+                if (tDist > 0.1f)
+                {
+                    var followStep = MathF.Min(tDist, 18f * dtSec);
+                    var nx = h.X + (tdx / tDist) * followStep;
+                    var ny = h.Y + (tdy / tDist) * followStep;
+                    if (IsWalkable(nx, ny)) { h.X = nx; h.Y = ny; }
+                }
+            }
+
+            if (h.Spec.SlowMultiplier < 1f && h.IsVisibleAt(_virtualMs) && _virtualMs >= h.Spec.DetonateAtMs)
+            {
+                var ds = MathF.Sqrt((_px - h.X) * (_px - h.X) + (_py - h.Y) * (_py - h.Y));
+                if (ds <= h.Spec.Radius && h.Spec.SlowMultiplier < slowestMult)
+                    slowestMult = h.Spec.SlowMultiplier;
+            }
+
+            if (h.Spec.TickIntervalMs > 0)
+            {
+                if (_virtualMs >= h.Spec.DetonateAtMs && _virtualMs < h.Spec.FadeAtMs)
+                {
+                    h.DegenTickAccumMs += dtMs;
+                    if (h.DegenTickAccumMs >= h.Spec.TickIntervalMs)
+                    {
+                        h.DegenTickAccumMs -= h.Spec.TickIntervalMs;
+                        var d = MathF.Sqrt((_px - h.X) * (_px - h.X) + (_py - h.Y) * (_py - h.Y));
+                        if (d <= h.Spec.Radius)
+                        {
+                            h.HitPlayer = true;
+                            var tag = !string.IsNullOrEmpty(h.Spec.SkillTag) ? h.Spec.SkillTag : ExtractShortMeta(h.Spec.Metadata);
+                            ApplyElementalDamageToPlayerLocked(h.Spec.Damage, h.Spec.Element, $"hazard_degen:{tag}#{h.Spec.Id}@{_virtualMs}ms", tag, h.Spec.CullBelowHpPct);
+                            if (_playerDied) { h.KilledPlayer = true; break; }
+                        }
+                    }
+                }
+                continue;
+            }
+
             if (!h.Detonated && _virtualMs >= h.Spec.DetonateAtMs)
             {
                 h.Detonated = true;
                 var d = MathF.Sqrt((_px - h.X) * (_px - h.X) + (_py - h.Y) * (_py - h.Y));
                 h.PlayerDistAtDetonate = d;
-                if (d <= h.Spec.Radius)
+                var iframeDodged = h.Spec.DodgeIframeAvoidable && _virtualMs <= _dodgeIframeUntilMs;
+                if (d <= h.Spec.Radius && !iframeDodged)
                 {
                     h.HitPlayer = true;
+                    var tag = !string.IsNullOrEmpty(h.Spec.SkillTag) ? h.Spec.SkillTag : ExtractShortMeta(h.Spec.Metadata);
                     RecordPreDeathLocked($"[{_virtualMs}ms] HAZARD_HIT id={h.Spec.Id} dist={d:F1}<=r={h.Spec.Radius} dmg={h.Spec.Damage}");
-                    ApplyLethalDamageLocked(h.Spec.Damage, $"hazard:{h.Spec.Metadata}#{h.Spec.Id}@{_virtualMs}ms");
+                    ApplyElementalDamageToPlayerLocked(h.Spec.Damage, h.Spec.Element, $"hazard:{tag}#{h.Spec.Id}@{_virtualMs}ms", tag, h.Spec.CullBelowHpPct);
                     if (_playerDied) h.KilledPlayer = true;
                 }
                 else
@@ -1086,6 +1215,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 }
             }
         }
+        _activePlayerSlowMult = slowestMult;
 
         if (_minionPhysicsActive && !_playerDied)
         {
@@ -1127,6 +1257,9 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     dir = new NumVec2(MathF.Cos(ang), MathF.Sin(ang));
                 }
 
+                if (act.ReverseDirection)
+                    dir = -dir;
+
                 actRt.LockedDir = dir;
                 actRt.LockedAngle = MathF.Atan2(dir.Y, dir.X);
                 e.Rotation = actRt.LockedAngle;
@@ -1135,7 +1268,15 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 var startShape = ResolveBossActionShape(act.ShapeHint);
                 if (startShape == HazardShapeKind.Circle)
                 {
-                    actRt.LockedDest = new NumVec2(_px, _py);
+                    if (act.ReverseDirection)
+                    {
+                        var offset = act.Range > 0.5f ? MathF.Min(act.Range, 12f) : 8f;
+                        actRt.LockedDest = actRt.LockedOrigin + dir * offset;
+                    }
+                    else
+                    {
+                        actRt.LockedDest = new NumVec2(_px, _py);
+                    }
                 }
                 else
                 {
@@ -1174,6 +1315,15 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
 
                 if (phase == Poe2Live.ActorActionPhase.Active)
                 {
+                    if (act.LeapToDest && !actRt.Leaped)
+                    {
+                        actRt.Leaped = true;
+                        if (TryFindWalkableNearLocked(actRt.LockedDest.X, actRt.LockedDest.Y, 6f, out var landPt))
+                        {
+                            e.X = landPt.X;
+                            e.Y = landPt.Y;
+                        }
+                    }
                     if (act.IsChargeDash)
                     {
                         var maxRange = act.Range > 0.5f ? act.Range : 36f;
@@ -1203,7 +1353,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
 
                         var hitbox = new GroundHazard(
                             EntityId: e.Spec.Id,
-                            Metadata: e.Spec.Metadata,
+                            Metadata: e.CurrentMetadata,
                             ShortName: act.SkillName,
                             Grid: hitboxGrid,
                             Radius: hitboxRadius,
@@ -1217,12 +1367,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                             Velocity: default,
                             IsFromActorAction: true);
 
-                        if (WorldModel.IsPointInsideHazard(new NumVec2(_px, _py), hitbox) && _virtualMs > _dodgeIframeUntilMs)
+                        var iframeAllowed = !act.UnavoidableByIframe && _virtualMs <= _dodgeIframeUntilMs;
+                        if (WorldModel.IsPointInsideHazard(new NumVec2(_px, _py), hitbox) && !iframeAllowed)
                         {
                             actRt.HitResolved = true;
                             _bossActionHazardsHit++;
                             RecordPreDeathLocked($"[{_virtualMs}ms] BOSS_ACTION_HIT skill={act.SkillName} shape={shape} dmg={act.Damage}");
-                            ApplyLethalDamageLocked(act.Damage, $"boss_action:{act.SkillName}@{_virtualMs}ms");
+                            ApplyElementalDamageToPlayerLocked(act.Damage, act.Element, $"boss_action:{act.SkillName}@{_virtualMs}ms", act.SkillName, act.CullBelowHpPct);
                             if (_playerDied) return;
                         }
                         else if (!act.IsChargeDash && elapsed >= act.StartupMs + act.ActiveMs * 0.5f)
@@ -1310,8 +1461,9 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             {
                 p.Active = false;
                 _hostileProjectilesHit++;
+                var projTag = !string.IsNullOrEmpty(p.Spec.SkillTag) ? p.Spec.SkillTag : ExtractShortMeta(p.Spec.Metadata);
                 RecordPreDeathLocked($"[{_virtualMs}ms] HOSTILE_PROJ_HIT id={p.Spec.Id} dist={segDist:F2}<=r={p.Spec.HitRadius:F1} dmg={p.Spec.Damage}");
-                ApplyLethalDamageLocked(p.Spec.Damage, $"hostile_proj:{p.Spec.Metadata}#{p.Spec.Id}@{_virtualMs}ms");
+                ApplyElementalDamageToPlayerLocked(p.Spec.Damage, p.Spec.Element, $"hostile_proj:{projTag}#{p.Spec.Id}@{_virtualMs}ms", projTag);
                 if (_playerDied) return;
                 continue;
             }
@@ -1374,7 +1526,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             {
                 _projectiles.RemoveAt(i);
                 RecordImpactOnEnemyLocked(p.ActionId, p.Key, p.AimSx, p.AimSy, p.AimGx, p.AimGy,
-                    p.IntendedTargetId, p.DecisionActionId, p.Delivery, p.Initiator, p.Damage, hit, bestErr);
+                    p.IntendedTargetId, p.DecisionActionId, p.Delivery, p.Initiator, p.Damage, hit, bestErr, p.Element);
                 continue;
             }
 
@@ -1422,13 +1574,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         }
 
         RecordImpactOnEnemyLocked(p.ActionId, p.Key, p.AimSx, p.AimSy, p.AimGx, p.AimGy,
-            p.IntendedTargetId, p.DecisionActionId, p.Delivery, p.Initiator, p.Damage, hit, hitErr);
+            p.IntendedTargetId, p.DecisionActionId, p.Delivery, p.Initiator, p.Damage, hit, hitErr, p.Element);
     }
 
     private void RecordImpactOnEnemyLocked(
         int actionId, string key, int sx, int sy, float aimGx, float aimGy,
         uint? intendedId, int decisionActionId, SimSkillDelivery delivery, string initiator, int damage,
-        EnemyRuntime hit, double hitErr)
+        EnemyRuntime hit, double hitErr, string element = "Physical")
     {
         if (!hit.IsTargetable)
         {
@@ -1439,8 +1591,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             return;
         }
 
-        bool wasAliveBeforeHit = hit.IsAlive;
-        hit.HpCur = Math.Max(0, hit.HpCur - damage);
+        var dealtBase = ApplyDamageToEnemyLocked(hit, damage, element);
         var bonusDmg = 0;
         var extraNote = "";
         if (_cfg.EnableComboPhysics || _minionPhysicsActive)
@@ -1469,9 +1620,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     foreach (var r in nearRods)
                     {
                         r.RemainingChains--;
-                        bonusDmg += 22;
+                        bonusDmg += ApplyDamageToEnemyLocked(hit, 22, "Lightning");
                     }
-                    hit.HpCur = Math.Max(0, hit.HpCur - bonusDmg);
                     _comboBonusDamage += bonusDmg;
                     extraNote = $"+rod_chain({nearRods.Count},+{bonusDmg})";
                 }
@@ -1501,8 +1651,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                         _synergyTriggersConfirmed++;
                         if (nearCrystal is not null) nearCrystal.Consumed = true;
                         if (isFrozen) hit.FrozenUntilMs = 0;
-                        bonusDmg = 55;
-                        hit.HpCur = Math.Max(0, hit.HpCur - bonusDmg);
+                        bonusDmg = ApplyDamageToEnemyLocked(hit, 55, "Cold");
                         _comboBonusDamage += bonusDmg;
                         extraNote = $"+crystal_shatter(dist={playerToHit:F1},+{bonusDmg})";
                     }
@@ -1526,12 +1675,12 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 {
                     _synergyOpportunities++;
                     _synergyTriggersConfirmed++;
-                    bonusDmg += 45;
-                    hit.HpCur = Math.Max(0, hit.HpCur - 45);
-                    _comboBonusDamage += 45;
+                    var spreadBonus = ApplyDamageToEnemyLocked(hit, 45, "Chaos");
+                    bonusDmg += spreadBonus;
+                    _comboBonusDamage += spreadBonus;
                     hit.EssenceDrainUntilMs = 0;
                     SpreadContagionDotLocked(hit);
-                    extraNote = "+contagion_ed_spread(+45)";
+                    extraNote = $"+contagion_ed_spread(+{spreadBonus})";
                 }
                 else
                 {
@@ -1544,12 +1693,12 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 {
                     _synergyOpportunities++;
                     _synergyTriggersConfirmed++;
-                    bonusDmg += 45;
-                    hit.HpCur = Math.Max(0, hit.HpCur - 45);
-                    _comboBonusDamage += 45;
+                    var spreadBonus = ApplyDamageToEnemyLocked(hit, 45, "Chaos");
+                    bonusDmg += spreadBonus;
+                    _comboBonusDamage += spreadBonus;
                     hit.ContagionUntilMs = 0;
                     SpreadContagionDotLocked(hit);
-                    extraNote = "+contagion_ed_spread(+45)";
+                    extraNote = $"+contagion_ed_spread(+{spreadBonus})";
                 }
                 else
                 {
@@ -1567,10 +1716,10 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     _synergyOpportunities++;
                     _synergyTriggersConfirmed++;
                     nearSpear.Consumed = true;
-                    bonusDmg += 65;
-                    hit.HpCur = Math.Max(0, hit.HpCur - 65);
-                    _comboBonusDamage += 65;
-                    extraNote = "+gas_spear_detonation(+65)";
+                    var det = ApplyDamageToEnemyLocked(hit, 65, "Fire");
+                    bonusDmg += det;
+                    _comboBonusDamage += det;
+                    extraNote = $"+gas_spear_detonation(+{det})";
                 }
                 else
                 {
@@ -1579,7 +1728,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     extraNote = "+gas_cloud_placed";
                 }
             }
-            else if (IsExplosiveSpearSkill(slotName))
+            else if (IsExplosiveSpearSkill(slotName) || IsFlameWallSkill(slotName))
             {
                 var nearGas = _comboAnchors.FirstOrDefault(a => a.Group == "witch_gas_cloud" && !a.Consumed
                     && MathF.Sqrt((a.X - hit.X) * (a.X - hit.X) + (a.Y - hit.Y) * (a.Y - hit.Y)) <= 10f);
@@ -1588,12 +1737,12 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     _synergyOpportunities++;
                     _synergyTriggersConfirmed++;
                     nearGas.Consumed = true;
-                    bonusDmg += 65;
-                    hit.HpCur = Math.Max(0, hit.HpCur - 65);
-                    _comboBonusDamage += 65;
-                    extraNote = "+gas_spear_detonation(+65)";
+                    var det = ApplyDamageToEnemyLocked(hit, 65, "Fire");
+                    bonusDmg += det;
+                    _comboBonusDamage += det;
+                    extraNote = $"+gas_fire_detonation(+{det})";
                 }
-                else
+                else if (IsExplosiveSpearSkill(slotName))
                 {
                     _synergySetupCasts++;
                     _comboAnchors.Add(new PhysicalComboAnchor("witch_explosive_spear", hit.X, hit.Y, _virtualMs + 3000, remainingChains: 1));
@@ -1602,10 +1751,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             }
         }
 
-        if (wasAliveBeforeHit && !hit.IsAlive)
-            _corpsesNearby++;
-
-        var totalDmg = damage + bonusDmg;
+        var totalDmg = dealtBase + bonusDmg;
         _playerDirectDamageDealt += totalDmg;
         var outcome = intendedId.HasValue && hit.Spec.Id != intendedId.Value
             ? StrictAttackOutcome.WrongTarget
@@ -1619,11 +1765,84 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             outcome == StrictAttackOutcome.WrongTarget ? $"intended={intendedId} hit={hit.Spec.Id}" : $"hit{extraNote}"));
     }
 
-    private void ApplyLethalDamageLocked(int dmg, string source)
+    private int ApplyDamageToEnemyLocked(EnemyRuntime target, int rawDamage, string element)
     {
-        if (_playerDied || dmg <= 0) return;
-        _hpCur = Math.Max(0, _hpCur - dmg);
-        RecordPreDeathLocked($"[{_virtualMs}ms] DAMAGE -{dmg} src={source} hp={_hpCur}/{_playerHpMax} pos=({_px:F1},{_py:F1})");
+        if (!target.IsAlive || rawDamage <= 0) return 0;
+        var resPct = element.ToLowerInvariant() switch
+        {
+            "fire" => target.Spec.FireRes,
+            "cold" => target.Spec.ColdRes,
+            "lightning" => target.Spec.LightningRes,
+            "chaos" => target.Spec.ChaosRes,
+            _ => target.Spec.PhysicalMitPct,
+        };
+        var effDmg = resPct == 0
+            ? rawDamage
+            : Math.Max(1, (int)MathF.Round(rawDamage * (100f - Math.Clamp(resPct, -50, 85)) / 100f));
+
+        int prevHp = target.HpCur;
+        int nextHp = Math.Max(0, prevHp - effDmg);
+        if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
+            _cfg.BossArenaHook.OnEnemyDamaged(_arenaCtx, target.Spec.Id, prevHp, ref nextHp);
+
+        target.HpCur = Math.Clamp(nextHp, 0, target.Spec.HpMax);
+        int actualDealt = Math.Max(0, prevHp - target.HpCur);
+        if (prevHp > 0 && !target.IsAlive)
+        {
+            _corpsesNearby++;
+            if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
+                _cfg.BossArenaHook.OnEnemyKilled(_arenaCtx, target.Spec.Id, target.CurrentMetadata);
+        }
+        return actualDealt;
+    }
+
+    private void ApplyElementalDamageToPlayerLocked(int rawDmg, string element, string source, string skillId, float cullBelowHpPct = 0f)
+    {
+        if (_playerDied || rawDmg <= 0) return;
+        var resPct = element.ToLowerInvariant() switch
+        {
+            "fire" => _cfg.PlayerFireRes,
+            "cold" => _cfg.PlayerColdRes,
+            "lightning" => _cfg.PlayerLightningRes,
+            "chaos" => _cfg.PlayerChaosRes,
+            _ => 0,
+        };
+        var mitigated = resPct == 0
+            ? rawDmg
+            : Math.Max(1, (int)MathF.Round(rawDmg * (100f - Math.Clamp(resPct, -60, 75)) / 100f));
+
+        _lastPlayerDamageAtMs = _virtualMs;
+        int rem = mitigated;
+        if (_esCur > 0)
+        {
+            var isChaos = element.Equals("chaos", StringComparison.OrdinalIgnoreCase);
+            var esCost = isChaos ? rem * 2 : rem;
+            if (_esCur >= esCost)
+            {
+                _esCur -= esCost;
+                rem = 0;
+            }
+            else
+            {
+                var absorbed = isChaos ? _esCur / 2 : _esCur;
+                _esCur = 0;
+                rem = Math.Max(0, rem - absorbed);
+            }
+        }
+
+        if (rem > 0)
+            _hpCur = Math.Max(0, _hpCur - rem);
+
+        if (cullBelowHpPct > 0f && _hpCur > 0 && (_hpCur * 100f / Math.Max(1, _playerHpMax)) <= cullBelowHpPct)
+        {
+            _hpCur = 0;
+            source += ":CULLED";
+        }
+
+        var hpPct = _hpCur * 100.0 / Math.Max(1, _playerHpMax);
+        if (hpPct < _minPlayerHpPct) _minPlayerHpPct = hpPct;
+
+        RecordPreDeathLocked($"[{_virtualMs}ms] DAMAGE -{mitigated}({element},raw={rawDmg}) src={source} hp={_hpCur}/{_playerHpMax} es={_esCur}/{_playerEsMax} pos=({_px:F1},{_py:F1})");
         if (_hpCur == 0)
         {
             _playerDied = true;
@@ -1631,7 +1850,12 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             _firstFatalEvent = source;
             RecordPreDeathLocked($"[{_virtualMs}ms] PLAYER_DIED fatal={source}");
         }
+        if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
+            _cfg.BossArenaHook.OnPlayerDamaged(_arenaCtx, skillId, element, rawDmg, mitigated, _playerDied);
     }
+
+    private void ApplyLethalDamageLocked(int dmg, string source)
+        => ApplyElementalDamageToPlayerLocked(dmg, "Physical", source, ExtractShortMeta(source));
 
     private void RecordPreDeathLocked(string line)
     {
@@ -1787,7 +2011,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         var pt = CameraProjection.ScreenToGridApprox(sx, sy, _px, _py, 0, cam, _cfg.WindowX, _cfg.WindowY, _cfg.WindowWidth, _cfg.WindowHeight);
         if (pt is not { } p) return;
 
-        var maxDist = WalkSpeedCellsPerSec * Math.Clamp(holdMs, 40, 600) / 1000f;
+        var walkSpeed = _cfg.PlayerWalkSpeedCellsPerSec > 0.5f ? _cfg.PlayerWalkSpeedCellsPerSec : WalkSpeedCellsPerSec;
+        var maxDist = walkSpeed * _activePlayerSlowMult * Math.Clamp(holdMs, 40, 600) / 1000f;
         var (movedDist, wasUnexpectedCloseIn) = MovePlayerAndAttributeLocked((float)p.GridX, (float)p.GridY, maxDist, initiator, checkUnexpectedCloseIn: true);
         if (movedDist >= 0.5f && !wasUnexpectedCloseIn)
             MarkEffectiveActionLocked();
@@ -1964,7 +2189,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             var dirY = dy / len;
             _projectiles.Add(new PendingProjectile(
                 _actionSeq, decisionId, key, sx, sy, aimGx, aimGy, intended, slot.Delivery, initiator,
-                _px, _py, dirX, dirY, MathF.Max(10f, slot.ProjectileSpeed), slot.HitRadius, slot.Range, slot.Damage, 0));
+                _px, _py, dirX, dirY, MathF.Max(10f, slot.ProjectileSpeed), slot.HitRadius, slot.Range, slot.Damage, 0, slot.Element));
             return;
         }
 
@@ -1983,7 +2208,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             {
                 _projectiles.Add(new PendingProjectile(
                     _actionSeq, decisionId, key, sx, sy, aimGx, aimGy, intended, slot.Delivery, initiator,
-                    aimGx, aimGy, 0, 0, slot.ProjectileSpeed, slot.HitRadius, slot.Range, slot.Damage, _virtualMs + delayMs));
+                    aimGx, aimGy, 0, 0, slot.ProjectileSpeed, slot.HitRadius, slot.Range, slot.Damage, _virtualMs + delayMs, slot.Element));
             }
             else
             {
@@ -2027,7 +2252,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             return;
         }
 
-        RecordImpactOnEnemyLocked(actionId, key, sx, sy, aimGx, aimGy, intendedId, decisionActionId, slot.Delivery, initiator, slot.Damage, hit, hitErr);
+        RecordImpactOnEnemyLocked(actionId, key, sx, sy, aimGx, aimGy, intendedId, decisionActionId, slot.Delivery, initiator, slot.Damage, hit, hitErr, slot.Element);
     }
 
     private bool IsSegmentWalkableLocked(float x0, float y0, float x1, float y1)
@@ -2308,7 +2533,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     }
                     hasEngageableEnemy = true;
                     StepSingleMinionAttackLocked(u, target, g.Spec.AttackRange, g.Spec.AttackIntervalMs,
-                        (int)MathF.Round(g.Spec.DamagePerHit * dmgMult), g.Spec.SkillId, dtMs, dtSec);
+                        (int)MathF.Round(g.Spec.DamagePerHit * dmgMult), g.Spec.SkillId, g.Spec.Element, dtMs, dtSec);
                 }
             }
 
@@ -2323,8 +2548,9 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     continue;
                 }
                 hasEngageableEnemy = true;
+                var tElem = t.SkillId.Contains("raging", StringComparison.OrdinalIgnoreCase) ? "Fire" : "Physical";
                 StepSingleMinionAttackLocked(t, target, t.AttackRange, t.AttackIntervalMs,
-                    (int)MathF.Round(t.DamagePerHit * dmgMult), t.SkillId, dtMs, dtSec);
+                    (int)MathF.Round(t.DamagePerHit * dmgMult), t.SkillId, tElem, dtMs, dtSec);
             }
 
             // 4. Enemy cleave attacks that can kill player minions (minion death != player death!)
@@ -2404,7 +2630,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     }
 
     private void StepSingleMinionAttackLocked(
-        IMinionCombatUnit u, EnemyRuntime target, float range, int intervalMs, int damage, string skillId, int dtMs, float dtSec)
+        IMinionCombatUnit u, EnemyRuntime target, float range, int intervalMs, int damage, string skillId, string element, int dtMs, float dtSec)
     {
         var dx = target.X - u.X;
         var dy = target.Y - u.Y;
@@ -2424,15 +2650,14 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             {
                 u.AttackAccumMs -= safeInterval;
                 bool wasAlive = target.IsAlive;
-                target.HpCur = Math.Max(0, target.HpCur - damage);
-                _minionDamageDealt += damage;
+                var dealt = ApplyDamageToEnemyLocked(target, damage, element);
+                _minionDamageDealt += dealt;
                 _minionAttackCount++;
                 u.LastAttackAtMs = _virtualMs;
-                if (!_firstEffectiveDamageMs.HasValue)
+                if (!_firstEffectiveDamageMs.HasValue && dealt > 0)
                     _firstEffectiveDamageMs = _virtualMs;
                 if (wasAlive && !target.IsAlive)
                 {
-                    _corpsesNearby++;
                     RecordPreDeathLocked($"[{_virtualMs}ms] MINION_KILL skill={skillId} target={target.Spec.Id}");
                 }
             }
@@ -2701,7 +2926,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             return false;
         }
 
-        if (IsExplosiveSpearSkill(slotName))
+        if (IsExplosiveSpearSkill(slotName) || IsFlameWallSkill(slotName))
         {
             var nearGas = _comboAnchors.FirstOrDefault(a => a.Group == "witch_gas_cloud" && !a.Consumed
                 && MathF.Sqrt((a.X - aimGx) * (a.X - aimGx) + (a.Y - aimGy) * (a.Y - aimGy)) <= 10f);
@@ -2710,8 +2935,11 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 nearGas.Consumed = true;
                 return TriggerGasSpearDetonationAreaLocked(actionId, decisionActionId, key, sx, sy, aimGx, aimGy, intendedId, delivery, initiator);
             }
-            _synergySetupCasts++;
-            _comboAnchors.Add(new PhysicalComboAnchor("witch_explosive_spear", aimGx, aimGy, _virtualMs + 3000, remainingChains: 1));
+            if (IsExplosiveSpearSkill(slotName))
+            {
+                _synergySetupCasts++;
+                _comboAnchors.Add(new PhysicalComboAnchor("witch_explosive_spear", aimGx, aimGy, _virtualMs + 3000, remainingChains: 1));
+            }
             return false;
         }
 
@@ -2787,6 +3015,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     internal static bool IsContagionSkill(string name) => NormalizeSkillToken(name).Contains("contagion", StringComparison.Ordinal);
     internal static bool IsEssenceDrainSkill(string name) => NormalizeSkillToken(name).Contains("essencedrain", StringComparison.Ordinal);
     internal static bool IsExplosiveSpearSkill(string name) => NormalizeSkillToken(name).Contains("explosivespear", StringComparison.Ordinal);
+    internal static bool IsFlameWallSkill(string name) => NormalizeSkillToken(name).Contains("flamewall", StringComparison.Ordinal);
     internal static bool IsGasArrowSkill(string name)
     {
         var norm = NormalizeSkillToken(name);
@@ -2850,12 +3079,139 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         public bool Engaged { get; set; }
     }
 
+    private static string ExtractShortMeta(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta)) return "unknown";
+        var slash = meta.LastIndexOf('/');
+        var name = slash >= 0 ? meta[(slash + 1)..] : meta;
+        var at = name.IndexOf('@');
+        return at >= 0 ? name[..at] : name;
+    }
+
+    internal bool TryFindWalkableNearLocked(float x, float y, float maxRadius, out NumVec2 found)
+    {
+        if (IsWalkable(x, y))
+        {
+            found = new NumVec2(x, y);
+            return true;
+        }
+        for (float r = 1.5f; r <= maxRadius; r += 1.5f)
+        {
+            for (int a = 0; a < 16; a++)
+            {
+                var ang = a * (MathF.PI * 2f / 16f);
+                var nx = x + MathF.Cos(ang) * r;
+                var ny = y + MathF.Sin(ang) * r;
+                if (IsWalkable(nx, ny))
+                {
+                    found = new NumVec2(nx, ny);
+                    return true;
+                }
+            }
+        }
+        found = new NumVec2(_px, _py);
+        return false;
+    }
+
+    internal BossArenaEnemyView[] GetEnemiesLocked()
+    {
+        var arr = new BossArenaEnemyView[_enemies.Count];
+        for (int i = 0; i < _enemies.Count; i++)
+        {
+            var e = _enemies[i];
+            arr[i] = new BossArenaEnemyView(
+                e.Spec.Id, e.CurrentMetadata, e.X, e.Y, e.HpCur, e.Spec.HpMax,
+                e.Spec.IsBoss, e.IsAlive, e.IsTargetable,
+                e.CurrentAction is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active });
+        }
+        return arr;
+    }
+
+    internal BossArenaEnemyView? GetEnemyLocked(uint id)
+    {
+        for (int i = 0; i < _enemies.Count; i++)
+        {
+            var e = _enemies[i];
+            if (e.Spec.Id != id) continue;
+            return new BossArenaEnemyView(
+                e.Spec.Id, e.CurrentMetadata, e.X, e.Y, e.HpCur, e.Spec.HpMax,
+                e.Spec.IsBoss, e.IsAlive, e.IsTargetable,
+                e.CurrentAction is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active });
+        }
+        return null;
+    }
+
+    internal void EnqueueBossActionLocked(uint enemyId, StrictBossActionSpec action)
+    {
+        var e = _enemies.FirstOrDefault(x => x.Spec.Id == enemyId);
+        if (e is null || !e.IsAlive) return;
+        e.Actions.Add(new BossActionRuntime(action, ++_dynamicBossActionSeq));
+    }
+
+    internal void SpawnHazardLocked(StrictHazardSpec hazard) => _hazards.Add(new HazardRuntime(hazard));
+
+    internal void SpawnHostileProjectileLocked(StrictHostileProjectileSpec proj) => _hostileProjectiles.Add(new HostileProjectileRuntime(proj));
+
+    internal void SpawnEnemyLocked(StrictEnemySpec enemy) => _enemies.Add(new EnemyRuntime(enemy));
+
+    internal void TeleportEnemyLocked(uint enemyId, float x, float y)
+    {
+        var e = _enemies.FirstOrDefault(x0 => x0.Spec.Id == enemyId);
+        if (e is null || !e.IsAlive) return;
+        if (TryFindWalkableNearLocked(x, y, 8f, out var pt))
+        {
+            e.X = pt.X;
+            e.Y = pt.Y;
+        }
+    }
+
+    internal void SetEnemyPhaseStateLocked(uint enemyId, string? newMetadata, int? healToHp, bool? isTargetable, float? moveSpeedMultiplier)
+    {
+        var e = _enemies.FirstOrDefault(x0 => x0.Spec.Id == enemyId);
+        if (e is null) return;
+        if (!string.IsNullOrWhiteSpace(newMetadata)) e.CurrentMetadata = newMetadata;
+        if (healToHp.HasValue) e.HpCur = Math.Clamp(healToHp.Value, 1, e.Spec.HpMax);
+        if (isTargetable.HasValue) e.IsTargetable = isTargetable.Value;
+        if (moveSpeedMultiplier.HasValue) e.MoveSpeedMultiplier = MathF.Max(0f, moveSpeedMultiplier.Value);
+    }
+
+    internal void KillEnemySilentlyLocked(uint enemyId)
+    {
+        var e = _enemies.FirstOrDefault(x0 => x0.Spec.Id == enemyId);
+        if (e is null) return;
+        e.HpCur = 0;
+        e.IsTargetable = false;
+        e.CurrentAction = null;
+    }
+
+    internal void ApplyHookSkillDamageLocked(int rawDamage, string element, string skillId, float cullBelowHpPct, bool unavoidableByIframe)
+    {
+        if (!unavoidableByIframe && _virtualMs <= _dodgeIframeUntilMs) return;
+        ApplyElementalDamageToPlayerLocked(rawDamage, element, $"boss_skill:{skillId}@{_virtualMs}ms", skillId, cullBelowHpPct);
+    }
+
+    internal void GrantLifeFlaskChargeLocked(int delta)
+        => _lifeFlaskCharges = Math.Clamp(_lifeFlaskCharges + delta, 0, 8);
+
+    internal long VirtualMsLocked => _virtualMs;
+    internal NumVec2 PlayerPosLocked => new(_px, _py);
+    internal int PlayerHpCurLocked => _hpCur;
+    internal int PlayerHpMaxLocked => _playerHpMax;
+    internal int PlayerEsCurLocked => _esCur;
+    internal int PlayerEsMaxLocked => _playerEsMax;
+    internal bool PlayerDeadLocked => _playerDied;
+    internal bool InDodgeIframeLocked => _virtualMs <= _dodgeIframeUntilMs;
+    internal int GridWidthLocked => _cfg.GridWidth;
+    internal int GridHeightLocked => _cfg.GridHeight;
+    internal bool IsWalkableLocked(float x, float y) => IsWalkable(x, y);
+
     private sealed class BossActionRuntime(StrictBossActionSpec spec, int skillId)
     {
         public StrictBossActionSpec Spec { get; } = spec;
         public int SkillId { get; } = skillId;
         public bool Started { get; set; }
         public bool HitResolved { get; set; }
+        public bool Leaped { get; set; }
         public NumVec2 LockedOrigin { get; set; }
         public NumVec2 LockedDir { get; set; }
         public float LockedAngle { get; set; } = float.NaN;
@@ -2878,6 +3234,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     private sealed class EnemyRuntime(StrictEnemySpec spec)
     {
         public StrictEnemySpec Spec { get; } = spec;
+        public string CurrentMetadata { get; set; } = spec.Metadata;
+        public float MoveSpeedMultiplier { get; set; } = 1f;
         public float X { get; set; } = spec.X;
         public float Y { get; set; } = spec.Y;
         public int HpCur { get; set; } = spec.HpMax;
@@ -2918,6 +3276,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         public bool Detonated { get; set; }
         public bool HitPlayer { get; set; }
         public bool KilledPlayer { get; set; }
+        public int DegenTickAccumMs { get; set; }
         public long? FirstDodgeAtMs { get; set; }
         public float PlayerDistAtVisible { get; set; }
         public float PlayerDistAtDetonate { get; set; }
@@ -2927,7 +3286,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     private sealed class PendingProjectile(
         int actionId, int decisionActionId, string key, int aimSx, int aimSy, float aimGx, float aimGy,
         uint? intendedTargetId, SimSkillDelivery delivery, string initiator,
-        float curX, float curY, float dirX, float dirY, float speed, float hitRadius, float maxRange, int damage, long arriveAtMs)
+        float curX, float curY, float dirX, float dirY, float speed, float hitRadius, float maxRange, int damage, long arriveAtMs, string element = "Physical")
     {
         public int ActionId { get; } = actionId;
         public int DecisionActionId { get; } = decisionActionId;
@@ -2948,6 +3307,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         public float MaxRange { get; } = maxRange;
         public int Damage { get; } = damage;
         public long ArriveAtMs { get; } = arriveAtMs;
+        public string Element { get; } = element;
         public float Traveled { get; set; }
     }
 
@@ -2985,4 +3345,42 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         }
         public void ReleaseAll() { }
     }
+}
+
+/// <summary>
+/// Locked physics bridge exposed to <see cref="IBossArenaPhysicsHook"/> during
+/// <see cref="StrictCombatSimulator"/> fixed-step updates.
+/// </summary>
+public sealed class BossArenaSimContext
+{
+    private readonly StrictCombatSimulator _sim;
+
+    internal BossArenaSimContext(StrictCombatSimulator sim) => _sim = sim;
+
+    public long VirtualMs => _sim.VirtualMsLocked;
+    public NumVec2 PlayerPos => _sim.PlayerPosLocked;
+    public int PlayerHpCur => _sim.PlayerHpCurLocked;
+    public int PlayerHpMax => _sim.PlayerHpMaxLocked;
+    public int PlayerEsCur => _sim.PlayerEsCurLocked;
+    public int PlayerEsMax => _sim.PlayerEsMaxLocked;
+    public bool PlayerDead => _sim.PlayerDeadLocked;
+    public bool InDodgeIframe => _sim.InDodgeIframeLocked;
+    public int GridWidth => _sim.GridWidthLocked;
+    public int GridHeight => _sim.GridHeightLocked;
+    public bool IsWalkable(float x, float y) => _sim.IsWalkableLocked(x, y);
+    public bool TryFindWalkableNear(float x, float y, float maxRadius, out NumVec2 found)
+        => _sim.TryFindWalkableNearLocked(x, y, maxRadius, out found);
+    public IReadOnlyList<BossArenaEnemyView> GetEnemies() => _sim.GetEnemiesLocked();
+    public BossArenaEnemyView? GetEnemy(uint id) => _sim.GetEnemyLocked(id);
+    public void EnqueueBossAction(uint enemyId, StrictBossActionSpec action) => _sim.EnqueueBossActionLocked(enemyId, action);
+    public void SpawnHazard(StrictHazardSpec hazard) => _sim.SpawnHazardLocked(hazard);
+    public void SpawnHostileProjectile(StrictHostileProjectileSpec proj) => _sim.SpawnHostileProjectileLocked(proj);
+    public void SpawnEnemy(StrictEnemySpec enemy) => _sim.SpawnEnemyLocked(enemy);
+    public void TeleportEnemy(uint enemyId, float x, float y) => _sim.TeleportEnemyLocked(enemyId, x, y);
+    public void SetEnemyPhaseState(uint enemyId, string? newMetadata = null, int? healToHp = null, bool? isTargetable = null, float? moveSpeedMultiplier = null)
+        => _sim.SetEnemyPhaseStateLocked(enemyId, newMetadata, healToHp, isTargetable, moveSpeedMultiplier);
+    public void KillEnemySilently(uint enemyId) => _sim.KillEnemySilentlyLocked(enemyId);
+    public void ApplySkillDamageToPlayer(int rawDamage, string element, string skillId, float cullBelowHpPct = 0f, bool unavoidableByIframe = false)
+        => _sim.ApplyHookSkillDamageLocked(rawDamage, element, skillId, cullBelowHpPct, unavoidableByIframe);
+    public void GrantLifeFlaskCharge(int delta = 1) => _sim.GrantLifeFlaskChargeLocked(delta);
 }

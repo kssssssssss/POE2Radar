@@ -28,6 +28,7 @@ public sealed class LootApi
     private int _totalPickedCount;
     private int _consecutiveFullBagRejects;
     private bool _inventoryFullLatched;
+    private HashSet<string>? _lastObservedEmptyEquipSlots;
 
     internal LootApi(
         ScriptHostContext ctx,
@@ -462,6 +463,17 @@ public sealed class LootApi
         bool onlyPickupable)
     {
         var s = _ctx.Snap();
+        if (s.InventoryUi?.EquipmentSlots is { Count: > 0 } eqSlots
+            && eqSlots.Values.Any(v => v.IsOccupied))
+        {
+            var empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in eqSlots)
+            {
+                if (!kv.Value.IsOccupied)
+                    empty.Add(kv.Key);
+            }
+            _lastObservedEmptyEquipSlots = empty;
+        }
         var list = new List<LootCandidate>();
         var preferredWeapons = _getPreferredWeapons();
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -474,7 +486,7 @@ public sealed class LootApi
             for (int i = 0; i < labels.Count; i++)
             {
                 var lb = labels[i];
-                var cls = LootClassifier.Classify(lb.Metadata, lb.Text, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons);
+                var cls = LootClassifier.Classify(lb.Metadata, lb.Text, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
                 if (onlyPickupable && !cls.ShouldPickup) continue;
 
                 var scale = winH / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
@@ -504,7 +516,7 @@ public sealed class LootApi
             var dist = (e.Grid - s.PlayerGrid).Length();
             if (dist > maxDist) continue;
 
-            var cls = LootClassifier.Classify(e.Metadata, "", pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons);
+            var cls = LootClassifier.Classify(e.Metadata, "", pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
             if (onlyPickupable && !cls.ShouldPickup) continue;
 
             var key = $"ent:{e.Id}";

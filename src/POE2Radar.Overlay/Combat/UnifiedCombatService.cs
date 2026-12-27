@@ -53,7 +53,12 @@ public sealed record CombatEncounterResult(
     int HazardsDodgeFailedHit = 0,
     int HazardsDodgeUnconfirmed = 0,
     int WhiffPunishAttacks = 0,
-    int StutterStepsExecuted = 0);
+    int StutterStepsExecuted = 0,
+    int TotalUndodgedHits = 0,
+    int TotalDamageTaken = 0,
+    int LifeFlasksUsed = 0,
+    double? FirstEmptyLifeFlaskSec = null,
+    string UndodgedHitsSummary = "");
 
 internal sealed class PendingActionEvidence
 {
@@ -177,6 +182,8 @@ public sealed class CombatSessionState
     internal uint LastRollEscapeHazardId { get; set; }
     internal DateTime LastRollEscapeUtc { get; set; } = DateTime.MinValue;
     internal NumVec2? LastRollEscapeOriginGrid { get; set; }
+    internal DateTime LastKiteRollUtc { get; set; } = DateTime.MinValue;
+    internal NumVec2? LastKiteRollOriginGrid { get; set; }
     internal NumVec2? LastWalkEscapeOriginGrid { get; set; }
     internal DateTime LastWalkEscapeUtc { get; set; } = DateTime.MinValue;
     internal int ConsecutiveStalledWalkEscapes { get; set; }
@@ -187,6 +194,80 @@ public sealed class CombatSessionState
     internal NumVec2? LastApproachOriginGrid { get; set; }
     internal float LastApproachTargetDist { get; set; } = float.PositiveInfinity;
     internal int ConsecutiveStalledApproaches { get; set; }
+    internal uint ZeroDamageTargetId { get; set; }
+    internal int ZeroDamageStartHp { get; set; }
+    internal int ZeroDamageAttacks { get; set; }
+    internal DateTime ZeroDamageFirstUtc { get; set; } = DateTime.MinValue;
+    private readonly Dictionary<uint, DateTime> _sessionBlacklistedTargets = new();
+    private readonly Dictionary<string, (int Hits, int TotalDamage)> _undodgedSkillHits = new(StringComparer.OrdinalIgnoreCase);
+    internal DateTime EncounterStartUtc { get; set; } = DateTime.MinValue;
+    internal int LastHitTrackingPlayerHp { get; set; } = -1;
+    internal int EncounterTotalUndodgedHits { get; set; }
+    internal int EncounterTotalDamageTaken { get; set; }
+    internal int EncounterLifeFlasksUsed { get; set; }
+    internal double? EncounterFirstEmptyLifeFlaskSec { get; set; }
+
+    public void ResetEncounterHitTelemetry(int initialHp, DateTime startedUtc)
+    {
+        lock (_undodgedSkillHits)
+            _undodgedSkillHits.Clear();
+        EncounterStartUtc = startedUtc;
+        LastHitTrackingPlayerHp = initialHp;
+        EncounterTotalUndodgedHits = 0;
+        EncounterTotalDamageTaken = 0;
+        EncounterLifeFlasksUsed = 0;
+        EncounterFirstEmptyLifeFlaskSec = null;
+    }
+
+    public void RecordUndodgedHit(string sourceLabel, int damageHp)
+    {
+        if (damageHp <= 0) return;
+        var key = string.IsNullOrWhiteSpace(sourceLabel) ? "Unknown" : sourceLabel;
+        EncounterTotalUndodgedHits++;
+        EncounterTotalDamageTaken += damageHp;
+        lock (_undodgedSkillHits)
+        {
+            _undodgedSkillHits.TryGetValue(key, out var cur);
+            _undodgedSkillHits[key] = (cur.Hits + 1, cur.TotalDamage + damageHp);
+        }
+    }
+
+    public string FormatUndodgedHitsSummary(int topN = 6)
+    {
+        lock (_undodgedSkillHits)
+        {
+            if (_undodgedSkillHits.Count == 0)
+                return "无受击 (完美无伤)";
+            return string.Join(" | ", _undodgedSkillHits
+                .OrderByDescending(kv => kv.Value.TotalDamage)
+                .ThenByDescending(kv => kv.Value.Hits)
+                .Take(Math.Max(1, topN))
+                .Select(kv => $"{kv.Key} x{kv.Value.Hits} (-{kv.Value.TotalDamage}HP)"));
+        }
+    }
+
+    public void BlacklistTarget(uint entityId, DateTime untilUtc)
+    {
+        if (entityId == 0) return;
+        lock (_sessionBlacklistedTargets)
+            _sessionBlacklistedTargets[entityId] = untilUtc;
+    }
+
+    public bool IsTargetBlacklisted(uint entityId, DateTime nowUtc)
+    {
+        if (entityId == 0) return false;
+        lock (_sessionBlacklistedTargets)
+        {
+            if (!_sessionBlacklistedTargets.TryGetValue(entityId, out var until))
+                return false;
+            if (nowUtc >= until)
+            {
+                _sessionBlacklistedTargets.Remove(entityId);
+                return false;
+            }
+            return true;
+        }
+    }
     public IReadOnlyList<string> UnknownVisualTelemetryEvents => _unknownVisualTelemetry;
     public int UnknownVisualTelemetryCount => _unknownVisualTelemetry.Count;
 
@@ -393,6 +474,12 @@ public sealed class CombatSessionState
         LastApproachOriginGrid = null;
         LastApproachTargetDist = float.PositiveInfinity;
         ConsecutiveStalledApproaches = 0;
+        ZeroDamageTargetId = 0;
+        ZeroDamageStartHp = 0;
+        ZeroDamageAttacks = 0;
+        ZeroDamageFirstUtc = DateTime.MinValue;
+        lock (_sessionBlacklistedTargets)
+            _sessionBlacklistedTargets.Clear();
         _unknownVisualTelemetry.Clear();
         _unknownVisualTelemetryLastMs.Clear();
     }
@@ -1187,7 +1274,9 @@ public sealed class UnifiedCombatService
         var hostileScanRadius = spec.IsBossEncounter
             ? MathF.Max(spec.EngageRadius, 52f)
             : MathF.Max(spec.EngageRadius + 16f, 64f);
-        var hostileMonsters = world.FindHostileMonsters(hostileScanRadius);
+        var hostileMonsters = world.FindHostileMonsters(hostileScanRadius)
+            .Where(m => !session.IsTargetBlacklisted(m.Id, now))
+            .ToList();
         var monsterCoords = hostileMonsters.Select(m => m.Grid).ToArray();
         var wideHostiles = spec.IsBossEncounter ? world.FindHostileMonsters(135f) : Array.Empty<Poe2Live.EntityDot>();
         var keepoutPoints = ExtractKeepoutPoints(snap, 55f);
@@ -1233,6 +1322,22 @@ public sealed class UnifiedCombatService
         var hazardState = inHazard ? $"in_hazard:{triggerHazard.ShortName}#{triggerHazard.EntityId}" : $"clear({hazards.Count})";
         if (prediction != null) hazardState += $":eta={prediction.EtaMs}ms";
 
+        // ── TELEMETRY: Per-skill Undodged Hit Attribution (diagnose exact skills draining flasks!) ──
+        var nearbyBoneWalls = hostileMonsters
+            .Where(m => m.IsTargetable && WorldModel.IsDestructibleWallMonster(m) && (m.Grid - snap.PlayerGrid).Length() <= 20f)
+            .ToList();
+        var enclosedByBoneCage = IsEnclosedByDestructibleWalls(snap.PlayerGrid, nearbyBoneWalls, out _);
+        if (!isTown && playerHpCur > 0)
+        {
+            if (session.LastHitTrackingPlayerHp > 0 && playerHpCur <= session.LastHitTrackingPlayerHp - 3)
+            {
+                var dmg = session.LastHitTrackingPlayerHp - playerHpCur;
+                var hitSource = AttributeUndodgedHitSource(snap.PlayerGrid, hazards, hostileMonsters, enclosedByBoneCage);
+                session.RecordUndodgedHit(hitSource, dmg);
+            }
+            session.LastHitTrackingPlayerHp = playerHpCur;
+        }
+
         // ── BUCKET 1: SURVIVAL / SMART FLASK ──
         if (!dryRun && !disableAutoFlask && !isTown)
         {
@@ -1248,7 +1353,11 @@ public sealed class UnifiedCombatService
                 {
                     session.ConsecutiveEmptyLifeFlaskUses++;
                     if (session.ConsecutiveEmptyLifeFlaskUses >= 2)
+                    {
                         session.EmptyLifeFlaskUntilUtc = now.AddSeconds(6);
+                        if (session.EncounterFirstEmptyLifeFlaskSec is null && session.EncounterStartUtc != DateTime.MinValue)
+                            session.EncounterFirstEmptyLifeFlaskSec = Math.Round((now - session.EncounterStartUtc).TotalSeconds, 1);
+                    }
                     session.LastLifeFlaskCheckUtc = DateTime.MinValue;
                 }
             }
@@ -1289,6 +1398,7 @@ public sealed class UnifiedCombatService
                     {
                         if (isLifeFlask)
                         {
+                            session.EncounterLifeFlasksUsed++;
                             session.LastLifeFlaskCheckUtc = now;
                             session.LastLifeFlaskHpBefore = playerHpCur;
                         }
@@ -1343,15 +1453,60 @@ public sealed class UnifiedCombatService
                 .ToArray()
             : Array.Empty<NumVec2>();
 
+        // ── BUCKET 1.5: DESTRUCTIBLE CAGE / BONE PRISON BREAKOUT (MUST run before Bucket 2!) ──
+        // Live-verified on Asinia (G1_9): 28 WifeMonsterBoneWall (29 HP) segments physically enclose the player.
+        // Rolling/walking into an unbroken solid wall stalls for 3.7s and eats Draven Apparition CleaveBalls (-56HP)
+        // + Ritual Meteor (-36HP)! Pop ONE wall segment away from Boss/Hazard (~0.4s) to punch a >=52deg doorway,
+        // then Bucket 2 immediately rolls cleanly out through the gap on the very next tick!
+        if (enclosedByBoneCage && nearbyBoneWalls.Count >= 5 && !isTown)
+        {
+            var threatOrigin = inHazard
+                ? triggerHazard.Grid
+                : (bossAnchorGrid ?? snap.PlayerGrid);
+            var desiredOutDir = snap.PlayerGrid - threatOrigin;
+            if (desiredOutDir.LengthSquared() < 1e-4f)
+                desiredOutDir = new NumVec2(1f, 0f);
+            else
+                desiredOutDir = NumVec2.Normalize(desiredOutDir);
+
+            var breakWall = nearbyBoneWalls
+                .OrderByDescending(w =>
+                {
+                    var d = w.Grid - snap.PlayerGrid;
+                    var len = MathF.Max(0.5f, d.Length());
+                    var align = NumVec2.Dot(d / len, desiredOutDir);
+                    return align * 10f - len * 0.35f;
+                })
+                .First();
+
+            var (wx, wy) = NavigatorService.ComputeSafeScreenPoint(snap, breakWall.Grid.X, breakWall.Grid.Y);
+            var breakActId = ++session.ActionSeq;
+            var breakIntent = new StrictActionIntent(breakActId, breakWall.Id, "RMB", null, "bone_cage_breakout", "break_destructible_cage");
+            var breakRes = DispatchClickAtomic(arbiter, InputPriority.HazardDodge, wx, wy, MouseButton.Right, 75,
+                breakIntent, intentSink, ensureFocused, dryRun, $"bone_cage_breakout:{ExtractShortName(breakWall.Metadata)}", ct, breakActId);
+            candidates.Add(new CombatCandidateRecord("CageBreakout", CombatDecisionKind.Attack, "RMB", ExtractShortName(breakWall.Metadata), "bone_cage_breakout", breakRes.Accepted, breakRes.Accepted ? "" : breakRes.Reason));
+            if (breakRes.Accepted)
+            {
+                return Finish(true, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, "RMB",
+                    $"bone_cage_breakout:{ExtractShortName(breakWall.Metadata)}#{breakWall.Id}", "bone_cage_breakout",
+                    breakWall.Id, ExtractShortName(breakWall.Metadata), (breakWall.Grid - snap.PlayerGrid).Length(),
+                    breakRes, hazardState, sleepMs: 65, castAccepted: true);
+            }
+        }
+
         // ── BUCKET 2: HAZARD EVASION (per-hazard dedup + roll-in-flight guard + closed-loop confirmation!) ──
+        var effRollCooldownMs = IsOfflineSimulator(runtime)
+            ? Math.Max(600, profile.Evasion.DodgeRollCooldownMs)
+            : Math.Clamp(profile.Evasion.DodgeRollCooldownMs, 200, 420);
         var canRoll = session.LastHazardDodgeUtc == DateTime.MinValue
-            || (now - session.LastHazardDodgeUtc).TotalMilliseconds >= Math.Max(200, profile.Evasion.DodgeRollCooldownMs);
+            || (now - session.LastHazardDodgeUtc).TotalMilliseconds >= effRollCooldownMs;
 
         var rollDispSinceOrigin = session.LastRollEscapeOriginGrid is { } rOrigin
             ? NumVec2.Distance(snap.PlayerGrid, rOrigin)
             : float.MaxValue;
         var rollStillInFlight = rollDispSinceOrigin < 5.0f;
-        var suppressPostRollWalk = inHazard
+        var suppressPostRollWalk = !IsOfflineSimulator(runtime)
+            && inHazard
             && !canRoll
             && rollStillInFlight
             && triggerHazard.EntityId != 0
@@ -1392,7 +1547,8 @@ public sealed class UnifiedCombatService
                 profile.Range, evasionPolicy, canRoll, checkRollLanding: checkForecastLanding,
                 keepoutPoints: keepoutPoints, bossAnchorPos: bossAnchorGrid,
                 forceRollEscalation: session.ConsecutiveStalledWalkEscapes >= 1,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                preferredOrbitSign: session.OrbitSign);
 
             if ((escape.Kind == PositioningMoveKind.NoSafeEscape
                     || (session.ConsecutiveStalledWalkEscapes >= 2 && escape.Kind == PositioningMoveKind.WalkKite))
@@ -1599,7 +1755,7 @@ public sealed class UnifiedCombatService
                 session.TrackedTargetName = ExtractShortName(foundBoss.Metadata);
                 session.LastKnownBossGrid = foundBoss.Grid;
                 bossAnchorGrid = foundBoss.Grid;
-                bossStrat = BossStrategyRegistry.Match(foundBoss.Metadata, snap.AreaCode);
+                bossStrat = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(foundBoss.Metadata, snap.AreaCode);
             }
         }
 
@@ -1618,7 +1774,10 @@ public sealed class UnifiedCombatService
                 // Execute phase (Boss <= 22% HP): only switch to adds that are melee body-blocking (<= 9 cells)
                 var maxAddPriorityRadius = bossHpRatio <= 0.22f ? 9f : (bossDistNow <= 60f ? 20f : 12f);
                 var closeAdd = hostileMonsters
-                    .Where(m => m.Id != be.Id && (m.Grid - snap.PlayerGrid).Length() <= maxAddPriorityRadius && m.IsTargetable)
+                    .Where(m => m.Id != be.Id
+                        && !WorldModel.IsDestructibleWallMonster(m)
+                        && (m.Grid - snap.PlayerGrid).Length() <= maxAddPriorityRadius
+                        && m.IsTargetable)
                     .OrderBy(m => (m.Grid - snap.PlayerGrid).Length())
                     .FirstOrDefault();
                 if (closeAdd.Id != 0)
@@ -1675,18 +1834,24 @@ public sealed class UnifiedCombatService
         var primaryName = ExtractShortName(primary.Metadata);
         var maxUsableSkillRange = ResolveMaxUsableOffensiveSkillRange(profile, observedBar, session, now);
         var primaryIsBossLike = primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique;
-        var effMinRange = spec.OverrideMinRange ?? MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
+        var isOfflineSim = IsOfflineSimulator(runtime);
+        var baseMinRange = !isOfflineSim && bossStrat is not null && isRangedArchetype && bossStrat.PreferredMinRange >= 20f
+            ? MathF.Min(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+            : MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
+        var effMinRange = spec.OverrideMinRange ?? baseMinRange;
         if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
-            effMinRange = MathF.Max(effMinRange, primaryIsBossLike ? 26f : 15f);
+            effMinRange = MathF.Max(effMinRange, primaryIsBossLike ? (isOfflineSim ? 26f : 20f) : 14f);
         if (spec.IsBossEncounter && !primaryIsBossLike && !spec.OverrideMinRange.HasValue)
-            effMinRange = MathF.Min(effMinRange, 15f);
+            effMinRange = MathF.Min(effMinRange, 14f);
         if (isRangedArchetype
             && primaryIsBossLike
             && primary.Action is null
             && !spec.OverrideMinRange.HasValue
             && maxUsableSkillRange >= 34f)
         {
-            effMinRange = MathF.Max(effMinRange, bossStrat is { PreferredMaxRange: <= 42f } ? bossStrat.PreferredMinRange : 26f);
+            effMinRange = MathF.Max(effMinRange, isOfflineSim
+                ? (bossStrat is { PreferredMaxRange: <= 42f } ? bossStrat.PreferredMinRange : 26f)
+                : (bossStrat is { PreferredMaxRange: <= 44f } ? bossStrat.PreferredMinRange : 22f));
         }
         var profileMax = profile.Range.PreferredMaxRange > 0 ? profile.Range.PreferredMaxRange : 46f;
         var bossMax = bossStrat?.PreferredMaxRange ?? 48f;
@@ -1721,7 +1886,7 @@ public sealed class UnifiedCombatService
         var bossCloseInRoll = isRangedArchetype
             && (primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique)
             && canRoll
-            && (primaryDist < 13.5f || (primaryDist < 16.8f && bossClosingSpeed >= 4.0f));
+            && (primaryDist < 15.0f || (primaryDist < 19.0f && bossClosingSpeed >= 3.5f));
         var emergencyKiteRollAllowed = (hpPct < effKiteHp && primaryDist < 15.5f) || bossCloseInRoll;
 
         var kitePlan = TacticalPositioningEngine.PlanRangedKite(
@@ -1893,7 +2058,12 @@ public sealed class UnifiedCombatService
                 {
                     session.LastKiteUtc = now;
                     TrackMoveCommandForWatchdog(session, snap, now, breakout.TargetGrid);
-                    if (isRoll) session.LastHazardDodgeUtc = now;
+                    if (isRoll)
+                    {
+                        session.LastHazardDodgeUtc = now;
+                        session.LastKiteRollUtc = now;
+                        session.LastKiteRollOriginGrid = snap.PlayerGrid;
+                    }
                     session.OrbitSign = -session.OrbitSign;
                     return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
                         isRoll ? "Space" : "LMB",
@@ -1902,10 +2072,29 @@ public sealed class UnifiedCombatService
             }
         }
 
+        // Never cancel an in-flight kite_roll / corner_breakout_roll at 90ms to stand still casting in Boss melee range!
+        var meleeDangerDist = isRangedArchetype && spec.IsBossEncounter ? MathF.Min(effMinRange * 0.72f, 18.5f) : 0f;
+        var kiteRollInFlight = !IsOfflineSimulator(runtime)
+            && meleeDangerDist > 0f
+            && primaryDist < meleeDangerDist
+            && session.LastKiteRollUtc != DateTime.MinValue
+            && (now - session.LastKiteRollUtc).TotalMilliseconds < 240
+            && session.LastKiteRollOriginGrid is { } krOrig
+            && NumVec2.Distance(snap.PlayerGrid, krOrig) < 5.0f;
+        if (kiteRollInFlight)
+        {
+            candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, "", primaryName, "kite_roll_in_flight_wait", false, "roll_in_flight"));
+            return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress, "",
+                "kite_roll_in_flight_wait", "kite_roll_in_flight", primary.Id, primaryName, primaryDist, null, hazardState, sleepMs: 25);
+        }
+
         var criticallyCloseRanged = isRangedArchetype && spec.IsBossEncounter && primaryDist < effMinRange * 0.72f;
-        var effKiteCooldownMs = criticallyCloseRanged
-            ? Math.Min(380, Math.Max(260, effRangePolicy.KiteCooldownMs))
-            : Math.Max(400, effRangePolicy.KiteCooldownMs);
+        var inBossMeleeDanger = meleeDangerDist > 0f && primaryDist < meleeDangerDist;
+        var effKiteCooldownMs = inBossMeleeDanger
+            ? 120
+            : (criticallyCloseRanged
+                ? Math.Min(320, Math.Max(200, effRangePolicy.KiteCooldownMs))
+                : Math.Max(400, effRangePolicy.KiteCooldownMs));
         var kiteWalkHoldMs = criticallyCloseRanged ? 240 : (isMinionSummoner ? 185 : 130);
         var suppressKiteForWhiffPunish = bossInRecovery
             && hpPct >= effKiteHp
@@ -1948,7 +2137,12 @@ public sealed class UnifiedCombatService
             {
                 session.LastKiteUtc = now;
                 TrackMoveCommandForWatchdog(session, snap, now, kitePlan.TargetGrid);
-                if (kitePlan.Kind == PositioningMoveKind.RollEscape) session.LastHazardDodgeUtc = now;
+                if (kitePlan.Kind == PositioningMoveKind.RollEscape)
+                {
+                    session.LastHazardDodgeUtc = now;
+                    session.LastKiteRollUtc = now;
+                    session.LastKiteRollOriginGrid = snap.PlayerGrid;
+                }
                 if (session.TickSeq % 3 == 0 || IsNearTerrainWall(snap.Terrain, kitePlan.TargetGrid))
                     session.OrbitSign = -session.OrbitSign;
                 return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
@@ -1988,9 +2182,37 @@ public sealed class UnifiedCombatService
             {
                 session.LosSideSign = -session.LosSideSign;
                 candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.RepositionForLos, "", primaryName, "no_los_reposition", false, losPlan.Reason));
-                if (spec.AllowChase)
+                if (spec.AllowChase && session.ConsecutiveStalledApproaches < 2)
                 {
                     losUnblockNeedsApproach = true;
+                }
+                else if (spec.AllowChase && !isOfflineSim && session.ConsecutiveStalledApproaches >= 2)
+                {
+                    // Pillar/tombstone stall breaker (live blackbox inc_20261226_214129): never freeze clicking
+                    // a blocked pillar for 1.1s during Boss fights! Pause LOS chase for 1.6s and orbit tangentially.
+                    session.LosRepositionCooldownUntilUtc = now.AddMilliseconds(1600);
+                    session.ConsecutiveStalledApproaches = 0;
+                    var orbStall = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    session.OrbitSign = -session.OrbitSign;
+                    if (orbStall.Kind == PositioningMoveKind.OrbitStrafe)
+                    {
+                        var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, orbStall.TargetGrid.X, orbStall.TargetGrid.Y);
+                        var actId = ++session.ActionSeq;
+                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 160,
+                            new StrictActionIntent(actId, primary.Id, "los_stall_orbit", null, "los_stall_orbit", orbStall.Reason),
+                            intentSink, ensureFocused, dryRun, "los_stall_orbit", ct, actId,
+                            runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedOrb);
+                        if (dRes.Accepted)
+                        {
+                            session.LastOrbitUtc = now;
+                            TrackMoveCommandForWatchdog(session, snap, now, orbStall.TargetGrid);
+                            return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                                "los_stall_orbit_escape", "los_stall_orbit", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedOrb ? 16 : 40, moved: true);
+                        }
+                    }
                 }
                 else
                 {
@@ -2053,11 +2275,13 @@ public sealed class UnifiedCombatService
         // (respecting bossStrat.OrbitIntervalMs instead of clamping live Boss fights to 5200ms) so delayed ground
         // telegraphs and boss projectiles naturally miss while maintaining DPS uptime.
         var liveMinimalWeave = IsLiveGameRuntime(runtime, arbiter);
-        var effOrbitIntervalMs = isRangedArchetype
-            ? (liveMinimalWeave && bossStrat is { OrbitStrafe: true }
-                ? Math.Clamp(bossStrat.OrbitIntervalMs, 1400, 2600)
-                : Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, liveMinimalWeave ? 3600 : 3200))
-            : (bossStrat?.OrbitIntervalMs ?? 1800);
+        var effOrbitIntervalMs = spec.OverrideBossProfile is not null && bossStrat is { OrbitStrafe: true }
+            ? Math.Clamp(bossStrat.OrbitIntervalMs, 700, 5000)
+            : isRangedArchetype
+                ? (liveMinimalWeave && bossStrat is { OrbitStrafe: true }
+                    ? Math.Clamp(bossStrat.OrbitIntervalMs, 1400, 2600)
+                    : Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, liveMinimalWeave ? 3600 : 3200))
+                : (bossStrat?.OrbitIntervalMs ?? 1800);
         var minAttacksBeforeLiveStrafe = bossStrat is { OrbitStrafe: true } ? 2 : 4;
         var minStutterStrafeMs = liveMinimalWeave
             ? (bossStrat is { OrbitStrafe: true } ? 1300 : 2400)
@@ -2432,6 +2656,30 @@ public sealed class UnifiedCombatService
 
         if (holdShiftInPlace && !hasLos && (aimMode == SkillAimMode.BallisticLead || chosenSkill.IsProjectile))
         {
+            // Never freeze motionless for 2.5s spamming acquisition_los_blocked behind a tombstone when
+            // LosRepositionCooldownUntilUtc skipped Bucket 7! Sidestep immediately around the obstacle.
+            var sidestep = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+            session.OrbitSign = -session.OrbitSign;
+            if (sidestep.Kind == PositioningMoveKind.OrbitStrafe)
+            {
+                var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, sidestep.TargetGrid.X, sidestep.TargetGrid.Y);
+                var sideActId = ++session.ActionSeq;
+                var sideRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, sx, sy, 140,
+                    new StrictActionIntent(sideActId, primary.Id, "los_sidestep", null, "los_sidestep", sidestep.Reason),
+                    intentSink, ensureFocused, dryRun, "los_sidestep", ct, sideActId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedSide);
+                if (sideRes.Accepted)
+                {
+                    session.LastOrbitUtc = now;
+                    TrackMoveCommandForWatchdog(session, snap, now, sidestep.TargetGrid);
+                    return Finish(true, CombatDecisionKind.RepositionForLos, CombatEncounterOutcome.InProgress, "LMB",
+                        "los_blocked_sidestep", "los_sidestep", primary.Id, primaryName, primaryDist, sideRes, hazardState,
+                        preemptedSide ? 16 : 35, moved: true);
+                }
+            }
             var losRes = new ActionDispatchResult(false, ActionDispatchOutcome.RejectedOffScreen, "acquisition_los_blocked");
             return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key,
                 "acquisition_los_blocked", "none", primary.Id, primaryName, primaryDist, losRes, hazardState, 35);
@@ -2439,13 +2687,25 @@ public sealed class UnifiedCombatService
 
         var targetStationaryAction = primary.Action is
             { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+        var isFlameWallPlacement = chosenSkill.Rule.Name.Contains("Flame Wall", StringComparison.OrdinalIgnoreCase)
+            || chosenSkill.Rule.Name.Contains("烈焰之牆", StringComparison.OrdinalIgnoreCase)
+            || chosenSkill.Rule.Name.Contains("烈焰之墙", StringComparison.OrdinalIgnoreCase);
         var baseAimGrid = chosenOverlapAnchor is not null ? chosenOverlapAnchor.WorldGrid : primary.Grid;
+        if (chosenOverlapAnchor is null && isFlameWallPlacement && primaryDist >= 10f)
+        {
+            // Place Flame Wall in front of the target along our line of fire (~62% from player to target,
+            // 6..12 cells in front of target) so 100% of Chaos Bolt & Skeletal Sniper projectiles cross through
+            // the wall for Added Fire Damage + Ignite + instant Gas Arrow detonation.
+            var dirToTarget = NumVec2.Normalize(primary.Grid - snap.PlayerGrid);
+            var frontOffset = Math.Clamp(primaryDist * 0.35f, 5.5f, 11.5f);
+            baseAimGrid = primary.Grid - dirToTarget * frontOffset;
+        }
         var liveSnapAgeSec = isLiveRuntime ? Math.Clamp(snapshotAgeMs / 1000f, 0f, 0.10f) : 0f;
 
         NumVec2 aimGrid;
         float leadSec;
         NumVec2 estVel;
-        if (chosenOverlapAnchor is not null)
+        if (chosenOverlapAnchor is not null || isFlameWallPlacement)
         {
             (aimGrid, leadSec, estVel) = (baseAimGrid, 0f, NumVec2.Zero);
         }
@@ -2532,6 +2792,31 @@ public sealed class UnifiedCombatService
 
         if (castDispatch.Accepted)
         {
+            if (isLiveRuntime && !spec.IsBossEncounter
+                && !primary.IsBoss && primary.Rarity != Poe2Live.Rarity.Unique
+                && primary.HpCur > 0)
+            {
+                if (primary.Id != session.ZeroDamageTargetId || primary.HpCur < session.ZeroDamageStartHp)
+                {
+                    session.ZeroDamageTargetId = primary.Id;
+                    session.ZeroDamageStartHp = primary.HpCur;
+                    session.ZeroDamageAttacks = 1;
+                    session.ZeroDamageFirstUtc = now;
+                }
+                else
+                {
+                    session.ZeroDamageAttacks++;
+                    if (session.ZeroDamageAttacks >= 6
+                        && (now - session.ZeroDamageFirstUtc).TotalSeconds >= 2.2)
+                    {
+                        session.BlacklistTarget(primary.Id, now.AddSeconds(30));
+                        world.Blacklist(primary.Id, TimeSpan.FromSeconds(30), "zero_damage_unawakened_or_obstructed");
+                        log?.Invoke($"[COMBAT][BLACKLIST] 非首领目标 {primaryName} (#{primary.Id}, HP={primary.HpCur}/{primary.HpMax}, d={primaryDist:F1}) 连续 {session.ZeroDamageAttacks} 次攻击 0 掉血（未唤醒/隔墙/潜地），拉黑 30s 避免空打空气");
+                        session.ZeroDamageTargetId = 0;
+                        session.ZeroDamageAttacks = 0;
+                    }
+                }
+            }
             if (bossInRecovery)
                 session.WhiffPunishAttacks++;
             session.ConsecutiveLosRepositions = 0;
@@ -2623,17 +2908,19 @@ public sealed class UnifiedCombatService
             bossShortName = ExtractShortName(b0.Metadata);
             session.TrackedTargetName = bossShortName;
             session.LastKnownBossGrid = b0.Grid;
-            bossStrat = BossStrategyRegistry.Match(b0.Metadata, s0.AreaCode);
+            bossStrat = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(b0.Metadata, s0.AreaCode);
             startBossHpPct = b0.HpMax > 0 ? Math.Round(b0.HpCur * 100.0 / b0.HpMax, 1) : 100.0;
             lastBossHpPct = startBossHpPct;
-            var hm = Math.Min(5.0f, 2.5f + bossStrat.HazardMarginBonus * 0.4f);
+            var hm = IsOfflineSimulator(runtime) || spec.OverrideBossProfile is not null
+                ? Math.Clamp(2.5f + bossStrat.HazardMarginBonus * 0.4f, 2.5f, 5.0f)
+                : Math.Clamp(1.8f + bossStrat.HazardMarginBonus * 0.16f, 1.8f, 2.8f);
             spec = spec with { OverrideHazardMargin = spec.OverrideHazardMargin ?? hm };
             var activeProf = ResolveEffectiveProfile(session, out _, out _, out _);
             var isRangedLog = activeProf.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
-            var logMinR = isRangedLog
-                ? MathF.Max(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
-                : activeProf.Range.PreferredMinRange;
-            if (activeProf.Archetype == CombatArchetype.MinionSummoner) logMinR = MathF.Max(logMinR, 28f);
+            var logMinR = isRangedLog && bossStrat.PreferredMinRange >= 20f
+                ? MathF.Min(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+                : MathF.Max(activeProf.Range.PreferredMinRange, isRangedLog ? bossStrat.PreferredMinRange : 0f);
+            if (activeProf.Archetype == CombatArchetype.MinionSummoner) logMinR = MathF.Max(logMinR, 20f);
             var profMax = activeProf.Range.PreferredMaxRange > 0 ? activeProf.Range.PreferredMaxRange : 46f;
             var logMaxR = isRangedLog
                 ? MathF.Max(MathF.Max(profMax, bossStrat.PreferredMaxRange), activeProf.Archetype == CombatArchetype.MinionSummoner ? 54f : 48f)
@@ -2643,6 +2930,7 @@ public sealed class UnifiedCombatService
 
         double minPlayerHpPct = s0.Vitals?.HpPct ?? 100.0;
         double prevPlayerHpPct = minPlayerHpPct;
+        session.ResetEncounterHitTelemetry(s0.Vitals?.HpCur ?? -1, startedAt);
         int attacksDispatched = 0, attacksRejected = 0, basicSwings = 0, kites = 0, orbits = 0, burstHits = 0, dryRunTicks = 0;
         string? lastNoSkillReason = null;
         string lastSkillUsed = "";
@@ -2812,7 +3100,78 @@ public sealed class UnifiedCombatService
             HazardsDodgeFailedHit: session.HazardsDodgeFailedHit,
             HazardsDodgeUnconfirmed: session.HazardsDodgeUnconfirmed,
             WhiffPunishAttacks: session.WhiffPunishAttacks,
-            StutterStepsExecuted: session.StutterStepsExecuted);
+            StutterStepsExecuted: session.StutterStepsExecuted,
+            TotalUndodgedHits: session.EncounterTotalUndodgedHits,
+            TotalDamageTaken: session.EncounterTotalDamageTaken,
+            LifeFlasksUsed: session.EncounterLifeFlasksUsed,
+            FirstEmptyLifeFlaskSec: session.EncounterFirstEmptyLifeFlaskSec,
+            UndodgedHitsSummary: session.FormatUndodgedHitsSummary());
+    }
+
+    private static bool IsEnclosedByDestructibleWalls(NumVec2 playerGrid, List<Poe2Live.EntityDot> walls, out float maxAngularGapRad)
+    {
+        maxAngularGapRad = MathF.PI * 2f;
+        if (walls.Count < 5)
+            return false;
+
+        var angles = new float[walls.Count];
+        for (int i = 0; i < walls.Count; i++)
+        {
+            var d = walls[i].Grid - playerGrid;
+            angles[i] = MathF.Atan2(d.Y, d.X);
+        }
+        Array.Sort(angles);
+
+        var maxGap = 0f;
+        for (int i = 0; i < angles.Length; i++)
+        {
+            var next = i + 1 < angles.Length ? angles[i + 1] : angles[0] + MathF.PI * 2f;
+            var gap = next - angles[i];
+            if (gap > maxGap) maxGap = gap;
+        }
+        maxAngularGapRad = maxGap;
+        // Enclosed if no gap >= ~52 degrees exists around the player!
+        return maxGap < 0.90f;
+    }
+
+    private static string AttributeUndodgedHitSource(
+        NumVec2 playerGrid,
+        IReadOnlyList<GroundHazard> hazards,
+        IReadOnlyList<Poe2Live.EntityDot> hostileMonsters,
+        bool insideBoneCage)
+    {
+        string? best = null;
+        var bestScore = float.NegativeInfinity;
+
+        for (int i = 0; i < hazards.Count; i++)
+        {
+            var h = hazards[i];
+            var clr = WorldModel.ComputeHazardClearance(playerGrid, h);
+            if (clr > 6.5f) continue;
+            var score = (6.5f - clr) * 2.5f + h.ThreatWeight * 4.0f;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = string.IsNullOrWhiteSpace(h.ShortName) ? ExtractShortName(h.Metadata) : h.ShortName;
+            }
+        }
+
+        if (best is null)
+        {
+            var nearestMob = hostileMonsters
+                .Where(m => !WorldModel.IsDestructibleWallMonster(m) && (m.Grid - playerGrid).Length() <= 18f)
+                .OrderBy(m => (m.Grid - playerGrid).Length())
+                .FirstOrDefault();
+            if (nearestMob.Id != 0)
+            {
+                var actSkill = nearestMob.Action?.SkillName;
+                var mobName = ExtractShortName(nearestMob.Metadata);
+                best = !string.IsNullOrWhiteSpace(actSkill) ? $"{mobName}:{actSkill}" : $"{mobName}(近战/未追踪投射物)";
+            }
+        }
+
+        best ??= "UntrackedEffect";
+        return insideBoneCage ? $"{best}[骨牢内]" : best;
     }
 
     private static bool IsUnmaskableBasicKey(string skillKey, string skillRole, bool hasAlternativeOffensiveSkill = true) =>

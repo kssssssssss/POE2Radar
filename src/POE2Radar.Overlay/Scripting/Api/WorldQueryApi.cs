@@ -110,9 +110,12 @@ public sealed class WorldApi
     public ScriptEntity[] findMonsters(double maxDist = 80)
     {
         var s = _ctx.Snap();
+        var now = _ctx.Clock.UtcNow;
         return s.Entities
             .Where(e => e.Category == Poe2Live.EntityCategory.Monster
                 && e.IsAlive && !e.IsFriendly && e.IsTargetable
+                && !POE2Radar.Core.Domain.WorldModel.IsNonCombatPropMonster(e)
+                && !_ctx.CombatSession.IsTargetBlacklisted(e.Id, now)
                 && (e.Grid - s.PlayerGrid).Length() <= maxDist)
             .OrderBy(e => (e.Grid - s.PlayerGrid).Length())
             .Select(e => ScriptHostContext.ToScriptEntity(e, s.PlayerGrid))

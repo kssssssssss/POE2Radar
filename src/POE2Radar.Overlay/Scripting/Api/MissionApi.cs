@@ -160,6 +160,36 @@ public sealed class MissionApi
 
         _ctx.SetStep($"[Mission] 击杀首领: {bossPattern}");
         _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 启动");
+        // Level-up vendor refresh: PoE2 refreshes all town vendor inventories on every character level-up!
+        // If we leveled up en route to a Boss, quickly portal to town to shop BOTH Una & Renly + allocate passives
+        // and portal right back before pulling the Boss.
+        if (!_ctx.DryRun && !_player.isDead() && !_world.inHazard() && _world.findMonsters(26.0).Length == 0)
+        {
+            TryRefreshVendorsOnLevelUp(returnToField: true, caller: "KillBoss.pre_fight");
+        }
+
+        // Pre-fight skillbar & bag-gem verification: when standing safely before engaging the Boss,
+        // automatically equip any cut gems in bag, allocate spirit/passives, bind missing active skills
+        // onto Q/W/E/R/T, and log the verified live skill bar so we never fight missing core skills!
+        if (!_ctx.DryRun && !_player.isDead() && !_world.inHazard() && _world.findMonsters(26.0).Length == 0)
+        {
+            var prePrep = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["requireSafe"] = true,
+                ["allocatePassives"] = true,
+                ["manageGems"] = true,
+                ["allocateSpirit"] = true,
+                ["bindSkillBar"] = true,
+                ["syncCombat"] = true,
+            });
+            var barSnap = _ctx.Snap().ProgressionUi?.SkillBar;
+            var barText = barSnap is { Slots.Count: > 0 }
+                ? string.Join(", ", barSnap.Slots
+                    .Where(sl => sl.IsBound && !string.Equals(sl.KeyName, "LMB", StringComparison.OrdinalIgnoreCase) && !string.Equals(sl.KeyName, "MMB", StringComparison.OrdinalIgnoreCase))
+                    .Select(sl => $"{sl.KeyName}={SkillAliasCatalog.ExtractIconStem(sl.IconPath)}"))
+                : "(未读取)";
+            _ctx.Log($"[PRE-FIGHT-CHECK] 开战前战备校对完成: 铭刻+{ReadIntProp(prePrep, "gemsEngraved")}, 装备技能+{ReadIntProp(prePrep, "skillsEquipped")}, 绑定按键+{ReadIntProp(prePrep, "skillsBound")}, 当前技能栏=[{barText}]");
+        }
         _build.SyncLiveSkillBarRotationIfChanged();
 
         while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
@@ -180,10 +210,15 @@ public sealed class MissionApi
                 lastKnownBossName = string.IsNullOrWhiteSpace(boss.shortName) ? bossPattern : boss.shortName;
                 if (startHash != 0)
                     _lastKnownBossByArea[bossCacheKey] = (lastKnownBossGrid.Value, lastKnownBossName, _ctx.Clock.UtcNow);
+                var remMs = (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds;
+                // Walking across a large dungeon must never starve the Boss combat budget!
+                var fightBudgetMs = Math.Clamp(Math.Max(remMs, 240_000), 180_000, 300_000);
+                if (remMs < fightBudgetMs)
+                    deadline = _ctx.Clock.UtcNow.AddMilliseconds(fightBudgetMs + 15_000);
                 var fightOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["searchRadius"] = searchRadius,
-                    ["timeoutMs"] = Math.Min(240_000, Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds)),
+                    ["timeoutMs"] = fightBudgetMs,
                     ["autoLootAfterKill"] = autoLoot,
                     ["caller"] = $"mission.killBoss:{bossPattern}",
                 };
@@ -1284,28 +1319,29 @@ public sealed class MissionApi
 
         if (needVendorVisit)
         {
-            static bool IsStoryVariantNpc(ScriptEntity n)
+            static bool IsNonVendorStoryNpc(ScriptEntity n)
             {
                 var meta = n.metadata ?? "";
                 var sn = n.shortName ?? "";
-                return meta.Contains("Injured", StringComparison.OrdinalIgnoreCase)
+                // Note: UnaHoodedOneInjured / UnaAfterHealHoodedMentor / RenlyAfterIronCount / FinnHoodedMentorInjured
+                // ARE the active targetable vendor entities during those Act 1 story phases — never filter them out!
+                return meta.Contains("HoodedMentor", StringComparison.OrdinalIgnoreCase) && !sn.StartsWith("Una", StringComparison.OrdinalIgnoreCase) && !sn.StartsWith("Finn", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Intro", StringComparison.OrdinalIgnoreCase)
-                    || meta.Contains("AfterIronCount", StringComparison.OrdinalIgnoreCase)
-                    || meta.Contains("AfterHeal", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("VisitedAct", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Kneeling", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Summon", StringComparison.OrdinalIgnoreCase)
-                    || sn.Contains("Injured", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Posting", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("WeaponCache", StringComparison.OrdinalIgnoreCase)
                     || sn.Contains("Intro", StringComparison.OrdinalIgnoreCase)
-                    || sn.Contains("AfterIronCount", StringComparison.OrdinalIgnoreCase)
-                    || sn.Contains("AfterHeal", StringComparison.OrdinalIgnoreCase)
-                    || sn.Contains("VisitedAct", StringComparison.OrdinalIgnoreCase);
+                    || sn.Contains("VisitedAct", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("Posting", StringComparison.OrdinalIgnoreCase)
+                    || sn.Contains("WeaponCache", StringComparison.OrdinalIgnoreCase);
             }
 
-            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
-                ?? _world.findNpcs(DefaultVendorPattern).FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
-                ?? _world.findNpcs().FirstOrDefault(n => n.targetable && !IsStoryVariantNpc(n))
+            var vendor = _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
                 ?? _world.findNpcs(vendorPattern).FirstOrDefault(n => n.targetable)
+                ?? _world.findNpcs(DefaultVendorPattern).FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
+                ?? _world.findNpcs().FirstOrDefault(n => n.targetable && !IsNonVendorStoryNpc(n))
                 ?? _world.findNpcs().FirstOrDefault(n => n.targetable);
             if (vendor is not null)
             {
@@ -2115,17 +2151,33 @@ public sealed class MissionApi
                     _ctx.Sleep(95);
 
                     _ctx.EffectiveInput.MouseMove(targetPt.Value.Sx, targetPt.Value.Sy);
-                    _ctx.Sleep(_ctx.IsLiveNativeInput ? 130 : 30);
                     if (_ctx.IsLiveNativeInput && preEquipItems > 0)
                     {
-                        var afterPickInv = _ctx.Snap().InventoryUi;
-                        if (afterPickInv is { IsInventoryOpen: true }
-                            && afterPickInv.Items.Count >= preEquipItems
-                            && afterPickInv.OccupiedCells >= preEquipOcc)
+                        var lifted = false;
+                        var waitLiftUntil = _ctx.Clock.UtcNow.AddMilliseconds(360);
+                        Poe2Live.InventoryUiInfo? afterPickInv = null;
+                        while (_ctx.Clock.UtcNow < waitLiftUntil)
+                        {
+                            _ctx.Sleep(40);
+                            afterPickInv = _ctx.Snap().InventoryUi;
+                            if (afterPickInv is not { IsInventoryOpen: true }
+                                || afterPickInv.HasCursorItem
+                                || afterPickInv.Items.Count < preEquipItems
+                                || afterPickInv.OccupiedCells < preEquipOcc)
+                            {
+                                lifted = true;
+                                break;
+                            }
+                        }
+                        if (!lifted && afterPickInv is { IsInventoryOpen: true })
                         {
                             _ctx.Log($"[MISSION][EQUIP] 点击背包未拾起 \"{cand.Name}\" (items={afterPickInv.Items.Count}/{preEquipItems})，中止本次换装以保护 [{decision.TargetSlot}] 原装备");
                             continue;
                         }
+                    }
+                    else
+                    {
+                        _ctx.Sleep(30);
                     }
 
                     _ctx.EffectiveInput.MouseClick(targetPt.Value.Sx, targetPt.Value.Sy, MouseButton.Left, 40, _ctx.CancellationToken);
@@ -2747,40 +2799,67 @@ public sealed class MissionApi
         // Relocate MainHand Sceptre -> empty OffHand before evaluating Vendor shop weapons so Wands aren't blocked by Spirit loss!
         TryRelocateMainHandSceptreToEmptyOffHand(profile, equippedCache, GetEquipCenter, GetEquipped, snap.WindowX + 40, snap.WindowY + 40);
 
-        var candidates = new List<(Poe2Live.InventorySlotItem Slot, int Sx, int Sy, ParsedPoe2Item Item, VendorPurchaseDecision Decision)>();
-        var maxScan = Math.Min(shopSlots.Count, 24);
-        for (int i = 0; i < maxScan; i++)
-        {
-            _ctx.CancellationToken.ThrowIfCancellationRequested();
-            var sSlot = shopSlots[i];
-            var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
-            var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
-            var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-            if (parsed is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
-                continue;
-
-            var slot = parsed.Slot.Value;
-            ParsedPoe2Item? eqPrimary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring1) : GetEquipped(slot);
-            ParsedPoe2Item? eqSecondary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring2) : null;
-            ParsedPoe2Item? mhCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.MainHand) : null;
-            ParsedPoe2Item? ohCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.OffHand) : null;
-
-            var buyDec = Poe2ItemTextParser.DecideVendorPurchase(
-                profile, baseChar, parsed, eqPrimary, eqSecondary, mhCtx, ohCtx, playerGold: inv.Gold);
-            if (buyDec.ShouldBuy)
-                candidates.Add((sSlot, sx, sy, parsed, buyDec));
-        }
-
-        if (candidates.Count == 0)
-            return 0;
-
-        candidates.Sort((a, b) => b.Decision.PriorityScore.CompareTo(a.Decision.PriorityScore));
-
         int bought = 0;
         var boughtSlots = new HashSet<EquipmentSlot>();
-        foreach (var cand in candidates)
+        var shopTabs = inv.VendorShopTabs;
+        var tabCount = shopTabs is { Count: > 1 } ? Math.Min(shopTabs.Count, 4) : 1;
+
+        for (int tabIdx = 0; tabIdx < tabCount; tabIdx++)
         {
-            if (bought >= 3) break;
+            if (bought >= 5) break;
+            if (tabIdx > 0 && shopTabs is not null && tabIdx < shopTabs.Count)
+            {
+                var tabNode = shopTabs[tabIdx];
+                var tx = snap.WindowX + Math.Clamp((int)Math.Round((tabNode.X + tabNode.Width * 0.5) * scale), 12, winW - 12);
+                var ty = snap.WindowY + Math.Clamp((int)Math.Round((tabNode.Y + tabNode.Height * 0.5) * scale), 12, winH - 12);
+                if (!_ctx.EnsureInputReady($"mission.vendor_tab({tabIdx})", needsMouse: true, allowModalOverlay: true))
+                    break;
+                _ctx.EffectiveInput.MouseMove(tx, ty);
+                _ctx.Sleep(30);
+                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
+                _ctx.Sleep(240);
+                var tabInv = _ctx.Snap().InventoryUi;
+                if (tabInv is not { IsVendorWindowOpen: true, VendorShopItems.Count: > 0 } || tabInv.Gold < 40 || tabInv.FreeCells < 2)
+                    continue;
+                inv = tabInv;
+                shopSlots = tabInv.VendorShopItems;
+            }
+
+            var candidates = new List<(Poe2Live.InventorySlotItem Slot, int Sx, int Sy, ParsedPoe2Item Item, VendorPurchaseDecision Decision)>();
+            var maxScan = Math.Min(shopSlots.Count, 42);
+            var parsedShopCount = 0;
+            for (int i = 0; i < maxScan; i++)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var sSlot = shopSlots[i];
+                var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
+                var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
+                var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+                if (parsed is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
+                    continue;
+                parsedShopCount++;
+
+                var slot = parsed.Slot.Value;
+                ParsedPoe2Item? eqPrimary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring1) : GetEquipped(slot);
+                ParsedPoe2Item? eqSecondary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring2) : null;
+                ParsedPoe2Item? mhCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.MainHand) : null;
+                ParsedPoe2Item? ohCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.OffHand) : null;
+
+                var buyDec = Poe2ItemTextParser.DecideVendorPurchase(
+                    profile, baseChar, parsed, eqPrimary, eqSecondary, mhCtx, ohCtx, playerGold: inv.Gold);
+                if (buyDec.ShouldBuy)
+                    candidates.Add((sSlot, sx, sy, parsed, buyDec));
+            }
+
+            _ctx.Log($"[MISSION][SHOP] 扫描商店页 {tabIdx + 1}/{tabCount} ({maxScan}/{shopSlots.Count} 格，解析装备/药剂 {parsedShopCount} 件)，候选升级 {candidates.Count} 件 (金币={inv.Gold})");
+            if (candidates.Count == 0)
+                continue;
+
+            candidates.Sort((a, b) => b.Decision.PriorityScore.CompareTo(a.Decision.PriorityScore));
+
+            foreach (var cand in candidates)
+        {
+            if (bought >= 5) break;
             if (boughtSlots.Contains(cand.Decision.TargetSlot)) continue;
 
             var preInv = _ctx.Snap().InventoryUi;
@@ -2811,8 +2890,19 @@ public sealed class MissionApi
                 else _ctx.EffectiveInput.KeyUp(LeftControlVk);
             }
 
-            var postInv = _ctx.Snap().InventoryUi;
-            var purchased = postInv is not null && (postInv.Gold < goldPre || postInv.Items.Count > countPre);
+            var purchased = false;
+            Poe2Live.InventoryUiInfo? postInv = null;
+            var waitBuyUntil = _ctx.Clock.UtcNow.AddMilliseconds(_ctx.IsLiveNativeInput ? 360 : 40);
+            while (_ctx.Clock.UtcNow < waitBuyUntil)
+            {
+                postInv = _ctx.Snap().InventoryUi;
+                if (postInv is not null && (postInv.Gold < goldPre || postInv.Items.Count > countPre || postInv.HasCursorItem))
+                {
+                    purchased = true;
+                    break;
+                }
+                _ctx.Sleep(40);
+            }
             if (!purchased)
             {
                 _ctx.Log($"[MISSION][SHOP] 尝试购买 \"{cand.Item.Name}\" 未成交（可能金币不足 {goldPre}）");
@@ -2837,19 +2927,30 @@ public sealed class MissionApi
                 _ctx.EffectiveInput.MouseMove(bx, by); _ctx.Sleep(30);
                 _ctx.EffectiveInput.MouseClick(bx, by, MouseButton.Left, 40, _ctx.CancellationToken); _ctx.Sleep(95);
                 _ctx.EffectiveInput.MouseMove(targetEqPt.Value.Sx, targetEqPt.Value.Sy);
-                _ctx.Sleep(_ctx.IsLiveNativeInput ? 130 : 30);
 
-                var lifted = true;
-                if (_ctx.IsLiveNativeInput && preShopItems > 0)
+                var lifted = !_ctx.IsLiveNativeInput || preShopItems <= 0;
+                if (!lifted)
                 {
-                    var midInv = _ctx.Snap().InventoryUi;
-                    if (midInv is { IsInventoryOpen: true }
-                        && midInv.Items.Count >= preShopItems
-                        && midInv.OccupiedCells >= preShopOcc)
+                    var waitShopLiftUntil = _ctx.Clock.UtcNow.AddMilliseconds(360);
+                    while (_ctx.Clock.UtcNow < waitShopLiftUntil)
                     {
-                        lifted = false;
-                        _ctx.Log($"[MISSION][SHOP-EQUIP] 未能从背包拾起新购装备 \"{cand.Item.Name}\"，跳过自动穿戴以保护 [{cand.Decision.TargetSlot}] 原装备");
+                        _ctx.Sleep(40);
+                        var midInv = _ctx.Snap().InventoryUi;
+                        if (midInv is not { IsInventoryOpen: true }
+                            || midInv.HasCursorItem
+                            || midInv.Items.Count < preShopItems
+                            || midInv.OccupiedCells < preShopOcc)
+                        {
+                            lifted = true;
+                            break;
+                        }
                     }
+                    if (!lifted)
+                        _ctx.Log($"[MISSION][SHOP-EQUIP] 未能从背包拾起新购装备 \"{cand.Item.Name}\"，跳过自动穿戴以保护 [{cand.Decision.TargetSlot}] 原装备");
+                }
+                else
+                {
+                    _ctx.Sleep(30);
                 }
 
                 if (lifted)
@@ -2903,8 +3004,127 @@ public sealed class MissionApi
                 }
             }
         }
+        }
 
         return bought;
+    }
+
+    private const string VendorRefreshLevelStateKey = "vendor_refresh_last_level";
+    private bool _inVendorRefreshOnLevelUp;
+
+    /// <summary>
+    /// PoE2 refreshes every town vendor's inventory each time the character levels up.
+    /// When character level exceeds the last refreshed level, portals to town, scans BOTH primary
+    /// class vendor (Una for Witch/Sorceress) and secondary vendor (Renly), allocates passives/gems,
+    /// records the refreshed level, and returns via Town Portal.
+    /// </summary>
+    public object refreshShopOnLevelUp(IDictionary<string, object?>? opts = null)
+    {
+        var returnToField = ScriptHostContext.OptBool(opts, "returnToField", true);
+        var force = ScriptHostContext.OptBool(opts, "force", false);
+        var ok = TryRefreshVendorsOnLevelUp(returnToField, "script.refreshShopOnLevelUp", force, out var boughtTotal, out var equippedTotal, out var reason);
+        return new { ok, level = _player.level(), bought = boughtTotal, equipped = equippedTotal, reason };
+    }
+
+    private bool TryRefreshVendorsOnLevelUp(bool returnToField, string caller, bool force = false)
+        => TryRefreshVendorsOnLevelUp(returnToField, caller, force, out _, out _, out _);
+
+    private bool TryRefreshVendorsOnLevelUp(
+        bool returnToField,
+        string caller,
+        bool force,
+        out int boughtTotal,
+        out int equippedTotal,
+        out string reason)
+    {
+        boughtTotal = 0;
+        equippedTotal = 0;
+        reason = "not_needed";
+        if (_ctx.DryRun || _inVendorRefreshOnLevelUp || (!_ctx.IsLiveNativeInput && !force))
+            return false;
+
+        var curLevel = _player.level();
+        if (curLevel < 2)
+            return false;
+
+        var lastRefreshed = 0;
+        var savedObj = _ctx.Storage.GetState(VendorRefreshLevelStateKey, 0);
+        if (savedObj is not null)
+            int.TryParse(savedObj.ToString(), out lastRefreshed);
+
+        if (!force && curLevel <= lastRefreshed)
+            return false;
+
+        _inVendorRefreshOnLevelUp = true;
+        try
+        {
+            var startArea = _game.areaCode();
+            var startedInTown = startArea.Contains("town", StringComparison.OrdinalIgnoreCase);
+            var (profile, _) = _build.GetActiveBuildContext();
+            var preferUnaFirst = profile is null
+                || profile.ClassName.Equals("Witch", StringComparison.OrdinalIgnoreCase)
+                || profile.ClassName.Equals("Sorceress", StringComparison.OrdinalIgnoreCase);
+            var firstVendor = preferUnaFirst ? "Una|烏娜|乌娜" : "Renly|倫利|伦利";
+            var secondVendor = preferUnaFirst ? "Renly|倫利|伦利" : "Una|烏娜|乌娜";
+
+            _ctx.Log($"[MISSION][LVL-SHOP] 检测到角色升级刷新商店 (Lv{lastRefreshed} -> Lv{curLevel}, caller={caller})，自动回城依次扫货 {(preferUnaFirst ? "乌娜+伦利" : "伦利+乌娜")}");
+
+            var r1 = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["vendorPattern"] = firstVendor,
+                ["buyUpgrades"] = true,
+                ["prepareCombat"] = true,
+                ["returnToField"] = false,
+            });
+            boughtTotal += ReadIntProp(r1, "bought");
+            equippedTotal += ReadIntProp(r1, "equipped");
+
+            var inTownNow = _game.areaCode().Contains("town", StringComparison.OrdinalIgnoreCase);
+            if (!inTownNow)
+            {
+                reason = ReadStringProp(r1, "reason");
+                return false;
+            }
+
+            _ctx.Storage.SetState(VendorRefreshLevelStateKey, curLevel);
+
+            var r2 = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["vendorPattern"] = secondVendor,
+                ["buyUpgrades"] = true,
+                ["prepareCombat"] = false,
+                ["returnToField"] = false,
+            });
+            boughtTotal += ReadIntProp(r2, "bought");
+            equippedTotal += ReadIntProp(r2, "equipped");
+
+            if (!startedInTown && returnToField)
+            {
+                var portal = _world.entities().FirstOrDefault(e =>
+                    e.targetable
+                    && (e.metadata.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase)
+                        || e.metadata.Contains("TownPortal", StringComparison.OrdinalIgnoreCase)));
+                if (portal is not null)
+                {
+                    _nav.interact(
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)portal.id },
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["expectZoneChange"] = true,
+                            ["timeoutMs"] = 18_000,
+                        });
+                    _ctx.Sleep(1000);
+                }
+            }
+
+            reason = "refreshed";
+            _ctx.Log($"[MISSION][LVL-SHOP] Lv{curLevel} 升级刷新扫货完成: 购入={boughtTotal}, 穿戴={equippedTotal}, 当前区域={_game.areaCode()}");
+            return true;
+        }
+        finally
+        {
+            _inVendorRefreshOnLevelUp = false;
+        }
     }
 
     private void TryRelocateMainHandSceptreToEmptyOffHand(
@@ -3387,12 +3607,15 @@ public sealed class MissionApi
             if (gemsEngraved > 0)
                 bagGems = ScanBagGemsWhileInventoryOpen();
 
-            // 2b) Check whether we need Skills panel (G) open for Cut Skill Equip or Cut Support Socketing
+            // 2b) Check whether we need Skills panel (G) open for Cut Skill Equip or Cut Support Socketing.
+            // CRITICAL: when G is closed, curSkillsPanel.EmptySkillGemSlots may be empty (0) until G is opened!
+            // Never short-circuit when bagGems contains any Cut Skill/Spirit/Support gem — open G first, then plan!
+            var hasCutBagGem = bagGems.Any(b => b.Parsed.IsCutGem);
             var curSkillsPanel = _ctx.Snap().ProgressionUi?.SkillsPanel;
             var equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
             var supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, bagGems);
 
-            if (equipPlan.Count == 0 && supportPlan.Count == 0)
+            if (!hasCutBagGem && equipPlan.Count == 0 && supportPlan.Count == 0)
                 return;
 
             // Open Skills panel (G) on the left while Inventory (I) stays open on the right
@@ -3414,7 +3637,11 @@ public sealed class MissionApi
             bagByIdx = bagGems.ToDictionary(b => b.BagIndex);
             equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
 
-            // Equip Cut Skill / Spirit Gems into empty G rows
+            // Equip Cut Skill / Spirit Gems into empty G rows.
+            // In PoE2, when 5+ skill rows fill the G panel viewport, row 6's empty socket is scrolled off-screen
+            // (AbsY > 1280). Right-clicking a Cut Skill/Spirit Gem in Inventory auto-sockets it directly into the
+            // first empty G slot regardless of scroll position AND binds it to a free skill-bar key!
+            // Fall back to scrolling G down + LMB drag only if Right-Click leaves the gem in bag.
             foreach (var eq in equipPlan)
             {
                 _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -3426,21 +3653,78 @@ public sealed class MissionApi
                 var sp = snapNow.ProgressionUi?.SkillsPanel;
                 var rowsBefore = sp?.Rows.Count ?? 0;
                 var ch = sp?.CanvasHeight ?? 1600f;
-                var (tx, ty) = CanvasRectToScreenPixel(snapNow, eq.TargetEmptySlotRect, ch);
 
                 _ctx.Log($"[MISSION][GEM-EQUIP] {eq.ReasonZh}");
+
+                // Attempt 1: Right-Click Cut Skill/Spirit Gem directly in bag (scroll-independent in PoE2!)
                 _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
-                _ctx.Sleep(30);
-                _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
-                _ctx.Sleep(95);
-                _ctx.EffectiveInput.MouseMove(tx, ty);
-                _ctx.Sleep(30);
-                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
-                _ctx.Sleep(180);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
+                _ctx.Sleep(240);
 
                 var rowsAfter = _ctx.Snap().ProgressionUi?.SkillsPanel?.Rows.Count ?? rowsBefore;
                 var bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bg.ScreenX, bg.ScreenY));
-                if (rowsAfter > rowsBefore || bagAfter is null)
+                var cursorStuck = _ctx.Snap().InventoryUi?.HasCursorItem == true;
+                var equipped = !cursorStuck && (rowsAfter > rowsBefore || bagAfter is null || !bagAfter.IsCutGem);
+
+                // Attempt 2: Only if Right-Click did not move the gem, drag to visible empty slot in G (scroll G if below viewport)
+                if (!equipped)
+                {
+                    if (cursorStuck)
+                    {
+                        _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(100);
+                    }
+                    var targetRect = eq.TargetEmptySlotRect;
+                    if (targetRect.AbsY > 1260f)
+                    {
+                        // Scroll Skills panel down reliably via both scrollbar track click (right edge of G) and mouse wheel
+                        var (sbx, sby) = CanvasRectToScreenPixel(snapNow, new Poe2Live.UiRect(955f, 1080f, 24f, 60f), ch);
+                        _ctx.EffectiveInput.MouseClick(sbx, sby, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(220);
+                        var (scx, scy) = CanvasRectToScreenPixel(snapNow, new Poe2Live.UiRect(260f, 650f, 120f, 120f), ch);
+                        _ctx.EffectiveInput.MouseMove(scx, scy);
+                        _ctx.Sleep(30);
+                        SendInputNative.MouseWheel(-600);
+                        _ctx.Sleep(180);
+                        var scrolledSp = _ctx.Snap().ProgressionUi?.SkillsPanel;
+                        if (scrolledSp is { EmptySkillGemSlots.Count: > 0 })
+                        {
+                            var visSlot = scrolledSp.EmptySkillGemSlots.FirstOrDefault(r => r.AbsY >= 200f && r.AbsY <= 1260f);
+                            if (visSlot.IsValid) targetRect = visSlot;
+                        }
+                        if (!targetRect.IsValid || targetRect.AbsY > 1260f)
+                        {
+                            // Verified fallback: row-6 empty skill socket position when scrolled to bottom
+                            targetRect = new Poe2Live.UiRect(145f, 725f, 76f, 76f);
+                        }
+                    }
+
+                    if (targetRect.IsValid && targetRect.AbsY >= 160f && targetRect.AbsY <= 1280f)
+                    {
+                        var (tx, ty) = CanvasRectToScreenPixel(_ctx.Snap(), targetRect, ch);
+                        _ctx.EffectiveInput.MouseMove(bg.ScreenX, bg.ScreenY);
+                        _ctx.Sleep(30);
+                        _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(95);
+                        _ctx.EffectiveInput.MouseMove(tx, ty);
+                        _ctx.Sleep(30);
+                        _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 40, _ctx.CancellationToken);
+                        _ctx.Sleep(200);
+
+                        rowsAfter = _ctx.Snap().ProgressionUi?.SkillsPanel?.Rows.Count ?? rowsBefore;
+                        bagAfter = Poe2ItemTextParser.Parse(TryCopyItemTextAt(bg.ScreenX, bg.ScreenY));
+                        cursorStuck = _ctx.Snap().InventoryUi?.HasCursorItem == true;
+                        equipped = !cursorStuck && (rowsAfter > rowsBefore || bagAfter is null || !bagAfter.IsCutGem);
+                        if (!equipped && cursorStuck)
+                        {
+                            _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
+                            _ctx.Sleep(100);
+                        }
+                    }
+                }
+
+                if (equipped)
                 {
                     skillsEquipped++;
                     bagByIdx.Remove(eq.BagIndex);
@@ -3448,9 +3732,7 @@ public sealed class MissionApi
                 }
                 else
                 {
-                    // Return gem cleanly to its bag cell if rejected (never leave item on cursor)
-                    _ctx.EffectiveInput.MouseClick(bg.ScreenX, bg.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
-                    _ctx.Sleep(100);
+                    _ctx.Log($"[MISSION][GEM-EQUIP] 未能将 \"{eq.GemName}\" 嵌入技能面板，保留在背包避免误丢");
                 }
             }
 
@@ -3509,15 +3791,26 @@ public sealed class MissionApi
         }
     }
 
+    private bool _spiritMeleeReclaimCheckedOnce;
+
     private int TryAllocateUnusedSpiritClosedLoop(BuildProfile profile, BuildStage stage)
     {
         var sp0 = _ctx.Snap().ProgressionUi?.SkillsPanel;
-        if (sp0 is null || sp0.SpiritAvailable < 20)
+        if (sp0 is null)
             return 0;
+
+        var needsReclaimCheck = !_spiritMeleeReclaimCheckedOnce && sp0.SpiritMax >= 60;
+        var hasKnownReclaim = sp0.Rows.Count > 0 && CombatPrepPlanner.PlanSpiritReclaimFromMelee(profile, stage, sp0).Count > 0;
+        var hasFreeSpirit = sp0.SpiritAvailable >= 20;
+        if (!needsReclaimCheck && !hasKnownReclaim && !hasFreeSpirit)
+            return 0;
+
         var initialSpiritKey = $"{sp0.SpiritAvailable}:{sp0.SpiritMax}";
-        if (string.Equals(_lastSpiritExhaustedKey, initialSpiritKey, StringComparison.Ordinal))
+        if (!needsReclaimCheck && !hasKnownReclaim
+            && string.Equals(_lastSpiritExhaustedKey, initialSpiritKey, StringComparison.Ordinal))
             return 0;
-        if (sp0.Rows.Count > 0 && CombatPrepPlanner.PlanSpiritAllocation(profile, stage, sp0).Count == 0)
+        if (!needsReclaimCheck && !hasKnownReclaim && sp0.Rows.Count > 0
+            && CombatPrepPlanner.PlanSpiritAllocation(profile, stage, sp0).Count == 0)
             return 0;
 
         var openedSkills = false;
@@ -3537,6 +3830,54 @@ public sealed class MissionApi
             if (_ctx.Snap().ProgressionUi?.IsSkillsPanelOpen != true)
                 return 0;
 
+            _spiritMeleeReclaimCheckedOnce = true;
+
+            // Phase 1: Reclaim ANY paid Spirit wasted on melee Skeletal Warriors (click '-' until free Sceptre baseline!)
+            int reclaimClicks = 0;
+            const int maxReclaimClicks = 8;
+            var reclaimStoppedRows = new HashSet<int>();
+            while (reclaimClicks < maxReclaimClicks)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var snap = _ctx.Snap();
+                var sp = snap.ProgressionUi?.SkillsPanel;
+                var reclaims = CombatPrepPlanner.PlanSpiritReclaimFromMelee(profile, stage, sp);
+                var nextRec = reclaims.FirstOrDefault(r => !reclaimStoppedRows.Contains(r.RowIndex));
+                if (nextRec is null || sp is null)
+                    break;
+                if (!_ctx.EnsureInputReady($"mission.spirit_minus({nextRec.SkillTitle})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                var beforeCount = nextRec.CurrentCount;
+                var beforeSpirit = sp.SpiritAvailable;
+                var (mx, my) = CanvasRectToScreenPixel(snap, nextRec.MinusButtonRect, sp.CanvasHeight);
+                _ctx.Log($"[MISSION][SPIRIT] {nextRec.ReasonZh}");
+                _ctx.EffectiveInput.MouseMove(mx, my);
+                _ctx.Sleep(35);
+                _ctx.EffectiveInput.MouseClick(mx, my, MouseButton.Left, 45, _ctx.CancellationToken);
+                reclaimClicks++;
+
+                var decreased = false;
+                var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(450);
+                while (_ctx.Clock.UtcNow < waitUntil)
+                {
+                    _ctx.Sleep(70);
+                    var afterSp = _ctx.Snap().ProgressionUi?.SkillsPanel;
+                    var afterRow = afterSp?.Rows.FirstOrDefault(r => r.RowIndex == nextRec.RowIndex);
+                    if ((afterRow is not null && afterRow.MinionCount < beforeCount)
+                        || (afterSp is not null && afterSp.SpiritAvailable > beforeSpirit))
+                    {
+                        decreased = true;
+                        _lastSpiritExhaustedKey = "";
+                        _ctx.Log($"[MISSION][SPIRIT] 已收回近战召唤 \"{nextRec.SkillTitle}\" 数量 {beforeCount}->{afterRow?.MinionCount ?? beforeCount - 1} (释放精魂 {beforeSpirit}->{afterSp?.SpiritAvailable ?? beforeSpirit}/{afterSp?.SpiritMax ?? sp.SpiritMax})");
+                        break;
+                    }
+                }
+                if (!decreased)
+                    reclaimStoppedRows.Add(nextRec.RowIndex);
+            }
+
+            // Phase 2: Allocate ALL available Spirit exclusively to ranged/core summons (Arsonist / Sniper / Spectre)!
             int totalClicks = 0;
             const int maxClicks = 8;
             var exhaustedRows = new HashSet<int>();
@@ -3609,7 +3950,32 @@ public sealed class MissionApi
         if (prog?.SkillBar is not { Slots.Count: >= 4 })
             return 0;
 
-        var plan = CombatPrepPlanner.PlanSkillBarBindings(profile, stage, charLevel, prog.SkillsPanel, prog.SkillBar);
+        // TryBindSkillBarClosedLoop runs AFTER CloseCombatPrepPanelsCleanly() closed SkillsPanel (G),
+        // so prog.SkillsPanel.Rows is empty unless we briefly peek G when free active slots exist!
+        var skillsPanel = prog.SkillsPanel;
+        var hasFreeActiveSlot = prog.SkillBar.Slots.Any(s =>
+            !s.IsBound
+            && (string.Equals(s.KeyName, "Q", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.KeyName, "W", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.KeyName, "E", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.KeyName, "R", StringComparison.OrdinalIgnoreCase)));
+        if (!_ctx.DryRun && (skillsPanel is null || skillsPanel.Rows.Count == 0) && hasFreeActiveSlot)
+        {
+            if (TapUiKey(SkillsKeyVk, 50, "mission.prepareCombat.peek_skills_for_bind"))
+            {
+                var waitSk = _ctx.Clock.UtcNow.AddMilliseconds(700);
+                while (_ctx.Clock.UtcNow < waitSk && _ctx.Snap().ProgressionUi?.SkillsPanel?.IsOpen != true)
+                    _ctx.Sleep(75);
+                skillsPanel = _ctx.Snap().ProgressionUi?.SkillsPanel;
+                CloseCombatPrepPanelsCleanly();
+                snap = _ctx.Snap();
+                prog = snap.ProgressionUi;
+                if (prog?.SkillBar is not { Slots.Count: >= 4 })
+                    return 0;
+            }
+        }
+
+        var plan = CombatPrepPlanner.PlanSkillBarBindings(profile, stage, charLevel, skillsPanel, prog.SkillBar);
         if (plan.Count == 0)
             return 0;
 
@@ -3998,6 +4364,8 @@ public sealed class MissionApi
                     completed++;
                     lastFailedKey = "";
                     consecutiveStepFails = 0;
+                    if (!_ctx.DryRun && _player.level() > stepBeforeLevel)
+                        TryRefreshVendorsOnLevelUp(returnToField: true, caller: "RunMission.level_up");
                 }
                 else if (!_ctx.DryRun)
                 {
@@ -4139,8 +4507,8 @@ public sealed class MissionApi
 
         var didAction = false;
 
-        // 1) En-route Auto-Loot (pick up visible labels & nearby WorldItems whenever safe)
-        if (autoLoot)
+        // 1) En-route Auto-Loot: even when caller disables full autoLoot, ALWAYS grab Gems, Currency & Quest items
+        //    along the road so we never walk past Uncut Skill/Support/Spirit Gems!
         {
             var now = _ctx.Clock.UtcNow;
             if (forceLoot || (now - _lastEnRouteLootUtc).TotalMilliseconds >= 1200.0)
@@ -4148,25 +4516,40 @@ public sealed class MissionApi
                 _lastEnRouteLootUtc = now;
                 if (_world.findMonsters(20.0).Length == 0)
                 {
-                    var items = _loot.findGroundItems(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    var findOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                     {
-                        ["maxDist"] = 48.0,
+                        ["maxDist"] = autoLoot ? 48.0 : 60.0,
                         ["onlyPickupable"] = true,
-                    });
+                        ["gold"] = autoLoot,
+                        ["currency"] = true,
+                        ["gems"] = true,
+                        ["equipment"] = autoLoot,
+                        ["flasks"] = autoLoot,
+                    };
+                    var items = _loot.findGroundItems(findOpts);
                     if (items.Length > 0)
                     {
                         var lr = _loot.pickupNearby(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                         {
-                            ["maxDist"] = 48.0,
+                            ["maxDist"] = autoLoot ? 48.0 : 60.0,
                             ["maxItems"] = 6,
                             ["dangerRadius"] = 20.0,
                             ["timeoutMs"] = 5500,
+                            ["gold"] = autoLoot,
+                            ["currency"] = true,
+                            ["gems"] = true,
+                            ["equipment"] = autoLoot,
+                            ["flasks"] = autoLoot,
                         });
                         if (ReadIntProp(lr, "picked") > 0)
                             didAction = true;
                     }
                 }
             }
+        }
+
+        if (autoLoot)
+        {
 
             // 1.5) Full-Bag Auto-Sell in Town: when backpack is full, TP to town, vendor bulky gear, and return!
             //      Never interrupt an active Boss approach/fight (boss within 140 cells), and apply 5-minute backoff if
@@ -4224,6 +4607,14 @@ public sealed class MissionApi
                 }
             }
             var poi = FindNearbyQuestInteractable(_ctx.Snap(), skipIds, maxDist: poiMaxDist);
+            if (poi is { } maybeSkipPoi
+                && IsMilestoneDone("a1_hooded_freed")
+                && (maybeSkipPoi.Metadata?.Contains("NailStake", StringComparison.OrdinalIgnoreCase) == true
+                    || maybeSkipPoi.Metadata?.Contains("TreeOfSouls", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                _enRouteInteractedIds.Add(maybeSkipPoi.Id);
+                poi = null;
+            }
             if (poi is { } target)
             {
                 // Clear nearby hostiles before stopping to open a caravan / quest object

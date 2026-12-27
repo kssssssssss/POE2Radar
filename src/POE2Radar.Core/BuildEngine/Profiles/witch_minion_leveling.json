@@ -435,6 +435,23 @@
       "NotesZh": "由咯咯作响的权杖（Rattling Sceptre）自带授予，前 2 只免费不占精魂且自动复活，切勿反复按召唤键；切矛后务必确认副手权杖仍生效。"
     },
     {
+      "Id": "skeletal_arsonist",
+      "Name": "Skeletal Arsonist",
+      "NameZh": "骷髅纵火者（火焰投弹+引爆核心）",
+      "Kind": "Spirit",
+      "Role": "Boss",
+      "UnlockLevel": 6,
+      "SpiritCost": 50,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 16 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 8 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Minion", "Persistent", "Projectile", "Fire", "AoE", "Detonator", "Skeleton"],
+      "SupportedTags": [],
+      "UpgradePriority": 2,
+      "Notes": "Ranged firebomb minion unlocked at Tier 3 Uncut Skill Gem (Lv 6). Throws explosive firebombs through Flame Wall and detonates low-HP minions/gas clouds; prioritize Spirit over melee Skeletal Warriors.",
+      "NotesZh": "3 级未切割技能宝石解锁的主力远程投弹召唤物，投掷火焰弹穿过烈焰之墙并具备引爆能力；精魂绝对优先于近战骷髅战士。"
+    },
+    {
       "Id": "skeletal_sniper",
       "Name": "Skeletal Sniper",
       "NameZh": "魔侍神射手（瓦斯之箭+常驻远程）",
@@ -535,6 +552,23 @@
       "UpgradePriority": 10,
       "Notes": "Primary Act 1 clear support for Essence Drain and Contagion.",
       "NotesZh": "第一章精华吸取与瘟疫的核心持续伤害辅助。"
+    },
+    {
+      "Id": "fortress_1",
+      "Name": "Fortress I",
+      "NameZh": "圆形阵地 I（烈焰之墙变烈焰之环）",
+      "Kind": "Support",
+      "Role": "Utility",
+      "UnlockLevel": 1,
+      "SpiritCost": 0,
+      "BaseRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 10 },
+      "PerFiveLevelsRequirements": { "Strength": 0, "Dexterity": 0, "Intelligence": 0 },
+      "RequiredWeaponTypes": [],
+      "Tags": ["Support", "AoE", "Spell"],
+      "SupportedTags": ["Spell", "Fire", "AoE"],
+      "UpgradePriority": 11,
+      "Notes": "Turns Flame Wall into a 360-degree ring of fire so projectiles from any direction pass through and ignite/detonate Gas Arrows.",
+      "NotesZh": "将直线烈焰之墙升级为 360° 烈焰之环，任意角度投射物与毒气箭均穿过火环附加火焰伤并立即引爆。"
     },
     {
       "Id": "chain_1",
@@ -781,13 +815,13 @@
           "Priority": 4,
           "Required": false,
           "BossOnly": false,
-          "SupportOrder": [],
+          "SupportOrder": ["fortress_1"],
           "MinSockets": 1,
           "JewellerPriority": 4
         }
       ],
-      "SpiritOrderDefault": ["skeletal_warrior", "skeletal_sniper"],
-      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "SpiritOrderDefault": ["skeletal_arsonist", "skeletal_sniper"],
+      "SpiritOrderSurvival": ["skeletal_arsonist", "skeletal_sniper"],
       "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead"],
       "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "deadly_swarm"],
       "AscendancyTargets": [],
@@ -864,7 +898,7 @@
           "Priority": 3,
           "Required": true,
           "BossOnly": false,
-          "SupportOrder": [],
+          "SupportOrder": ["fortress_1"],
           "MinSockets": 1,
           "JewellerPriority": 2
         },
@@ -889,8 +923,8 @@
           "JewellerPriority": 5
         }
       ],
-      "SpiritOrderDefault": ["skeletal_sniper", "skeletal_warrior", "raging_spirits"],
-      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "SpiritOrderDefault": ["skeletal_arsonist", "skeletal_sniper", "raging_spirits"],
+      "SpiritOrderSurvival": ["skeletal_arsonist", "skeletal_sniper", "raging_spirits"],
       "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "vile_mending"],
       "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "silent_guardian", "lord_of_horrors"],
       "AscendancyTargets": [],
@@ -1018,8 +1052,8 @@
           "JewellerPriority": 6
         }
       ],
-      "SpiritOrderDefault": ["skeletal_sniper", "skeletal_warrior", "raging_spirits"],
-      "SpiritOrderSurvival": ["skeletal_warrior", "skeletal_sniper"],
+      "SpiritOrderDefault": ["skeletal_arsonist", "skeletal_sniper", "raging_spirits"],
+      "SpiritOrderSurvival": ["skeletal_arsonist", "skeletal_sniper", "raging_spirits"],
       "PassiveTargets": ["deadly_swarm", "emboldening_lead", "restless_dead", "lord_of_horrors", "vile_mending", "growing_swarm", "fleshcrafting"],
       "SurvivalPriorityPassives": ["dreamcatcher", "vile_mending", "silent_guardian", "holy_protector", "lord_of_horrors"],
       "AscendancyTargets": ["demon_magus"],

@@ -335,7 +335,7 @@ public sealed class CombatStrategyProfile
                 BaseHazardMargin = 4.5f,
                 MaxHazardMargin = 7.0f,
                 PreferWalkOutWhenSafe = true,
-                DodgeRollCooldownMs = 550,
+                DodgeRollCooldownMs = 380,
                 DodgeRollDistance = 9f,
                 OrbitStrafeEnabled = true,
                 OrbitIntervalMs = 3400,
