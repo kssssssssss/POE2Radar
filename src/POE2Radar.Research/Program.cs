@@ -100,6 +100,13 @@ if (HasFlag(args, "--probe-structs"))
     return POE2Radar.Research.MemoryStructProbe.Run(reader, gs, ai);
 }
 
+if (HasFlag(args, "--probe-core-structs"))
+{
+    var (gs, igs, ai, lp) = ResolveChain(process, reader);
+    if (gs == 0 || igs == 0 || ai == 0 || lp == 0) { Console.Error.WriteLine("Not in-game."); return 1; }
+    return POE2Radar.Research.MemoryStructProbe.RunCoreStructs(reader, gs, lp);
+}
+
 if (HasFlag(args, "--probe-skills"))
     return RunProbeSkills(process, reader, TryGetIntArg(args, "--root"));
 

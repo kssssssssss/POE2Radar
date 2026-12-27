@@ -32,6 +32,7 @@ public sealed partial class Poe2Live
     private readonly Dictionary<nint, string> _meta = new();
     private readonly Dictionary<nint, nint> _iconAddr = new();     // entity → MinimapIcon component (0 = none); game POI
     private readonly Dictionary<nint, string> _transitionDest = new(); // transition entity → "Code|LocalizedName"
+    private readonly Dictionary<nint, MemoryItemSnapshot?> _groundItem = new();
     private readonly Dictionary<nint, uint> _idAt = new();         // entity address → last-seen std::map key id (recycle guard)
     private nint _entCacheKey;   // AreaInstance address the entity caches were built for
 
@@ -142,7 +143,8 @@ public sealed partial class Poe2Live
         float Scale = 1f, int BaseSpeed = -1, LeagueMechanic League = LeagueMechanic.None,
         bool IconComplete = false, bool HasQuestMarker = false,
         float Rotation = float.NaN, EntityActionState? Action = null,
-        float ModelHeightWorld = 0f, bool HasTargetableComponent = true)
+        float ModelHeightWorld = 0f, bool HasTargetableComponent = true,
+        MemoryItemSnapshot? GroundItem = null)
     {
         public bool IsAlive => HpMax <= 0 || HpCur > 0;
         public bool HasLife => HpMax > 0;
@@ -761,7 +763,7 @@ public sealed partial class Poe2Live
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
             _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
-            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _idAt.Clear();
+            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _groundItem.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
             lock (_unknownVisualLock)
             {
@@ -916,10 +918,17 @@ public sealed partial class Poe2Live
                 }
             }
 
+            MemoryItemSnapshot? groundItem = null;
+            if (cat == EntityCategory.Loot && !_groundItem.TryGetValue(entity, out groundItem))
+            {
+                groundItem = ReadWorldItemEntity(entity);
+                _groundItem[entity] = groundItem;
+            }
+
             var dot = new EntityDot(id, entity, g, wv, cat, meta, hpCur, hpMax,
                 poi, reaction, rarity, opened,
                 isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker,
-                rotation, action, modelHeightWorld, hasTargetableComponent);
+                rotation, action, modelHeightWorld, hasTargetableComponent, groundItem);
             dots.Add(dot);
             liveIds.Add(id);
 
@@ -958,7 +967,7 @@ public sealed partial class Poe2Live
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
         _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
-        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity);
+        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity); _groundItem.Remove(entity);
     }
 
     public IReadOnlyList<UnknownVisualSample> GetRecentUnknownVisuals(int maxAgeMs = 600)

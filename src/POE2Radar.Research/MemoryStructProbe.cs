@@ -33,4 +33,21 @@ internal static class MemoryStructProbe
 
         return inv.HasData ? 0 : 1;
     }
+
+    public static int RunCoreStructs(
+        MemoryReader reader,
+        nint gameStateSlot,
+        nint localPlayer)
+    {
+        var live = new Poe2Live(reader, gameStateSlot);
+        var ch = live.ReadCharacterMemory(localPlayer);
+        Console.WriteLine("=== Poe2Live.ReadCharacterMemory (read-only) ===");
+        Console.WriteLine($"HasData={ch.HasData} Name=\"{ch.Name}\" Level={ch.Level} Stats={ch.RawStats.Count}");
+        Console.WriteLine($"Attributes: Str={ch.Strength} Dex={ch.Dexterity} Int={ch.Intelligence} Spirit={ch.MaxSpirit}");
+        Console.WriteLine($"Vitals: HP={ch.MaxLife} MP={ch.MaxMana} ES={ch.MaxEnergyShield}");
+        Console.WriteLine($"Defenses: FireRes={ch.FireResistance}% ColdRes={ch.ColdResistance}% LightRes={ch.LightningResistance}% ChaosRes={ch.ChaosResistance}% Armour={ch.ArmourRating}({ch.EstimatedPhysReductionPct}%) Eva={ch.EvasionPct}% Block={ch.BlockChancePct}%");
+        Console.WriteLine($"ProgressBitsets: QuestFlagBits={ch.CompletedQuestFlagBitsCount} ({ch.QuestFlagBitset.Length}B) WaypointBits={ch.UnlockedWaypointBitsCount} ({ch.WaypointBitset.Length}B)");
+        Console.WriteLine($"ActiveBuffs ({ch.ActiveBuffs.Count}): [{string.Join(", ", ch.ActiveBuffs.Select(b => $"{b.Name}(chg={b.Charges},{(b.IsPermanent ? "perm" : $"{b.TimeLeft:F1}s")})"))}]");
+        return ch.HasData ? 0 : 1;
+    }
 }

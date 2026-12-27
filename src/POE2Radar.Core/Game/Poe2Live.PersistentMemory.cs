@@ -392,4 +392,186 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         var u = (ulong)p;
         return u >= 0x10000 && u <= 0x7FFFFFFFFFFF;
     }
+
+    public CharacterMemorySnapshot ReadCharacterMemory(nint localPlayer)
+    {
+        if (!IsValidMemoryPtr(localPlayer))
+            return CharacterMemorySnapshot.Empty;
+
+        var details = Ptr(localPlayer + Poe2.Entity.EntityDetailsPtr);
+        if (!IsValidMemoryPtr(details))
+            return CharacterMemorySnapshot.Empty;
+
+        var comps = ReadItemComponentMap(localPlayer, details);
+        if (comps.Count == 0)
+            return CharacterMemorySnapshot.Empty;
+
+        var rawStats = new Dictionary<int, int>();
+        if (comps.TryGetValue("Stats", out var statsComp) && IsValidMemoryPtr(statsComp))
+        {
+            var inner = Ptr(statsComp + Poe2.StatsComponent.InnerStatsPtr);
+            if (IsValidMemoryPtr(inner))
+            {
+                var first = Ptr(inner + Poe2.StatsComponent.StatsVectorOffset);
+                var last = Ptr(inner + Poe2.StatsComponent.StatsVectorOffset + 8);
+                if (IsValidMemoryPtr(first) && (long)last > (long)first)
+                {
+                    int count = (int)Math.Min(((long)last - (long)first) / Poe2.StatsComponent.EntryStride, 1024);
+                    var raw = new byte[count * Poe2.StatsComponent.EntryStride];
+                    if (count > 0 && _reader.TryReadBytes(first, raw) == raw.Length)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            int k = BitConverter.ToInt32(raw, i * 8);
+                            int v = BitConverter.ToInt32(raw, i * 8 + 4);
+                            rawStats[k] = v;
+                        }
+                    }
+                }
+            }
+        }
+
+        string name = "";
+        int level = 0;
+        byte[] questFlags = Array.Empty<byte>();
+        byte[] waypoints = Array.Empty<byte>();
+        if (comps.TryGetValue("Player", out var playerComp) && IsValidMemoryPtr(playerComp))
+        {
+            name = ReadStdWStringMemory(playerComp + Poe2.PlayerComponent.Name);
+            if (_reader.TryReadStruct<byte>(playerComp + Poe2.PlayerComponent.Level, out var lv))
+                level = lv;
+            questFlags = ReadByteVector(playerComp + Poe2.PlayerComponent.QuestFlagsVec, maxBytes: 4096);
+            waypoints = ReadByteVector(playerComp + Poe2.PlayerComponent.UnlockedWaypointsVec, maxBytes: 512);
+        }
+
+        var buffs = comps.TryGetValue("Buffs", out var buffsComp) && IsValidMemoryPtr(buffsComp)
+            ? ReadBuffsFromComponent(buffsComp)
+            : Array.Empty<MemoryBuffSnapshot>();
+
+        if (level == 0 && rawStats.TryGetValue(Poe2.KnownStatIds.CharacterLevel, out var statLv))
+            level = statLv;
+
+        int Stat(int id) => rawStats.TryGetValue(id, out var v) ? v : 0;
+
+        return new CharacterMemorySnapshot(
+            HasData: rawStats.Count > 0 || !string.IsNullOrEmpty(name),
+            Name: name,
+            Level: level,
+            Strength: Stat(Poe2.KnownStatIds.Strength),
+            Dexterity: Stat(Poe2.KnownStatIds.Dexterity),
+            Intelligence: Stat(Poe2.KnownStatIds.Intelligence),
+            MaxLife: Stat(Poe2.KnownStatIds.MaxLife),
+            MaxMana: Stat(Poe2.KnownStatIds.MaxMana),
+            MaxEnergyShield: Stat(Poe2.KnownStatIds.MaxEnergyShield),
+            MaxSpirit: Stat(Poe2.KnownStatIds.MaxSpirit),
+            FireResistance: Stat(Poe2.KnownStatIds.FireResistance),
+            ColdResistance: Stat(Poe2.KnownStatIds.ColdResistance),
+            LightningResistance: Stat(Poe2.KnownStatIds.LightningResistance),
+            ChaosResistance: Stat(Poe2.KnownStatIds.ChaosResistance),
+            ArmourRating: Stat(Poe2.KnownStatIds.ArmourRating),
+            EstimatedPhysReductionPct: Stat(Poe2.KnownStatIds.EstimatedPhysDamageReductionPct),
+            EvasionPct: Stat(Poe2.KnownStatIds.EvasionChancePct),
+            BlockChancePct: Stat(Poe2.KnownStatIds.BlockChancePct),
+            ActiveBuffs: buffs,
+            QuestFlagBitset: questFlags,
+            WaypointBitset: waypoints,
+            RawStats: rawStats);
+    }
+
+    public IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffs(nint entity)
+    {
+        if (!IsValidMemoryPtr(entity))
+            return Array.Empty<MemoryBuffSnapshot>();
+        var details = Ptr(entity + Poe2.Entity.EntityDetailsPtr);
+        if (!IsValidMemoryPtr(details))
+            return Array.Empty<MemoryBuffSnapshot>();
+        var comps = ReadItemComponentMap(entity, details);
+        return comps.TryGetValue("Buffs", out var buffsComp) && IsValidMemoryPtr(buffsComp)
+            ? ReadBuffsFromComponent(buffsComp)
+            : Array.Empty<MemoryBuffSnapshot>();
+    }
+
+    public MemoryItemSnapshot? ReadWorldItemEntity(nint worldItemEntity)
+    {
+        if (!IsValidMemoryPtr(worldItemEntity))
+            return null;
+        var details = Ptr(worldItemEntity + Poe2.Entity.EntityDetailsPtr);
+        if (!IsValidMemoryPtr(details))
+            return null;
+        var comps = ReadItemComponentMap(worldItemEntity, details);
+        if (!comps.TryGetValue("WorldItem", out var wiComp) || !IsValidMemoryPtr(wiComp))
+            return null;
+
+        var buf = new byte[0x60];
+        if (_reader.TryReadBytes(wiComp, buf) < 0x38)
+            return null;
+
+        for (int off = 0x20; off + 8 <= buf.Length; off += 8)
+        {
+            var cand = (nint)BitConverter.ToInt64(buf, off);
+            if (!IsValidMemoryPtr(cand) || cand == worldItemEntity)
+                continue;
+            var decoded = ReadItemEntity(cand);
+            if (decoded is not null && decoded.Metadata.StartsWith("Metadata/Items/", StringComparison.OrdinalIgnoreCase))
+                return decoded;
+        }
+        return null;
+    }
+
+    private IReadOnlyList<MemoryBuffSnapshot> ReadBuffsFromComponent(nint buffsComp)
+    {
+        var first = Ptr(buffsComp + Poe2.BuffsComponent.ActiveBuffsVec);
+        var last = Ptr(buffsComp + Poe2.BuffsComponent.ActiveBuffsVec + 8);
+        if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
+            return Array.Empty<MemoryBuffSnapshot>();
+
+        int count = (int)Math.Min(((long)last - (long)first) / 8, 64);
+        if (count <= 0)
+            return Array.Empty<MemoryBuffSnapshot>();
+
+        var result = new List<MemoryBuffSnapshot>(count);
+        var buf = new byte[0x44];
+        for (int i = 0; i < count; i++)
+        {
+            var buffPtr = Ptr(first + i * 8);
+            if (!IsValidMemoryPtr(buffPtr) || _reader.TryReadBytes(buffPtr, buf) != buf.Length)
+                continue;
+
+            var defPtr = (nint)BitConverter.ToInt64(buf, Poe2.BuffsComponent.BuffDefinitionPtr);
+            if (!IsValidMemoryPtr(defPtr))
+                continue;
+            var namePtr = Ptr(defPtr);
+            if (!IsValidMemoryPtr(namePtr))
+                continue;
+            var name = ReadPrintableUtf16(namePtr, 96);
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            var maxTime = BitConverter.ToSingle(buf, Poe2.BuffsComponent.BuffMaxTime);
+            var timeLeft = BitConverter.ToSingle(buf, Poe2.BuffsComponent.BuffTimeLeft);
+            var charges = BitConverter.ToUInt16(buf, Poe2.BuffsComponent.BuffCharges);
+            var isPermanent = float.IsInfinity(maxTime) || float.IsInfinity(timeLeft);
+            result.Add(new MemoryBuffSnapshot(
+                Name: name,
+                MaxTime: float.IsFinite(maxTime) ? maxTime : 0f,
+                TimeLeft: float.IsFinite(timeLeft) ? timeLeft : 0f,
+                Charges: charges,
+                IsPermanent: isPermanent));
+        }
+
+        return result;
+    }
+
+    private byte[] ReadByteVector(nint vecAddr, int maxBytes)
+    {
+        var first = Ptr(vecAddr);
+        var last = Ptr(vecAddr + 8);
+        if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
+            return Array.Empty<byte>();
+        long len = (long)last - (long)first;
+        if (len <= 0 || len > maxBytes)
+            return Array.Empty<byte>();
+        var data = new byte[(int)len];
+        return _reader.TryReadBytes(first, data) == data.Length ? data : Array.Empty<byte>();
+    }
 }

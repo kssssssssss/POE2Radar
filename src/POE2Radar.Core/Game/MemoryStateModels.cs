@@ -210,8 +210,126 @@ public sealed record PersistentInventorySnapshot(
     }
 }
 
+public sealed record MemoryBuffSnapshot(
+    string Name,
+    float MaxTime,
+    float TimeLeft,
+    int Charges,
+    bool IsPermanent);
+
+public sealed record CharacterMemorySnapshot(
+    bool HasData,
+    string Name,
+    int Level,
+    int Strength,
+    int Dexterity,
+    int Intelligence,
+    int MaxLife,
+    int MaxMana,
+    int MaxEnergyShield,
+    int MaxSpirit,
+    int FireResistance,
+    int ColdResistance,
+    int LightningResistance,
+    int ChaosResistance,
+    int ArmourRating,
+    int EstimatedPhysReductionPct,
+    int EvasionPct,
+    int BlockChancePct,
+    IReadOnlyList<MemoryBuffSnapshot> ActiveBuffs,
+    byte[] QuestFlagBitset,
+    byte[] WaypointBitset,
+    IReadOnlyDictionary<int, int> RawStats)
+{
+    public static readonly CharacterMemorySnapshot Empty = new(
+        HasData: false,
+        Name: "",
+        Level: 0,
+        Strength: 0,
+        Dexterity: 0,
+        Intelligence: 0,
+        MaxLife: 0,
+        MaxMana: 0,
+        MaxEnergyShield: 0,
+        MaxSpirit: 0,
+        FireResistance: 0,
+        ColdResistance: 0,
+        LightningResistance: 0,
+        ChaosResistance: 0,
+        ArmourRating: 0,
+        EstimatedPhysReductionPct: 0,
+        EvasionPct: 0,
+        BlockChancePct: 0,
+        ActiveBuffs: Array.Empty<MemoryBuffSnapshot>(),
+        QuestFlagBitset: Array.Empty<byte>(),
+        WaypointBitset: Array.Empty<byte>(),
+        RawStats: new Dictionary<int, int>());
+
+    public bool HasActiveBuff(string nameFragment)
+    {
+        if (string.IsNullOrEmpty(nameFragment))
+            return false;
+        for (int i = 0; i < ActiveBuffs.Count; i++)
+        {
+            if (ActiveBuffs[i].Name.Contains(nameFragment, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public bool IsLifeFlaskActive => HasActiveBuff("flask_effect_life");
+    public bool IsManaFlaskActive => HasActiveBuff("flask_effect_mana");
+
+    public bool HasDangerousAilment =>
+        HasActiveBuff("frozen")
+        || HasActiveBuff("bleeding")
+        || HasActiveBuff("corrupted_blood")
+        || HasActiveBuff("poison");
+
+    public int CountBuffsMatching(string nameFragment)
+    {
+        if (string.IsNullOrEmpty(nameFragment))
+            return 0;
+        int count = 0;
+        for (int i = 0; i < ActiveBuffs.Count; i++)
+        {
+            if (ActiveBuffs[i].Name.Contains(nameFragment, StringComparison.OrdinalIgnoreCase))
+                count++;
+        }
+        return count;
+    }
+
+    public int CompletedQuestFlagBitsCount => CountSetBits(QuestFlagBitset);
+    public int UnlockedWaypointBitsCount => CountSetBits(WaypointBitset);
+
+    public bool HasQuestFlagBit(int bitIndex) => IsBitSet(QuestFlagBitset, bitIndex);
+    public bool HasWaypointBit(int bitIndex) => IsBitSet(WaypointBitset, bitIndex);
+
+    public int GetStat(int statId, int fallback = 0)
+        => RawStats.TryGetValue(statId, out var val) ? val : fallback;
+
+    private static bool IsBitSet(byte[] bytes, int bitIndex)
+    {
+        if (bitIndex < 0) return false;
+        int byteIdx = bitIndex >> 3;
+        if (byteIdx >= bytes.Length) return false;
+        return (bytes[byteIdx] & (1 << (bitIndex & 7))) != 0;
+    }
+
+    private static int CountSetBits(byte[] bytes)
+    {
+        int total = 0;
+        for (int i = 0; i < bytes.Length; i++)
+            total += System.Numerics.BitOperations.PopCount(bytes[i]);
+        return total;
+    }
+}
+
 public interface IGameMemoryInventoryReader
 {
     PersistentInventorySnapshot ReadPersistentInventory(nint areaInstance);
     MemoryItemSnapshot? ReadItemEntity(nint itemEntity, int serverSlotId = 0, int col = 0, int row = 0, int cellsW = 0, int cellsH = 0);
+    CharacterMemorySnapshot ReadCharacterMemory(nint localPlayer);
+    IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffs(nint entity);
+    MemoryItemSnapshot? ReadWorldItemEntity(nint worldItemEntity);
 }

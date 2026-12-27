@@ -154,8 +154,10 @@ public static class Poe2
     /// <summary>Player component — character name + level. ✓ validated (name StdWString @ +0x1B0, level byte @ +0x20C = 91).</summary>
     public static class PlayerComponent
     {
-        public const int Name  = 0x1B0; // ✓ StdWString
-        public const int Level = 0x20C; // ✓ byte (was 0x204; shifted +0x08 on 2026-12-13)
+        public const int Name                = 0x1B0; // ✓ StdWString
+        public const int Level               = 0x20C; // ✓ byte (was 0x204; shifted +0x08 on 2026-12-13)
+        public const int QuestFlagsVec       = 0x250; // ✓ StdVector<byte> quest flags bitset (504B live validated 2026-12-27)
+        public const int UnlockedWaypointsVec = 0x268; // ✓ StdVector<byte> unlocked waypoints bitset (27B live validated 2026-12-27)
     }
 
     /// <summary>Camera object (at InGameState+0x328). Holds the WorldToScreen matrix.</summary>
@@ -538,5 +540,41 @@ public static class Poe2
     public static class SkillGemComponent
     {
         public const int Level = 0x24;
+    }
+
+    public static class StatsComponent
+    {
+        public const int InnerStatsPtr = 0x1C8;
+        public const int StatsVectorOffset = 0x0F8;
+        public const int EntryStride = 0x08;
+    }
+
+    public static class KnownStatIds
+    {
+        public const int CharacterLevel = 1;
+        public const int EvasionChancePct = 31;
+        public const int FireResistance = 140;
+        public const int ColdResistance = 142;
+        public const int LightningResistance = 144;
+        public const int ChaosResistance = 146;
+        public const int MaxLife = 240;
+        public const int MaxMana = 241;
+        public const int MaxEnergyShield = 242;
+        public const int ArmourRating = 357;
+        public const int Dexterity = 562;
+        public const int Intelligence = 565;
+        public const int Strength = 568;
+        public const int EstimatedPhysDamageReductionPct = 733;
+        public const int BlockChancePct = 941;
+        public const int MaxSpirit = 27453;
+    }
+
+    public static class BuffsComponent
+    {
+        public const int ActiveBuffsVec = 0x160;
+        public const int BuffDefinitionPtr = 0x08;
+        public const int BuffMaxTime = 0x18;
+        public const int BuffTimeLeft = 0x1C;
+        public const int BuffCharges = 0x3E;
     }
 }
