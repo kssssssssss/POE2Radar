@@ -486,9 +486,26 @@ public sealed class ReactiveAgentKernel
         if (plan.CurrentTask is not { } task)
             return BtStatus.Failure;
 
-        if (string.Equals(task.Operator, "KillBoss", StringComparison.OrdinalIgnoreCase)
-            && HasMatchingDeadBoss(frame, task.TargetPattern))
+        var maxAdvances = 4;
+        while (maxAdvances-- > 0)
         {
+            var autoCompleted = false;
+            if (string.Equals(task.Operator, "KillBoss", StringComparison.OrdinalIgnoreCase)
+                && (HasMatchingDeadBoss(frame, task.TargetPattern)
+                    || (task.Optional && !frame.HasActiveBoss && HasCompletedBossAltar(frame))))
+            {
+                autoCompleted = true;
+            }
+            else if (string.Equals(task.Operator, "Interact", StringComparison.OrdinalIgnoreCase)
+                && !FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, "Interact", task.TargetPattern).HasValue
+                && HasMatchingCompletedInteractable(frame, task.TargetPattern))
+            {
+                autoCompleted = true;
+            }
+
+            if (!autoCompleted)
+                break;
+
             if (!string.IsNullOrWhiteSpace(task.Milestone))
                 bb.CompletedMilestones.Add(task.Milestone);
             plan = _htnPlanner.BuildPlan(worldState with { CompletedMilestones = bb.CompletedMilestones }, steps);
@@ -620,6 +637,26 @@ public sealed class ReactiveAgentKernel
             Label: task.LandmarkPattern,
             Reason: $"explore:{task.TargetPattern}");
         return BtStatus.Running;
+    }
+
+    private static bool HasMatchingCompletedInteractable(AgentFrame frame, string pattern)
+    {
+        for (int i = 0; i < frame.CompletedInteractableMetadatas.Count; i++)
+        {
+            if (HtnMissionPlanner.PatternMatches(frame.CompletedInteractableMetadatas[i], pattern))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasCompletedBossAltar(AgentFrame frame)
+    {
+        for (int i = 0; i < frame.CompletedInteractableMetadatas.Count; i++)
+        {
+            if (frame.CompletedInteractableMetadatas[i].Contains("BossRitualAltar", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static bool HasMatchingDeadBoss(AgentFrame frame, string pattern)

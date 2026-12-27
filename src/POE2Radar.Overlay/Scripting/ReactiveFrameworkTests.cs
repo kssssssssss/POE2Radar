@@ -430,6 +430,22 @@ internal static class ReactiveFrameworkTests
         var settleTick = kernel.Step(openedChestFrame, LayeredCostmap.Build(openedChestFrame, 32), chestBb, steps);
         Assert(settleTick.Band == SubsumptionBand.Loot && settleTick.Intent.Kind == AgentIntentKind.WaitForLootSettle,
             $"Opening a chest must hold for loot settling window before sprinting away, got {settleTick.Band}/{settleTick.Intent.Kind}");
+
+        var doneAltarBb = new AgentBlackboard();
+        var completedBossAltar = MakeEntity(27, new Vector2(68f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyBossRitualAltar", iconComplete: true);
+        var exitTrans = MakeEntity(91, new Vector2(85f, 60f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_HuntingGrounds");
+        var g12DoneFrame = PerceptionProjection.Project(
+            virtualMs: 40000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2002u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [completedBossAltar, exitTrans],
+            terrain: null);
+        var exitTick = kernel.Step(g12DoneFrame, LayeredCostmap.Build(g12DoneFrame, 32), doneAltarBb, Act1MissionCatalog.DefaultSteps);
+        Assert(exitTick.Band == SubsumptionBand.Objective && exitTick.Intent.Kind == AgentIntentKind.EnterTransition && exitTick.Intent.TargetEntityId == 91,
+            $"Completed CanopyBossRitualAltar with no boss alive must auto-advance to HuntingGrounds transition #91, got {exitTick.Band}/{exitTick.Intent.Kind}#{exitTick.Intent.TargetEntityId}");
     }
 
     private static void TestStrategyRunnerReactiveModeIntegration()

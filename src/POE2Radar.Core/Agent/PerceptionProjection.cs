@@ -103,6 +103,7 @@ public sealed record AgentFrame(
     IReadOnlyList<ProjectedActor> DeadBosses,
     IReadOnlyList<ProjectedHazard> Hazards,
     IReadOnlyList<ProjectedInteractable> Interactables,
+    IReadOnlyList<string> CompletedInteractableMetadatas,
     IReadOnlyList<ProjectedLoot> LootItems,
     Poe2Live.TerrainData? Terrain)
 {
@@ -244,6 +245,7 @@ public static class PerceptionProjection
         var bosses = new List<ProjectedActor>(2);
         var deadBosses = new List<ProjectedActor>(2);
         var interactables = new List<ProjectedInteractable>(16);
+        var completedInteractables = new List<string>(8);
         var lootItems = new List<ProjectedLoot>(16);
         var rawHazards = new List<GroundHazard>(16);
         var seenLootKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -325,6 +327,13 @@ public static class PerceptionProjection
                 interactables.Add(new ProjectedInteractable(
                     e.Id, e.Grid, dist, kind, ExtractShortName(e.Metadata), e.Metadata ?? "", true, e));
             }
+            else if (dist <= 42f
+                && e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest
+                && (e.IconComplete || e.Opened || (!e.IsTargetable && e.HasTargetableComponent))
+                && !string.IsNullOrWhiteSpace(e.Metadata))
+            {
+                completedInteractables.Add(e.Metadata);
+            }
 
             if (!ui.IsTownArea
                 && dist <= 52f
@@ -390,6 +399,7 @@ public static class PerceptionProjection
             DeadBosses: deadBosses,
             Hazards: hazards,
             Interactables: interactables,
+            CompletedInteractableMetadatas: completedInteractables,
             LootItems: lootItems,
             Terrain: terrain);
     }
