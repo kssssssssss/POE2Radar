@@ -240,6 +240,19 @@ public sealed record MemoryBuffSnapshot(
     int Charges,
     bool IsPermanent);
 
+public sealed record MemoryActorSkillSnapshot(
+    ushort SkillId,
+    string GrantedEffectId,
+    string ActionType,
+    int Level,
+    int CastTimeMs);
+
+public sealed record MemoryDeployedObjectSnapshot(
+    ushort SkillId,
+    string SkillName,
+    ushort ObjectId,
+    int InstanceIndex);
+
 public sealed record CharacterMemorySnapshot(
     bool HasData,
     string Name,
@@ -264,7 +277,9 @@ public sealed record CharacterMemorySnapshot(
     byte[] WaypointBitset,
     IReadOnlyDictionary<int, int> RawStats,
     int DeployedObjectCount = 0,
-    IReadOnlyList<string>? ActiveActionSkills = null)
+    IReadOnlyList<string>? ActiveActionSkills = null,
+    IReadOnlyList<MemoryActorSkillSnapshot>? ActorSkills = null,
+    IReadOnlyList<MemoryDeployedObjectSnapshot>? DeployedObjects = null)
 {
     public static readonly CharacterMemorySnapshot Empty = new(
         HasData: false,
@@ -333,6 +348,30 @@ public sealed record CharacterMemorySnapshot(
     public int GetStat(int statId, int fallback = 0)
         => RawStats.TryGetValue(statId, out var val) ? val : fallback;
 
+    public MemoryActorSkillSnapshot? FindSkillById(ushort skillId)
+    {
+        if (ActorSkills is null) return null;
+        for (int i = 0; i < ActorSkills.Count; i++)
+        {
+            if (ActorSkills[i].SkillId == skillId)
+                return ActorSkills[i];
+        }
+        return null;
+    }
+
+    public MemoryActorSkillSnapshot? FindSkillByName(string fragment)
+    {
+        if (ActorSkills is null || string.IsNullOrEmpty(fragment)) return null;
+        for (int i = 0; i < ActorSkills.Count; i++)
+        {
+            var s = ActorSkills[i];
+            if (s.GrantedEffectId.Contains(fragment, StringComparison.OrdinalIgnoreCase)
+                || s.ActionType.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                return s;
+        }
+        return null;
+    }
+
     private static bool IsBitSet(byte[] bytes, int bitIndex)
     {
         if (bitIndex < 0) return false;
@@ -357,4 +396,5 @@ public interface IGameMemoryInventoryReader
     CharacterMemorySnapshot ReadCharacterMemory(nint localPlayer);
     IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffs(nint entity);
     MemoryItemSnapshot? ReadWorldItemEntity(nint worldItemEntity);
+    MemoryItemSnapshot? ReadHoveredUiItem(nint inGameState);
 }

@@ -38,6 +38,7 @@ public static class Poe2
     {
         public const int AreaInstanceData = 0x290; // ✓ → AreaInstance (validated: target holds the local player)
         public const int UiRoot           = 0x308; // ✓ → root UiElement (was 0x2F0; shifted +0x18 on 2026-12-13)
+        public const int UiHoverElement   = 0x310;
         public const int Camera           = 0x328; // ✓ → Camera object (was 0x368; W2S @ +0x190, Zoom @ +0x518 confirmed)
         public const int WorldData        = 0x310; // (GH2-drift) → WorldData (area name + camera) — TBD
         public const int UiRootStructPtr  = 0x340; // (GH2-drift) reads 0 here — TBD
@@ -231,9 +232,18 @@ public static class Poe2
         public const int StateReadLength      = (SkillId + 4) - ActionFlags; // 0x28 contiguous bytes
         public const int ActorSkillsVec       = 0xB28; // ✓ StdVector<{ActorSkill*, Ctrl*}> (16B stride)
         public const int ActorSkillStride     = 0x10;
+        public const int ActorSkillId         = 0x42;
         public const int ActorSkillActionTypePtr = 0x48; // ✓ -> ActionTypes.dat row (*+0x00 = UTF-16 name)
+        public const int ActorSkillGeplPtr    = 0x58;
+        public const int ActorSkillGeDetailsPtr = 0x70;
+        public const int GeplGrantedEffectPtr = 0x00;
+        public const int GeplLevel            = 0x10;
+        public const int GeDetailsCastTimeMs  = 0x14;
         public const int DeployedObjectsVec   = 0xC48; // ✓ StdVector<DeployedObject> (24B stride)
         public const int DeployedObjectStride = 0x18;
+        public const int DeployedObjectSkillId = 0x06;
+        public const int DeployedObjectId     = 0x08;
+        public const int DeployedObjectInstanceIdx = 0x14;
 
         // Legacy GH2-era offsets retained for diagnostic probing only (drifted in live PoE2 1.0.0c).
         public const int AnimationId          = SkillId;

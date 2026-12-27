@@ -26,6 +26,7 @@ public sealed partial class Poe2Live
     private readonly Dictionary<nint, nint> _pathfindingAddr = new(); // entity → Pathfinding component (0 = none)
     private readonly Dictionary<nint, nint> _npcAddr = new();         // entity → NPC component (0 = none)
     private readonly Dictionary<nint, nint> _actorAddr = new();       // entity → Actor component (0 = none)
+    private readonly Dictionary<nint, nint> _buffsAddr = new();
     private readonly Dictionary<nint, ActorActionTrack> _actorActionTrack = new(); // actor addr → live state machine tracker
     private readonly Dictionary<int, float> _learnedSkillDurationMs = new();       // skillId → online EMA observed total cast duration
     private readonly Dictionary<nint, EntityCategory> _category = new();
@@ -195,7 +196,8 @@ public sealed partial class Poe2Live
         bool IconComplete = false, bool HasQuestMarker = false,
         float Rotation = float.NaN, EntityActionState? Action = null,
         float ModelHeightWorld = 0f, bool HasTargetableComponent = true,
-        MemoryItemSnapshot? GroundItem = null)
+        MemoryItemSnapshot? GroundItem = null,
+        IReadOnlyList<MemoryBuffSnapshot>? Buffs = null)
     {
         public bool IsAlive => HpMax <= 0 || HpCur > 0;
         public bool HasLife => HpMax > 0;
@@ -204,6 +206,38 @@ public sealed partial class Poe2Live
         public bool IsImmobile => BaseSpeed == 0;
         public bool IsLeagueMechanic => League != LeagueMechanic.None;
         public bool HasRotation => float.IsFinite(Rotation);
+        public bool IsFrozen => HasBuff("frozen");
+        public bool IsShocked => HasBuff("shocked");
+        public bool IsIgnited => HasBuff("ignited");
+        public bool HasContagion => HasBuff("contagion");
+        public bool HasEssenceDrain => HasBuff("essence_drain");
+        public bool HasCurse => HasBuff("curse");
+
+        public bool HasBuff(string nameFragment)
+        {
+            if (Buffs is not { Count: > 0 } || string.IsNullOrEmpty(nameFragment))
+                return false;
+            for (int i = 0; i < Buffs.Count; i++)
+            {
+                if (Buffs[i].Name.Contains(nameFragment, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public bool HasActiveBuffWithMinRemaining(string nameFragment, float minRemainingSec)
+        {
+            if (Buffs is not { Count: > 0 } || string.IsNullOrEmpty(nameFragment))
+                return false;
+            for (int i = 0; i < Buffs.Count; i++)
+            {
+                var b = Buffs[i];
+                if (b.Name.Contains(nameFragment, StringComparison.OrdinalIgnoreCase)
+                    && (b.IsPermanent || b.TimeLeft >= minRemainingSec))
+                    return true;
+            }
+            return false;
+        }
 
         /// <summary>
         /// 3D torso centroid Z-offset in world units above ground plane (Render.ModelBounds.Z * 0.52 when valid,
@@ -415,7 +449,8 @@ public sealed partial class Poe2Live
         float AbsY,
         float Width,
         float Height,
-        string Text = "")
+        string Text = "",
+        MemoryItemSnapshot? MemoryItem = null)
     {
         public int CellArea => Math.Max(1, CellsW) * Math.Max(1, CellsH);
     }
@@ -814,7 +849,7 @@ public sealed partial class Poe2Live
         {
             _renderAddr.Clear(); _lifeAddr.Clear(); _posAddr.Clear(); _ompAddr.Clear(); _chestAddr.Clear();
             _monsterAddr.Clear(); _targetableAddr.Clear(); _pathfindingAddr.Clear(); _npcAddr.Clear();
-            _actorAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _entityStatic.Clear(); _groundItem.Clear(); _idAt.Clear();
+            _actorAddr.Clear(); _buffsAddr.Clear(); _actorActionTrack.Clear(); _learnedSkillDurationMs.Clear(); _category.Clear(); _meta.Clear(); _iconAddr.Clear(); _transitionDest.Clear(); _entityStatic.Clear(); _groundItem.Clear(); _idAt.Clear();
             _entCacheKey = areaInstance;
             lock (_unknownVisualLock)
             {
@@ -961,6 +996,7 @@ public sealed partial class Poe2Live
 
             var rotation = float.NaN;
             EntityActionState? action = null;
+            IReadOnlyList<MemoryBuffSnapshot>? entBuffs = null;
             if (cat is EntityCategory.Player or EntityCategory.Monster)
             {
                 var posAddr = GetPositionedAddr(entity);
@@ -975,6 +1011,13 @@ public sealed partial class Poe2Live
                     var actorAddr = GetActorAddr(entity);
                     if (actorAddr != 0)
                         action = ReadActorAction(actorAddr, g, isBoss || rarity == Rarity.Unique, scanNowUtc);
+
+                    if (cat == EntityCategory.Monster && (reaction & 0x7F) != 1)
+                    {
+                        var readBuffs = ReadEntityBuffsCached(entity);
+                        if (readBuffs.Count > 0)
+                            entBuffs = readBuffs;
+                    }
                 }
             }
 
@@ -988,7 +1031,7 @@ public sealed partial class Poe2Live
             var dot = new EntityDot(id, entity, g, wv, cat, meta, hpCur, hpMax,
                 poi, reaction, rarity, opened,
                 isBoss, isTargetable, isLocked, isLarge, scale, baseSpeed, league, iconComplete, hasQuestMarker,
-                rotation, action, modelHeightWorld, hasTargetableComponent, groundItem);
+                rotation, action, modelHeightWorld, hasTargetableComponent, groundItem, entBuffs);
             dots.Add(dot);
             liveIds.Add(id);
 
@@ -1027,7 +1070,7 @@ public sealed partial class Poe2Live
         _renderAddr.Remove(entity); _lifeAddr.Remove(entity); _posAddr.Remove(entity);
         _ompAddr.Remove(entity); _chestAddr.Remove(entity); _monsterAddr.Remove(entity);
         _targetableAddr.Remove(entity); _pathfindingAddr.Remove(entity); _npcAddr.Remove(entity);
-        _actorAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity); _entityStatic.Remove(entity); _groundItem.Remove(entity);
+        _actorAddr.Remove(entity); _buffsAddr.Remove(entity); _category.Remove(entity); _meta.Remove(entity); _iconAddr.Remove(entity); _transitionDest.Remove(entity); _entityStatic.Remove(entity); _groundItem.Remove(entity);
     }
 
     public IReadOnlyList<UnknownVisualSample> GetRecentUnknownVisuals(int maxAgeMs = 600)
@@ -3971,6 +4014,10 @@ public sealed partial class Poe2Live
                     var row = Math.Clamp((int)MathF.Round(iy / 78f), 0, 10);
                     var cw = Math.Clamp((int)MathF.Round(iw / 78f), 1, 4);
                     var ch = Math.Clamp((int)MathF.Round(ih / 78f), 1, 4);
+                    var itemEnt = Ptr(it + Poe2.UiInventoryItem.ItemEntityPtr);
+                    var memItem = IsValidMemoryPtr(itemEnt)
+                        ? ReadItemEntityCached(itemEnt, 0, col, row, cw, ch)
+                        : null;
                     shopItems.Add(new InventorySlotItem(
                         Address: it,
                         Col: col,
@@ -3981,7 +4028,8 @@ public sealed partial class Poe2Live
                         AbsY: gAbsY + iy,
                         Width: iw,
                         Height: ih,
-                        Text: ""));
+                        Text: memItem?.DisplayName ?? "",
+                        MemoryItem: memItem));
                 }
                 if (shopItems.Count > 0)
                     return shopItems;

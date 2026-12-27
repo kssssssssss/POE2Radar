@@ -115,4 +115,40 @@ internal static class MemoryStructProbe
         Console.WriteLine($"  {"TOTAL / TICK",-26} reads={totalReads,7}/tick  kb={totalBytes / 1024.0,7:F1}KB  time={totalMs,6:F2}ms");
         return 0;
     }
+
+    public static int RunCombatStructsProbe(
+        MemoryReader reader,
+        nint gameStateSlot,
+        nint inGameState,
+        nint areaInstance,
+        nint localPlayer)
+    {
+        var live = new Poe2Live(reader, gameStateSlot);
+        var ch = live.ReadCharacterMemory(localPlayer);
+        var skills = ch.ActorSkills ?? Array.Empty<MemoryActorSkillSnapshot>();
+        var deployed = ch.DeployedObjects ?? Array.Empty<MemoryDeployedObjectSnapshot>();
+        var hoveredItem = live.ReadHoveredUiItem(inGameState);
+        var invUi = live.ReadInventoryUi(inGameState);
+
+        Console.WriteLine($"=== ActorSkills ({skills.Count}) ===");
+        foreach (var sk in skills)
+            Console.WriteLine($"  id=0x{sk.SkillId:X4} lv={sk.Level} cast={sk.CastTimeMs}ms ge=\"{sk.GrantedEffectId}\" act=\"{sk.ActionType}\"");
+
+        Console.WriteLine($"\n=== DeployedObjects ({deployed.Count}) ===");
+        foreach (var dep in deployed)
+            Console.WriteLine($"  skillId=0x{dep.SkillId:X4} ({dep.SkillName}) objId=0x{dep.ObjectId:X4} inst={dep.InstanceIndex}");
+
+        Console.WriteLine($"\n=== HoveredUiItem ===");
+        Console.WriteLine(hoveredItem is not null
+            ? $"  \"{hoveredItem.DisplayName}\" ({hoveredItem.Rarity}) meta={hoveredItem.Metadata}"
+            : "  none");
+
+        Console.WriteLine($"\n=== VendorShopItems ({invUi.VendorShopItems?.Count ?? 0}) ===");
+        if (invUi.VendorShopItems is { Count: > 0 } shop)
+        {
+            foreach (var it in shop.Take(10))
+                Console.WriteLine($"  ({it.Col},{it.Row}) \"{it.MemoryItem?.DisplayName ?? it.Text}\" scroll={it.MemoryItem?.IsScrollOfWisdom ?? false} meta={it.MemoryItem?.Metadata ?? ""}");
+        }
+        return ch.HasData ? 0 : 1;
+    }
 }

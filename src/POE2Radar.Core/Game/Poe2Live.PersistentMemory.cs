@@ -39,6 +39,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
     private readonly Dictionary<nint, Dictionary<string, int>> _detailsCompIdxCache = new();
     private readonly Dictionary<nint, string> _buffDefNameCache = new();
     private readonly Dictionary<nint, string> _actionTypeNameCache = new();
+    private readonly Dictionary<nint, string> _grantedEffectIdCache = new();
     private readonly Dictionary<nint, CachedItemDecode> _itemEntityCache = new();
     private readonly Dictionary<nint, CachedGridState> _invGridCache = new();
 
@@ -51,6 +52,10 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
     private nint _cachedSkillsFirst;
     private nint _cachedSkillsLast;
     private IReadOnlyList<string> _cachedActiveActionSkills = Array.Empty<string>();
+    private IReadOnlyList<MemoryActorSkillSnapshot> _cachedActorSkills = Array.Empty<MemoryActorSkillSnapshot>();
+    private Dictionary<ushort, string> _cachedSkillNameById = new();
+    private byte[] _cachedDeployedRaw = Array.Empty<byte>();
+    private IReadOnlyList<MemoryDeployedObjectSnapshot> _cachedDeployedObjects = Array.Empty<MemoryDeployedObjectSnapshot>();
     private ulong _lastQuestFlagHash;
 
     public PersistentInventorySnapshot ReadPersistentInventory(nint areaInstance)
@@ -666,6 +671,10 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             _cachedSkillsFirst = 0;
             _cachedSkillsLast = 0;
             _cachedActiveActionSkills = Array.Empty<string>();
+            _cachedActorSkills = Array.Empty<MemoryActorSkillSnapshot>();
+            _cachedSkillNameById = new Dictionary<ushort, string>();
+            _cachedDeployedRaw = Array.Empty<byte>();
+            _cachedDeployedObjects = Array.Empty<MemoryDeployedObjectSnapshot>();
         }
 
         var rawStats = new Dictionary<int, int>();
@@ -727,17 +736,11 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
         int deployedCount = 0;
         IReadOnlyList<string> activeSkills = _cachedActiveActionSkills;
+        IReadOnlyList<MemoryActorSkillSnapshot> actorSkills = _cachedActorSkills;
+        IReadOnlyList<MemoryDeployedObjectSnapshot> deployedObjects = _cachedDeployedObjects;
         if (IsValidMemoryPtr(_cachedCharActorComp))
         {
-            Span<byte> depHdr = stackalloc byte[16];
-            if (_reader.TryReadBytes(_cachedCharActorComp + Poe2.ActorComponent.DeployedObjectsVec, depHdr) == 16)
-            {
-                var df = (nint)BitConverter.ToInt64(depHdr.Slice(0, 8));
-                var dl = (nint)BitConverter.ToInt64(depHdr.Slice(8, 8));
-                if (IsValidMemoryPtr(df) && (long)dl > (long)df)
-                    deployedCount = (int)Math.Min(((long)dl - (long)df) / Poe2.ActorComponent.DeployedObjectStride, 256);
-            }
-
+            bool skillsChanged = false;
             Span<byte> skHdr = stackalloc byte[16];
             if (_reader.TryReadBytes(_cachedCharActorComp + Poe2.ActorComponent.ActorSkillsVec, skHdr) == 16)
             {
@@ -747,9 +750,41 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
                 {
                     _cachedSkillsFirst = sf;
                     _cachedSkillsLast = sl;
-                    _cachedActiveActionSkills = ReadActorActionSkillNames(sf, sl);
+                    (_cachedActorSkills, _cachedActiveActionSkills, _cachedSkillNameById) = ReadActorSkills(sf, sl);
+                    skillsChanged = true;
                 }
                 activeSkills = _cachedActiveActionSkills;
+                actorSkills = _cachedActorSkills;
+            }
+
+            Span<byte> depHdr = stackalloc byte[16];
+            if (_reader.TryReadBytes(_cachedCharActorComp + Poe2.ActorComponent.DeployedObjectsVec, depHdr) == 16)
+            {
+                var df = (nint)BitConverter.ToInt64(depHdr.Slice(0, 8));
+                var dl = (nint)BitConverter.ToInt64(depHdr.Slice(8, 8));
+                if (IsValidMemoryPtr(df) && (long)dl > (long)df)
+                {
+                    deployedCount = (int)Math.Min(((long)dl - (long)df) / Poe2.ActorComponent.DeployedObjectStride, 256);
+                    if (deployedCount > 0)
+                    {
+                        var depRaw = new byte[deployedCount * Poe2.ActorComponent.DeployedObjectStride];
+                        if (_reader.TryReadBytes(df, depRaw) == depRaw.Length)
+                        {
+                            if (skillsChanged || _cachedDeployedRaw.Length != depRaw.Length || !depRaw.AsSpan().SequenceEqual(_cachedDeployedRaw))
+                            {
+                                _cachedDeployedRaw = depRaw;
+                                _cachedDeployedObjects = DecodeDeployedObjects(depRaw, deployedCount, _cachedSkillNameById);
+                            }
+                            deployedObjects = _cachedDeployedObjects;
+                        }
+                    }
+                }
+                else if (_cachedDeployedObjects.Count > 0)
+                {
+                    _cachedDeployedRaw = Array.Empty<byte>();
+                    _cachedDeployedObjects = Array.Empty<MemoryDeployedObjectSnapshot>();
+                    deployedObjects = _cachedDeployedObjects;
+                }
             }
         }
 
@@ -782,41 +817,162 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             WaypointBitset: waypoints,
             RawStats: rawStats,
             DeployedObjectCount: deployedCount,
-            ActiveActionSkills: activeSkills);
+            ActiveActionSkills: activeSkills,
+            ActorSkills: actorSkills,
+            DeployedObjects: deployedObjects);
     }
 
-    private IReadOnlyList<string> ReadActorActionSkillNames(nint first, nint last)
+    private (IReadOnlyList<MemoryActorSkillSnapshot> Skills, IReadOnlyList<string> ActionNames, Dictionary<ushort, string> NameById) ReadActorSkills(nint first, nint last)
     {
         if (!IsValidMemoryPtr(first) || (long)last <= (long)first)
-            return Array.Empty<string>();
+            return (Array.Empty<MemoryActorSkillSnapshot>(), Array.Empty<string>(), new Dictionary<ushort, string>());
         int count = (int)Math.Min(((long)last - (long)first) / Poe2.ActorComponent.ActorSkillStride, 128);
         if (count <= 0)
-            return Array.Empty<string>();
+            return (Array.Empty<MemoryActorSkillSnapshot>(), Array.Empty<string>(), new Dictionary<ushort, string>());
 
         var raw = new byte[count * Poe2.ActorComponent.ActorSkillStride];
         if (_reader.TryReadBytes(first, raw) != raw.Length)
-            return Array.Empty<string>();
+            return (Array.Empty<MemoryActorSkillSnapshot>(), Array.Empty<string>(), new Dictionary<ushort, string>());
 
-        var names = new List<string>(16);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var skills = new List<MemoryActorSkillSnapshot>(32);
+        var byKey = new Dictionary<(ushort SkillId, string GeId), int>();
+        var actionNames = new List<string>(16);
+        var seenActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nameById = new Dictionary<ushort, string>();
+
+        Span<byte> skBuf = stackalloc byte[0x78];
+        Span<byte> geplBuf = stackalloc byte[0x18];
+        Span<byte> detBuf = stackalloc byte[0x18];
+
         for (int i = 0; i < count; i++)
         {
             var skPtr = (nint)BitConverter.ToInt64(raw, i * Poe2.ActorComponent.ActorSkillStride);
-            if (!IsValidMemoryPtr(skPtr))
+            if (!IsValidMemoryPtr(skPtr) || _reader.TryReadBytes(skPtr, skBuf) != skBuf.Length)
                 continue;
-            var actRow = Ptr(skPtr + Poe2.ActorComponent.ActorSkillActionTypePtr);
-            if (!IsValidMemoryPtr(actRow))
-                continue;
-            if (!_actionTypeNameCache.TryGetValue(actRow, out var name))
+
+            ushort skillId = BitConverter.ToUInt16(skBuf.Slice(Poe2.ActorComponent.ActorSkillId, 2));
+            var actRow = (nint)BitConverter.ToInt64(skBuf.Slice(Poe2.ActorComponent.ActorSkillActionTypePtr, 8));
+            string actionType = "";
+            if (IsValidMemoryPtr(actRow))
             {
-                var strPtr = Ptr(actRow);
-                name = IsValidMemoryPtr(strPtr) ? ReadPrintableUtf16(strPtr, 48) : "";
-                _actionTypeNameCache[actRow] = name;
+                if (_actionTypeNameCache.TryGetValue(actRow, out var cachedAct))
+                {
+                    actionType = cachedAct;
+                }
+                else
+                {
+                    var strPtr = Ptr(actRow);
+                    actionType = IsValidMemoryPtr(strPtr) ? ReadPrintableUtf16(strPtr, 48) : "";
+                    _actionTypeNameCache[actRow] = actionType;
+                }
+                if (!string.IsNullOrEmpty(actionType) && seenActions.Add(actionType))
+                    actionNames.Add(actionType);
             }
-            if (!string.IsNullOrEmpty(name) && seen.Add(name))
-                names.Add(name);
+
+            string geId = "";
+            int level = 0;
+            var geplPtr = (nint)BitConverter.ToInt64(skBuf.Slice(Poe2.ActorComponent.ActorSkillGeplPtr, 8));
+            if (IsValidMemoryPtr(geplPtr) && _reader.TryReadBytes(geplPtr, geplBuf) == geplBuf.Length)
+            {
+                int lv = BitConverter.ToInt32(geplBuf.Slice(Poe2.ActorComponent.GeplLevel, 4));
+                if (lv is >= 0 and <= 60)
+                    level = lv;
+                var gePtr = (nint)BitConverter.ToInt64(geplBuf.Slice(Poe2.ActorComponent.GeplGrantedEffectPtr, 8));
+                if (IsValidMemoryPtr(gePtr))
+                {
+                    if (_grantedEffectIdCache.TryGetValue(gePtr, out var cachedGe))
+                    {
+                        geId = cachedGe;
+                    }
+                    else
+                    {
+                        var geStrPtr = Ptr(gePtr);
+                        geId = IsValidMemoryPtr(geStrPtr) ? ReadPrintableUtf16(geStrPtr, 64) : "";
+                        _grantedEffectIdCache[gePtr] = geId;
+                    }
+                }
+            }
+
+            int castTimeMs = 0;
+            var detPtr = (nint)BitConverter.ToInt64(skBuf.Slice(Poe2.ActorComponent.ActorSkillGeDetailsPtr, 8));
+            if (IsValidMemoryPtr(detPtr) && _reader.TryReadBytes(detPtr, detBuf) == detBuf.Length)
+            {
+                int ct = BitConverter.ToInt32(detBuf.Slice(Poe2.ActorComponent.GeDetailsCastTimeMs, 4));
+                if (ct is >= 0 and <= 30000)
+                    castTimeMs = ct;
+            }
+
+            if (string.IsNullOrEmpty(geId) && string.IsNullOrEmpty(actionType))
+                continue;
+
+            var snap = new MemoryActorSkillSnapshot(skillId, geId, actionType, level, castTimeMs);
+            var key = (skillId, geId);
+            if (byKey.TryGetValue(key, out var existingIdx))
+            {
+                if (level > skills[existingIdx].Level)
+                    skills[existingIdx] = snap;
+            }
+            else
+            {
+                byKey[key] = skills.Count;
+                skills.Add(snap);
+            }
+
+            var display = !string.IsNullOrEmpty(geId) ? geId : actionType;
+            if (!string.IsNullOrEmpty(display))
+            {
+                var isCommand = display.StartsWith("Command", StringComparison.OrdinalIgnoreCase);
+                if (!nameById.TryGetValue(skillId, out var cur)
+                    || string.IsNullOrEmpty(cur)
+                    || (!isCommand && cur.StartsWith("Command", StringComparison.OrdinalIgnoreCase)))
+                {
+                    nameById[skillId] = display;
+                }
+            }
         }
-        return names;
+
+        return (skills, actionNames, nameById);
+    }
+
+    private static IReadOnlyList<MemoryDeployedObjectSnapshot> DecodeDeployedObjects(
+        byte[] raw,
+        int count,
+        Dictionary<ushort, string> skillNameById)
+    {
+        var list = new List<MemoryDeployedObjectSnapshot>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int off = i * Poe2.ActorComponent.DeployedObjectStride;
+            ushort skillId = BitConverter.ToUInt16(raw, off + Poe2.ActorComponent.DeployedObjectSkillId);
+            ushort objId = BitConverter.ToUInt16(raw, off + Poe2.ActorComponent.DeployedObjectId);
+            int instIdx = BitConverter.ToInt32(raw, off + Poe2.ActorComponent.DeployedObjectInstanceIdx);
+            skillNameById.TryGetValue(skillId, out var skillName);
+            list.Add(new MemoryDeployedObjectSnapshot(skillId, skillName ?? "", objId, instIdx));
+        }
+        return list;
+    }
+
+    private IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffsCached(nint entity)
+    {
+        if (!_buffsAddr.TryGetValue(entity, out var buffsComp))
+        {
+            buffsComp = ResolveComponent(entity, "Buffs");
+            _buffsAddr[entity] = buffsComp;
+        }
+        return IsValidMemoryPtr(buffsComp)
+            ? ReadBuffsFromComponent(buffsComp)
+            : Array.Empty<MemoryBuffSnapshot>();
+    }
+
+    public MemoryItemSnapshot? ReadHoveredUiItem(nint inGameState)
+    {
+        if (!IsValidMemoryPtr(inGameState))
+            return null;
+        var hoverEl = Ptr(inGameState + Poe2.InGameState.UiHoverElement);
+        if (!IsValidMemoryPtr(hoverEl) || Ptr(hoverEl + Poe2.UiElement.Self) != hoverEl)
+            return null;
+        var itemEnt = Ptr(hoverEl + Poe2.UiInventoryItem.ItemEntityPtr);
+        return IsValidMemoryPtr(itemEnt) ? ReadItemEntityCached(itemEnt, 0, 0, 0, 0, 0) : null;
     }
 
     public IReadOnlyList<MemoryBuffSnapshot> ReadEntityBuffs(nint entity)
