@@ -16543,18 +16543,24 @@ internal static class ScriptSelfTest
             Assert(freshVsge.Radius is >= 7.5f and <= 8.2f && MathF.Abs(freshVsge.ThreatWeight - 3.2f) < 0.05f,
                 $"Part 2b: Static VSGE at 1.2s must expand to fresh burst 7.8f / 3.2f (got r={freshVsge.Radius}, w={freshVsge.ThreatWeight})");
 
-            // Advance past 2.5s (> 8 samples, testing true firstSeen age!) -> decays to non-triggering soft keepout 2.8f / 0.6f
+            // Advance past 2.5s (> 8 samples, testing true firstSeen age!) -> decays to chilled keepout 4.2f / 1.1f
             for (long t = 1300; t <= 8000; t += 100)
                 vsgeTracker.ObserveOne(t, vsgeEntity.Id, vsgeEntity.Grid);
             var matureVsge = WorldModel.SynthesizeActionAndVelocityHazards([vsgeBaseHaz], [lachlannBoss, vsgeEntity], playerGrid, vsgeTracker, 0f)[0];
-            Assert(matureVsge.Radius is >= 2.5f and <= 3.0f && MathF.Abs(matureVsge.ThreatWeight - 0.6f) < 0.05f,
-                $"Part 2c: Static VSGE at 8.0s must decay to non-triggering soft keepout 2.8f / 0.6f (got r={matureVsge.Radius}, w={matureVsge.ThreatWeight})");
+            Assert(matureVsge.Radius is >= 3.9f and <= 4.4f && MathF.Abs(matureVsge.ThreatWeight - 1.1f) < 0.05f,
+                $"Part 2c: Static VSGE at 8.0s must decay to chilled keepout 4.2f / 1.1f (got r={matureVsge.Radius}, w={matureVsge.ThreatWeight})");
 
-            // TryPickMostUrgentHazard must skip mature static VSGE (ThreatWeight < 0.8f) even when standing inside it!
-            var insideMatureVsge = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
-                [matureVsge], new NumVec2(900.5f, 1120f), margin: 3.4f, out _);
-            Assert(!insideMatureVsge,
-                "Part 2d: Mature static VSGE (ThreatWeight < 0.8f) must NOT trigger standalone panic HazardEscape");
+            // TryPickMostUrgentHazard must ignore mature VSGE outside its 4.2f radius (margin=0f),
+            // trigger walk-off ONLY when standing directly inside (rawClearance <= 0f) when cooldown allows,
+            // and skip while on cooldown (allowMatureChilledPools: false)!
+            var outsideMatureVsge = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
+                [matureVsge], new NumVec2(905.4f, 1120f), margin: 3.4f, out _);
+            var insideMatureVsgeReady = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
+                [matureVsge], new NumVec2(900.5f, 1120f), margin: 3.4f, out _, allowMatureChilledPools: true);
+            var insideMatureVsgeCd = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
+                [matureVsge], new NumVec2(900.5f, 1120f), margin: 3.4f, out _, allowMatureChilledPools: false);
+            Assert(!outsideMatureVsge && insideMatureVsgeReady && !insideMatureVsgeCd,
+                $"Part 2d: Mature static VSGE must only trigger walk-off inside rawClearance<=0 off-CD (out={outsideMatureVsge}, inReady={insideMatureVsgeReady}, inCd={insideMatureVsgeCd})");
 
             // Hit attribution: -113 HP burst with mature VSGE at d=0.5 AND BitterGuyWifeSurge at d=6.0 must attribute to BitterGuyWifeSurge!
             var surgeHaz = synthChase.First(h => h.EntityId == wifeSurge.Id);
@@ -17120,27 +17126,27 @@ internal static class ScriptSelfTest
             var rRule = liveRot80.First(r => r.Key == "R");
             var eRule = liveRot80.First(r => r.Key == "E");
             var rmbRule = liveRot80.First(r => r.Key == "RMB");
-            Assert(wRule.CooldownMs == 2200 && wRule.MaxRange >= 54f && MathF.Abs(rRule.MaxRange - 34f) < 0.1f
+            Assert(wRule.CooldownMs == 2200 && wRule.MaxRange >= 54f && rRule.MaxRange >= 54f
                 && rRule.Priority > wRule.Priority && wRule.Priority > eRule.Priority && eRule.Priority > rmbRule.Priority
                 && rRule.SynergyGroup == "witch_flame_gas" && rRule.SynergyRole == "Setup"
                 && wRule.SynergyGroup == "witch_flame_gas" && wRule.SynergyRole == "Trigger",
                 $"Part 4a: Live-synced W(GasArrow)/R(FlameWall) rules mismatch: W=(cd={wRule.CooldownMs},r={wRule.MaxRange},p={wRule.Priority},syn={wRule.SynergyGroup}:{wRule.SynergyRole}), R=(cd={rRule.CooldownMs},r={rRule.MaxRange},p={rRule.Priority},syn={rRule.SynergyGroup}:{rRule.SynergyRole})");
 
-            // Execute R -> W -> (2.25s later) W2 at real Flame Wall range d=32 (so Flame Wall lands ON Boss!),
-            // and verify at d=44 (>34f) ready R+W drifts safely inward instead of casting Flame Wall 18 cells short!
+            // Execute R (placed 12..14 cells in front of player for projectile ignition!) -> W -> (2.25s later) W2
+            // at true long range d=50 (36..54f Lachlann kite band — NEVER drifts inward into chilled ground!)
             var comboProfile80 = POE2Radar.Core.Combat.CombatStrategyProfile.CreateBuiltInPresets().First(p => p.Id == "witch_minion_safe");
             comboProfile80.Id = "t80_witch_combo";
             comboProfile80.Rotation = liveRot80;
             hub80.Profiles.Save(comboProfile80);
             hub80.SetManualProfile(comboProfile80.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
-            var bossAt32 = lachBoss80 with
+            var bossAt50 = lachBoss80 with
             {
-                Grid = new NumVec2(112f, 80f),
-                World = new Vector3 { X = 112f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+                Grid = new NumVec2(130f, 80f),
+                World = new Vector3 { X = 130f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
             };
             var snapCombo80 = snapHudDebuffModal with
             {
-                Entities = [bossAt32],
+                Entities = [bossAt50],
                 ModalOverlay = Poe2Live.ModalOverlayInfo.Closed,
                 CapturedAtUtc = vClock.UtcNow,
             };
@@ -17157,36 +17163,36 @@ internal static class ScriptSelfTest
             Assert(tickR.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickR.Trace.ChosenKey == "R"
                 && tickW1.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickW1.Trace.ChosenKey == "W"
                 && tickW2.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Attack && tickW2.Trace.ChosenKey == "W",
-                $"Part 4b: Real Flame Wall d=32 Boss rotation must fire R (FlameWall) -> W (GasArrow #1) -> W (GasArrow #2 @ +2.25s), got R={tickR.Trace.ChosenKind}/{tickR.Trace.ChosenKey}, W1={tickW1.Trace.ChosenKind}/{tickW1.Trace.ChosenKey}, W2={tickW2.Trace.ChosenKind}/{tickW2.Trace.ChosenKey}");
+                $"Part 4b: True long-range d=50 Boss rotation must fire R (FlameWall in front) -> W (GasArrow #1) -> W (GasArrow #2 @ +2.25s) without drifting inward, got R={tickR.Trace.ChosenKind}/{tickR.Trace.ChosenKey}, W1={tickW1.Trace.ChosenKind}/{tickW1.Trace.ChosenKey}, W2={tickW2.Trace.ChosenKind}/{tickW2.Trace.ChosenKey}");
 
-            var bossAt44 = lachBoss80 with
+            // Part 4c: Verify a1_lachlann PreferredMinRange=36f is respected (kites away when Boss closes to d=28!)
+            var bossAt28 = lachBoss80 with
             {
-                Grid = new NumVec2(124f, 80f),
-                World = new Vector3 { X = 124f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+                Grid = new NumVec2(108f, 80f),
+                World = new Vector3 { X = 108f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
             };
-            var snapFar80 = snapCombo80 with { Entities = [bossAt44], CapturedAtUtc = vClock.UtcNow };
-            var sessFar80 = new POE2Radar.Overlay.Combat.CombatSessionState(8004, vClock);
-            var rtFar80 = new T73DynamicRuntime(() => snapFar80 with { CapturedAtUtc = vClock.UtcNow }, mockInput80, vClock);
+            var snapCloseLach = snapCombo80 with { Entities = [bossAt28], CapturedAtUtc = vClock.UtcNow };
+            var sessCloseLach = new POE2Radar.Overlay.Combat.CombatSessionState(8004, vClock);
+            var rtCloseLach = new T73DynamicRuntime(() => snapCloseLach with { CapturedAtUtc = vClock.UtcNow }, mockInput80, vClock);
             world80.Update(new WorldFrameInput(true, new AreaIdentity("G1_7", 0x8001u), 9, playerPos80,
-                snapFar80.Vitals, snapFar80.Entities, snapFar80.Landmarks, openTerrain, null, null, null));
-            var tickFarDrift = svc80.EvaluateSingleTick(rtFar80.GetSnapshot(), world80, arbiter80, spec80, sessFar80, rtFar80, false, true, CancellationToken.None);
-            Assert(tickFarDrift.Trace.ChosenKey != "R"
-                && tickFarDrift.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Approach,
-                $"Part 4c: At d=44 (>34f), ready R+W must NOT cast Flame Wall short and must safely drift inward (got {tickFarDrift.Trace.ChosenKind}/{tickFarDrift.Trace.ChosenKey}: {tickFarDrift.Trace.ChosenReason})");
+                snapCloseLach.Vitals, snapCloseLach.Entities, snapCloseLach.Landmarks, openTerrain, null, null, null));
+            var tickKiteLach = svc80.EvaluateSingleTick(rtCloseLach.GetSnapshot(), world80, arbiter80, spec80, sessCloseLach, rtCloseLach, false, true, CancellationToken.None);
+            Assert(tickKiteLach.Trace.ChosenKind == POE2Radar.Core.Combat.CombatDecisionKind.Kite,
+                $"Part 4c: Lachlann at d=28 (<36f PreferredMinRange) must kite outward away from chilled ground (got {tickKiteLach.Trace.ChosenKind}/{tickKiteLach.Trace.ChosenKey}: {tickKiteLach.Trace.ChosenReason})");
 
             // =========================================================================
             // Part 5: Pillar-Safe Minion Boss Orbiting (Zero Melee Face-Diving!)
             // =========================================================================
-            // Build arena with a central gravestone/pillar between Player(80,80) and Boss(108,80) (d=28 < effMinRange+6)
+            // Build arena with a central gravestone/pillar between Player(80,80) and Boss(120,80) (d=40 in safe band [36..42])
             var pillarCells = Act1CombatBenchmark.CreateOpenArena(160, 160);
             for (int y = 76; y <= 84; y++)
-                for (int x = 92; x <= 96; x++)
+                for (int x = 98; x <= 102; x++)
                     pillarCells[y * 160 + x] = 0; // solid central pillar blocking straight RMB projectile LOS
             var pillarTerrain = new Poe2Live.TerrainData(pillarCells, 160, 160);
             var bossBehindPillar = lachBoss80 with
             {
-                Grid = new NumVec2(108f, 80f),
-                World = new Vector3 { X = 108f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
+                Grid = new NumVec2(120f, 80f),
+                World = new Vector3 { X = 120f * Poe2.WorldToGridRatio, Y = 80f * Poe2.WorldToGridRatio, Z = 0f },
             };
             var activeMinions80 = new MinionSnapshotInfo(
                 OwnerCharacterId: "WitchLv12",

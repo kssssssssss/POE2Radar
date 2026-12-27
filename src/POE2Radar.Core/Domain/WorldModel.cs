@@ -896,18 +896,19 @@ public sealed class WorldModel
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
 
-                    // Live-verified on Lachlann V5 (inc_20261227_024357):
+                    // Live-verified on Lachlann V5/V7 (inc_20261227_024357 & 032339):
                     // Fresh <=2.5s static VisibleServerGroundEffect bursts deal -39/-30 HP up to d=7.3 -> dodge cleanly
-                    // once with r=7.8f, threat=3.2f, ttc=220ms. Mature >2.5s static pools (movedCells < 1.0) decay to a
-                    // non-triggering soft keepout (r=2.8f, threat=0.6f) so 40+ chilled pools never eat 50% of ticks!
+                    // once with r=7.8f, threat=3.2f, ttc=220ms. Mature >2.5s static chilled ground pools (movedCells < 1.0)
+                    // keep r=4.2f / threat=1.1f so they strongly repel landing points AND trigger a calm walk-only step off
+                    // the ice if standing directly inside (rawClearance <= 0f), preventing -30% Chill slow stacks!
                     if (isVisibleServerGroundEffect && speed < 4f && movedCells < 1.0f)
                     {
                         if (trackedAgeMs > 2500)
                         {
                             result.Add(hazard with
                             {
-                                Radius = MathF.Min(hazard.Radius, 2.8f),
-                                ThreatWeight = 0.6f,
+                                Radius = MathF.Min(hazard.Radius, 4.2f),
+                                ThreatWeight = 1.1f,
                                 TimeToImpactMs = 600f,
                             });
                         }

@@ -186,6 +186,7 @@ public sealed class CombatSessionState
     internal NumVec2? LastKiteRollOriginGrid { get; set; }
     internal NumVec2? LastWalkEscapeOriginGrid { get; set; }
     internal DateTime LastWalkEscapeUtc { get; set; } = DateTime.MinValue;
+    internal DateTime LastChilledGroundStepOffUtc { get; set; } = DateTime.MinValue;
     internal int ConsecutiveStalledWalkEscapes { get; set; }
     public int RollInFlightDedupSkips { get; set; }
     public int PreemptedMovesCount { get; set; }
@@ -466,6 +467,7 @@ public sealed class CombatSessionState
         LastRollEscapeOriginGrid = null;
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
+        LastChilledGroundStepOffUtc = DateTime.MinValue;
         ConsecutiveStalledWalkEscapes = 0;
         RollInFlightDedupSkips = 0;
         PreemptedMovesCount = 0;
@@ -530,6 +532,7 @@ public sealed class CombatSessionState
         LastRollEscapeOriginGrid = null;
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
+        LastChilledGroundStepOffUtc = DateTime.MinValue;
         ConsecutiveStalledWalkEscapes = 0;
         KiteHysteresisActive = false;
     }
@@ -1326,9 +1329,11 @@ public sealed class UnifiedCombatService
         var hazards = FilterCatalogOwnedSynthesizedHazards(synthesized, snap);
 
         GroundHazard triggerHazard = default;
+        var canStepOffChilledGround = session.LastChilledGroundStepOffUtc == DateTime.MinValue
+            || (now - session.LastChilledGroundStepOffUtc).TotalMilliseconds >= 900;
         var inHazard = spec.DodgeHazards
             && hazards.Count > 0
-            && TryPickMostUrgentHazard(hazards, snap.PlayerGrid, effHazardMargin, out triggerHazard);
+            && TryPickMostUrgentHazard(hazards, snap.PlayerGrid, effHazardMargin, out triggerHazard, allowMatureChilledPools: canStepOffChilledGround);
 
         // Keep observed ground effects first. Forecasts share the normal planner, cooldown,
         // focus gate and arbiter. Never dispatch input from the move database itself.
@@ -1627,7 +1632,9 @@ public sealed class UnifiedCombatService
                 MonsterDensityPenaltyWeight = profile.Evasion.MonsterDensityPenaltyWeight,
             };
 
-            var walkEscapeStalled = session.LastWalkEscapeOriginGrid is { } prevWalkOrigin
+            var isChilledGroundStepOff = IsMatureStaticChilledPool(triggerHazard);
+            var walkEscapeStalled = !isChilledGroundStepOff
+                && session.LastWalkEscapeOriginGrid is { } prevWalkOrigin
                 && (now - session.LastWalkEscapeUtc).TotalMilliseconds <= 900
                 && NumVec2.Distance(snap.PlayerGrid, prevWalkOrigin) < 1.5f;
             if (walkEscapeStalled)
@@ -1635,15 +1642,17 @@ public sealed class UnifiedCombatService
             else if (session.LastWalkEscapeOriginGrid is { } prevWalkMoved && NumVec2.Distance(snap.PlayerGrid, prevWalkMoved) >= 1.5f)
                 session.ConsecutiveStalledWalkEscapes = 0;
 
+            var escapeCanRoll = canRoll && !isChilledGroundStepOff;
             var escape = TacticalPositioningEngine.PlanHazardEscape(
                 snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
-                profile.Range, evasionPolicy, canRoll, checkRollLanding: checkForecastLanding,
+                profile.Range, evasionPolicy, escapeCanRoll, checkRollLanding: !isChilledGroundStepOff && checkForecastLanding,
                 keepoutPoints: keepoutPoints, bossAnchorPos: bossAnchorGrid,
-                forceRollEscalation: session.ConsecutiveStalledWalkEscapes >= 1,
+                forceRollEscalation: !isChilledGroundStepOff && session.ConsecutiveStalledWalkEscapes >= 1,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                 preferredOrbitSign: session.OrbitSign);
 
-            if ((escape.Kind == PositioningMoveKind.NoSafeEscape
+            if (!isChilledGroundStepOff
+                && (escape.Kind == PositioningMoveKind.NoSafeEscape
                     || (session.ConsecutiveStalledWalkEscapes >= 2 && escape.Kind == PositioningMoveKind.WalkKite))
                 && snap.Terrain is not null
                 && (session.ConsecutiveStalledWalkEscapes >= 2
@@ -1651,7 +1660,7 @@ public sealed class UnifiedCombatService
             {
                 var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
-                    profile.Range, evasionPolicy, canRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                    profile.Range, evasionPolicy, escapeCanRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
                 if (cornerEscape.Kind == PositioningMoveKind.RollEscape
                     || (escape.Kind == PositioningMoveKind.NoSafeEscape && cornerEscape.Kind == PositioningMoveKind.WalkKite))
@@ -1669,28 +1678,31 @@ public sealed class UnifiedCombatService
             }
             else if (escape.Kind == PositioningMoveKind.NoSafeEscape)
             {
+                if (isChilledGroundStepOff)
+                    session.LastChilledGroundStepOffUtc = now;
                 candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, "", triggerHazard.ShortName, "no_safe_escape", false, escape.Reason));
             }
             else
             {
                 var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, escape.TargetGrid.X, escape.TargetGrid.Y);
                 var actionId = ++session.ActionSeq;
-                var moveInit = escape.Kind == PositioningMoveKind.RollEscape ? "hazard_roll" : "hazard_walk";
+                var isRollEscape = escape.Kind == PositioningMoveKind.RollEscape && !isChilledGroundStepOff;
+                var moveInit = isRollEscape ? "hazard_roll" : (isChilledGroundStepOff ? "chilled_ground_step_off" : "hazard_walk");
                 var intent = new StrictActionIntent(actionId, null, moveInit, null, moveInit, escape.Reason);
 
                 var preemptedMove = false;
-                ActionDispatchResult dRes = escape.Kind == PositioningMoveKind.RollEscape
+                ActionDispatchResult dRes = isRollEscape
                     ? DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, hx, hy, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, $"dodge_roll:{triggerHazard.ShortName}", ct, actionId)
-                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, hx, hy, 135, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId,
+                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, hx, hy, isChilledGroundStepOff ? 160 : 135, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId,
                         runtime, world, session, effHazardMargin, playerHpCur, triggerHazard.EntityId, out preemptedMove);
 
-                candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, escape.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB", triggerHazard.ShortName, escape.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, isRollEscape ? "Space" : "LMB", triggerHazard.ShortName, escape.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
 
                 if (dRes.Accepted)
                 {
                     session.HazardsDodgeDispatched++;
                     TrackMoveCommandForWatchdog(session, snap, now, escape.TargetGrid);
-                    if (escape.Kind == PositioningMoveKind.RollEscape)
+                    if (isRollEscape)
                     {
                         session.LastHazardDodgeUtc = now;
                         session.LastRollEscapeHazardId = triggerHazard.EntityId;
@@ -1698,6 +1710,10 @@ public sealed class UnifiedCombatService
                         session.LastRollEscapeOriginGrid = snap.PlayerGrid;
                         session.ConsecutiveStalledWalkEscapes = 0;
                         session.LastWalkEscapeOriginGrid = null;
+                    }
+                    else if (isChilledGroundStepOff)
+                    {
+                        session.LastChilledGroundStepOffUtc = now;
                     }
                     else
                     {
@@ -1719,8 +1735,8 @@ public sealed class UnifiedCombatService
                         PlayerHpBefore = playerHpCur,
                     };
                     return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress,
-                        escape.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB",
-                        escape.Reason, moveInit, null, triggerHazard.ShortName, 0f, dRes, hazardState,
+                        isRollEscape ? "Space" : "LMB",
+                        isChilledGroundStepOff ? $"chilled_ground_step_off:{escape.Reason}" : escape.Reason, moveInit, null, triggerHazard.ShortName, 0f, dRes, hazardState,
                         sleepMs: preemptedMove ? 16 : (IsOfflineSimulator(runtime) ? 55 : 30), moved: true, dodged: true, pending: pendingHaz);
                 }
                 return Finish(false, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "",
@@ -1928,8 +1944,12 @@ public sealed class UnifiedCombatService
         var maxUsableSkillRange = ResolveMaxUsableOffensiveSkillRange(profile, observedBar, session, now);
         var primaryIsBossLike = primary.IsBoss || primary.Rarity == Poe2Live.Rarity.Unique;
         var isOfflineSim = IsOfflineSimulator(runtime);
+        // Respect Boss strategies that explicitly request LONGER spacing (>= 32f, e.g. Lachlann's chilled ground
+        // at 36..54f) instead of clamping them down to the profile's shorter default 26f floor!
         var baseMinRange = !isOfflineSim && bossStrat is not null && isRangedArchetype && bossStrat.PreferredMinRange >= 20f
-            ? MathF.Min(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+            ? (bossStrat.PreferredMinRange >= 32f
+                ? MathF.Max(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+                : MathF.Min(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange))
             : MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
         var effMinRange = spec.OverrideMinRange ?? baseMinRange;
         if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
@@ -2195,9 +2215,11 @@ public sealed class UnifiedCombatService
         var suppressKiteForWhiffPunish = bossInRecovery
             && hpPct >= effKiteHp
             && primaryDist >= whiffPunishSafeFloor;
-        // Deadband + Hysteresis: enter kite when primaryDist < effMinRange (or low HP & close < effMinRange + 2),
+        // Deadband + Hysteresis: enter kite when primaryDist < effMinRange (or low HP & close < effMinRange + 2.5),
         // exit back to stable DPS Deadband once primaryDist >= effMinRange + 3.5 so the character holds ground and casts.
-        var kiteEnterDist = hpPct < effKiteHp ? MathF.Min(effMinRange + 2.5f, 24f) : effMinRange;
+        var kiteEnterDist = hpPct < effKiteHp
+            ? MathF.Max(effMinRange, MathF.Min(effMinRange + 2.5f, MathF.Max(effMinRange, effMaxRange - 4f)))
+            : effMinRange;
         var kiteExitDist = effMinRange + 3.5f;
         if (primaryDist < kiteEnterDist)
             session.KiteHysteresisActive = true;
@@ -2425,55 +2447,6 @@ public sealed class UnifiedCombatService
             && !s.Rule.Role.Equals("movement", StringComparison.OrdinalIgnoreCase)
             && s.Rule.MaxRange > maxUsableSkillRange
             && primaryDist <= MathF.Min(s.EffectiveRange, MathF.Min(s.Rule.MaxRange, effLongSkillCap)));
-
-        // When Flame Wall (R, 34f real range) + Sniper Gas Arrow (W) combo is ready on a Boss and we are safely
-        // perched at d=35..48 (too far for Flame Wall to land on the Boss!), gently step inside <=32f so R -> W
-        // lands dead-on the Boss instead of missing 18 cells short!
-        var needsFlameWallComboDriftIn = spec.IsBossEncounter
-            && primaryIsBossLike
-            && spec.AllowChase
-            && hasLos
-            && !inHazard
-            && hpPct >= effKiteHp
-            && primaryDist > 34f
-            && primaryDist <= MathF.Min(effMaxRange, 48f)
-            && nearestMobDist >= MathF.Max(effMinRange + 4f, 26f)
-            && evaluatedSkills.Any(s => IsFlameWallSkill(s) && s.State == SkillBindingState.OutOfRange)
-            && evaluatedSkills.Any(s => IsSniperGasCommandSkill(s)
-                && s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
-            && session.CountActiveComboAnchorsNear("witch_flame_gas", primary.Grid, 8.0f, vMs) == 0;
-
-        if (needsFlameWallComboDriftIn)
-        {
-            var comboStopDist = Math.Clamp(MathF.Max(effMinRange + 2f, 30f), 26f, 32f);
-            var comboStep = MathF.Min(12f, MathF.Max(4f, primaryDist - comboStopDist));
-            if (comboStep > 1.5f)
-            {
-                var safeComboGoal = TryComputeSafeApproachGoal(
-                    snap, primary.Grid, comboStopDist, comboStep, hazards, effHazardMargin, session, keepoutPoints,
-                    isMinionSummoner, effMinRange, hostileMonsters, nearestMobDist, primaryDist,
-                    allowSoftFallback: false);
-                if (safeComboGoal is { } cGoal)
-                {
-                    var (ax, ay) = NavigatorService.ComputeSafeScreenPoint(snap, cGoal.X, cGoal.Y);
-                    var actId = ++session.ActionSeq;
-                    var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ax, ay, 130,
-                        new StrictActionIntent(actId, primary.Id, "approach_flame_wall_range", null, "approach_flame_wall_range"),
-                        intentSink, ensureFocused, dryRun, "approach_flame_wall_range", ct, actId,
-                        runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedComboDrift);
-                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Approach, "LMB", primaryName,
-                        $"flame_wall_drift_in({primaryDist:F1}->{comboStopDist:F1})", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
-                    if (dRes.Accepted)
-                    {
-                        TrackApproachProgress(session, snap.PlayerGrid, primaryDist);
-                        TrackMoveCommandForWatchdog(session, snap, now, cGoal);
-                        return Finish(true, CombatDecisionKind.Approach, CombatEncounterOutcome.InProgress, "LMB",
-                            $"flame_wall_drift_in({primaryDist:F1}->{comboStopDist:F1})", "approach_flame_wall_range",
-                            primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedComboDrift ? 16 : 45, moved: true);
-                    }
-                }
-            }
-        }
 
         if ((primaryDist > effMaxRange
                 && !hasReadyInRangeOffensiveSkill
@@ -2967,14 +2940,22 @@ public sealed class UnifiedCombatService
             : primary.Grid;
         if (chosenOverlapAnchor is null && isFlameWallPlacement && primaryDist >= 10f)
         {
-            // Place Flame Wall tightly across the front of the target along our line of fire
-            // (1.8..3.5 cells when paired with Gas Arrow so gas clouds from ANY Sniper angle ignite & detonate
-            // immediately while player projectiles also cross the wall for Added Fire Damage!).
             var dirToTarget = NumVec2.Normalize(primary.Grid - snap.PlayerGrid);
-            var frontOffset = hasFlameGasPair
-                ? Math.Clamp(primaryDist * 0.10f, 1.8f, 3.5f)
-                : Math.Clamp(primaryDist * 0.25f, 4.0f, 8.0f);
-            baseAimGrid = primary.Grid - dirToTarget * frontOffset;
+            if (primaryDist > 26f)
+            {
+                // Place Flame Wall 12..14 cells directly in front of the player along the Boss vector so Sniper
+                // Gas Arrows & Chaos Bolts pass right through the wall and ignite/detonate at 36..54 cells without
+                // ever walking closer into Boss chilled ground!
+                var wallDistFromPlayer = Math.Clamp(primaryDist * 0.32f, 12f, 14f);
+                baseAimGrid = snap.PlayerGrid + dirToTarget * wallDistFromPlayer;
+            }
+            else
+            {
+                var frontOffset = hasFlameGasPair
+                    ? Math.Clamp(primaryDist * 0.10f, 1.8f, 3.5f)
+                    : Math.Clamp(primaryDist * 0.25f, 4.0f, 8.0f);
+                baseAimGrid = primary.Grid - dirToTarget * frontOffset;
+            }
         }
         var liveSnapAgeSec = isLiveRuntime ? Math.Clamp(snapshotAgeMs / 1000f, 0f, 0.10f) : 0f;
 
@@ -3102,7 +3083,9 @@ public sealed class UnifiedCombatService
             {
                 if (string.Equals(chosenSynergy.Role, "Setup", StringComparison.OrdinalIgnoreCase))
                 {
-                    var anchorGrid = chosenSynergy.SameTargetOnly ? primary.Grid : aimGrid;
+                    var anchorGrid = (chosenSynergy.SameTargetOnly || (isFlameWallPlacement && primaryDist > 26f))
+                        ? primary.Grid
+                        : aimGrid;
                     session.RecordComboAnchor(chosenSynergy.Group, primary.Id, anchorGrid, vMs, chosenSynergy.ExpiryMs);
                 }
                 else if (string.Equals(chosenSynergy.Role, "Consume", StringComparison.OrdinalIgnoreCase))
@@ -4157,18 +4140,24 @@ public sealed class UnifiedCombatService
         }
     }
 
+    private static bool IsMatureStaticChilledPool(GroundHazard h)
+        => !h.IsFromActorAction
+        && h.Shape == HazardShapeKind.Circle
+        && h.Velocity.LengthSquared() < 9f
+        && h.ThreatWeight <= 1.2f;
+
     private static float ResolveEffectiveTriggerMargin(GroundHazard h, float margin)
     {
         var isStaticCircle = !h.IsFromActorAction
             && h.Shape == HazardShapeKind.Circle
             && h.Velocity.LengthSquared() < 9f;
-        // Mature low-threat chilled/degen ground pools (ThreatWeight <= 1.2): tight 0.9f margin so we step off
-        // if standing inside without letting 45 arena pools trigger wall-to-wall panic dodges!
+        // Mature low-threat chilled/degen ground pools (ThreatWeight <= 1.2): trigger ONLY when standing
+        // directly INSIDE the pool (rawClearance <= 0f, getting -30% chilled), never outside its 4.2f radius!
         // Moderate static circles (ThreatWeight <= 2.2): cap margin at 2.0f.
         // FireWake trails keep their calibrated 2.8f cap (4.2 + 2.8 = 7.0f total radius on Draven).
-        // High-threat lethal Boss slams / Surges / ChasingDaemons / BossEffects (ThreatWeight >= 3.4) get full margin!
-        if (isStaticCircle && h.ThreatWeight <= 1.2f)
-            return MathF.Min(margin, 0.9f);
+        // High-threat lethal Boss slams / Surges / ChasingDaemons / BossEffects (ThreatWeight >= 3.2) get full margin!
+        if (IsMatureStaticChilledPool(h))
+            return 0f;
         if (isStaticCircle && h.ThreatWeight <= 2.2f)
             return MathF.Min(margin, 2.0f);
         if (isStaticCircle && !string.IsNullOrEmpty(h.ShortName) && h.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase))
@@ -4180,7 +4169,8 @@ public sealed class UnifiedCombatService
         IReadOnlyList<GroundHazard> hazards,
         NumVec2 playerGrid,
         float margin,
-        out GroundHazard best)
+        out GroundHazard best,
+        bool allowMatureChilledPools = true)
     {
         best = default;
         var found = false;
@@ -4191,12 +4181,9 @@ public sealed class UnifiedCombatService
         for (int i = 0; i < hazards.Count; i++)
         {
             var h = hazards[i];
-            // Mature low-threat static ground pools (e.g. >2.5s VSGE chilled ground with ThreatWeight < 0.8f)
-            // act as soft keepouts in TacticalPositioningEngine without triggering standalone panic HazardEscapes.
-            if (!h.IsFromActorAction
-                && h.Shape == HazardShapeKind.Circle
-                && h.Velocity.LengthSquared() < 9f
-                && h.ThreatWeight < 0.8f)
+            // Mature low-threat static chilled pools (ThreatWeight <= 1.2f) only trigger a calm walk-only
+            // step-off when standing directly inside (rawClearance <= 0f) and outside the 900ms cooldown.
+            if (!allowMatureChilledPools && IsMatureStaticChilledPool(h))
                 continue;
             var clearance = WorldModel.ComputeHazardClearance(playerGrid, h);
             var effMargin = ResolveEffectiveTriggerMargin(h, margin);
@@ -4526,10 +4513,7 @@ public sealed class UnifiedCombatService
             var h = synth[i];
             if (ignoreHazardId != 0 && h.EntityId == ignoreHazardId)
                 continue;
-            if (!h.IsFromActorAction
-                && h.Shape == HazardShapeKind.Circle
-                && h.Velocity.LengthSquared() < 9f
-                && h.ThreatWeight < 0.8f)
+            if (IsMatureStaticChilledPool(h))
                 continue;
             var effMargin = ResolveEffectiveTriggerMargin(h, hazardMargin);
             if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= effMargin)

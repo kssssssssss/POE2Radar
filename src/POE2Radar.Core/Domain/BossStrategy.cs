@@ -124,9 +124,9 @@ public static class BossStrategyRegistry
 
         new("a1_lachlann", "Lachlann of Endless Lament", "无尽哀伤·拉克兰", 1,
             ["Lachlann", "BitterGuy", "GraveyardBoss", "拉克蘭", "拉克兰"],
-            PreferredMinRange: 26f, PreferredMaxRange: 44f, KiteHpPct: 52f, HazardMarginBonus: 9.0f,
+            PreferredMinRange: 36f, PreferredMaxRange: 54f, KiteHpPct: 52f, HazardMarginBonus: 9.0f,
             OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 950, PrimaryElement: "Cold",
-            TacticalNoteZh: "训练场学习最优（无伤参数）：全抗0%！保持26+格高频950ms绕中央石碑侧翼输出，绝不站前后吃双砸，把30秒冰缓池引向场边。",
+            TacticalNoteZh: "远程保持 36-54 格远离拉克兰脚下冰缓池，高频 950ms 绕场边干净地面侧移输出，绝不近身踩冰减速吃双砸。",
             GearTipZh: "必须堆高冰霜抗性（蓝玉戒指）与最大生命，防止冰缓叠高吃双砸秒杀。"),
 
         new("a1_king_in_mists", "The King in the Mists", "迷雾之王", 1,

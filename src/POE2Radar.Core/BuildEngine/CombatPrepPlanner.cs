@@ -1321,9 +1321,9 @@ public static class CombatPrepPlanner
                     },
                 MinManaPct = role == "clear" ? 0f : (isUnearth ? 12f : 8f),
                 MinTargets = 1,
-                // Live-verified on Lachlann V5: Flame Wall real cast range is <=34f (at d=38..48 it spawns
-                // 16-18 cells short of Boss with 0 gas detonations), while Sniper Gas Arrow reaches 54f!
-                MaxRange = isFlameWall ? 34f : (isCommand ? MathF.Max(defaultRange, 54f) : defaultRange),
+                // Keep Flame Wall at 54f usable range so it casts 12..14 cells in front of the player at long range
+                // (36..54f) to ignite Snipers' Gas Arrows & Chaos Bolts without ever walking into Boss chilled ground!
+                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 54f) : defaultRange,
                 HoldMs = 80,
                 // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles)
                 // > Command: Gas Arrow (88, Trigger: fires into Flame Wall & detonates across 2 Sniper charges!)

@@ -1672,7 +1672,8 @@ public static class TacticalPositioningEngine
                     var curBossDist = Vector2.Distance(playerGrid, bossAnchor);
                     var candBossDist = Vector2.Distance(cand, bossAnchor);
                     var deltaBossDist = candBossDist - curBossDist;
-                    const float tetherSoftMax = 55f;
+                    var tetherSoftMax = MathF.Max(55f, rangePolicy.PreferredMaxRange + 6f);
+                    var tetherStartDist = MathF.Max(46f, rangePolicy.PreferredMaxRange - 2f);
                     var safeInwardFloor = MathF.Max(rangePolicy.PreferredMinRange * 0.85f, 18f);
 
                     // Live-verified on Draven (blackbox inc_20261226_225133 f=180..200): when escaping FireWake or
@@ -1688,7 +1689,7 @@ public static class TacticalPositioningEngine
                             score -= 320f;
                     }
 
-                    if (curBossDist > 46f)
+                    if (curBossDist > tetherStartDist)
                     {
                         if (deltaBossDist > 0.5f)
                         {
