@@ -32,6 +32,7 @@ if (bossTrainIdx >= 0)
     int baseSeed = 42001;
     string? outPath = null;
     string? modulesPath = null;
+    string? replayHtmlPath = null;
 
     for (int i = 0; i < args.Length; i++)
     {
@@ -71,6 +72,10 @@ if (bossTrainIdx >= 0)
             modulesPath = args[++i];
         else if (arg.StartsWith("--modules=", StringComparison.OrdinalIgnoreCase))
             modulesPath = arg["--modules=".Length..];
+        else if (string.Equals(arg, "--replay-html", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            replayHtmlPath = args[++i];
+        else if (arg.StartsWith("--replay-html=", StringComparison.OrdinalIgnoreCase))
+            replayHtmlPath = arg["--replay-html=".Length..];
     }
 
     try
@@ -83,12 +88,40 @@ if (bossTrainIdx >= 0)
             Learn: learn,
             BaseSeed: baseSeed,
             OutJsonPath: outPath,
-            CustomModulesPath: modulesPath);
+            CustomModulesPath: modulesPath,
+            ReplayHtmlPath: replayHtmlPath);
         var report = BossArenaTrainingLab.Run(opts, msg => Console.WriteLine(msg));
         Console.WriteLine();
         Console.Write(BossArenaTrainingLab.FormatSummaryTable(report));
         if (!string.IsNullOrWhiteSpace(outPath))
             Console.WriteLine($"[BOSS-LAB] Report written to: {Path.GetFullPath(outPath)}");
+
+        if (!string.IsNullOrWhiteSpace(replayHtmlPath) && report.Bosses.Count > 0)
+        {
+            var targetSummary = report.Bosses[0];
+            var chosenParams = targetSummary.LearnedBest?.Params ?? targetSummary.Baseline.Params;
+            var replayReq = new BossVisualReplayRequest(
+                BossId: targetSummary.BossId,
+                ClassName: className,
+                Level: level,
+                Seed: baseSeed,
+                SampleIntervalMs: 50,
+                StrategyOverrides: new BossStrategyOverrides(
+                    PreferredMinRange: chosenParams.PreferredMinRange,
+                    PreferredMaxRange: chosenParams.PreferredMaxRange,
+                    HazardMarginBonus: chosenParams.HazardMarginBonus,
+                    OrbitIntervalMs: chosenParams.OrbitIntervalMs,
+                    KiteHpPct: chosenParams.KiteHpPct,
+                    PrioritizeAdds: chosenParams.PrioritizeAdds),
+                CustomModulesPath: modulesPath);
+            var replayData = BossArenaTrainingLab.RunVisualReplay(replayReq);
+            var replayHtml = BossArenaTrainingLab.RenderStandaloneReplayHtml(replayData);
+            var fullReplayPath = Path.GetFullPath(replayHtmlPath);
+            var replayDir = Path.GetDirectoryName(fullReplayPath);
+            if (!string.IsNullOrEmpty(replayDir)) Directory.CreateDirectory(replayDir);
+            File.WriteAllText(fullReplayPath, replayHtml, Encoding.UTF8);
+            Console.WriteLine($"[BOSS-LAB] Visual replay HTML written to: {fullReplayPath} (boss={replayData.Boss.Id}, frames={replayData.Frames.Count}, duration={replayData.Summary.TotalVirtualMs / 1000.0:F2}s, wall={replayData.Summary.RealWallMs}ms, won={replayData.Summary.Won})");
+        }
         return 0;
     }
     catch (Exception ex)

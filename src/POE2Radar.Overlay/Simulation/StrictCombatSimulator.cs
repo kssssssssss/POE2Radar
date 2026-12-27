@@ -341,7 +341,9 @@ public sealed record StrictScenarioConfig(
     int PlayerChaosRes = 0,
     int PlayerEsMax = 0,
     IBossArenaPhysicsHook? BossArenaHook = null,
-    float PlayerWalkSpeedCellsPerSec = 20f);
+    float PlayerWalkSpeedCellsPerSec = 20f,
+    bool RecordReplay = false,
+    int ReplaySampleIntervalMs = 50);
 
 public sealed record StrictSimulationMetrics(
     string ScenarioName,
@@ -402,6 +404,100 @@ public sealed record StrictSimulationMetrics(
     int HostileProjectilesTotal = 0,
     int HostileProjectilesHit = 0,
     int RollsIntoMonsterPack = 0);
+
+public sealed record SimReplayPoint(float X, float Y);
+
+public sealed record SimReplayFogRing(float CenterX, float CenterY, float Radius);
+
+public sealed record SimReplayMinion(
+    int Id,
+    string ShortName,
+    float X,
+    float Y,
+    int Hp,
+    int HpMax,
+    bool IsTemp);
+
+public sealed record SimReplayEnemy(
+    uint Id,
+    string ShortName,
+    float X,
+    float Y,
+    int Hp,
+    int HpMax,
+    bool IsBoss,
+    bool IsTargetable,
+    bool IsAlive,
+    string ActionName,
+    string ActionPhase,
+    float ActionProgress,
+    int Phase = 1,
+    float Rotation = 0f);
+
+public sealed record SimReplayHazard(
+    uint Id,
+    string ShortName,
+    string Shape,
+    float X,
+    float Y,
+    float Radius,
+    float DirX,
+    float DirY,
+    float Length,
+    float HalfAngleDeg,
+    float ThreatWeight,
+    float Progress,
+    bool Detonating,
+    string Element = "Physical",
+    bool IsDegen = false);
+
+public sealed record SimReplayProjectile(
+    float X,
+    float Y,
+    float Vx,
+    float Vy,
+    bool IsHostile,
+    float Radius,
+    string Element = "Physical",
+    string ShortName = "");
+
+public sealed record SimReplayEvent(
+    string Kind,
+    string Text,
+    float X,
+    float Y,
+    int Dmg = 0);
+
+public sealed record SimReplayFrame(
+    long TMs,
+    float Px,
+    float Py,
+    int Hp,
+    int HpMax,
+    int Es,
+    int EsMax,
+    int Mana,
+    int ManaMax,
+    bool DodgeIframe,
+    string ActionText,
+    string DecisionReason,
+    SimReplayPoint? MoveTarget,
+    IReadOnlyList<SimReplayEnemy> Enemies,
+    IReadOnlyList<SimReplayHazard> Hazards,
+    IReadOnlyList<SimReplayProjectile> Projectiles,
+    SimReplayFogRing? FogRing,
+    IReadOnlyList<SimReplayEvent> Events,
+    IReadOnlyList<SimReplayMinion>? Minions = null);
+
+public sealed record SimReplayRecording(
+    string ScenarioName,
+    string AreaCode,
+    int Seed,
+    int GridWidth,
+    int GridHeight,
+    int SampleIntervalMs,
+    long TotalVirtualMs,
+    IReadOnlyList<SimReplayFrame> Frames);
 
 /// <summary>
 /// Deterministic, lethal, strict-aim offline combat simulator with a single unified virtual
@@ -505,9 +601,26 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     private int _duplicatePersistentSummonCasts;
     private int _targetTemporarilyMissingEvents;
 
+    // Opt-in visual replay recording (strictly inert when RecordReplay == false)
+    private readonly bool _recordReplay;
+    private readonly int _replaySampleIntervalMs;
+    private readonly List<SimReplayFrame>? _replayFrames;
+    private readonly List<SimReplayEvent>? _pendingReplayEvents;
+    private readonly List<SimReplayProjectile>? _transientPlayerVisuals;
+    private long _lastReplaySampleMs = long.MinValue;
+    private bool _replayMajorEventPending;
+    private string _lastReplayActionText = "";
+    private string _lastReplayDecisionReason = "";
+    private SimReplayPoint? _lastReplayMoveTarget;
+    private long _lastReplayMoveTargetUntilMs = -1;
+    private SimReplayFogRing? _activeReplayFogRing;
+    private int _bossReplayPhase = 1;
+
     public StrictCombatSimulator(StrictScenarioConfig cfg)
     {
         _cfg = cfg;
+        _recordReplay = cfg.RecordReplay;
+        _replaySampleIntervalMs = Math.Max(16, cfg.ReplaySampleIntervalMs);
         _minionPhysicsActive = cfg.EnableMinionPhysics || cfg.MinionConfig is not null;
         _minionCfg = cfg.MinionConfig ?? new MinionSimConfig();
         _playerHpMax = cfg.PlayerHpMax;
@@ -541,6 +654,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         _exploration.Update(_px, _py, new AreaIdentity(cfg.AreaCode, cfg.AreaHash));
         if (_cfg.SnapshotDelayMs > 0)
             _snapshotHistory.Enqueue((0, BuildSnapshotLocked()));
+        if (_recordReplay)
+        {
+            _replayFrames = new List<SimReplayFrame>(512);
+            _pendingReplayEvents = new List<SimReplayEvent>(8);
+            _transientPlayerVisuals = new List<SimReplayProjectile>(4);
+            CaptureReplayFrameLocked();
+        }
     }
 
     public IScriptInput Input => _input;
@@ -554,6 +674,42 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     public double MinPlayerHpPct { get { lock (_lock) return Math.Round(_minPlayerHpPct, 1); } }
     public NumVec2 PlayerPos { get { lock (_lock) return new NumVec2(_px, _py); } }
     public long VirtualElapsedMs { get { lock (_lock) return _virtualMs; } }
+
+    public SimReplayRecording GetReplayRecording()
+    {
+        lock (_lock)
+        {
+            if (_recordReplay && _replayFrames is not null)
+            {
+                if (_replayFrames.Count == 0
+                    || _replayFrames[^1].TMs < _virtualMs
+                    || (_pendingReplayEvents is { Count: > 0 }))
+                {
+                    CaptureReplayFrameLocked();
+                }
+
+                return new SimReplayRecording(
+                    ScenarioName: _cfg.Name,
+                    AreaCode: _cfg.AreaCode,
+                    Seed: _cfg.Seed,
+                    GridWidth: _cfg.GridWidth,
+                    GridHeight: _cfg.GridHeight,
+                    SampleIntervalMs: _replaySampleIntervalMs,
+                    TotalVirtualMs: _virtualMs,
+                    Frames: _replayFrames.ToArray());
+            }
+
+            return new SimReplayRecording(
+                ScenarioName: _cfg.Name,
+                AreaCode: _cfg.AreaCode,
+                Seed: _cfg.Seed,
+                GridWidth: _cfg.GridWidth,
+                GridHeight: _cfg.GridHeight,
+                SampleIntervalMs: _replaySampleIntervalMs,
+                TotalVirtualMs: _virtualMs,
+                Frames: Array.Empty<SimReplayFrame>());
+        }
+    }
 
     public void SetPendingIntent(StrictActionIntent intent)
     {
@@ -1146,6 +1302,11 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 if (h.Spec.TrackPlayerOnSpawn) { h.X = _px; h.Y = _py; }
                 h.PlayerDistAtVisible = MathF.Sqrt((_px - h.X) * (_px - h.X) + (_py - h.Y) * (_py - h.Y));
                 RecordPreDeathLocked($"[{_virtualMs}ms] HAZARD_VISIBLE id={h.Spec.Id} ({h.X:F1},{h.Y:F1}) r={h.Spec.Radius} playerDist={h.PlayerDistAtVisible:F1}");
+                if (_recordReplay)
+                {
+                    var visTag = !string.IsNullOrEmpty(h.Spec.SkillTag) ? h.Spec.SkillTag : ExtractShortMeta(h.Spec.Metadata);
+                    RecordReplayEventLocked("skill", $"预警 {visTag}", h.X, h.Y);
+                }
             }
 
             if (h.VisibleRecorded && !h.Detonated && h.Spec.TrackUntilMs > h.Spec.VisibleAtMs && _virtualMs <= h.Spec.TrackUntilMs)
@@ -1207,6 +1368,14 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 else
                 {
                     RecordPreDeathLocked($"[{_virtualMs}ms] HAZARD_DODGED id={h.Spec.Id} dist={d:F1}>r={h.Spec.Radius}");
+                    if (_recordReplay)
+                    {
+                        var tag = !string.IsNullOrEmpty(h.Spec.SkillTag) ? h.Spec.SkillTag : ExtractShortMeta(h.Spec.Metadata);
+                        if (iframeDodged && d <= h.Spec.Radius)
+                            RecordReplayEventLocked("dodge", $"无敌帧闪避 {tag}", _px, _py);
+                        else
+                            _replayMajorEventPending = true;
+                    }
                 }
 
                 if (_minionPhysicsActive && _minionCfg.OwnerVerified && (_minionCfg.EnemyMinionCleaveDamage > 0 || h.Spec.Damage > 0))
@@ -1227,6 +1396,11 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             _snapshotHistory.Enqueue((_virtualMs, BuildSnapshotLocked()));
             while (_snapshotHistory.Count > 2 && _snapshotHistory.Peek().AtMs < _virtualMs - _cfg.SnapshotDelayMs - 200)
                 _snapshotHistory.Dequeue();
+        }
+
+        if (_recordReplay && (_replayMajorEventPending || (_virtualMs - _lastReplaySampleMs) >= _replaySampleIntervalMs))
+        {
+            CaptureReplayFrameLocked();
         }
     }
 
@@ -1285,6 +1459,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 }
 
                 RecordPreDeathLocked($"[{_virtualMs}ms] BOSS_ACTION_START skill={act.SkillName} shape={act.ShapeHint} origin=({actRt.LockedOrigin.X:F1},{actRt.LockedOrigin.Y:F1}) dest=({actRt.LockedDest.X:F1},{actRt.LockedDest.Y:F1})");
+                if (_recordReplay)
+                    RecordReplayEventLocked("skill", $"施放 {act.SkillName}", e.X, e.Y);
             }
 
             if (!actRt.Started) continue;
@@ -1315,6 +1491,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
 
                 if (phase == Poe2Live.ActorActionPhase.Active)
                 {
+                    if (_recordReplay && !actRt.ActiveLogged)
+                    {
+                        actRt.ActiveLogged = true;
+                        var detShape = ResolveBossActionShape(act.ShapeHint);
+                        var detPt = detShape == HazardShapeKind.Circle ? actRt.LockedDest : actRt.LockedOrigin;
+                        RecordReplayEventLocked("skill", $"判定 {act.SkillName}", detPt.X, detPt.Y);
+                    }
                     if (act.LeapToDest && !actRt.Leaped)
                     {
                         actRt.Leaped = true;
@@ -1368,13 +1551,19 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                             IsFromActorAction: true);
 
                         var iframeAllowed = !act.UnavoidableByIframe && _virtualMs <= _dodgeIframeUntilMs;
-                        if (WorldModel.IsPointInsideHazard(new NumVec2(_px, _py), hitbox) && !iframeAllowed)
+                        var insideHitbox = WorldModel.IsPointInsideHazard(new NumVec2(_px, _py), hitbox);
+                        if (insideHitbox && !iframeAllowed)
                         {
                             actRt.HitResolved = true;
                             _bossActionHazardsHit++;
                             RecordPreDeathLocked($"[{_virtualMs}ms] BOSS_ACTION_HIT skill={act.SkillName} shape={shape} dmg={act.Damage}");
                             ApplyElementalDamageToPlayerLocked(act.Damage, act.Element, $"boss_action:{act.SkillName}@{_virtualMs}ms", act.SkillName, act.CullBelowHpPct);
                             if (_playerDied) return;
+                        }
+                        else if (_recordReplay && insideHitbox && iframeAllowed && !actRt.IframeDodgeLogged)
+                        {
+                            actRt.IframeDodgeLogged = true;
+                            RecordReplayEventLocked("dodge", $"无敌帧闪避 {act.SkillName}", _px, _py);
                         }
                         else if (!act.IsChargeDash && elapsed >= act.StartupMs + act.ActiveMs * 0.5f)
                         {
@@ -1792,6 +1981,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             _corpsesNearby++;
             if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
                 _cfg.BossArenaHook.OnEnemyKilled(_arenaCtx, target.Spec.Id, target.CurrentMetadata);
+            if (_recordReplay)
+            {
+                var shortMeta = ExtractShortMeta(target.CurrentMetadata);
+                RecordReplayEventLocked("kill", target.Spec.IsBoss ? $"击杀首领: {shortMeta}" : $"击杀召唤物: {shortMeta}", target.X, target.Y);
+                if (target.Spec.IsBoss)
+                    CaptureReplayFrameLocked();
+            }
         }
         return actualDealt;
     }
@@ -1843,12 +2039,23 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         if (hpPct < _minPlayerHpPct) _minPlayerHpPct = hpPct;
 
         RecordPreDeathLocked($"[{_virtualMs}ms] DAMAGE -{mitigated}({element},raw={rawDmg}) src={source} hp={_hpCur}/{_playerHpMax} es={_esCur}/{_playerEsMax} pos=({_px:F1},{_py:F1})");
+        if (_recordReplay)
+        {
+            var label = string.IsNullOrWhiteSpace(skillId) ? ExtractShortMeta(source) : skillId;
+            RecordReplayEventLocked("hit", $"{label} -{mitigated} ({element})", _px, _py, mitigated);
+        }
         if (_hpCur == 0)
         {
             _playerDied = true;
             _firstDeathMs = _virtualMs;
             _firstFatalEvent = source;
             RecordPreDeathLocked($"[{_virtualMs}ms] PLAYER_DIED fatal={source}");
+            if (_recordReplay)
+            {
+                var label = string.IsNullOrWhiteSpace(skillId) ? ExtractShortMeta(source) : skillId;
+                RecordReplayEventLocked("death", $"角色阵亡: {label}", _px, _py, mitigated);
+                CaptureReplayFrameLocked();
+            }
         }
         if (_cfg.BossArenaHook is not null && _arenaCtx is not null)
             _cfg.BossArenaHook.OnPlayerDamaged(_arenaCtx, skillId, element, rawDmg, mitigated, _playerDied);
@@ -1880,7 +2087,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             if (btn == MouseButton.Left)
             {
                 _leftClickMoves++;
-                HandleLeftMoveLocked(sx, sy, holdMs, intent?.Initiator ?? "lmb_click");
+                HandleLeftMoveLocked(sx, sy, holdMs, intent?.Initiator ?? "lmb_click", intent?.Reason);
             }
             else if (btn == MouseButton.Right)
             {
@@ -1930,6 +2137,17 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                     }
                 }
                 RecordPreDeathLocked($"[{_virtualMs}ms] DODGE_ROLL -> ({_px:F1},{_py:F1})");
+                if (_recordReplay)
+                {
+                    _lastReplayActionText = "翻滚闪避 [Space]";
+                    _lastReplayDecisionReason = !string.IsNullOrWhiteSpace(intent?.Reason)
+                        ? intent.Reason
+                        : (intent?.Initiator ?? "dodge_roll");
+                    _lastReplayMoveTarget = new SimReplayPoint(Round2(_px), Round2(_py));
+                    _lastReplayMoveTargetUntilMs = _virtualMs + 320;
+                    RecordReplayEventLocked("dodge", "翻滚闪避 (iFrame)", _px, _py);
+                    CaptureReplayFrameLocked();
+                }
                 return;
             }
 
@@ -1949,6 +2167,11 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                         _lastManaFlaskMs = _virtualMs;
                         _manaCur = Math.Min(_playerManaMax, _manaCur + (int)MathF.Round(_playerManaMax * 0.50f));
                     }
+                }
+                if (_recordReplay)
+                {
+                    _lastReplayActionText = vk == 0x31 ? "生命药剂 [1]" : vk == 0x32 ? "魔力药剂 [2]" : $"药剂 [{(char)vk}]";
+                    _lastReplayDecisionReason = !string.IsNullOrWhiteSpace(intent?.Reason) ? intent.Reason : "smart_flask";
                 }
                 RecordPreDeathLocked($"[{_virtualMs}ms] FLASK_KEY {(char)vk}");
                 return;
@@ -2005,7 +2228,7 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
             Damage: _cfg.AttackDamage);
     }
 
-    private void HandleLeftMoveLocked(int sx, int sy, int holdMs, string initiator)
+    private void HandleLeftMoveLocked(int sx, int sy, int holdMs, string initiator, string? decisionReason = null)
     {
         var cam = BuildCameraMatrix(_px, _py);
         var pt = CameraProjection.ScreenToGridApprox(sx, sy, _px, _py, 0, cam, _cfg.WindowX, _cfg.WindowY, _cfg.WindowWidth, _cfg.WindowHeight);
@@ -2016,6 +2239,13 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         var (movedDist, wasUnexpectedCloseIn) = MovePlayerAndAttributeLocked((float)p.GridX, (float)p.GridY, maxDist, initiator, checkUnexpectedCloseIn: true);
         if (movedDist >= 0.5f && !wasUnexpectedCloseIn)
             MarkEffectiveActionLocked();
+        if (_recordReplay)
+        {
+            _lastReplayActionText = $"走位 ({initiator})";
+            _lastReplayDecisionReason = !string.IsNullOrWhiteSpace(decisionReason) ? decisionReason : initiator;
+            _lastReplayMoveTarget = new SimReplayPoint(Round2((float)p.GridX), Round2((float)p.GridY));
+            _lastReplayMoveTargetUntilMs = _virtualMs + 350;
+        }
     }
 
     private (float MovedDist, bool WasUnexpectedCloseIn) MovePlayerAndAttributeLocked(
@@ -2127,6 +2357,11 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         _manaCur = Math.Max(0, _manaCur - slot.ManaCost);
         _slotLastCastMs[key] = _virtualMs;
         MarkEffectiveActionLocked();
+        if (_recordReplay)
+        {
+            _lastReplayActionText = $"{slot.Name} [{key}]";
+            _lastReplayDecisionReason = !string.IsNullOrWhiteSpace(intent?.Reason) ? intent.Reason : initiator;
+        }
 
         if (_minionPhysicsActive)
         {
@@ -2215,6 +2450,18 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 ResolveInstantPointImpactLocked(_actionSeq, decisionId, key, sx, sy, aimGx, aimGy, intended, slot, initiator);
             }
             return;
+        }
+
+        if (_recordReplay && _transientPlayerVisuals is not null)
+        {
+            var vdx = aimGx - _px;
+            var vdy = aimGy - _py;
+            var vlen = MathF.Sqrt(vdx * vdx + vdy * vdy);
+            var vx = vlen > 0.1f ? (vdx / vlen) * 40f : 0f;
+            var vy = vlen > 0.1f ? (vdy / vlen) * 40f : 0f;
+            _transientPlayerVisuals.Add(new SimReplayProjectile(
+                Round2(aimGx), Round2(aimGy), Round2(vx), Round2(vy),
+                IsHostile: false, Radius: Round2(slot.HitRadius), Element: slot.Element, ShortName: slot.Name));
         }
 
         ResolveInstantPointImpactLocked(_actionSeq, decisionId, key, sx, sy, aimGx, aimGy, intended, slot, initiator);
@@ -2890,7 +3137,14 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
                 other.HpCur = Math.Max(0, other.HpCur - 15);
                 _playerDirectDamageDealt += 15;
                 if (wasAlive && !other.IsAlive)
+                {
                     _corpsesNearby++;
+                    if (_recordReplay)
+                    {
+                        var sm = ExtractShortMeta(other.CurrentMetadata);
+                        RecordReplayEventLocked("kill", other.Spec.IsBoss ? $"击杀首领: {sm}" : $"击杀召唤物: {sm}", other.X, other.Y);
+                    }
+                }
             }
         }
     }
@@ -2967,7 +3221,15 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         victim.HpCur = Math.Max(0, victim.HpCur - 65);
         _comboBonusDamage += 65;
         _playerDirectDamageDealt += 65;
-        if (wasAlive && !victim.IsAlive) _corpsesNearby++;
+        if (wasAlive && !victim.IsAlive)
+        {
+            _corpsesNearby++;
+            if (_recordReplay)
+            {
+                var sm = ExtractShortMeta(victim.CurrentMetadata);
+                RecordReplayEventLocked("kill", victim.Spec.IsBoss ? $"击杀首领: {sm}" : $"击杀召唤物: {sm}", victim.X, victim.Y);
+            }
+        }
         if (!_firstEffectiveDamageMs.HasValue) _firstEffectiveDamageMs = _virtualMs;
         var outcome = intendedId.HasValue && victim.Spec.Id != intendedId.Value
             ? StrictAttackOutcome.WrongTarget
@@ -3193,6 +3455,261 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
     internal void GrantLifeFlaskChargeLocked(int delta)
         => _lifeFlaskCharges = Math.Clamp(_lifeFlaskCharges + delta, 0, 8);
 
+    internal void SetReplayPhaseLocked(int phaseIndex, string phaseName, float x, float y)
+    {
+        if (!_recordReplay) return;
+        _bossReplayPhase = Math.Max(1, phaseIndex);
+        RecordReplayEventLocked("phase", $"阶段 P{phaseIndex}: {phaseName}", x, y);
+        CaptureReplayFrameLocked();
+    }
+
+    internal void SetReplayFogRingLocked(float centerX, float centerY, float radius)
+    {
+        if (!_recordReplay) return;
+        _activeReplayFogRing = new SimReplayFogRing(Round2(centerX), Round2(centerY), Round2(radius));
+    }
+
+    internal void ClearReplayFogRingLocked()
+    {
+        if (!_recordReplay) return;
+        _activeReplayFogRing = null;
+    }
+
+    internal void RecordReplayEventLocked(string kind, string text, float x, float y, int dmg = 0)
+    {
+        if (!_recordReplay || _pendingReplayEvents is null) return;
+        _pendingReplayEvents.Add(new SimReplayEvent(kind, text, Round2(x), Round2(y), dmg));
+        _replayMajorEventPending = true;
+    }
+
+    private static float Round2(float v) => float.IsFinite(v) ? MathF.Round(v, 2) : 0f;
+
+    private void CaptureReplayFrameLocked()
+    {
+        if (!_recordReplay || _replayFrames is null || _pendingReplayEvents is null) return;
+
+        var enemies = new List<SimReplayEnemy>(_enemies.Count);
+        var hazards = new List<SimReplayHazard>(_hazards.Count + 4);
+
+        for (int i = 0; i < _enemies.Count; i++)
+        {
+            var e = _enemies[i];
+            if (!e.IsAlive && !e.Spec.IsBoss) continue;
+
+            string actName = "";
+            string actPhase = "";
+            float actProg = 0f;
+            if (e.CurrentAction is { } ca)
+            {
+                actName = ca.SkillName;
+                actPhase = ca.Phase switch
+                {
+                    Poe2Live.ActorActionPhase.Startup => "Windup",
+                    Poe2Live.ActorActionPhase.Active => "Active",
+                    Poe2Live.ActorActionPhase.Recovery => "Recovery",
+                    _ => "",
+                };
+                actProg = ca.Phase switch
+                {
+                    Poe2Live.ActorActionPhase.Startup => Math.Clamp(ca.ElapsedMs / MathF.Max(1f, ca.StartupMs), 0f, 1f),
+                    Poe2Live.ActorActionPhase.Active => Math.Clamp((ca.ElapsedMs - ca.StartupMs) / MathF.Max(1f, ca.ActiveMs), 0f, 1f),
+                    Poe2Live.ActorActionPhase.Recovery => Math.Clamp((ca.ElapsedMs - ca.StartupMs - ca.ActiveMs) / MathF.Max(1f, ca.RecoveryMs), 0f, 1f),
+                    _ => 0f,
+                };
+            }
+
+            enemies.Add(new SimReplayEnemy(
+                Id: e.Spec.Id,
+                ShortName: ExtractShortMeta(e.CurrentMetadata),
+                X: Round2(e.X),
+                Y: Round2(e.Y),
+                Hp: e.HpCur,
+                HpMax: e.Spec.HpMax,
+                IsBoss: e.Spec.IsBoss,
+                IsTargetable: e.IsTargetable,
+                IsAlive: e.IsAlive,
+                ActionName: actName,
+                ActionPhase: actPhase,
+                ActionProgress: Round2(actProg),
+                Phase: e.Spec.IsBoss ? _bossReplayPhase : 1,
+                Rotation: Round2(e.Rotation)));
+
+            if (e.IsAlive && e.Actions.Count > 0)
+            {
+                for (int a = 0; a < e.Actions.Count; a++)
+                {
+                    var actRt = e.Actions[a];
+                    if (!actRt.Started) continue;
+                    var act = actRt.Spec;
+                    var elapsed = (float)(_virtualMs - act.TriggerAtMs);
+                    if (elapsed < 0f || elapsed >= act.StartupMs + act.ActiveMs) continue;
+
+                    var shapeKind = ResolveBossActionShape(act.ShapeHint);
+                    var shapeStr = shapeKind switch
+                    {
+                        HazardShapeKind.Cone => "Cone",
+                        HazardShapeKind.Line => "Line",
+                        _ => "Circle",
+                    };
+                    var hx = shapeKind == HazardShapeKind.Circle ? actRt.LockedDest.X : actRt.LockedOrigin.X;
+                    var hy = shapeKind == HazardShapeKind.Circle ? actRt.LockedDest.Y : actRt.LockedOrigin.Y;
+                    var hRadius = shapeKind == HazardShapeKind.Cone
+                        ? (act.Range > 0.5f ? act.Range : 22f)
+                        : (act.WidthOrRadius > 0.5f ? act.WidthOrRadius : 8f);
+                    var hLen = act.Range > 0.5f ? act.Range : hRadius;
+                    var halfAng = act.HalfAngleDeg > 0.5f ? act.HalfAngleDeg : 42f;
+                    bool isDet = elapsed >= act.StartupMs;
+                    float prog = isDet ? 1f : Math.Clamp(elapsed / MathF.Max(1f, act.StartupMs), 0f, 1f);
+
+                    hazards.Add(new SimReplayHazard(
+                        Id: (uint)(900_000 + actRt.SkillId),
+                        ShortName: act.SkillName,
+                        Shape: shapeStr,
+                        X: Round2(hx),
+                        Y: Round2(hy),
+                        Radius: Round2(hRadius),
+                        DirX: Round2(actRt.LockedDir.X),
+                        DirY: Round2(actRt.LockedDir.Y),
+                        Length: Round2(hLen),
+                        HalfAngleDeg: Round2(halfAng),
+                        ThreatWeight: e.Spec.IsBoss ? 4.2f : 2.6f,
+                        Progress: Round2(prog),
+                        Detonating: isDet,
+                        Element: act.Element,
+                        IsDegen: false));
+                }
+            }
+        }
+
+        for (int i = 0; i < _hazards.Count; i++)
+        {
+            var h = _hazards[i];
+            if (!h.IsVisibleAt(_virtualMs)) continue;
+            bool isDegen = h.Spec.TickIntervalMs > 0;
+            var windupDur = MathF.Max(1f, h.Spec.DetonateAtMs - h.Spec.VisibleAtMs);
+            float prog = Math.Clamp((_virtualMs - h.Spec.VisibleAtMs) / windupDur, 0f, 1f);
+            bool detonating = isDegen
+                ? (_virtualMs >= h.Spec.DetonateAtMs && h.DegenTickAccumMs < 110)
+                : (_virtualMs >= h.Spec.DetonateAtMs && _virtualMs <= h.Spec.DetonateAtMs + 220);
+            var hTag = !string.IsNullOrEmpty(h.Spec.SkillTag) ? h.Spec.SkillTag : ExtractShortMeta(h.Spec.Metadata);
+
+            hazards.Add(new SimReplayHazard(
+                Id: h.Spec.Id,
+                ShortName: hTag,
+                Shape: "Circle",
+                X: Round2(h.X),
+                Y: Round2(h.Y),
+                Radius: Round2(h.Spec.Radius),
+                DirX: 0f,
+                DirY: 0f,
+                Length: 0f,
+                HalfAngleDeg: 0f,
+                ThreatWeight: isDegen ? 2.5f : 4.0f,
+                Progress: Round2(prog),
+                Detonating: detonating,
+                Element: h.Spec.Element,
+                IsDegen: isDegen));
+        }
+
+        var projectiles = new List<SimReplayProjectile>(_hostileProjectiles.Count + _projectiles.Count + (_transientPlayerVisuals?.Count ?? 0));
+        for (int i = 0; i < _hostileProjectiles.Count; i++)
+        {
+            var p = _hostileProjectiles[i];
+            if (!p.Active) continue;
+            projectiles.Add(new SimReplayProjectile(
+                X: Round2(p.X),
+                Y: Round2(p.Y),
+                Vx: Round2(p.DirX * p.Spec.Speed),
+                Vy: Round2(p.DirY * p.Spec.Speed),
+                IsHostile: true,
+                Radius: Round2(p.Spec.HitRadius),
+                Element: p.Spec.Element,
+                ShortName: !string.IsNullOrEmpty(p.Spec.SkillTag) ? p.Spec.SkillTag : ExtractShortMeta(p.Spec.Metadata)));
+        }
+
+        for (int i = 0; i < _projectiles.Count; i++)
+        {
+            var p = _projectiles[i];
+            projectiles.Add(new SimReplayProjectile(
+                X: Round2(p.CurX),
+                Y: Round2(p.CurY),
+                Vx: Round2(p.DirX * p.Speed),
+                Vy: Round2(p.DirY * p.Speed),
+                IsHostile: false,
+                Radius: Round2(p.HitRadius),
+                Element: p.Element,
+                ShortName: p.Key));
+        }
+
+        if (_transientPlayerVisuals is { Count: > 0 })
+        {
+            projectiles.AddRange(_transientPlayerVisuals);
+            _transientPlayerVisuals.Clear();
+        }
+
+        List<SimReplayMinion>? minions = null;
+        if (_minionPhysicsActive && _minionCfg.OwnerVerified)
+        {
+            for (int gIdx = 0; gIdx < _persistentGroups.Count; gIdx++)
+            {
+                var g = _persistentGroups[gIdx];
+                if (!g.Spec.Unlocked || !g.Spec.Enabled) continue;
+                for (int uIdx = 0; uIdx < g.Units.Count; uIdx++)
+                {
+                    var u = g.Units[uIdx];
+                    if (!u.IsAlive) continue;
+                    minions ??= new List<SimReplayMinion>(8);
+                    minions.Add(new SimReplayMinion(u.UnitId, g.Spec.NameZh, Round2(u.X), Round2(u.Y), u.HpCur, g.Spec.HpMax, false));
+                }
+            }
+            for (int tIdx = 0; tIdx < _tempMinions.Count; tIdx++)
+            {
+                var t = _tempMinions[tIdx];
+                if (!t.IsAlive || t.RemainingDurationMs <= 0) continue;
+                minions ??= new List<SimReplayMinion>(8);
+                minions.Add(new SimReplayMinion(t.UnitId, t.NameZh, Round2(t.X), Round2(t.Y), t.HpCur, 60, true));
+            }
+        }
+
+        var moveTarget = _virtualMs <= _lastReplayMoveTargetUntilMs ? _lastReplayMoveTarget : null;
+        List<SimReplayEvent> frameEvents;
+        if (_replayFrames.Count > 0 && _replayFrames[^1].TMs == _virtualMs)
+        {
+            frameEvents = new List<SimReplayEvent>(_replayFrames[^1].Events.Count + _pendingReplayEvents.Count);
+            frameEvents.AddRange(_replayFrames[^1].Events);
+            frameEvents.AddRange(_pendingReplayEvents);
+            _replayFrames.RemoveAt(_replayFrames.Count - 1);
+        }
+        else
+        {
+            frameEvents = _pendingReplayEvents.Count > 0 ? new List<SimReplayEvent>(_pendingReplayEvents) : new List<SimReplayEvent>(0);
+        }
+        _pendingReplayEvents.Clear();
+        _replayMajorEventPending = false;
+        _lastReplaySampleMs = _virtualMs;
+
+        _replayFrames.Add(new SimReplayFrame(
+            TMs: _virtualMs,
+            Px: Round2(_px),
+            Py: Round2(_py),
+            Hp: _hpCur,
+            HpMax: _playerHpMax,
+            Es: _esCur,
+            EsMax: _playerEsMax,
+            Mana: _manaCur,
+            ManaMax: _playerManaMax,
+            DodgeIframe: _virtualMs <= _dodgeIframeUntilMs,
+            ActionText: _lastReplayActionText,
+            DecisionReason: _lastReplayDecisionReason,
+            MoveTarget: moveTarget,
+            Enemies: enemies,
+            Hazards: hazards,
+            Projectiles: projectiles,
+            FogRing: _activeReplayFogRing,
+            Events: frameEvents,
+            Minions: minions));
+    }
+
     internal long VirtualMsLocked => _virtualMs;
     internal NumVec2 PlayerPosLocked => new(_px, _py);
     internal int PlayerHpCurLocked => _hpCur;
@@ -3210,6 +3727,8 @@ public sealed class StrictCombatSimulator : IScriptRuntime, ISimActionIntentSink
         public StrictBossActionSpec Spec { get; } = spec;
         public int SkillId { get; } = skillId;
         public bool Started { get; set; }
+        public bool ActiveLogged { get; set; }
+        public bool IframeDodgeLogged { get; set; }
         public bool HitResolved { get; set; }
         public bool Leaped { get; set; }
         public NumVec2 LockedOrigin { get; set; }
@@ -3383,4 +3902,8 @@ public sealed class BossArenaSimContext
     public void ApplySkillDamageToPlayer(int rawDamage, string element, string skillId, float cullBelowHpPct = 0f, bool unavoidableByIframe = false)
         => _sim.ApplyHookSkillDamageLocked(rawDamage, element, skillId, cullBelowHpPct, unavoidableByIframe);
     public void GrantLifeFlaskCharge(int delta = 1) => _sim.GrantLifeFlaskChargeLocked(delta);
+    public void SetReplayPhase(int phaseIndex, string phaseName, float x, float y) => _sim.SetReplayPhaseLocked(phaseIndex, phaseName, x, y);
+    public void SetReplayFogRing(float centerX, float centerY, float radius) => _sim.SetReplayFogRingLocked(centerX, centerY, radius);
+    public void ClearReplayFogRing() => _sim.ClearReplayFogRingLocked();
+    public void RecordReplayEvent(string kind, string text, float x, float y, int dmg = 0) => _sim.RecordReplayEventLocked(kind, text, x, y, dmg);
 }

@@ -261,6 +261,7 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
   <a class="tab" href="/passive-tree" target="_blank" style="text-decoration:none;color:#edc58a" data-i18n="tab_passive_tree">🌳 天赋树模拟器 ↗</a>
   <a class="tab" href="/modes" target="_blank" style="text-decoration:none;color:#8de6c5" data-i18n="tab_modes_runs">🧭 模式与方案 ↗</a>
   <a class="tab" href="/combat" target="_blank" style="text-decoration:none;color:#ff9e7d" data-i18n="tab_combat_module">⚔ 战斗模块 ↗</a>
+  <a class="tab" href="/boss-lab" target="_blank" style="text-decoration:none;color:#ffd166">🏟 模拟Boss房 ↗</a>
 </div>
 
 <!-- LIVE ENTITIES -->

@@ -10,6 +10,8 @@ using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
+using POE2Radar.Overlay.Postmortem;
+using POE2Radar.Overlay.Web;
 
 namespace POE2Radar.Overlay.Simulation;
 
@@ -188,7 +190,152 @@ public sealed record BossTrainOptions(
     bool Learn = false,
     int BaseSeed = 42001,
     string? OutJsonPath = null,
+    string? CustomModulesPath = null,
+    string? ReplayHtmlPath = null);
+
+public sealed record BossStrategyOverrides(
+    float? PreferredMinRange = null,
+    float? PreferredMaxRange = null,
+    float? HazardMarginBonus = null,
+    int? OrbitIntervalMs = null,
+    float? KiteHpPct = null,
+    bool? PrioritizeAdds = null);
+
+public sealed record BossVisualReplayRequest(
+    string BossId = "lachlann",
+    string ClassName = "witch",
+    int Level = 0,
+    int Seed = 42001,
+    int SampleIntervalMs = 50,
+    BossStrategyOverrides? StrategyOverrides = null,
     string? CustomModulesPath = null);
+
+public sealed record BossArenaReplayRoomBounds(
+    string Shape,
+    int MinX,
+    int MaxX,
+    int MinY,
+    int MaxY,
+    float CenterX,
+    float CenterY,
+    float Radius);
+
+public sealed record BossArenaReplayPlayerMeta(
+    string ClassName,
+    int Level,
+    string Archetype,
+    int HpMax,
+    int EsMax,
+    int ManaMax,
+    int FireRes,
+    int ColdRes,
+    int LightningRes,
+    int ChaosRes,
+    string ResistsSummary);
+
+public sealed record BossArenaReplaySkillMeta(
+    string Id,
+    string DisplayName,
+    string Kind,
+    string Element,
+    int Damage,
+    int CooldownMs,
+    float StartupMs);
+
+public sealed record BossArenaReplayBossMeta(
+    string Id,
+    string Name,
+    string NameZh,
+    string AreaCode,
+    int Act,
+    int RecommendedLevel,
+    int HpMax,
+    string PrimaryElement,
+    string ResistsSummary,
+    string TacticalNoteZh,
+    string GearTipZh,
+    IReadOnlyList<BossArenaReplaySkillMeta> Skills);
+
+public sealed record BossArenaReplaySummary(
+    bool Won,
+    bool PlayerDied,
+    bool TimedOut,
+    long TotalVirtualMs,
+    long RealWallMs,
+    double SpeedupFactor,
+    double MinPlayerHpPct,
+    double EndBossHpPct,
+    int DodgeRolls,
+    int AttacksDispatched,
+    int PlayerDirectDamage,
+    int MinionDamage,
+    int ComboBonusDamage,
+    int TotalHitsTaken,
+    int TotalDamageTaken,
+    string FatalSkillId,
+    string FatalEventDetail,
+    int FrameCount);
+
+public sealed record BossArenaReplayData(
+    string GeneratedAtUtc,
+    int Seed,
+    int SampleIntervalMs,
+    int GridWidth,
+    int GridHeight,
+    BossArenaReplayRoomBounds RoomBounds,
+    IReadOnlyList<BossObstacleSpec> Obstacles,
+    BossArenaReplayPlayerMeta Player,
+    BossArenaReplayBossMeta Boss,
+    TacticalParamSet StrategyParams,
+    TacticalParamSet DefaultStrategyParams,
+    BossArenaReplaySummary Summary,
+    IReadOnlyList<BossSkillTelemetrySummary> PerSkillTelemetry,
+    IReadOnlyList<SimReplayFrame> Frames);
+
+public sealed record BossLabClassOption(
+    string Id,
+    string Name,
+    string NameZh);
+
+public sealed record BossLabCatalogBoss(
+    string Id,
+    string Name,
+    string NameZh,
+    string AreaCode,
+    int Act,
+    int RecommendedLevel,
+    int HpMax,
+    int TimeoutMs,
+    string PrimaryElement,
+    string ResistsSummary,
+    string TacticalNoteZh,
+    string GearTipZh,
+    BossArenaReplayRoomBounds RoomBounds,
+    IReadOnlyList<BossObstacleSpec> Obstacles,
+    IReadOnlyList<BossArenaReplaySkillMeta> Skills,
+    TacticalParamSet DefaultStrategy);
+
+public sealed record BossLabCatalogResponse(
+    IReadOnlyList<BossLabCatalogBoss> Bosses,
+    IReadOnlyList<BossLabClassOption> Classes,
+    TacticalParamSet DefaultParams);
+
+public sealed record BossLabBlackboxListItem(
+    string Id,
+    string TimestampUtc,
+    string AreaCode,
+    string AreaNameZh,
+    string TriggerKind,
+    string TriggerSummary,
+    string BossName,
+    string ScriptName,
+    int FrameCount,
+    int CombatTraceCount,
+    double DurationSec);
+
+public sealed record BossLabBlackboxListResponse(
+    string IncidentsDir,
+    IReadOnlyList<BossLabBlackboxListItem> Items);
 
 public sealed record TacticalParamSet(
     float PreferredMinRange,
@@ -313,7 +460,32 @@ public static class BossArenaTrainingLab
         Converters = { new JsonStringEnumConverter() },
     };
 
+    private static readonly JsonSerializerOptions CompactReplayJsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private static readonly Lazy<BossArenaModuleCatalog> DefaultCatalogCache = new(() => LoadCatalogInternal(null));
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> DefaultWalkableCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ThreadLocal<CombatConfigHub> VisualReplayHubPool = new(() =>
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "poe2_boss_lab_visual_hub", $"t_{Environment.CurrentManagedThreadId}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return CombatConfigHub.CreateIsolated(dir);
+    }, trackAllValues: false);
+
     public static BossArenaModuleCatalog LoadCatalog(string? customPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(customPath))
+            return DefaultCatalogCache.Value;
+        return LoadCatalogInternal(customPath);
+    }
+
+    private static BossArenaModuleCatalog LoadCatalogInternal(string? customPath)
     {
         if (!string.IsNullOrWhiteSpace(customPath))
         {
@@ -330,6 +502,961 @@ public static class BossArenaTrainingLab
         if (catalog.Bosses.Count == 0)
             throw new InvalidDataException("Embedded boss_arena_modules.json contains zero boss modules.");
         return catalog;
+    }
+
+    public static BossLabCatalogResponse BuildWebCatalog(string? customPath = null)
+    {
+        var catalog = LoadCatalog(customPath);
+        var bosses = new List<BossLabCatalogBoss>(catalog.Bosses.Count);
+        foreach (var b in catalog.Bosses)
+        {
+            var strat = BossStrategyRegistry.Match(b.Metadata, b.AreaCode);
+            var defParams = TacticalParamSet.FromProfile(strat);
+            bosses.Add(new BossLabCatalogBoss(
+                Id: b.Id,
+                Name: b.Name,
+                NameZh: b.NameZh,
+                AreaCode: b.AreaCode,
+                Act: b.Act,
+                RecommendedLevel: b.RecommendedLevel,
+                HpMax: b.HpMax,
+                TimeoutMs: b.TimeoutMs,
+                PrimaryElement: strat.PrimaryElement,
+                ResistsSummary: $"F{b.Resists.Fire}/C{b.Resists.Cold}/L{b.Resists.Lightning}/Ch{b.Resists.Chaos}%",
+                TacticalNoteZh: strat.TacticalNoteZh,
+                GearTipZh: strat.GearTipZh,
+                RoomBounds: BuildRoomBounds(b.Arena),
+                Obstacles: b.Arena.Obstacles,
+                Skills: b.Skills.Select(s => new BossArenaReplaySkillMeta(s.Id, s.DisplayName, s.Kind, s.Element, s.Damage, s.CooldownMs, s.StartupMs)).ToArray(),
+                DefaultStrategy: defParams));
+        }
+
+        var classes = new BossLabClassOption[]
+        {
+            new("witch", "Witch", "女巫 · 召唤+混沌"),
+            new("ranger", "Ranger", "游侠 · 电箭风筝"),
+            new("warrior", "Warrior", "战士 · 近战重击"),
+            new("monk", "Monk", "武僧 · 冰霜游击"),
+            new("sorceress", "Sorceress", "女术士 · 元素法术"),
+            new("mercenary", "Mercenary", "雇佣兵 · 弩炮手雷"),
+        };
+
+        var fallbackDefault = bosses.Count > 0
+            ? bosses[0].DefaultStrategy
+            : new TacticalParamSet(20f, 40f, 6.5f, 1200, false, 55f);
+
+        return new BossLabCatalogResponse(bosses, classes, fallbackDefault);
+    }
+
+    public static BossArenaReplayData RunVisualReplay(BossVisualReplayRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var catalog = LoadCatalog(request.CustomModulesPath);
+        var selector = string.IsNullOrWhiteSpace(request.BossId) ? catalog.Bosses[0].Id : request.BossId;
+        var boss = SelectBosses(catalog, selector)[0];
+
+        var walkable = string.IsNullOrWhiteSpace(request.CustomModulesPath)
+            ? DefaultWalkableCache.GetOrAdd(boss.Id, _ => BuildArenaWalkable(boss.Arena))
+            : BuildArenaWalkable(boss.Arena);
+
+        var hub = VisualReplayHubPool.Value!;
+        hub.ClearTransientSafetyState();
+
+        var level = request.Level > 0 ? request.Level : boss.RecommendedLevel;
+        var dummy = BuildDummyPlayer(hub.Builds, request.ClassName, level);
+        var baselineProfile = BossStrategyRegistry.Match(boss.Metadata, boss.AreaCode);
+        var defaultParams = TacticalParamSet.FromProfile(baselineProfile);
+        var appliedParams = ApplyOverrides(defaultParams, request.StrategyOverrides);
+        var activeProfile = appliedParams.ApplyTo(baselineProfile);
+        var sampleIntervalMs = Math.Clamp(request.SampleIntervalMs > 0 ? request.SampleIntervalMs : 50, 20, 200);
+        var seed = request.Seed != 0 ? request.Seed : 42001;
+
+        var runResult = RunSingleEncounter(
+            hub,
+            boss,
+            walkable,
+            dummy,
+            activeProfile,
+            seed,
+            recordReplay: true,
+            replaySampleIntervalMs: sampleIntervalMs,
+            out var recording);
+
+        var frames = recording?.Frames ?? Array.Empty<SimReplayFrame>();
+        var skillSummaries = BuildSingleRunSkillTelemetry(runResult);
+        var totalHitsTaken = runResult.SkillHits.Values.Sum();
+        var totalDmgTaken = runResult.SkillDamage.Values.Sum();
+        var speedup = Math.Round((double)runResult.VirtualMs / Math.Max(1L, runResult.RealWallMs), 1);
+
+        var playerMeta = new BossArenaReplayPlayerMeta(
+            ClassName: dummy.ClassName,
+            Level: dummy.Level,
+            Archetype: dummy.Archetype.ToString(),
+            HpMax: dummy.HpMax,
+            EsMax: dummy.EsMax,
+            ManaMax: dummy.ManaMax,
+            FireRes: dummy.FireRes,
+            ColdRes: dummy.ColdRes,
+            LightningRes: dummy.LightningRes,
+            ChaosRes: dummy.ChaosRes,
+            ResistsSummary: $"F{dummy.FireRes}/C{dummy.ColdRes}/L{dummy.LightningRes}/Ch{dummy.ChaosRes}%");
+
+        var bossMeta = new BossArenaReplayBossMeta(
+            Id: boss.Id,
+            Name: boss.Name,
+            NameZh: boss.NameZh,
+            AreaCode: boss.AreaCode,
+            Act: boss.Act,
+            RecommendedLevel: boss.RecommendedLevel,
+            HpMax: boss.HpMax,
+            PrimaryElement: baselineProfile.PrimaryElement,
+            ResistsSummary: $"F{boss.Resists.Fire}/C{boss.Resists.Cold}/L{boss.Resists.Lightning}/Ch{boss.Resists.Chaos}%",
+            TacticalNoteZh: baselineProfile.TacticalNoteZh,
+            GearTipZh: baselineProfile.GearTipZh,
+            Skills: boss.Skills.Select(s => new BossArenaReplaySkillMeta(s.Id, s.DisplayName, s.Kind, s.Element, s.Damage, s.CooldownMs, s.StartupMs)).ToArray());
+
+        var summary = new BossArenaReplaySummary(
+            Won: runResult.Won,
+            PlayerDied: runResult.PlayerDied,
+            TimedOut: runResult.TimedOut,
+            TotalVirtualMs: runResult.VirtualMs,
+            RealWallMs: runResult.RealWallMs,
+            SpeedupFactor: speedup,
+            MinPlayerHpPct: Math.Round(runResult.MinPlayerHpPct, 1),
+            EndBossHpPct: Math.Round(runResult.EndBossHpPct, 1),
+            DodgeRolls: runResult.DodgeRolls,
+            AttacksDispatched: runResult.AttacksDispatched,
+            PlayerDirectDamage: runResult.PlayerDirectDamage,
+            MinionDamage: runResult.MinionDamage,
+            ComboBonusDamage: runResult.ComboBonusDamage,
+            TotalHitsTaken: totalHitsTaken,
+            TotalDamageTaken: totalDmgTaken,
+            FatalSkillId: runResult.FatalSkillId,
+            FatalEventDetail: runResult.FatalEventDetail,
+            FrameCount: frames.Count);
+
+        return new BossArenaReplayData(
+            GeneratedAtUtc: DateTime.UtcNow.ToString("O"),
+            Seed: seed,
+            SampleIntervalMs: sampleIntervalMs,
+            GridWidth: boss.Arena.GridWidth,
+            GridHeight: boss.Arena.GridHeight,
+            RoomBounds: BuildRoomBounds(boss.Arena),
+            Obstacles: boss.Arena.Obstacles,
+            Player: playerMeta,
+            Boss: bossMeta,
+            StrategyParams: appliedParams,
+            DefaultStrategyParams: defaultParams,
+            Summary: summary,
+            PerSkillTelemetry: skillSummaries,
+            Frames: frames);
+    }
+
+    public static string RenderStandaloneReplayHtml(BossArenaReplayData data)
+        => BossLabHtml.RenderStandalone(data);
+
+    public static string SerializeReplayJson(BossArenaReplayData data)
+        => JsonSerializer.Serialize(data, CompactReplayJsonOpts);
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Live FlightRecorder Blackbox Discovery & Replay Conversion
+    // ════════════════════════════════════════════════════════════════════════
+
+    public static BossLabBlackboxListResponse ListBlackboxes(string incidentsDir, int limit = 50)
+    {
+        var fullDir = Path.GetFullPath(incidentsDir);
+        if (!Directory.Exists(fullDir))
+            return new BossLabBlackboxListResponse(fullDir, Array.Empty<BossLabBlackboxListItem>());
+
+        var store = new IncidentStore(fullDir);
+        var rawItems = store.List(Math.Clamp(limit, 1, 200));
+        var results = new List<BossLabBlackboxListItem>(rawItems.Count);
+        foreach (var item in rawItems)
+        {
+            var bundle = store.Load(item.IncidentId);
+            string bossName = "";
+            double durationSec = 0.0;
+            if (bundle is { Frames.Count: > 0 })
+            {
+                durationSec = Math.Round(Math.Max(0L, bundle.Frames[^1].VirtualMs - bundle.Frames[0].VirtualMs) / 1000.0, 2);
+                bossName = DetectPrimaryBossDisplayName(bundle.Frames, item.AreaCode);
+            }
+            results.Add(new BossLabBlackboxListItem(
+                Id: item.IncidentId,
+                TimestampUtc: item.CreatedAtUtc.ToString("O"),
+                AreaCode: item.AreaCode ?? "",
+                AreaNameZh: string.IsNullOrWhiteSpace(item.AreaCode) ? "" : L10n.AreaName(item.AreaCode, zh: true),
+                TriggerKind: item.TriggerKind.ToString(),
+                TriggerSummary: item.TriggerSummary ?? "",
+                BossName: bossName,
+                ScriptName: item.ScriptName ?? "",
+                FrameCount: item.FrameCount,
+                CombatTraceCount: item.CombatTraceCount,
+                DurationSec: durationSec));
+        }
+        return new BossLabBlackboxListResponse(fullDir, results);
+    }
+
+    public static BossArenaReplayData? LoadBlackboxReplay(string incidentsDir, string incidentId)
+    {
+        if (string.IsNullOrWhiteSpace(incidentId)) return null;
+        var fullDir = Path.GetFullPath(incidentsDir);
+        if (!Directory.Exists(fullDir)) return null;
+
+        var store = new IncidentStore(fullDir);
+        var bundle = store.Load(incidentId);
+        return bundle is null ? null : ConvertBlackboxToReplayData(bundle);
+    }
+
+    public static BossArenaReplayData ConvertBlackboxToReplayData(IncidentBundle bundle)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        var rawFrames = bundle.Frames ?? Array.Empty<FlightRecorderFrame>();
+        var combatTraces = (bundle.CombatTraces ?? Array.Empty<CombatDecisionTrace>())
+            .OrderBy(t => t.VirtualMs)
+            .ToArray();
+
+        long baseMs = rawFrames.Count > 0 ? rawFrames[0].VirtualMs : 0L;
+        long totalVirtMs = rawFrames.Count > 1 ? Math.Max(0L, rawFrames[^1].VirtualMs - baseMs) : 0L;
+        int sampleIntervalMs = 50;
+        if (rawFrames.Count >= 3)
+        {
+            var deltas = new List<long>(rawFrames.Count - 1);
+            for (int i = 1; i < rawFrames.Count; i++)
+            {
+                var d = rawFrames[i].VirtualMs - rawFrames[i - 1].VirtualMs;
+                if (d is > 0 and <= 1000) deltas.Add(d);
+            }
+            if (deltas.Count > 0)
+            {
+                deltas.Sort();
+                sampleIntervalMs = (int)Math.Clamp(deltas[deltas.Count / 2], 16, 250);
+            }
+        }
+
+        // Compute arena bounds from player + nearby entities
+        float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+        void ExpandBounds(float x, float y)
+        {
+            if (!float.IsFinite(x) || !float.IsFinite(y)) return;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+
+        for (int i = 0; i < rawFrames.Count; i++)
+        {
+            var rf = rawFrames[i];
+            ExpandBounds(rf.PlayerX, rf.PlayerY);
+            if (rf.Entities is { Count: > 0 })
+            {
+                for (int j = 0; j < rf.Entities.Count; j++)
+                {
+                    var e = rf.Entities[j];
+                    if (MathF.Abs(e.X - rf.PlayerX) <= 68f && MathF.Abs(e.Y - rf.PlayerY) <= 68f)
+                        ExpandBounds(e.X, e.Y);
+                }
+            }
+        }
+
+        if (minX > maxX)
+        {
+            minX = 20f; maxX = 120f; minY = 20f; maxY = 120f;
+        }
+        int gridW = bundle.Terrain?.Width > 0 ? bundle.Terrain.Width : Math.Max(140, (int)MathF.Ceiling(maxX) + 20);
+        int gridH = bundle.Terrain?.Height > 0 ? bundle.Terrain.Height : Math.Max(140, (int)MathF.Ceiling(maxY) + 20);
+        int roomMinX = Math.Clamp((int)MathF.Floor(minX) - 10, 0, Math.Max(0, gridW - 1));
+        int roomMaxX = Math.Clamp((int)MathF.Ceiling(maxX) + 10, roomMinX + 20, Math.Max(roomMinX + 20, gridW - 1));
+        int roomMinY = Math.Clamp((int)MathF.Floor(minY) - 10, 0, Math.Max(0, gridH - 1));
+        int roomMaxY = Math.Clamp((int)MathF.Ceiling(maxY) + 10, roomMinY + 20, Math.Max(roomMinY + 20, gridH - 1));
+        var roomBounds = new BossArenaReplayRoomBounds(
+            Shape: "rect",
+            MinX: roomMinX,
+            MaxX: roomMaxX,
+            MinY: roomMinY,
+            MaxY: roomMaxY,
+            CenterX: (roomMinX + roomMaxX) * 0.5f,
+            CenterY: (roomMinY + roomMaxY) * 0.5f,
+            Radius: MathF.Max(roomMaxX - roomMinX, roomMaxY - roomMinY) * 0.5f);
+
+        // Extract cropped unwalkable walls as compact merged rect obstacles if terrain RLE was saved
+        var obstacles = ExtractBlackboxTerrainObstacles(bundle.Terrain, roomMinX, roomMaxX, roomMinY, roomMaxY);
+
+        // Identify primary boss entity metadata & HP across frames
+        string bossMetadata = "";
+        string bossShortName = "";
+        uint primaryBossId = 0;
+        int bossMaxHp = 0;
+        for (int i = 0; i < rawFrames.Count; i++)
+        {
+            var ents = rawFrames[i].Entities;
+            if (ents is null) continue;
+            for (int j = 0; j < ents.Count; j++)
+            {
+                var e = ents[j];
+                if (!string.Equals(e.Category, "Monster", StringComparison.OrdinalIgnoreCase) || e.IsFriendly) continue;
+                if (e.IsBoss && (primaryBossId == 0 || e.HpMax > bossMaxHp))
+                {
+                    primaryBossId = e.Id;
+                    bossMetadata = e.Metadata ?? "";
+                    bossShortName = ShortMetaName(bossMetadata);
+                    bossMaxHp = Math.Max(bossMaxHp, e.HpMax);
+                }
+            }
+        }
+        if (primaryBossId == 0)
+        {
+            for (int i = 0; i < rawFrames.Count; i++)
+            {
+                var ents = rawFrames[i].Entities;
+                if (ents is null) continue;
+                for (int j = 0; j < ents.Count; j++)
+                {
+                    var e = ents[j];
+                    if (!string.Equals(e.Category, "Monster", StringComparison.OrdinalIgnoreCase) || e.IsFriendly) continue;
+                    if (e.HpMax > bossMaxHp)
+                    {
+                        primaryBossId = e.Id;
+                        bossMetadata = e.Metadata ?? "";
+                        bossShortName = ShortMetaName(bossMetadata);
+                        bossMaxHp = e.HpMax;
+                    }
+                }
+            }
+        }
+
+        var matchedProfile = BossStrategyRegistry.Match(bossMetadata, bundle.AreaCode ?? "");
+        var defaultParams = TacticalParamSet.FromProfile(matchedProfile);
+
+        // Convert frames + correlate CombatDecisionTraces + track hits/dodges/skills/death
+        var frames = new List<SimReplayFrame>(rawFrames.Count);
+        var hazardFirstSeenMs = new Dictionary<uint, long>();
+        var prevProjPos = new Dictionary<uint, (float X, float Y, long Ms)>();
+        var lastBossActionKey = new Dictionary<uint, string>();
+        var prevEnemyHp = new Dictionary<uint, int>();
+        var skillTriggers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var skillHits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var skillDamage = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        int traceCursor = 0;
+        CombatDecisionTrace? latestTrace = null;
+        long lastDodgeTraceMs = long.MinValue;
+        int dodgeRolls = 0;
+        int attacksDispatched = 0;
+        int totalHitsTaken = 0;
+        int totalDmgTaken = 0;
+        int playerHpMax = 0;
+        int playerManaMax = 0;
+        double minPlayerHpPct = 100.0;
+        double endBossHpPct = 100.0;
+        bool playerDied = bundle.TriggerKind == IncidentTriggerKind.PlayerDeath;
+        bool bossKilled = false;
+        string fatalSkillId = "";
+        int prevPlayerHp = -1;
+        bool prevDead = false;
+
+        for (int i = 0; i < rawFrames.Count; i++)
+        {
+            var rf = rawFrames[i];
+            long tMs = Math.Max(0L, rf.VirtualMs - baseMs);
+            var events = new List<SimReplayEvent>();
+
+            if (rf.HpMax > playerHpMax) playerHpMax = rf.HpMax;
+            if ((int)rf.ManaMax > playerManaMax) playerManaMax = (int)MathF.Round(rf.ManaMax);
+            if (rf.HpPct >= 0f && rf.HpPct < minPlayerHpPct) minPlayerHpPct = rf.HpPct;
+
+            // Advance correlated CombatDecisionTraces up to this frame's VirtualMs
+            while (traceCursor < combatTraces.Length && combatTraces[traceCursor].VirtualMs <= rf.VirtualMs)
+            {
+                var tr = combatTraces[traceCursor++];
+                latestTrace = tr;
+                if (tr.ChosenKind == CombatDecisionKind.Attack && tr.Dispatch is { Accepted: true })
+                    attacksDispatched++;
+                bool isDodgeTrace = string.Equals(tr.ChosenKey, "Space", StringComparison.OrdinalIgnoreCase)
+                    || (tr.MovementInitiator?.Contains("dodge", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (tr.MovementInitiator?.Contains("roll", StringComparison.OrdinalIgnoreCase) ?? false);
+                if (isDodgeTrace && tr.Dispatch is { Accepted: true })
+                {
+                    dodgeRolls++;
+                    lastDodgeTraceMs = tr.VirtualMs;
+                    events.Add(new SimReplayEvent("dodge", $"实机翻滚 ({tr.ChosenReason})", Round2F(rf.PlayerX), Round2F(rf.PlayerY), 0));
+                }
+            }
+
+            var enemies = new List<SimReplayEnemy>();
+            var hazards = new List<SimReplayHazard>();
+            var projectiles = new List<SimReplayProjectile>();
+            List<SimReplayMinion>? minions = null;
+            string nearestHazardTag = "";
+            float nearestHazardDist = float.MaxValue;
+
+            if (rf.Entities is { Count: > 0 })
+            {
+                for (int j = 0; j < rf.Entities.Count; j++)
+                {
+                    var e = rf.Entities[j];
+                    if (MathF.Abs(e.X - rf.PlayerX) > 75f || MathF.Abs(e.Y - rf.PlayerY) > 75f)
+                        continue;
+
+                    var shortName = ShortMetaName(e.Metadata);
+                    if (string.Equals(e.Category, "Monster", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (e.IsFriendly)
+                        {
+                            minions ??= new List<SimReplayMinion>();
+                            minions.Add(new SimReplayMinion((int)e.Id, shortName, Round2F(e.X), Round2F(e.Y), e.HpCur, Math.Max(1, e.HpMax), false));
+                            continue;
+                        }
+
+                        bool isBoss = e.IsBoss || (primaryBossId != 0 && e.Id == primaryBossId);
+                        bool isAlive = e.HpMax <= 0 || e.HpCur > 0;
+                        string actName = "";
+                        string actPhase = "";
+                        float actProg = 0f;
+                        if (e.Action is { } act && !string.IsNullOrWhiteSpace(act.SkillName))
+                        {
+                            actName = act.SkillName;
+                            actPhase = act.Phase.Equals("Startup", StringComparison.OrdinalIgnoreCase) ? "Windup"
+                                : act.Phase.Equals("Active", StringComparison.OrdinalIgnoreCase) ? "Active"
+                                : act.Phase.Equals("Recovery", StringComparison.OrdinalIgnoreCase) ? "Recovery"
+                                : act.Phase;
+                            actProg = actPhase == "Windup"
+                                ? Math.Clamp(act.ElapsedMs / MathF.Max(1f, act.StartupMs), 0f, 1f)
+                                : actPhase == "Active"
+                                    ? Math.Clamp((act.ElapsedMs - act.StartupMs) / MathF.Max(1f, act.ActiveMs), 0f, 1f)
+                                    : 1f;
+
+                            var actSig = $"{act.SkillName}#{act.SkillId}";
+                            if (!lastBossActionKey.TryGetValue(e.Id, out var prevSig) || !string.Equals(prevSig, actSig, StringComparison.Ordinal))
+                            {
+                                lastBossActionKey[e.Id] = actSig;
+                                skillTriggers[act.SkillName] = skillTriggers.GetValueOrDefault(act.SkillName) + 1;
+                                events.Add(new SimReplayEvent("skill", $"Boss 施放 {act.SkillName}", Round2F(e.X), Round2F(e.Y), 0));
+                            }
+
+                            if (actPhase is "Windup" or "Active")
+                            {
+                                var shapeStr = act.ShapeHint.Equals("Cone", StringComparison.OrdinalIgnoreCase) ? "Cone"
+                                    : act.ShapeHint.Equals("Line", StringComparison.OrdinalIgnoreCase) ? "Line"
+                                    : "Circle";
+                                var hx = shapeStr == "Circle" && act.DestX.HasValue ? act.DestX.Value : e.X;
+                                var hy = shapeStr == "Circle" && act.DestY.HasValue ? act.DestY.Value : e.Y;
+                                float dirX = MathF.Cos(float.IsFinite(e.Rotation) ? e.Rotation : 0f);
+                                float dirY = MathF.Sin(float.IsFinite(e.Rotation) ? e.Rotation : 0f);
+                                if (act.DestX.HasValue && act.DestY.HasValue)
+                                {
+                                    var ddx = act.DestX.Value - e.X;
+                                    var ddy = act.DestY.Value - e.Y;
+                                    var dlen = MathF.Sqrt(ddx * ddx + ddy * ddy);
+                                    if (dlen > 0.5f) { dirX = ddx / dlen; dirY = ddy / dlen; }
+                                }
+                                float hRad = shapeStr == "Cone"
+                                    ? (act.Range > 0.5f ? act.Range : 20f)
+                                    : (act.WidthOrRadius > 0.5f ? act.WidthOrRadius : 8f);
+                                float hLen = act.Range > 0.5f ? act.Range : hRad;
+                                var elem = InferElementFromName(act.SkillName, matchedProfile.PrimaryElement);
+                                hazards.Add(new SimReplayHazard(
+                                    Id: 900_000u + (uint)(act.SkillId & 0xFFFF),
+                                    ShortName: act.SkillName,
+                                    Shape: shapeStr,
+                                    X: Round2F(hx),
+                                    Y: Round2F(hy),
+                                    Radius: Round2F(hRad),
+                                    DirX: Round2F(dirX),
+                                    DirY: Round2F(dirY),
+                                    Length: Round2F(hLen),
+                                    HalfAngleDeg: Round2F(act.HalfAngleDeg > 0.5f ? act.HalfAngleDeg : 42f),
+                                    ThreatWeight: isBoss ? 4.2f : 2.5f,
+                                    Progress: Round2F(actProg),
+                                    Detonating: actPhase == "Active",
+                                    Element: elem,
+                                    IsDegen: false));
+
+                                var distP = MathF.Sqrt((rf.PlayerX - hx) * (rf.PlayerX - hx) + (rf.PlayerY - hy) * (rf.PlayerY - hy));
+                                if (distP < nearestHazardDist)
+                                {
+                                    nearestHazardDist = distP;
+                                    nearestHazardTag = act.SkillName;
+                                }
+                            }
+                        }
+
+                        if (isBoss && e.HpMax > 0)
+                            endBossHpPct = Math.Round(e.HpCur * 100.0 / e.HpMax, 1);
+
+                        if (prevEnemyHp.TryGetValue(e.Id, out var prevHp) && prevHp > 0 && !isAlive)
+                        {
+                            if (isBoss) bossKilled = true;
+                            events.Add(new SimReplayEvent("kill", isBoss ? $"击杀首领: {shortName}" : $"击杀目标: {shortName}", Round2F(e.X), Round2F(e.Y), 0));
+                        }
+                        prevEnemyHp[e.Id] = e.HpCur;
+
+                        enemies.Add(new SimReplayEnemy(
+                            Id: e.Id,
+                            ShortName: shortName,
+                            X: Round2F(e.X),
+                            Y: Round2F(e.Y),
+                            Hp: e.HpCur,
+                            HpMax: Math.Max(1, e.HpMax),
+                            IsBoss: isBoss,
+                            IsTargetable: e.IsTargetable,
+                            IsAlive: isAlive,
+                            ActionName: actName,
+                            ActionPhase: actPhase,
+                            ActionProgress: Round2F(actProg),
+                            Phase: 1,
+                            Rotation: Round2F(e.Rotation)));
+                    }
+                    else if (string.Equals(e.Category, "Other", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Metadata))
+                    {
+                        var meta = e.Metadata;
+                        if (meta.Contains("Doodad", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var elem = InferElementFromName(meta, matchedProfile.PrimaryElement);
+                        if (meta.Contains("Projectile", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("/MPS", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Mortar", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Bolt", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Arrow", StringComparison.OrdinalIgnoreCase))
+                        {
+                            float vx = 0f, vy = 0f;
+                            if (prevProjPos.TryGetValue(e.Id, out var prevP) && rf.VirtualMs > prevP.Ms)
+                            {
+                                var dtS = (rf.VirtualMs - prevP.Ms) / 1000f;
+                                if (dtS > 0.005f)
+                                {
+                                    vx = (e.X - prevP.X) / dtS;
+                                    vy = (e.Y - prevP.Y) / dtS;
+                                }
+                            }
+                            prevProjPos[e.Id] = (e.X, e.Y, rf.VirtualMs);
+                            projectiles.Add(new SimReplayProjectile(
+                                X: Round2F(e.X), Y: Round2F(e.Y),
+                                Vx: Round2F(vx), Vy: Round2F(vy),
+                                IsHostile: !e.IsFriendly,
+                                Radius: Round2F(Math.Clamp(e.Scale * 3f, 2f, 6f)),
+                                Element: elem,
+                                ShortName: shortName));
+                        }
+                        else if (meta.Contains("Effect", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Ground", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Hazard", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Spell", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Degen", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Blast", StringComparison.OrdinalIgnoreCase)
+                            || meta.Contains("Slam", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!hazardFirstSeenMs.TryGetValue(e.Id, out var seenMs))
+                            {
+                                seenMs = rf.VirtualMs;
+                                hazardFirstSeenMs[e.Id] = seenMs;
+                                skillTriggers[shortName] = skillTriggers.GetValueOrDefault(shortName) + 1;
+                            }
+                            var ageMs = rf.VirtualMs - seenMs;
+                            bool isDegen = meta.Contains("Degen", StringComparison.OrdinalIgnoreCase)
+                                || meta.Contains("Ground", StringComparison.OrdinalIgnoreCase)
+                                || ageMs > 1800;
+                            float rad = Math.Clamp(e.Scale > 0.1f ? e.Scale * 9f : 8f, 4f, 22f);
+                            float prog = Math.Clamp(ageMs / 1000f, 0.1f, 1f);
+                            hazards.Add(new SimReplayHazard(
+                                Id: e.Id,
+                                ShortName: shortName,
+                                Shape: "Circle",
+                                X: Round2F(e.X),
+                                Y: Round2F(e.Y),
+                                Radius: Round2F(rad),
+                                DirX: 0f, DirY: 0f, Length: 0f, HalfAngleDeg: 0f,
+                                ThreatWeight: isDegen ? 2.6f : 3.8f,
+                                Progress: Round2F(prog),
+                                Detonating: !isDegen && ageMs is >= 850 and <= 1150,
+                                Element: elem,
+                                IsDegen: isDegen));
+
+                            var distP = MathF.Sqrt((rf.PlayerX - e.X) * (rf.PlayerX - e.X) + (rf.PlayerY - e.Y) * (rf.PlayerY - e.Y));
+                            if (distP <= rad + 6f && distP < nearestHazardDist)
+                            {
+                                nearestHazardDist = distP;
+                                nearestHazardTag = shortName;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Include RecordedUnknownVisuals directly as visible ground markers so blind spots stand out!
+            if (rf.UnknownVisuals is { Count: > 0 })
+            {
+                for (int u = 0; u < rf.UnknownVisuals.Count; u++)
+                {
+                    var uv = rf.UnknownVisuals[u];
+                    if (MathF.Abs(uv.X - rf.PlayerX) > 75f || MathF.Abs(uv.Y - rf.PlayerY) > 75f)
+                        continue;
+                    if (hazards.Any(h => h.Id == uv.EntityId))
+                        continue;
+                    var uvName = ShortMetaName(uv.Metadata);
+                    var rad = Math.Clamp(uv.Scale > 0.1f ? uv.Scale * 7.5f : 7f, 3.5f, 18f);
+                    hazards.Add(new SimReplayHazard(
+                        Id: uv.EntityId != 0 ? uv.EntityId : (uint)(750_000 + u),
+                        ShortName: "[视觉]" + uvName,
+                        Shape: "Circle",
+                        X: Round2F(uv.X),
+                        Y: Round2F(uv.Y),
+                        Radius: Round2F(rad),
+                        DirX: 0f, DirY: 0f, Length: 0f, HalfAngleDeg: 0f,
+                        ThreatWeight: 3.0f,
+                        Progress: 0.75f,
+                        Detonating: false,
+                        Element: InferElementFromName(uv.Metadata, "Chaos"),
+                        IsDegen: true));
+
+                    var distP = MathF.Sqrt((rf.PlayerX - uv.X) * (rf.PlayerX - uv.X) + (rf.PlayerY - uv.Y) * (rf.PlayerY - uv.Y));
+                    if (distP <= rad + 6f && distP < nearestHazardDist)
+                    {
+                        nearestHazardDist = distP;
+                        nearestHazardTag = uvName;
+                    }
+                }
+            }
+
+            // Detect real player HP drop events between live frames
+            if (prevPlayerHp > 0 && rf.HpCur < prevPlayerHp)
+            {
+                int dmg = prevPlayerHp - rf.HpCur;
+                totalHitsTaken++;
+                totalDmgTaken += dmg;
+                var srcTag = !string.IsNullOrEmpty(nearestHazardTag)
+                    ? nearestHazardTag
+                    : (!string.IsNullOrEmpty(bossShortName) ? bossShortName : "LiveDamage");
+                skillHits[srcTag] = skillHits.GetValueOrDefault(srcTag) + 1;
+                skillDamage[srcTag] = skillDamage.GetValueOrDefault(srcTag) + dmg;
+                events.Add(new SimReplayEvent("hit", $"{srcTag} -{dmg} HP", Round2F(rf.PlayerX), Round2F(rf.PlayerY), dmg));
+                if (rf.IsDead && string.IsNullOrEmpty(fatalSkillId))
+                    fatalSkillId = srcTag;
+            }
+            prevPlayerHp = rf.HpCur;
+
+            if (rf.IsDead && !prevDead)
+            {
+                playerDied = true;
+                if (string.IsNullOrEmpty(fatalSkillId))
+                    fatalSkillId = !string.IsNullOrEmpty(nearestHazardTag) ? nearestHazardTag : bundle.TriggerKind.ToString();
+                events.Add(new SimReplayEvent("death", $"实机阵亡: {bundle.TriggerSummary}", Round2F(rf.PlayerX), Round2F(rf.PlayerY), 0));
+            }
+            prevDead = rf.IsDead;
+
+            bool dodgeIframe = lastDodgeTraceMs != long.MinValue && (rf.VirtualMs - lastDodgeTraceMs) is >= 0 and <= 280;
+            string actionText = latestTrace is not null && (rf.VirtualMs - latestTrace.VirtualMs) <= 750
+                ? $"{latestTrace.ChosenKind} [{latestTrace.ChosenKey}]"
+                : (!string.IsNullOrWhiteSpace(rf.ScriptStep) ? rf.ScriptStep : "实机采样");
+            string decisionReason = latestTrace is not null && (rf.VirtualMs - latestTrace.VirtualMs) <= 750
+                ? (latestTrace.ChosenReason ?? "")
+                : (rf.ScriptName ?? "");
+
+            int esMaxApprox = rf.EsPct > 0f ? Math.Max(100, (int)MathF.Round(rf.HpMax * 0.4f)) : 0;
+            int esCurApprox = esMaxApprox > 0 ? (int)MathF.Round(esMaxApprox * Math.Clamp(rf.EsPct, 0f, 100f) / 100f) : 0;
+
+            frames.Add(new SimReplayFrame(
+                TMs: tMs,
+                Px: Round2F(rf.PlayerX),
+                Py: Round2F(rf.PlayerY),
+                Hp: rf.HpCur,
+                HpMax: Math.Max(1, rf.HpMax),
+                Es: esCurApprox,
+                EsMax: esMaxApprox,
+                Mana: (int)MathF.Round(rf.ManaCur),
+                ManaMax: Math.Max(1, (int)MathF.Round(rf.ManaMax)),
+                DodgeIframe: dodgeIframe,
+                ActionText: actionText,
+                DecisionReason: decisionReason,
+                MoveTarget: null,
+                Enemies: enemies,
+                Hazards: hazards,
+                Projectiles: projectiles,
+                FogRing: null,
+                Events: events,
+                Minions: minions));
+        }
+
+        var allSkills = skillTriggers.Keys
+            .Union(skillHits.Keys, StringComparer.OrdinalIgnoreCase);
+        if (playerDied && !string.IsNullOrWhiteSpace(fatalSkillId))
+            allSkills = allSkills.Append(fatalSkillId).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        var telemetry = allSkills
+            .Select(sk =>
+            {
+                int tr = skillTriggers.GetValueOrDefault(sk);
+                int hi = skillHits.GetValueOrDefault(sk);
+                int dm = skillDamage.GetValueOrDefault(sk);
+                int fatal = playerDied && string.Equals(fatalSkillId, sk, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                return new BossSkillTelemetrySummary(
+                    SkillId: sk,
+                    Triggers: tr,
+                    Hits: hi,
+                    HitRatePct: tr > 0 ? Math.Round(hi * 100.0 / tr, 1) : (hi > 0 ? 100.0 : 0.0),
+                    TotalMitigatedDamage: dm,
+                    FatalKills: fatal);
+            })
+            .OrderByDescending(s => s.FatalKills)
+            .ThenByDescending(s => s.TotalMitigatedDamage)
+            .ThenByDescending(s => s.Hits)
+            .ToList();
+
+        var areaNameZh = string.IsNullOrWhiteSpace(bundle.AreaCode) ? "实机区域" : L10n.AreaName(bundle.AreaCode, zh: true);
+        var displayBossZh = !string.IsNullOrWhiteSpace(matchedProfile.NameZh) && matchedProfile.Id != "generic_boss"
+            ? $"{matchedProfile.NameZh} [实机黑盒]"
+            : (!string.IsNullOrWhiteSpace(bossShortName) ? $"{bossShortName} ({areaNameZh})" : $"{areaNameZh} 实机黑盒");
+
+        var playerMeta = new BossArenaReplayPlayerMeta(
+            ClassName: "实机角色",
+            Level: 0,
+            Archetype: "LiveFlightRecorder",
+            HpMax: Math.Max(1, playerHpMax),
+            EsMax: 0,
+            ManaMax: Math.Max(1, playerManaMax),
+            FireRes: 0,
+            ColdRes: 0,
+            LightningRes: 0,
+            ChaosRes: 0,
+            ResistsSummary: $"黑盒ID: {bundle.IncidentId}");
+
+        var bossMeta = new BossArenaReplayBossMeta(
+            Id: bundle.IncidentId,
+            Name: !string.IsNullOrWhiteSpace(bossShortName) ? bossShortName : (bundle.AreaCode ?? "Unknown"),
+            NameZh: displayBossZh,
+            AreaCode: bundle.AreaCode ?? "",
+            Act: matchedProfile.Act,
+            RecommendedLevel: 0,
+            HpMax: Math.Max(1, bossMaxHp),
+            PrimaryElement: matchedProfile.PrimaryElement,
+            ResistsSummary: $"区域 {bundle.AreaCode} ({areaNameZh})",
+            TacticalNoteZh: $"触发原因: {bundle.TriggerKind} - {bundle.TriggerSummary}",
+            GearTipZh: string.IsNullOrWhiteSpace(matchedProfile.GearTipZh)
+                ? $"脚本: {bundle.ScriptName}#{bundle.ScriptLine} ({bundle.ScriptStep})"
+                : $"{matchedProfile.GearTipZh} | 脚本: {bundle.ScriptName}:{bundle.ScriptLine}",
+            Skills: Array.Empty<BossArenaReplaySkillMeta>());
+
+        var summary = new BossArenaReplaySummary(
+            Won: bossKilled && !playerDied,
+            PlayerDied: playerDied,
+            TimedOut: !bossKilled && !playerDied,
+            TotalVirtualMs: totalVirtMs,
+            RealWallMs: 1,
+            SpeedupFactor: 1.0,
+            MinPlayerHpPct: Math.Round(minPlayerHpPct, 1),
+            EndBossHpPct: endBossHpPct,
+            DodgeRolls: dodgeRolls,
+            AttacksDispatched: attacksDispatched,
+            PlayerDirectDamage: 0,
+            MinionDamage: 0,
+            ComboBonusDamage: 0,
+            TotalHitsTaken: totalHitsTaken,
+            TotalDamageTaken: totalDmgTaken,
+            FatalSkillId: fatalSkillId,
+            FatalEventDetail: bundle.TriggerSummary ?? "",
+            FrameCount: frames.Count);
+
+        return new BossArenaReplayData(
+            GeneratedAtUtc: bundle.CreatedAtUtc.ToString("O"),
+            Seed: 0,
+            SampleIntervalMs: sampleIntervalMs,
+            GridWidth: gridW,
+            GridHeight: gridH,
+            RoomBounds: roomBounds,
+            Obstacles: obstacles,
+            Player: playerMeta,
+            Boss: bossMeta,
+            StrategyParams: defaultParams,
+            DefaultStrategyParams: defaultParams,
+            Summary: summary,
+            PerSkillTelemetry: telemetry,
+            Frames: frames);
+    }
+
+    private static List<BossObstacleSpec> ExtractBlackboxTerrainObstacles(
+        FlightRecorderTerrain? terrain, int minX, int maxX, int minY, int maxY)
+    {
+        var result = new List<BossObstacleSpec>();
+        if (terrain is null || terrain.Width <= 0 || terrain.Height <= 0 || string.IsNullOrEmpty(terrain.WalkableRle))
+            return result;
+
+        byte[] walkable;
+        try
+        {
+            walkable = TerrainRle.Decode(terrain.WalkableRle, terrain.Width * terrain.Height);
+        }
+        catch
+        {
+            return result;
+        }
+        if (walkable.Length < terrain.Width * terrain.Height)
+            return result;
+
+        int step = Math.Max(1, Math.Max(maxX - minX, maxY - minY) / 90);
+        int x0 = Math.Clamp(minX, 0, terrain.Width - 1);
+        int x1 = Math.Clamp(maxX, x0, terrain.Width - 1);
+        int y0 = Math.Clamp(minY, 0, terrain.Height - 1);
+        int y1 = Math.Clamp(maxY, y0, terrain.Height - 1);
+
+        for (int y = y0; y <= y1 && result.Count < 450; y += step)
+        {
+            int runStart = -1;
+            for (int x = x0; x <= x1; x += step)
+            {
+                bool blocked = walkable[y * terrain.Width + x] == 0;
+                if (blocked && runStart < 0)
+                {
+                    runStart = x;
+                }
+                else if (!blocked && runStart >= 0)
+                {
+                    int runEnd = x - step;
+                    result.Add(new BossObstacleSpec
+                    {
+                        Kind = "rect",
+                        X = (runStart + runEnd + step) * 0.5f,
+                        Y = y + step * 0.5f,
+                        Width = (runEnd - runStart) + step,
+                        Height = step,
+                        Label = "",
+                    });
+                    runStart = -1;
+                    if (result.Count >= 450) break;
+                }
+            }
+            if (runStart >= 0 && result.Count < 450)
+            {
+                result.Add(new BossObstacleSpec
+                {
+                    Kind = "rect",
+                    X = (runStart + x1 + step) * 0.5f,
+                    Y = y + step * 0.5f,
+                    Width = (x1 - runStart) + step,
+                    Height = step,
+                    Label = "",
+                });
+            }
+        }
+        return result;
+    }
+
+    private static string DetectPrimaryBossDisplayName(IReadOnlyList<FlightRecorderFrame> frames, string? areaCode)
+    {
+        string bestMeta = "";
+        int bestHp = -1;
+        for (int i = frames.Count - 1; i >= 0; i--)
+        {
+            var ents = frames[i].Entities;
+            if (ents is null) continue;
+            for (int j = 0; j < ents.Count; j++)
+            {
+                var e = ents[j];
+                if (e.IsFriendly || !string.Equals(e.Category, "Monster", StringComparison.OrdinalIgnoreCase)) continue;
+                bool looksBoss = e.IsBoss
+                    || string.Equals(e.Rarity, "Unique", StringComparison.OrdinalIgnoreCase)
+                    || (e.Metadata?.Contains("Boss", StringComparison.OrdinalIgnoreCase) ?? false);
+                if (looksBoss && e.HpMax >= bestHp)
+                {
+                    bestHp = e.HpMax;
+                    bestMeta = e.Metadata ?? "";
+                }
+            }
+            if (!string.IsNullOrEmpty(bestMeta)) break;
+        }
+        var matched = BossStrategyRegistry.Match(bestMeta, areaCode ?? "");
+        if (!string.IsNullOrWhiteSpace(matched.NameZh) && !string.Equals(matched.Id, "generic_boss", StringComparison.OrdinalIgnoreCase))
+            return matched.NameZh;
+        return string.IsNullOrEmpty(bestMeta) ? "" : ShortMetaName(bestMeta);
+    }
+
+    private static string ShortMetaName(string? meta)
+    {
+        if (string.IsNullOrWhiteSpace(meta)) return "Unknown";
+        var slash = meta.LastIndexOf('/');
+        var name = slash >= 0 ? meta[(slash + 1)..] : meta;
+        var at = name.IndexOf('@');
+        return at >= 0 ? name[..at] : name;
+    }
+
+    private static string InferElementFromName(string? name, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return fallback;
+        if (name.Contains("Fire", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Flame", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Blaz", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Ignite", StringComparison.OrdinalIgnoreCase))
+            return "Fire";
+        if (name.Contains("Cold", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Ice", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Frost", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Freez", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Winter", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Bitter", StringComparison.OrdinalIgnoreCase))
+            return "Cold";
+        if (name.Contains("Chaos", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Curse", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Affliction", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Poison", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Voodoo", StringComparison.OrdinalIgnoreCase))
+            return "Chaos";
+        if (name.Contains("Light", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Shock", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Storm", StringComparison.OrdinalIgnoreCase))
+            return "Lightning";
+        return fallback;
+    }
+
+    private static float Round2F(float v) => float.IsFinite(v) ? MathF.Round(v, 2) : 0f;
+
+    private static BossArenaReplayRoomBounds BuildRoomBounds(BossArenaLayoutSpec arena)
+        => new(arena.Shape, arena.RoomMinX, arena.RoomMaxX, arena.RoomMinY, arena.RoomMaxY, arena.CenterX, arena.CenterY, arena.Radius);
+
+    private static TacticalParamSet ApplyOverrides(TacticalParamSet baseParams, BossStrategyOverrides? ov)
+    {
+        if (ov is null) return baseParams;
+        var minR = Math.Clamp(ov.PreferredMinRange ?? baseParams.PreferredMinRange, 6f, 44f);
+        var maxR = Math.Clamp(ov.PreferredMaxRange ?? baseParams.PreferredMaxRange, MathF.Max(14f, minR + 6f), 60f);
+        var hm = Math.Clamp(ov.HazardMarginBonus ?? baseParams.HazardMarginBonus, 0f, 14f);
+        var orb = Math.Clamp(ov.OrbitIntervalMs ?? baseParams.OrbitIntervalMs, 300, 4000);
+        var kite = Math.Clamp(ov.KiteHpPct ?? baseParams.KiteHpPct, 10f, 95f);
+        var adds = ov.PrioritizeAdds ?? baseParams.PrioritizeAdds;
+        return new TacticalParamSet(minR, maxR, hm, orb, adds, kite);
+    }
+
+    private static List<BossSkillTelemetrySummary> BuildSingleRunSkillTelemetry(SingleBossRunResult res)
+    {
+        var allSkills = res.SkillTriggers.Keys
+            .Union(res.SkillHits.Keys, StringComparer.OrdinalIgnoreCase);
+        if (res.PlayerDied && !string.IsNullOrWhiteSpace(res.FatalSkillId))
+            allSkills = allSkills.Append(res.FatalSkillId).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        return allSkills
+            .Select(sk =>
+            {
+                int tr = res.SkillTriggers.GetValueOrDefault(sk);
+                int hi = res.SkillHits.GetValueOrDefault(sk);
+                int dmg = res.SkillDamage.GetValueOrDefault(sk);
+                int fatal = res.PlayerDied && string.Equals(res.FatalSkillId, sk, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                return new BossSkillTelemetrySummary(
+                    SkillId: sk,
+                    Triggers: tr,
+                    Hits: hi,
+                    HitRatePct: tr > 0 ? Math.Round(hi * 100.0 / tr, 1) : (hi > 0 ? 100.0 : 0.0),
+                    TotalMitigatedDamage: dmg,
+                    FatalKills: fatal);
+            })
+            .OrderByDescending(s => s.FatalKills)
+            .ThenByDescending(s => s.TotalMitigatedDamage)
+            .ThenByDescending(s => s.Hits)
+            .ThenBy(s => s.SkillId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     public static IReadOnlyList<BossArenaModule> SelectBosses(BossArenaModuleCatalog catalog, string selector)
@@ -870,6 +1997,18 @@ public static class BossArenaTrainingLab
         DummyPlayerBuild dummy,
         BossTacticalProfile bossStrat,
         int seed)
+        => RunSingleEncounter(hub, boss, walkable, dummy, bossStrat, seed, recordReplay: false, replaySampleIntervalMs: 50, out _);
+
+    private static SingleBossRunResult RunSingleEncounter(
+        CombatConfigHub hub,
+        BossArenaModule boss,
+        byte[] walkable,
+        DummyPlayerBuild dummy,
+        BossTacticalProfile bossStrat,
+        int seed,
+        bool recordReplay,
+        int replaySampleIntervalMs,
+        out SimReplayRecording? replayRecording)
     {
         var sw = Stopwatch.StartNew();
         var rng = new Random(seed);
@@ -958,7 +2097,9 @@ public static class BossArenaTrainingLab
             PlayerChaosRes: dummy.ChaosRes,
             PlayerEsMax: dummy.EsMax,
             BossArenaHook: director,
-            PlayerWalkSpeedCellsPerSec: 14.5f + MathF.Min(2.2f, dummy.Level * 0.12f));
+            PlayerWalkSpeedCellsPerSec: 14.5f + MathF.Min(2.2f, dummy.Level * 0.12f),
+            RecordReplay: recordReplay,
+            ReplaySampleIntervalMs: replaySampleIntervalMs);
 
         var sim = new StrictCombatSimulator(simCfg);
         using var arbiter = new InputArbiter(sim.Input, sim.Clock, maxActionsPerSecond: 100);
@@ -995,6 +2136,7 @@ public static class BossArenaTrainingLab
 
         sw.Stop();
         var metrics = sim.BuildMetrics();
+        replayRecording = recordReplay ? sim.GetReplayRecording() : null;
         bool won = metrics.TargetBossKilled && !metrics.PlayerDied;
         bool timedOut = !metrics.PlayerDied && !metrics.TargetBossKilled;
 
@@ -1240,6 +2382,8 @@ public static class BossArenaTrainingLab
             return BuildMonkDummy(builds, lv);
         if (key is "warrior")
             return BuildWarriorDummy(builds, lv);
+        if (key is "mercenary" or "merc")
+            return BuildMercenaryDummy(builds, lv);
 
         return BuildWitchDummy(builds, lv);
     }
@@ -1503,6 +2647,34 @@ public static class BossArenaTrainingLab
             EnableMinionPhysics: false, MinionConfig: null, SkillBar: skillBar, BaseRotation: rot);
     }
 
+    private static DummyPlayerBuild BuildMercenaryDummy(BuildProfileRegistry builds, int level)
+    {
+        var profile = builds.GetProfile("deadeye_leveling") ?? builds.ListProfiles().First();
+        var ch = SimulatedCharacterFactory.CreateForProfile(profile, level, BuildGoal.Boss);
+        var stats = StatCalculator.Compute(profile, ch);
+        float dmgScale = 0.88f + level * 0.06f;
+
+        var skillBar = new Dictionary<string, SimSkillSlot>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Q"] = new("Explosive Grenade", ManaCost: 11, CooldownMs: 2800, Delivery: SimSkillDelivery.GroundAoE, ProjectileSpeed: 54f, HitRadius: 5.0f, Range: 44f, Damage: (int)MathF.Round(48 * dmgScale), Element: "Fire"),
+            ["W"] = new("High Velocity Rounds", ManaCost: 9, CooldownMs: 2200, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 76f, HitRadius: 2.8f, Range: 48f, Damage: (int)MathF.Round(46 * dmgScale), Element: "Physical"),
+            ["RMB"] = new("Galvanic Shards", ManaCost: 7, CooldownMs: 420, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 68f, HitRadius: 3.1f, Range: 44f, Damage: (int)MathF.Round(38 * dmgScale), Element: "Lightning"),
+            ["T"] = new("Crossbow Shot", ManaCost: 0, CooldownMs: 380, Delivery: SimSkillDelivery.LinearProjectile, ProjectileSpeed: 70f, HitRadius: 2.6f, Range: 46f, Damage: (int)MathF.Round(24 * dmgScale), Element: "Physical"),
+        };
+        var rot = new List<CombatSkillRule>
+        {
+            new() { Name = "Explosive Grenade", Key = "Q", Role = "burst", CooldownMs = 2800, MinManaPct = 10, MaxRange = 44, HoldMs = 75, Priority = 88, DeliveryKind = SkillDeliveryKind.GroundAoE },
+            new() { Name = "High Velocity Rounds", Key = "W", Role = "combo", CooldownMs = 2200, MinManaPct = 10, MaxRange = 48, HoldMs = 75, Priority = 82, DeliveryKind = SkillDeliveryKind.LinearProjectile, ProjectileSpeed = 76f },
+            new() { Name = "Galvanic Shards", Key = "RMB", Role = "clear", CooldownMs = 420, MinManaPct = 8, MaxRange = 44, HoldMs = 80, Priority = 70, DeliveryKind = SkillDeliveryKind.LinearProjectile, ProjectileSpeed = 68f },
+            new() { Name = "Crossbow Shot", Key = "T", Role = "basic", CooldownMs = 380, MinManaPct = 0, MaxRange = 46, HoldMs = 75, Priority = 18, DeliveryKind = SkillDeliveryKind.LinearProjectile, ProjectileSpeed = 70f },
+        };
+        return new DummyPlayerBuild(
+            "Mercenary", level, CombatArchetype.RangedKite, profile.Id,
+            Math.Clamp((int)Math.Round(stats.MaxLife) + 105, 220, 1020), 0, Math.Clamp((int)Math.Round(stats.MaxMana) + 35, 110, 420),
+            FireRes: Math.Min(45, 16 + level * 2), ColdRes: Math.Min(50, 20 + level * 2), LightningRes: Math.Min(35, 12 + level), ChaosRes: 0,
+            EnableMinionPhysics: false, MinionConfig: null, SkillBar: skillBar, BaseRotation: rot);
+    }
+
     // ════════════════════════════════════════════════════════════════════════
     // Dynamic Data-Driven Boss Encounter Director (IBossArenaPhysicsHook)
     // ════════════════════════════════════════════════════════════════════════
@@ -1644,7 +2816,9 @@ public static class BossArenaTrainingLab
                     _activeFogRing = null;
                     _fogPhaseEndMs = -1;
                     _currentPhase = 2; // Return to P2 Putrid Wolf after poetry ends
+                    ctx.ClearReplayFogRing();
                     ctx.SetEnemyPhaseState(_bossId, isTargetable: true);
+                    ctx.SetReplayPhase(2, "PutridWolf_P2_Resume", bv.X, bv.Y);
                 }
                 else
                 {
@@ -1740,6 +2914,7 @@ public static class BossArenaTrainingLab
             bool? targetable = (ph.TransitionInvulnMs > 0 || ph.UntargetableDurationMs > 0) ? false : null;
 
             ctx.SetEnemyPhaseState(_bossId, newMeta, healHp, targetable, ph.SpeedMultiplier);
+            ctx.SetReplayPhase(ph.PhaseIndex, ph.Name, bv.X, bv.Y);
 
             if (ph.TransitionInvulnMs > 0)
             {
@@ -1779,6 +2954,7 @@ public static class BossArenaTrainingLab
             float progress = Math.Clamp((now - _fogPhaseStartMs) / MathF.Max(1f, _fogPhaseEndMs - _fogPhaseStartMs), 0f, 1f);
             float safeRadius = fog.StartRadius + (fog.EndRadius - fog.StartRadius) * progress;
             var center = new NumVec2(fog.CenterX, fog.CenterY);
+            ctx.SetReplayFogRing(fog.CenterX, fog.CenterY, safeRadius);
 
             _fogTickAccumMs += dtMs;
             if (_fogTickAccumMs >= Math.Max(200, fog.TickIntervalMs))
@@ -2175,6 +3351,13 @@ public static class BossArenaTrainingLab
                         activeEndMs: activeEnd,
                         moveThreshold: sk.CurseMoveThresholdCells,
                         damage: scaledDmg));
+                    ctx.RecordReplayEvent(
+                        "skill",
+                        sk.CurseMode.Equals("StandStill", StringComparison.OrdinalIgnoreCase)
+                            ? "红色仪式诅咒 (禁止移动)"
+                            : "紫色仪式诅咒 (保持移动)",
+                        ctx.PlayerPos.X,
+                        ctx.PlayerPos.Y);
                     if (!sk.IndependentOfBossAction)
                         _bossBusyUntilMs = now + 700;
                     break;

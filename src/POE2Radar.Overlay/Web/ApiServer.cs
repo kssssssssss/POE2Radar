@@ -269,6 +269,23 @@ public sealed class ApiServer : IDisposable
             return;
         }
 
+        if (string.Equals(path, "/boss-lab", StringComparison.Ordinal))
+        {
+            if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            {
+                WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                return;
+            }
+            WriteHtml(ctx, BossLabHtml.Render());
+            return;
+        }
+
+        if (path.StartsWith("/api/boss-lab/", StringComparison.Ordinal)
+            && TryHandleBossLabEndpoint(ctx, path, method, q))
+        {
+            return;
+        }
+
         if (path.StartsWith("/api/combat/", StringComparison.Ordinal)
             && TryHandleCombatEndpoint(ctx, path, method, q))
         {
@@ -4017,6 +4034,87 @@ public sealed class ApiServer : IDisposable
         {
             WritePostmortemJson(ctx, new { ok = false, error = $"Invalid JSON: {ex.Message}" }, 400);
             return false;
+        }
+    }
+
+    private string ResolveBlackboxIncidentsDir()
+        => !string.IsNullOrWhiteSpace(_flightRecorder?.Store.DirectoryPath)
+            ? _flightRecorder.Store.DirectoryPath
+            : Path.Combine(AppContext.BaseDirectory, "config", "incidents");
+
+    private bool TryHandleBossLabEndpoint(HttpListenerContext ctx, string path, string method, NameValueCollection q)
+    {
+        switch (path)
+        {
+            case "/api/boss-lab/catalog":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                WritePostmortemJson(ctx, BossArenaTrainingLab.BuildWebCatalog());
+                return true;
+            }
+
+            case "/api/boss-lab/run":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "POST required" }, 405);
+                    return true;
+                }
+                if (!TryReadPostmortemBody<BossVisualReplayRequest>(ctx, out var req))
+                    return true;
+                try
+                {
+                    var replay = BossArenaTrainingLab.RunVisualReplay(req ?? new BossVisualReplayRequest());
+                    TryWrite(ctx, 200, "application/json", BossArenaTrainingLab.SerializeReplayJson(replay));
+                }
+                catch (ArgumentException ex)
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = ex.Message }, 400);
+                }
+                return true;
+            }
+
+            case "/api/boss-lab/blackboxes":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                var limit = int.TryParse(q["limit"], out var parsedLimit) ? Math.Clamp(parsedLimit, 1, 200) : 50;
+                WritePostmortemJson(ctx, BossArenaTrainingLab.ListBlackboxes(ResolveBlackboxIncidentsDir(), limit));
+                return true;
+            }
+
+            case "/api/boss-lab/blackbox":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WritePostmortemJson(ctx, new { error = "GET required" }, 405);
+                    return true;
+                }
+                var id = q["id"]?.Trim();
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = "missing id" }, 400);
+                    return true;
+                }
+                var replay = BossArenaTrainingLab.LoadBlackboxReplay(ResolveBlackboxIncidentsDir(), id);
+                if (replay is null)
+                {
+                    WritePostmortemJson(ctx, new { ok = false, error = "blackbox not found", id }, 404);
+                    return true;
+                }
+                TryWrite(ctx, 200, "application/json", BossArenaTrainingLab.SerializeReplayJson(replay));
+                return true;
+            }
+
+            default:
+                return false;
         }
     }
 
