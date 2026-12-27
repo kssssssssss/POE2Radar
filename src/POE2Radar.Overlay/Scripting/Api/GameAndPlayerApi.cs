@@ -178,6 +178,88 @@ public sealed class PlayerApi
         var g = _ctx.Snap().PlayerGrid;
         return Math.Round((new NumVec2((float)x, (float)y) - g).Length(), 1);
     }
+
+    public object stats()
+    {
+        var cm = _ctx.Snap().CharacterMemory ?? POE2Radar.Core.Game.CharacterMemorySnapshot.Empty;
+        return new
+        {
+            hasData = cm.HasData,
+            name = cm.Name,
+            level = cm.Level,
+            strength = cm.Strength,
+            dexterity = cm.Dexterity,
+            intelligence = cm.Intelligence,
+            maxLife = cm.MaxLife,
+            maxMana = cm.MaxMana,
+            maxEnergyShield = cm.MaxEnergyShield,
+            maxSpirit = cm.MaxSpirit,
+            fireRes = cm.FireResistance,
+            coldRes = cm.ColdResistance,
+            lightningRes = cm.LightningResistance,
+            chaosRes = cm.ChaosResistance,
+            armour = cm.ArmourRating,
+            physDrPct = cm.EstimatedPhysReductionPct,
+            evasionPct = cm.EvasionPct,
+            blockPct = cm.BlockChancePct,
+            deployedObjects = cm.DeployedObjectCount,
+            questFlagBits = cm.CompletedQuestFlagBitsCount,
+            waypointBits = cm.UnlockedWaypointBitsCount,
+        };
+    }
+
+    public object[] buffs()
+    {
+        var cm = _ctx.Snap().CharacterMemory;
+        if (cm is not { HasData: true })
+            return Array.Empty<object>();
+        return cm.ActiveBuffs.Select(b => (object)new
+        {
+            name = b.Name,
+            maxTime = Math.Round(b.MaxTime, 2),
+            timeLeft = Math.Round(b.TimeLeft, 2),
+            charges = b.Charges,
+            isPermanent = b.IsPermanent,
+        }).ToArray();
+    }
+
+    public bool hasBuff(string nameFragment)
+        => _ctx.Snap().CharacterMemory is { HasData: true } cm && cm.HasActiveBuff(nameFragment);
+
+    public bool isLifeFlaskActive()
+        => _ctx.Snap().CharacterMemory is { HasData: true, IsLifeFlaskActive: true };
+
+    public bool isManaFlaskActive()
+        => _ctx.Snap().CharacterMemory is { HasData: true, IsManaFlaskActive: true };
+
+    public bool hasDangerousAilment()
+        => _ctx.Snap().CharacterMemory is { HasData: true, HasDangerousAilment: true };
+
+    public int deployedObjects()
+        => _ctx.Snap().CharacterMemory is { HasData: true } cm ? cm.DeployedObjectCount : 0;
+
+    public object flasks()
+    {
+        var pinv = _ctx.Snap().PersistentInventory ?? POE2Radar.Core.Game.PersistentInventorySnapshot.Empty;
+        return new
+        {
+            hasData = pinv.HasData,
+            lifeUses = pinv.LifeFlaskUsesRemaining,
+            manaUses = pinv.ManaFlaskUsesRemaining,
+            hasUsableLife = pinv.HasUsableLifeFlask,
+            hasUsableMana = pinv.HasUsableManaFlask,
+            items = pinv.FlaskItems.Select(f => new
+            {
+                name = f.DisplayName,
+                metadata = f.Metadata,
+                currentCharges = f.CurrentCharges,
+                maxCharges = f.MaxCharges,
+                chargesPerUse = f.ChargesPerUse,
+                usesRemaining = f.UsesRemaining,
+                canUse = f.CanUseFlask,
+            }).ToArray(),
+        };
+    }
 }
 
 public sealed class ScriptMetaApi

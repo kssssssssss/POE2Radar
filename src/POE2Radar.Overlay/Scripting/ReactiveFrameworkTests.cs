@@ -1590,6 +1590,20 @@ internal static class ReactiveFrameworkTests
                 && snapRoot.GetProperty("groundItems").GetArrayLength() == 1
                 && snapRoot.GetProperty("groundItems")[0].GetProperty("item").GetProperty("displayName").GetString() == "神聖石",
                 $"GET /api/memory/snapshot must combine character, inventory, and groundItems, got {snapJson}");
+
+            var closedInvSnap = liveCharSnap with
+            {
+                InventoryUi = Poe2Live.InventoryUiInfo.Empty,
+                PersistentInventory = fullPinv with { FlaskItems = [lifeFlaskFull, manaFlaskFull] },
+                Entities = [groundWorldEntity],
+            };
+            mockRt.CurrentSnapshot = closedInvSnap;
+            var jsHost = new ScriptHostApi(mockRt, storage, _ => { }, _ => { }, dryRun: true, CancellationToken.None, combatHub: hub);
+            Assert(jsHost.Loot.isInventoryFull(), "LootApi.isInventoryFull must detect full bag via PersistentInventory even when UI is closed");
+            var jsGround = jsHost.Loot.findGroundItems(new Dictionary<string, object?> { ["maxDist"] = 50.0 });
+            Assert(jsGround.Length == 1, $"LootApi.findGroundItems must surface decoded EntityDot.GroundItem, got {jsGround.Length}");
+            Assert(jsHost.Player.isLifeFlaskActive() && jsHost.Player.hasDangerousAilment() && jsHost.Player.deployedObjects() == 2 && jsHost.Player.hasBuff("minion_reserve"),
+                "PlayerApi must expose live CharacterMemory buff and deployed object queries to JS scripts");
         }
         finally
         {

@@ -79,6 +79,17 @@ public sealed class LootApi
     public bool isInventoryFull()
     {
         var s = _ctx.Snap();
+        if (s.PersistentInventory is { HasData: true } pinv)
+        {
+            if (pinv.OccupiedBagCells >= 54 || !pinv.CanFitRect(2, 2))
+            {
+                _inventoryFullLatched = true;
+                return true;
+            }
+            _inventoryFullLatched = false;
+            _consecutiveFullBagRejects = 0;
+            return false;
+        }
         if (s.InventoryUi is { IsInventoryOpen: true } inv)
         {
             if (inv.OccupiedCells >= 54)
@@ -98,16 +109,26 @@ public sealed class LootApi
 
     public object inventoryInfo()
     {
-        var inv = _ctx.Snap().InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
+        var s = _ctx.Snap();
+        var inv = s.InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
+        var pinv = s.PersistentInventory;
+        var hasMem = pinv is { HasData: true };
         return new
         {
+            hasPersistentMemory = hasMem,
             isOpen = inv.IsInventoryOpen,
             vendorOpen = inv.IsVendorWindowOpen,
             gold = inv.Gold,
-            occupiedCells = inv.OccupiedCells,
-            freeCells = inv.FreeCells,
-            totalCells = inv.TotalCells,
-            itemCount = inv.Items.Count,
+            occupiedCells = hasMem ? pinv!.OccupiedBagCells : inv.OccupiedCells,
+            freeCells = hasMem ? pinv!.FreeBagCells : inv.FreeCells,
+            totalCells = hasMem ? pinv!.TotalBagCells : inv.TotalCells,
+            canFit2x2 = hasMem ? pinv!.CanFitRect(2, 2) : inv.CanFitRect(2, 2),
+            itemCount = hasMem ? pinv!.BackpackItems.Count : inv.Items.Count,
+            scrollsOfWisdom = hasMem ? pinv!.CountScrollsOfWisdom() : 0,
+            consumableQuestCount = hasMem ? pinv!.GetConsumableQuestRewards().Count : 0,
+            lifeFlaskUses = hasMem ? pinv!.LifeFlaskUsesRemaining : 0,
+            manaFlaskUses = hasMem ? pinv!.ManaFlaskUsesRemaining : 0,
+            hasCursorItem = (hasMem && pinv!.HasCursorItem) || inv.HasCursorItem,
             hasPortalButton = inv.PortalHudButton.HasValue,
             consecutiveRejects = _consecutiveFullBagRejects,
             isFull = isInventoryFull(),
@@ -463,7 +484,17 @@ public sealed class LootApi
         bool onlyPickupable)
     {
         var s = _ctx.Snap();
-        if (s.InventoryUi?.EquipmentSlots is { Count: > 0 } eqSlots
+        if (s.PersistentInventory is { HasData: true } pinv)
+        {
+            var empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var slotName in new[] { "MainHand", "OffHand", "Helm", "BodyArmour", "Gloves", "Boots", "Belt", "Amulet", "Ring1", "Ring2" })
+            {
+                if (!pinv.EquippedItems.ContainsKey(slotName))
+                    empty.Add(slotName);
+            }
+            _lastObservedEmptyEquipSlots = empty;
+        }
+        else if (s.InventoryUi?.EquipmentSlots is { Count: > 0 } eqSlots
             && eqSlots.Values.Any(v => v.IsOccupied))
         {
             var empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -516,13 +547,19 @@ public sealed class LootApi
             var dist = (e.Grid - s.PlayerGrid).Length();
             if (dist > maxDist) continue;
 
-            var cls = LootClassifier.Classify(e.Metadata, "", pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
+            var itemMeta = !string.IsNullOrWhiteSpace(e.GroundItem?.Metadata) ? e.GroundItem!.Metadata : e.Metadata;
+            var itemLabel = !string.IsNullOrWhiteSpace(e.GroundItem?.DisplayName) ? e.GroundItem!.DisplayName : "";
+            var cls = LootClassifier.Classify(itemMeta, itemLabel, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
+            if (e.GroundItem is { IsQuestItem: true })
+                cls = cls with { Kind = LootKind.QuestItem, Priority = Math.Max(cls.Priority, 100), ShouldPickup = true };
+            else if (e.GroundItem is { Rarity: MemoryItemRarity.Unique } && cls.Kind == LootKind.Equipment && pickupEquipment)
+                cls = cls with { Priority = Math.Max(cls.Priority, 92), ShouldPickup = true };
             if (onlyPickupable && !cls.ShouldPickup) continue;
 
             var key = $"ent:{e.Id}";
             if (!seenKeys.Add(key)) continue;
             var stableEntityKey = BuildEntitySpotKey(e.Grid.X, e.Grid.Y);
-            var display = ScriptHostContext.ShortName(e.Metadata);
+            var display = !string.IsNullOrWhiteSpace(itemLabel) ? itemLabel : ScriptHostContext.ShortName(itemMeta);
             list.Add(new LootCandidate(key, stableEntityKey, "entity", cls, string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display, false, 0, 0, e.Grid.X, e.Grid.Y, dist, e.Id));
         }
 

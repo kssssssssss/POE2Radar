@@ -1785,6 +1785,58 @@ public sealed class MissionApi
         return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
+    private static ParsedPoe2Item BuildParsedFromMemory(MemoryItemSnapshot m)
+    {
+        var category = m.IsQuestItem ? Poe2ItemCategory.QuestItem
+            : m.IsCurrency ? Poe2ItemCategory.Currency
+            : m.IsSkillGem ? Poe2ItemCategory.Gem
+            : m.IsFlask ? Poe2ItemCategory.Flask
+            : m.IsEquipment ? Poe2ItemCategory.Equipment
+            : m.Metadata.Contains("/Waystone", StringComparison.OrdinalIgnoreCase) ? Poe2ItemCategory.Waystone
+            : m.Metadata.Contains("/Charm", StringComparison.OrdinalIgnoreCase) ? Poe2ItemCategory.Charm
+            : Poe2ItemCategory.Unknown;
+
+        var gemKind = Poe2GemKind.None;
+        if (m.IsSkillGem)
+        {
+            if (m.Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase))
+            {
+                gemKind = m.Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.UncutSupport
+                    : m.Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.UncutSpirit
+                    : Poe2GemKind.UncutSkill;
+            }
+            else
+            {
+                gemKind = m.Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.CutSupport
+                    : m.Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.CutSpirit
+                    : Poe2GemKind.CutSkill;
+            }
+        }
+
+        var rarity = m.Rarity.ToString();
+        var isProtected = m.IsQuestItem || m.IsCurrency || m.IsSkillGem || m.Rarity == MemoryItemRarity.Unique;
+        var name = !string.IsNullOrWhiteSpace(m.DisplayName) ? m.DisplayName : m.BaseId;
+        return new ParsedPoe2Item(
+            RawText: m.Metadata,
+            Name: name,
+            BaseType: name,
+            ItemClass: category.ToString(),
+            Rarity: rarity,
+            Category: category,
+            Slot: null,
+            IsUnidentified: !m.IsIdentified,
+            IsScrollOfWisdom: m.IsScrollOfWisdom,
+            IsProtectedFromSale: isProtected,
+            Equipment: null,
+            IsPermanentStatConsumable: m.IsPermanentQuestConsumable,
+            CraftOrbKind: SafeCraftOrbKind.None,
+            IsHighValueProtectedCurrency: m.IsCurrency && !m.IsScrollOfWisdom,
+            ModLineCount: m.ExplicitMods.Count,
+            QualityPct: 0,
+            GemKind: gemKind,
+            GemLevel: m.GemLevel);
+    }
+
     internal void RunTownIdentifyAndEquipOnly(bool allowConsumeRewards = true)
     {
         TryIdentifyAndEquipInTown(
@@ -1857,6 +1909,8 @@ public sealed class MissionApi
             var winW = Math.Max(800, snap.WindowWidth);
             var winH = Math.Max(600, snap.WindowHeight);
 
+            var pinv = snap.PersistentInventory;
+            var hasMemInv = pinv is { HasData: true };
             var entries = new List<ScannedBagEntry>(inv.Items.Count);
             int parsedCount = 0;
             (int Sx, int Sy)? wisdomScrollPt = null;
@@ -1868,8 +1922,25 @@ public sealed class MissionApi
                 var it = inv.Items[i];
                 var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
                 var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
-                var raw = TryCopyItemTextAt(sx, sy);
-                var parsed = Poe2ItemTextParser.Parse(raw);
+
+                ParsedPoe2Item? parsed = null;
+                var memItem = hasMemInv ? pinv!.FindBackpackItemAt(it.Col, it.Row) : null;
+                if (memItem is not null)
+                {
+                    bool needsFullTooltip = allowEquipAndCraft
+                        && memItem.IsIdentified
+                        && ((memItem.IsEquipment && memItem.Rarity != MemoryItemRarity.Normal)
+                            || memItem.IsFlask
+                            || (memItem.IsCurrency && !memItem.IsScrollOfWisdom && memItem.Metadata.Contains("Upgrade", StringComparison.OrdinalIgnoreCase)));
+                    parsed = needsFullTooltip
+                        ? Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy)) ?? BuildParsedFromMemory(memItem)
+                        : BuildParsedFromMemory(memItem);
+                }
+                else
+                {
+                    parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+                }
+
                 var entryObj = new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed };
                 if (parsed is not null)
                 {
@@ -1906,7 +1977,17 @@ public sealed class MissionApi
                     _ctx.Sleep(35);
                     _ctx.EffectiveInput.MouseClick(entry.ScreenX, entry.ScreenY, MouseButton.Right, 45, _ctx.CancellationToken);
                     _ctx.Sleep(240);
-                    var afterCons = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
+                    var postConsSnap = _ctx.Snap();
+                    ParsedPoe2Item? afterCons;
+                    if (postConsSnap.PersistentInventory is { HasData: true } postPinv)
+                    {
+                        var remainingMem = postPinv.FindBackpackItemAt(entry.Slot.Col, entry.Slot.Row);
+                        afterCons = remainingMem is null ? null : BuildParsedFromMemory(remainingMem);
+                    }
+                    else
+                    {
+                        afterCons = Poe2ItemTextParser.Parse(TryCopyItemTextAt(entry.ScreenX, entry.ScreenY));
+                    }
                     if (afterCons is null || !string.Equals(afterCons.Name, cons.Name, StringComparison.OrdinalIgnoreCase))
                     {
                         consumedCount++;
@@ -1947,10 +2028,14 @@ public sealed class MissionApi
                     foreach (var ue in unidEntries)
                     {
                         _ctx.CancellationToken.ThrowIfCancellationRequested();
-                        var preInv = _ctx.Snap().InventoryUi;
-                        if (wisdomScrollEntry is not null
-                            && preInv is { IsInventoryOpen: true }
-                            && !preInv.IsCellOccupied(wisdomScrollEntry.Slot.Col, wisdomScrollEntry.Slot.Row))
+                        var preSnap = _ctx.Snap();
+                        var preInv = preSnap.InventoryUi;
+                        var outOfScrolls = preSnap.PersistentInventory is { HasData: true } prePinv
+                            ? prePinv.CountScrollsOfWisdom() <= 0
+                            : (wisdomScrollEntry is not null
+                                && preInv is { IsInventoryOpen: true }
+                                && !preInv.IsCellOccupied(wisdomScrollEntry.Slot.Col, wisdomScrollEntry.Slot.Row));
+                        if (outOfScrolls)
                         {
                             scrollsExhaustedMidBatch = true;
                             _ctx.Log("[MISSION][IDENTIFY] 知识卷轴已用尽，停止继续鉴定以防误拾装备");
@@ -1968,19 +2053,22 @@ public sealed class MissionApi
                         _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
                         _ctx.Sleep(_ctx.IsLiveNativeInput ? 220 : 110);
 
-                        var postInv = _ctx.Snap().InventoryUi;
-                        if ((postInv?.HasCursorItem == true)
+                        var postSnap = _ctx.Snap();
+                        var postInv = postSnap.InventoryUi;
+                        var hasCursorNow = (postSnap.PersistentInventory is { HasData: true, HasCursorItem: true })
+                            || postInv?.HasCursorItem == true;
+                        if (hasCursorNow
                             || (beforeItems > 0 && postInv is { IsInventoryOpen: true } && postInv.Items.Count < beforeItems - 1))
                         {
-                            // Put lifted item straight back into its own bag cell first before falling back to general bag park
-                            if (postInv?.HasCursorItem == true)
+                            if (hasCursorNow)
                             {
                                 _ctx.EffectiveInput.MouseMove(ue.ScreenX, ue.ScreenY);
                                 _ctx.Sleep(35);
                                 _ctx.EffectiveInput.MouseClick(ue.ScreenX, ue.ScreenY, MouseButton.Left, 40, _ctx.CancellationToken);
                                 _ctx.Sleep(220);
                             }
-                            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                            if ((_ctx.Snap().PersistentInventory is { HasData: true, HasCursorItem: true })
+                                || _ctx.Snap().InventoryUi?.HasCursorItem == true)
                                 _ctx.TryParkStuckCursorItemInBag("mission.identify.guard", keepInventoryOpen: true, allowSwapPark: true);
                             break;
                         }

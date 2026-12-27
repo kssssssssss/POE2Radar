@@ -1395,9 +1395,23 @@ public sealed class UnifiedCombatService
                 }
             }
 
+            var memInv = snap.PersistentInventory;
+            var memChar = snap.CharacterMemory;
             if (!string.IsNullOrWhiteSpace(activePlugin))
             {
-                var flaskCtx = new { hpPct, manaPct, esPct, isTown, inHazard, monsterCount = hostileMonsters.Count, hasBoss = hasBossNearby, nearestMonsterDist = Math.Round(nearestMobDist, 1) };
+                var flaskCtx = new
+                {
+                    hpPct, manaPct, esPct, isTown, inHazard,
+                    monsterCount = hostileMonsters.Count,
+                    hasBoss = hasBossNearby,
+                    nearestMonsterDist = Math.Round(nearestMobDist, 1),
+                    lifeFlaskUses = memInv is { HasData: true } ? memInv.LifeFlaskUsesRemaining : -1,
+                    manaFlaskUses = memInv is { HasData: true } ? memInv.ManaFlaskUsesRemaining : -1,
+                    isLifeFlaskActive = memChar is { HasData: true, IsLifeFlaskActive: true },
+                    isManaFlaskActive = memChar is { HasData: true, IsManaFlaskActive: true },
+                    hasDangerousAilment = memChar is { HasData: true, HasDangerousAilment: true },
+                    deployedObjects = memChar is { HasData: true } ? memChar.DeployedObjectCount : -1,
+                };
                 var (pFlask, pFlaskErr) = _hub.Plugins.InvokeOnFlask(activePlugin, flaskCtx);
                 if (pFlask is { Action: "flask" } && !string.IsNullOrWhiteSpace(pFlask.Key) && SendInputNative.TryParseKey(pFlask.Key, out var pfvk, out _))
                 {
@@ -1418,10 +1432,20 @@ public sealed class UnifiedCombatService
             if (flaskDec.ShouldUse && SendInputNative.TryParseKey(flaskDec.Key, out var fvk, out _))
             {
                 var isLifeFlask = flaskDec.Kind.Contains("life", StringComparison.OrdinalIgnoreCase);
-                if (isLifeFlask && now < session.EmptyLifeFlaskUntilUtc)
+                var isManaFlask = flaskDec.Kind.Contains("mana", StringComparison.OrdinalIgnoreCase);
+                var memEmptyLife = isLifeFlask && memInv is { HasData: true, FlaskItems.Count: > 0, HasUsableLifeFlask: false };
+                var memActiveLife = isLifeFlask && memChar is { HasData: true, IsLifeFlaskActive: true } && hpPct > 35f;
+                var memEmptyMana = isManaFlask && memInv is { HasData: true, FlaskItems.Count: > 0, HasUsableManaFlask: false };
+                var memActiveMana = isManaFlask && memChar is { HasData: true, IsManaFlaskActive: true } && manaPct > 20f;
+                if (memEmptyLife || (isLifeFlask && now < session.EmptyLifeFlaskUntilUtc))
                 {
                     session.EmptyFlaskSuppressCount++;
-                    candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", "empty_flask_cooldown", false, "suppressed_empty_life_flask"));
+                    candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", memEmptyLife ? "memory_empty_life_flask" : "empty_flask_cooldown", false, "suppressed_empty_life_flask"));
+                }
+                else if (memActiveLife || memEmptyMana || memActiveMana)
+                {
+                    var why = memActiveLife ? "memory_life_flask_active" : (memEmptyMana ? "memory_empty_mana_flask" : "memory_mana_flask_active");
+                    candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", why, false, why));
                 }
                 else
                 {
