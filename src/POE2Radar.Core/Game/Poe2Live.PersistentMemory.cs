@@ -12,8 +12,10 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         (Poe2.InventorySlotIds.Ring1,      "Ring1"),
         (Poe2.InventorySlotIds.Ring2,      "Ring2"),
         (Poe2.InventorySlotIds.Gloves,     "Gloves"),
-        (Poe2.InventorySlotIds.Boots,      "Boots"),
-        (Poe2.InventorySlotIds.Belt,       "Belt"),
+        (Poe2.InventorySlotIds.Boots,       "Boots"),
+        (Poe2.InventorySlotIds.Belt,        "Belt"),
+        (Poe2.InventorySlotIds.Weapon2Main, "Weapon2Main"),
+        (Poe2.InventorySlotIds.Weapon2Off,  "Weapon2Off"),
     ];
 
     private sealed class CachedItemDecode

@@ -84,6 +84,7 @@ public sealed partial class Poe2Live
     private DateTime _cachedHudPortalScanAt = DateTime.MinValue;
     private DateTime _cachedSkillBarAt = DateTime.MinValue;
     private SkillBarUiInfo _cachedSkillBar = SkillBarUiInfo.Empty;
+    private nint _cachedSkillsListEl;
     private nint _cachedClosedTreeEl;
     private int _cachedClosedTreePoints;
     private DateTime _cachedClosedTreeAt = DateTime.MinValue;
@@ -369,7 +370,9 @@ public sealed partial class Poe2Live
         int SupportCapIntMax,
         IReadOnlyList<SkillPanelRowInfo> Rows,
         IReadOnlyList<UiRect> EmptySkillGemSlots,
-        float CanvasHeight = 1600f)
+        float CanvasHeight = 1600f,
+        UiRect? ScrollbarTrackRect = null,
+        UiRect? ScrollbarThumbRect = null)
     {
         public static readonly SkillsPanelUiInfo Empty = new(
             false, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -2844,7 +2847,8 @@ public sealed partial class Poe2Live
         var skillsPanelUi = ReadSkillsPanelUi(skillsPanelEl, hudEl, canvasH);
         var gemCuttingUi = ReadGemCuttingUi(first, count, canvasH);
         gemCutOpen = gemCuttingUi.IsOpen;
-        if (skillsOpen || gemCutOpen || _cachedSkillBar.Slots.Count == 0 || (nowUtc - _cachedSkillBarAt).TotalMilliseconds >= 500.0)
+        var pickerLiveVisible = _cachedSkillsListEl != 0 && IsVisible(_cachedSkillsListEl);
+        if (skillsOpen || gemCutOpen || _cachedSkillBar.IsPickerOpen || pickerLiveVisible || _cachedSkillBar.Slots.Count == 0 || (nowUtc - _cachedSkillBarAt).TotalMilliseconds >= 500.0)
         {
             _cachedSkillBar = ReadSkillBarUi(hudEl, canvasH);
             _cachedSkillBarAt = nowUtc;
@@ -3012,6 +3016,8 @@ public sealed partial class Poe2Live
 
         var rows = new List<SkillPanelRowInfo>();
         var emptySlots = new List<UiRect>();
+        UiRect? scrollbarTrackRect = null;
+        UiRect? scrollbarThumbRect = null;
 
         if (k20.Count > 1)
         {
@@ -3019,6 +3025,21 @@ public sealed partial class Poe2Live
             var c201x = c20x + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosX);
             var c201y = c20y + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosY);
             var k201 = ReadUiChildPtrs(c201, 6);
+            if (k201.Count > 2 && IsVisible(k201[2]))
+            {
+                var tr = ReadUiElementRect(k201[2], c201x, c201y);
+                if (tr.IsValid)
+                {
+                    scrollbarTrackRect = tr;
+                    var tKids = ReadUiChildPtrs(k201[2], 4);
+                    if (tKids.Count > 0 && IsVisible(tKids[0]))
+                    {
+                        var th = ReadUiElementRect(tKids[0], tr.AbsX, tr.AbsY);
+                        if (th.IsValid)
+                            scrollbarThumbRect = th;
+                    }
+                }
+            }
             if (k201.Count > 1)
             {
                 var c2011 = k201[1];
@@ -3161,7 +3182,9 @@ public sealed partial class Poe2Live
             SupportCapIntMax: intM,
             Rows: rows,
             EmptySkillGemSlots: emptySlots,
-            CanvasHeight: canvasH);
+            CanvasHeight: canvasH,
+            ScrollbarTrackRect: scrollbarTrackRect,
+            ScrollbarThumbRect: scrollbarThumbRect);
     }
 
     private static readonly string[] SkillBarKeyNames = ["LMB", "MMB", "RMB", "Q", "W", "E", "R", "T"];
@@ -3209,6 +3232,7 @@ public sealed partial class Poe2Live
             else if (string.Equals(nm, "skills_list", StringComparison.OrdinalIgnoreCase))
                 skillsListEl = rKids[i];
         }
+        _cachedSkillsListEl = skillsListEl;
 
         var slots = new List<SkillBarSlotInfo>(8);
         if (skillsBarEl != 0)

@@ -1333,6 +1333,13 @@ public sealed class RadarApp : IDisposable
             log: msg => Console.WriteLine(msg),
             dryRun: false,
             isLiveNativeInput: true,
+            ensureInputReady: (_, _, _) =>
+            {
+                if (_gameHwnd == 0) return false;
+                if (GetForegroundWindow() != _gameHwnd)
+                    SendInputNative.FocusWindow(_gameHwnd);
+                return GetForegroundWindow() == _gameHwnd;
+            },
             onSkillBarChanged: () => SyncLiveSkillBarToCombatHub(_scriptSnapshot.ProgressionUi?.SkillBar, Math.Max(1, _charLevel)));
 
         return opName.ToLowerInvariant() switch

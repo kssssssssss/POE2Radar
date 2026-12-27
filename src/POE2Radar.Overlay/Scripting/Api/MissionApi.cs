@@ -3624,21 +3624,7 @@ public sealed class MissionApi
     }
 
     private void CloseCombatPrepPanelsCleanly()
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            var snap = _ctx.Snap();
-            var prog = snap.ProgressionUi;
-            var invOpen = snap.InventoryUi?.IsInventoryOpen == true;
-            var skOpen = prog?.IsSkillsPanelOpen == true || prog?.SkillsPanel?.IsOpen == true;
-            var gcOpen = prog?.IsGemCutPanelOpen == true || prog?.GemCutting?.IsOpen == true;
-            var pickerOpen = prog?.SkillBar?.IsPickerOpen == true;
-            if (!invOpen && !skOpen && !gcOpen && !pickerOpen)
-                break;
-            if (TapUiKey(EscapeVk, 35, "mission.prepareCombat.close_panels"))
-                _ctx.Sleep(180);
-        }
-    }
+        => _ctx.CreateUiOps().ClosePanelsCleanly();
 
     private List<BagGemCandidate> ScanBagGemsWhileInventoryOpen()
     {
@@ -4340,60 +4326,8 @@ public sealed class MissionApi
         return allocated;
     }
 
-    /// <summary>
-    /// Scrolls PoE2's Skills panel (<c>G</c>) up or down with the mouse wheel until the target rect
-    /// (empty skill slot, support socket, or minion +/- button) sits safely inside the visible viewport
-    /// (<c>AbsY in [210..1240]</c> on 1600p virtual canvas), re-reading fresh UI coordinates after each step.
-    /// </summary>
     private Poe2Live.UiRect? ScrollSkillsPanelUntilRectVisible(Func<Poe2Live.SkillsPanelUiInfo?, Poe2Live.UiRect?> resolveRect)
-    {
-        for (int attempt = 0; attempt < 8; attempt++)
-        {
-            var snap = _ctx.Snap();
-            var sp = snap.ProgressionUi?.SkillsPanel;
-            if (sp is null || !sp.IsOpen)
-                return null;
-            var rect = resolveRect(sp);
-            if (rect is not { IsValid: true })
-                return null;
-            if (rect.Value.AbsY >= 210f && rect.Value.AbsY <= 1240f)
-                return rect.Value;
-
-            if (!_ctx.IsLiveNativeInput)
-                return rect.Value;
-
-            var ch = sp.CanvasHeight > 100f ? sp.CanvasHeight : 1600f;
-            var prevY = rect.Value.AbsY;
-            var (scx, scy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(340f, 650f, 120f, 120f), ch);
-            _ctx.EffectiveInput.MouseMove(scx, scy);
-            _ctx.Sleep(30);
-            // AbsY < 210 -> row is scrolled ABOVE viewport -> wheel UP (+480); AbsY > 1240 -> BELOW -> wheel DOWN (-480).
-            var wheelDelta = prevY < 210f ? 480 : -480;
-            SendInputNative.MouseWheel(wheelDelta);
-            _ctx.Sleep(180);
-
-            // Fallback when PoE2 ignores synthetic MouseWheel on G panel: drag the right-edge scrollbar thumb!
-            var afterWheel = resolveRect(_ctx.Snap().ProgressionUi?.SkillsPanel);
-            if (afterWheel is { IsValid: true } aw && MathF.Abs(aw.AbsY - prevY) < 4f)
-            {
-                var dragFromY = prevY < 210f ? 980f : 320f;
-                var dragToY = prevY < 210f
-                    ? MathF.Max(220f, 980f - (attempt + 1) * 180f)
-                    : MathF.Min(1140f, 320f + (attempt + 1) * 180f);
-                var (sbx, sby1) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(956f, dragFromY, 8f, 8f), ch);
-                var (_, sby2) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(956f, dragToY, 8f, 8f), ch);
-                _ctx.EffectiveInput.MouseMove(sbx, sby1);
-                _ctx.Sleep(40);
-                _ctx.EffectiveInput.MouseDown(MouseButton.Left);
-                _ctx.Sleep(60);
-                _ctx.EffectiveInput.MouseMove(sbx, sby2);
-                _ctx.Sleep(100);
-                _ctx.EffectiveInput.MouseUp(MouseButton.Left);
-                _ctx.Sleep(220);
-            }
-        }
-        return resolveRect(_ctx.Snap().ProgressionUi?.SkillsPanel);
-    }
+        => _ctx.CreateUiOps().ScrollSkillsPanelUntilRectVisible(resolveRect);
 
     private int TryBindSkillBarClosedLoop(BuildProfile profile, BuildStage stage, int charLevel)
     {

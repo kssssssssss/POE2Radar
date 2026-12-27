@@ -283,9 +283,12 @@ public sealed class MemoryVerifiedUiOps
             var prevEquippedAddr = snap.PersistentInventory?.EquippedItems.TryGetValue(slotName, out var prevEq) == true
                 ? prevEq.EntityAddress
                 : 0;
+            var prevFlaskAddrs = new HashSet<nint>(
+                (snap.PersistentInventory?.FlaskItems ?? Array.Empty<MemoryItemSnapshot>()).Select(f => f.EntityAddress));
 
             Click(bx, by, MouseButton.Left, 40);
-            var lifted = WaitUntil(s => s.PersistentInventory?.CursorItem?.EntityAddress == expectedAddr, 420);
+            var lifted = WaitUntil(s =>
+                MatchesItemIdentity(s.PersistentInventory?.CursorItem, bagItem), 450);
             if (!lifted)
                 return Fail("pickup_failed", $"Item \"{bagItem.DisplayName}\" was not lifted onto cursor", sw);
 
@@ -295,26 +298,28 @@ public sealed class MemoryVerifiedUiOps
             {
                 var p = s.PersistentInventory;
                 if (p is not { HasData: true }) return false;
-                if (p.EquippedItems.TryGetValue(slotName, out var eqNow) && eqNow.EntityAddress == expectedAddr)
+                if (p.EquippedItems.TryGetValue(slotName, out var eqNow)
+                    && eqNow.EntityAddress != prevEquippedAddr
+                    && MatchesItemIdentity(eqNow, bagItem))
                 {
                     actualSlot = slotName;
                     return true;
                 }
                 if (string.Equals(slotName, "OffHand", StringComparison.OrdinalIgnoreCase)
                     && p.EquippedItems.TryGetValue("MainHand", out var mhNow)
-                    && mhNow.EntityAddress == expectedAddr)
+                    && MatchesItemIdentity(mhNow, bagItem))
                 {
                     actualSlot = "MainHand";
                     return true;
                 }
                 if ((string.Equals(slotName, "LifeFlask", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(slotName, "ManaFlask", StringComparison.OrdinalIgnoreCase))
-                    && p.FlaskItems.Any(f => f.EntityAddress == expectedAddr))
+                    && p.FlaskItems.Any(f => !prevFlaskAddrs.Contains(f.EntityAddress) && MatchesItemIdentity(f, bagItem)))
                 {
                     return true;
                 }
                 return false;
-            }, 480);
+            }, 520);
 
             var postSnap = _runtime.GetSnapshot();
             var postCursor = postSnap.PersistentInventory?.CursorItem;
@@ -342,18 +347,23 @@ public sealed class MemoryVerifiedUiOps
                     TryParkCursorToFreeCell(bagItem.Col, bagItem.Row, keepInventoryOpen: true);
             }
 
+            var finalEqAddr = _runtime.GetSnapshot().PersistentInventory?.EquippedItems.TryGetValue(actualSlot, out var finalEq) == true
+                ? finalEq.EntityAddress
+                : expectedAddr;
             _log?.Invoke($"[OPS][EQUIP] {bagItem.DisplayName} -> {actualSlot} ({sw.ElapsedMilliseconds}ms)");
             return Ok("equipped", $"Equipped \"{bagItem.DisplayName}\" into {actualSlot}", sw, new
             {
                 actualSlot,
                 displayName = bagItem.DisplayName,
-                entityAddress = $"0x{expectedAddr:X}",
+                entityAddress = $"0x{finalEqAddr:X}",
                 replacedAddress = prevEquippedAddr != 0 ? $"0x{prevEquippedAddr:X}" : "",
                 cursorCleared = _runtime.GetSnapshot().PersistentInventory?.HasCursorItem != true,
             });
         }
         finally
         {
+            if (_runtime.GetSnapshot().PersistentInventory?.HasCursorItem == true)
+                TryParkCursorToFreeCell(bagItem.Col, bagItem.Row, keepInventoryOpen: true);
             if (openedInv && !keepInventoryOpen)
                 ClosePanelsCleanly();
         }
@@ -515,7 +525,9 @@ public sealed class MemoryVerifiedUiOps
                 return Fail("bag_geometry_unavailable", "Inventory grid geometry unavailable", sw);
 
             var expectedAddr = gem.EntityAddress;
-            var prevGemCount = snap.PersistentInventory?.EquippedSkillGems.Count ?? 0;
+            var prevEquippedGemAddrs = new HashSet<nint>(
+                (snap.PersistentInventory?.EquippedSkillGems ?? Array.Empty<MemoryItemSnapshot>()).Select(g => g.EntityAddress));
+            var prevGemCount = prevEquippedGemAddrs.Count;
             var prevRows = snap.ProgressionUi?.SkillsPanel?.Rows.Count ?? 0;
             var equipped = false;
 
@@ -528,7 +540,8 @@ public sealed class MemoryVerifiedUiOps
                     if (p is { HasData: true })
                     {
                         if (p.HasCursorItem) return false;
-                        if (p.EquippedSkillGems.Any(g => g.EntityAddress == expectedAddr) || p.EquippedSkillGems.Count > prevGemCount)
+                        if (p.EquippedSkillGems.Count > prevGemCount
+                            || p.EquippedSkillGems.Any(g => !prevEquippedGemAddrs.Contains(g.EntityAddress) && MatchesItemIdentity(g, gem)))
                             return true;
                         var atCell = p.FindBackpackItemAt(gem.Col, gem.Row);
                         if (atCell is null || atCell.EntityAddress != expectedAddr)
@@ -561,7 +574,7 @@ public sealed class MemoryVerifiedUiOps
                     return Fail("bag_geometry_unavailable", "Inventory grid geometry unavailable", sw);
 
                 Click(bx, by, MouseButton.Left, 40);
-                if (!WaitUntil(s => s.PersistentInventory?.CursorItem?.EntityAddress == expectedAddr, 420))
+                if (!WaitUntil(s => MatchesItemIdentity(s.PersistentInventory?.CursorItem, gem), 450))
                     return Fail("pickup_failed", $"Failed to lift skill gem \"{gem.DisplayName}\"", sw);
 
                 var ch = snap.ProgressionUi?.SkillsPanel?.CanvasHeight ?? 1600f;
@@ -573,15 +586,15 @@ public sealed class MemoryVerifiedUiOps
                     var p = s.PersistentInventory;
                     if (p is { HasData: true })
                     {
-                        if (p.EquippedSkillGems.Any(g => g.EntityAddress == expectedAddr))
+                        if (p.EquippedSkillGems.Any(g => !prevEquippedGemAddrs.Contains(g.EntityAddress) && MatchesItemIdentity(g, gem)))
                             return true;
-                        if (replaceRowIndex >= 0 && p.CursorItem is { } cur && cur.EntityAddress != expectedAddr)
+                        if (replaceRowIndex >= 0 && p.CursorItem is { } cur && !MatchesItemIdentity(cur, gem))
                             return true;
                         if (!p.HasCursorItem && p.FindBackpackItemAt(gem.Col, gem.Row)?.EntityAddress != expectedAddr)
                             return true;
                     }
                     return (s.ProgressionUi?.SkillsPanel?.Rows.Count ?? prevRows) > prevRows;
-                }, 480);
+                }, 520);
 
                 if (_runtime.GetSnapshot().PersistentInventory?.HasCursorItem == true)
                     TryParkCursorToFreeCell(gem.Col, gem.Row, keepInventoryOpen: true);
@@ -600,6 +613,8 @@ public sealed class MemoryVerifiedUiOps
         }
         finally
         {
+            if (_runtime.GetSnapshot().PersistentInventory?.HasCursorItem == true)
+                TryParkCursorToFreeCell(gem.Col, gem.Row, keepInventoryOpen: true);
             if ((openedSkills || openedInv) && !keepPanelsOpen)
                 ClosePanelsCleanly();
         }
@@ -649,7 +664,7 @@ public sealed class MemoryVerifiedUiOps
                 panel?.Rows.FirstOrDefault(r => r.RowIndex == rowIdx)?
                     .SupportSockets.FirstOrDefault(s => s.SocketIndex == sockIdx)?.Rect);
             if (visSock is not { IsValid: true } sockRect || sockRect.AbsY < 200f || sockRect.AbsY > 1260f)
-                return Fail("support_socket_offscreen", $"Support socket on \"{targetRow.Title}\" stayed outside viewport", sw);
+                return Fail("support_socket_offscreen", $"Support socket on \"{targetRow.Title}\" stayed outside viewport (AbsY={visSock?.AbsY ?? -1f:F0})", sw);
 
             snap = _runtime.GetSnapshot();
             if (!TryBagCellToScreenPixel(snap, gem.Col, gem.Row, gem.CellsW, gem.CellsH, out var bx, out var by))
@@ -657,7 +672,7 @@ public sealed class MemoryVerifiedUiOps
 
             var expectedAddr = gem.EntityAddress;
             Click(bx, by, MouseButton.Left, 40);
-            if (!WaitUntil(s => s.PersistentInventory?.CursorItem?.EntityAddress == expectedAddr, 420))
+            if (!WaitUntil(s => MatchesItemIdentity(s.PersistentInventory?.CursorItem, gem), 450))
                 return Fail("pickup_failed", $"Failed to lift support gem \"{gem.DisplayName}\"", sw);
 
             var ch = snap.ProgressionUi?.SkillsPanel?.CanvasHeight ?? 1600f;
@@ -672,7 +687,7 @@ public sealed class MemoryVerifiedUiOps
                 return s.ProgressionUi?.SkillsPanel?.Rows
                     .FirstOrDefault(r => r.RowIndex == rowIdx)?
                     .SupportSockets.FirstOrDefault(x => x.SocketIndex == sockIdx)?.IsOccupied == true;
-            }, 480);
+            }, 520);
 
             if (!socketed)
             {
@@ -693,6 +708,8 @@ public sealed class MemoryVerifiedUiOps
         }
         finally
         {
+            if (_runtime.GetSnapshot().PersistentInventory?.HasCursorItem == true)
+                TryParkCursorToFreeCell(gem.Col, gem.Row, keepInventoryOpen: true);
             if ((openedSkills || openedInv) && !keepPanelsOpen)
                 ClosePanelsCleanly();
         }
@@ -998,6 +1015,19 @@ public sealed class MemoryVerifiedUiOps
         return (sx, sy);
     }
 
+    private static bool MatchesItemIdentity(MemoryItemSnapshot? candidate, MemoryItemSnapshot expected)
+    {
+        if (candidate is null)
+            return false;
+        if (candidate.EntityAddress == expected.EntityAddress)
+            return true;
+        return string.Equals(candidate.Metadata, expected.Metadata, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(candidate.DisplayName, expected.DisplayName, StringComparison.OrdinalIgnoreCase)
+            && candidate.Rarity == expected.Rarity
+            && candidate.ItemLevel == expected.ItemLevel
+            && candidate.GemLevel == expected.GemLevel;
+    }
+
     private static bool CanFitAt(PersistentInventorySnapshot pinv, int col, int row, int w, int h)
     {
         if (col < 0 || row < 0 || col + w > pinv.BagWidth || row + h > pinv.BagHeight)
@@ -1017,25 +1047,36 @@ public sealed class MemoryVerifiedUiOps
 
     private bool EnsureInventoryOpen(ref bool openedByUs, string caller)
     {
-        if (_runtime.GetSnapshot().InventoryUi?.IsInventoryOpen == true)
+        var cur = _runtime.GetSnapshot().InventoryUi;
+        if (cur is { IsInventoryOpen: true, GridWidth: >= 24f })
             return true;
-        if (!TapKey(InventoryKeyVk, 45))
-            return false;
-        openedByUs = true;
-        return WaitUntil(s => s.InventoryUi?.IsInventoryOpen == true, 900);
+        if (cur?.IsInventoryOpen != true)
+        {
+            if (!TapKey(InventoryKeyVk, 45))
+                return false;
+            openedByUs = true;
+        }
+        return WaitUntil(s => s.InventoryUi is { IsInventoryOpen: true, GridWidth: >= 24f }, 900);
     }
 
     private bool EnsureSkillsOpen(ref bool openedByUs, string caller)
     {
-        if (_runtime.GetSnapshot().ProgressionUi?.IsSkillsPanelOpen == true)
+        var cur = _runtime.GetSnapshot().ProgressionUi;
+        if (cur is { IsSkillsPanelOpen: true, SkillsPanel: { } sp0 }
+            && (sp0.Rows.Count > 0 || sp0.EmptySkillGemSlots.Count > 0))
             return true;
-        if (!TapKey(SkillsKeyVk, 45))
-            return false;
-        openedByUs = true;
-        return WaitUntil(s => s.ProgressionUi?.IsSkillsPanelOpen == true, 900);
+        if (cur?.IsSkillsPanelOpen != true)
+        {
+            if (!TapKey(SkillsKeyVk, 45))
+                return false;
+            openedByUs = true;
+        }
+        return WaitUntil(s =>
+            s.ProgressionUi is { IsSkillsPanelOpen: true, SkillsPanel: { } sp }
+            && (sp.Rows.Count > 0 || sp.EmptySkillGemSlots.Count > 0), 900);
     }
 
-    private void ClosePanelsCleanly()
+    public void ClosePanelsCleanly()
     {
         for (int i = 0; i < 4; i++)
         {
@@ -1057,7 +1098,7 @@ public sealed class MemoryVerifiedUiOps
         }
     }
 
-    private Poe2Live.UiRect? ScrollSkillsPanelUntilRectVisible(Func<Poe2Live.SkillsPanelUiInfo?, Poe2Live.UiRect?> resolveRect)
+    public Poe2Live.UiRect? ScrollSkillsPanelUntilRectVisible(Func<Poe2Live.SkillsPanelUiInfo?, Poe2Live.UiRect?> resolveRect)
     {
         for (int attempt = 0; attempt < 8; attempt++)
         {
@@ -1075,15 +1116,66 @@ public sealed class MemoryVerifiedUiOps
 
             var ch = sp.CanvasHeight > 100f ? sp.CanvasHeight : 1600f;
             var prevY = rect.Value.AbsY;
+            var scrollDown = prevY > 1240f;
             var (scx, scy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(340f, 650f, 120f, 120f), ch);
             _arbiter.ExecuteDetailed(InputPriority.Dialog, inp => inp.MouseMove(scx, scy), _ct, requiresMouse: true);
             Sleep(25);
-            SendInputNative.MouseWheel(prevY < 210f ? 480 : -480);
-            WaitUntil(s =>
+            SendInputNative.MouseWheel(scrollDown ? -480 : 480);
+            var moved = WaitUntil(s =>
             {
                 var next = resolveRect(s.ProgressionUi?.SkillsPanel);
                 return next is { IsValid: true } n && MathF.Abs(n.AbsY - prevY) >= 4f;
-            }, 180);
+            }, 160);
+
+            if (!moved)
+            {
+                var track = sp.ScrollbarTrackRect is { IsValid: true } tr
+                    ? tr
+                    : new Poe2Live.UiRect(953f, 346f, 18f, 860f);
+                var thumb = sp.ScrollbarThumbRect is { IsValid: true } th
+                    ? th
+                    : new Poe2Live.UiRect(track.AbsX, scrollDown ? track.AbsY + 24f : track.AbsY + track.Height - 48f, track.Width, 64f);
+
+                float dragFromX = thumb.CenterX;
+                float dragFromY = thumb.CenterY;
+                float step = MathF.Max(140f, track.Height * 0.28f);
+                float dragToY = scrollDown
+                    ? MathF.Min(track.AbsY + track.Height - 16f, dragFromY + step)
+                    : MathF.Max(track.AbsY + 16f, dragFromY - step);
+                var (sbx, sby1) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(dragFromX - 4f, dragFromY - 4f, 8f, 8f), ch);
+                var (_, sby2) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(dragFromX - 4f, dragToY - 4f, 8f, 8f), ch);
+                _arbiter.ExecuteDetailed(InputPriority.Dialog, inp =>
+                {
+                    inp.MouseMove(sbx, sby1);
+                    Sleep(35);
+                    inp.MouseDown(MouseButton.Left);
+                    Sleep(55);
+                    inp.MouseMove(sbx, (sby1 + sby2) / 2);
+                    Sleep(40);
+                    inp.MouseMove(sbx, sby2);
+                    Sleep(60);
+                    inp.MouseUp(MouseButton.Left);
+                }, _ct, requiresMouse: true);
+                moved = WaitUntil(s =>
+                {
+                    var next = resolveRect(s.ProgressionUi?.SkillsPanel);
+                    return next is { IsValid: true } n && MathF.Abs(n.AbsY - prevY) >= 4f;
+                }, 200);
+
+                if (!moved)
+                {
+                    var jumpY = scrollDown
+                        ? MathF.Min(track.AbsY + track.Height - 24f, thumb.AbsY + thumb.Height + 90f)
+                        : MathF.Max(track.AbsY + 24f, thumb.AbsY - 90f);
+                    var (jx, jy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(track.CenterX - 4f, jumpY - 4f, 8f, 8f), ch);
+                    Click(jx, jy, MouseButton.Left, 40);
+                    WaitUntil(s =>
+                    {
+                        var next = resolveRect(s.ProgressionUi?.SkillsPanel);
+                        return next is { IsValid: true } n && MathF.Abs(n.AbsY - prevY) >= 4f;
+                    }, 180);
+                }
+            }
         }
         return resolveRect(_runtime.GetSnapshot().ProgressionUi?.SkillsPanel);
     }
