@@ -1310,37 +1310,69 @@ public sealed class AutoProgressionPlugin : IPlugin
         return _combatHub.Builds.ListProfiles().FirstOrDefault();
     }
 
-    private static CharacterState BuildCharacterState(
+    internal static CharacterState BuildCharacterState(
         BuildProfile profile,
         CharacterState? imported,
         ScriptGameSnapshot snap)
     {
+        var mem = snap.CharacterMemory is { HasData: true } cm ? cm : null;
         if (imported is not null)
         {
             var clone = imported.Clone();
-            if (snap.PlayerLevel > 1 || (snap.PlayerLevel >= 1 && clone.Level <= 1))
-                clone.Level = snap.PlayerLevel;
+            var liveLevel = mem is { Level: > 0 } ? Math.Max(snap.PlayerLevel, mem.Level) : snap.PlayerLevel;
+            if (liveLevel > 1 || (liveLevel >= 1 && clone.Level <= 1))
+                clone.Level = liveLevel;
             if (!string.IsNullOrWhiteSpace(snap.AreaCode))
             {
                 clone.AreaCode = snap.AreaCode;
                 clone.Act = InferActFromAreaCode(snap.AreaCode, clone.Level);
             }
+            if (mem is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(mem.Name))
+                    clone.Name = mem.Name;
+                var curStats = StatCalculator.Compute(profile, clone);
+                if (mem.Strength > 0 || mem.Dexterity > 0 || mem.Intelligence > 0)
+                {
+                    var baseNow = clone.BaseAttributes.IsZero ? profile.BaseAttributes : clone.BaseAttributes;
+                    var nonBaseStr = curStats.Attributes.Strength - baseNow.Strength;
+                    var nonBaseDex = curStats.Attributes.Dexterity - baseNow.Dexterity;
+                    var nonBaseInt = curStats.Attributes.Intelligence - baseNow.Intelligence;
+                    var adjStr = Math.Max(0, mem.Strength - nonBaseStr);
+                    var adjDex = Math.Max(0, mem.Dexterity - nonBaseDex);
+                    var adjInt = Math.Max(0, mem.Intelligence - nonBaseInt);
+                    if (adjStr > 0 || adjDex > 0 || adjInt > 0)
+                        clone.BaseAttributes = new AttributeSet(adjStr, adjDex, adjInt);
+                }
+                if (mem.MaxSpirit > 0)
+                {
+                    var nonBaseSpirit = curStats.SpiritMax - clone.SpiritMax;
+                    clone.SpiritMax = Math.Max(0, mem.MaxSpirit - nonBaseSpirit);
+                }
+                clone.DataSource = "live_memory";
+                if (snap.CapturedAtUtc is { } capMem)
+                    clone.ObservedAtUtc = new DateTimeOffset(capMem, TimeSpan.Zero);
+            }
             return clone;
         }
 
-        var level = Math.Max(1, snap.PlayerLevel);
+        var level = Math.Max(1, mem is { Level: > 0 } ? Math.Max(snap.PlayerLevel, mem.Level) : snap.PlayerLevel);
         var area = snap.AreaCode ?? "";
+        var baseAttrs = mem is not null && (mem.Strength > 0 || mem.Dexterity > 0 || mem.Intelligence > 0)
+            ? new AttributeSet(mem.Strength, mem.Dexterity, mem.Intelligence)
+            : (profile.BaseAttributes with { });
         var ch = new CharacterState
         {
-            Name = snap.PlayerName ?? "",
+            Name = !string.IsNullOrWhiteSpace(mem?.Name) ? mem!.Name : (snap.PlayerName ?? ""),
             ProfileId = profile.Id,
             ClassName = profile.ClassName,
             Level = level,
             Act = InferActFromAreaCode(area, level),
             AreaCode = area,
-            BaseAttributes = profile.BaseAttributes with { },
+            BaseAttributes = baseAttrs,
+            SpiritMax = mem is { MaxSpirit: > 0 } ? mem.MaxSpirit : 0,
             AvailablePassivePoints = Math.Max(0, snap.ProgressionUi?.UnspentPassivePoints ?? 0),
-            DataSource = snap.InGame ? "host_snapshot" : "unknown",
+            DataSource = mem is not null ? "live_memory" : (snap.InGame ? "host_snapshot" : "unknown"),
             ObservedAtUtc = snap.CapturedAtUtc is { } cap ? new DateTimeOffset(cap, TimeSpan.Zero) : null,
         };
         if (!string.IsNullOrWhiteSpace(profile.PassiveTree.ClassStartNodeId))

@@ -147,9 +147,12 @@ public sealed class ReactiveAgentKernel
         [
             new ConditionNode("NeedsLifeFlask", ctx =>
             {
+                if (ctx.Frame.Ui.IsTownArea)
+                    return false;
+                if (ctx.Frame.IsLifeFlaskActive && ctx.Frame.HpPct > 35f)
+                    return false;
                 var threshold = ctx.Frame.HasActiveBoss ? 68f : 55f;
-                return !ctx.Frame.Ui.IsTownArea
-                    && ctx.Frame.HpPct <= threshold
+                return ctx.Frame.HpPct <= threshold
                     && ctx.Blackboard.UtilityMemory.GetCooldownRemainingMs(CombatUtilityPolicies.ActionUseLifeFlask, 1200, ctx.Frame.VirtualMs) == 0;
             }),
             new ActionNode("UseLifeFlask", ctx =>

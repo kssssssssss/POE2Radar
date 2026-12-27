@@ -193,7 +193,8 @@ public sealed class ReactiveMissionMode : IBotMode
             windowWidth: snap.WindowWidth,
             windowHeight: snap.WindowHeight,
             lootFilter: lootFilter,
-            persistentInventory: snap.PersistentInventory);
+            persistentInventory: snap.PersistentInventory,
+            characterMemory: snap.CharacterMemory);
 
         var costmap = LayeredCostmap.Build(frame);
         var tickResult = _kernel.Step(frame, costmap, _blackboard, _missionSteps);

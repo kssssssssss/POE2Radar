@@ -375,6 +375,28 @@ public sealed class ApiServer : IDisposable
                             consumableQuestCount = pinv.GetConsumableQuestRewards().Count,
                         }
                         : null,
+                    character = s.CharacterMemory is { HasData: true } cm
+                        ? new
+                        {
+                            hasData = true,
+                            name = cm.Name,
+                            level = cm.Level,
+                            strength = cm.Strength,
+                            dexterity = cm.Dexterity,
+                            intelligence = cm.Intelligence,
+                            maxSpirit = cm.MaxSpirit,
+                            fireRes = cm.FireResistance,
+                            coldRes = cm.ColdResistance,
+                            lightningRes = cm.LightningResistance,
+                            chaosRes = cm.ChaosResistance,
+                            isLifeFlaskActive = cm.IsLifeFlaskActive,
+                            isManaFlaskActive = cm.IsManaFlaskActive,
+                            hasDangerousAilment = cm.HasDangerousAilment,
+                            activeBuffCount = cm.ActiveBuffs.Count,
+                            questFlagBits = cm.CompletedQuestFlagBitsCount,
+                            waypointBits = cm.UnlockedWaypointBitsCount,
+                        }
+                        : null,
                 });
                 break;
             }
@@ -382,26 +404,44 @@ public sealed class ApiServer : IDisposable
             case "/api/memory/inventory":
             {
                 var pinv = s.PersistentInventory ?? PersistentInventorySnapshot.Empty;
+                WriteBuildJson(ctx, FormatPersistentInventoryJson(pinv, includeOk: true));
+                break;
+            }
+
+            case "/api/memory/character":
+            {
+                var cm = s.CharacterMemory ?? CharacterMemorySnapshot.Empty;
+                WriteBuildJson(ctx, FormatCharacterMemoryJson(cm, includeOk: true));
+                break;
+            }
+
+            case "/api/memory/snapshot":
+            {
+                var pinv = s.PersistentInventory ?? PersistentInventorySnapshot.Empty;
+                var cm = s.CharacterMemory ?? CharacterMemorySnapshot.Empty;
+                var groundItems = s.Entities
+                    .Where(e => e.GroundItem is not null)
+                    .Select(e => new
+                    {
+                        entityId = e.Id,
+                        x = e.Grid.X,
+                        y = e.Grid.Y,
+                        dist = (int)Dist(e.Grid, s.Player),
+                        item = FormatMemoryItemJson(e.GroundItem!),
+                    })
+                    .ToArray();
                 WriteBuildJson(ctx, new
                 {
                     ok = true,
-                    hasData = pinv.HasData,
-                    bagWidth = pinv.BagWidth,
-                    bagHeight = pinv.BagHeight,
-                    occupiedBagCells = pinv.OccupiedBagCells,
-                    totalBagCells = pinv.TotalBagCells,
-                    freeBagCells = pinv.FreeBagCells,
-                    bagFillRatio = pinv.BagFillRatio,
-                    canFit2x2 = pinv.CanFitRect(2, 2),
-                    canFit2x3 = pinv.CanFitRect(2, 3),
-                    scrollsOfWisdom = pinv.CountScrollsOfWisdom(),
-                    hasCursorItem = pinv.HasCursorItem,
-                    cursorItem = pinv.CursorItem is { } cur ? FormatMemoryItemJson(cur) : null,
-                    consumableQuestRewards = pinv.GetConsumableQuestRewards().Select(FormatMemoryItemJson).ToArray(),
-                    backpackItems = pinv.BackpackItems.Select(FormatMemoryItemJson).ToArray(),
-                    equippedItems = pinv.EquippedItems.ToDictionary(kv => kv.Key, kv => FormatMemoryItemJson(kv.Value)),
-                    flaskItems = pinv.FlaskItems.Select(FormatMemoryItemJson).ToArray(),
-                    equippedSkillGems = pinv.EquippedSkillGems.Select(FormatMemoryItemJson).ToArray(),
+                    inGame = s.InGame,
+                    areaCode = s.AreaCode,
+                    areaLevel = s.AreaLevel,
+                    areaHash = s.AreaHash,
+                    player = new { x = s.Player.X, y = s.Player.Y, hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct },
+                    character = FormatCharacterMemoryJson(cm, includeOk: false),
+                    inventory = FormatPersistentInventoryJson(pinv, includeOk: false),
+                    quests = s.Quests ?? Array.Empty<Poe2Live.QuestEntry>(),
+                    groundItems,
                 });
                 break;
             }
@@ -448,6 +488,7 @@ public sealed class ApiServer : IDisposable
                     x = e.Grid.X, y = e.Grid.Y, hpCur = e.HpCur, hpMax = e.HpMax,
                     alive = e.IsAlive, dist = (int)Dist(e.Grid, s.Player),
                     watched = _watched.IsWatched(e.Metadata),
+                    groundItem = e.GroundItem is { } gi ? FormatMemoryItemJson(gi) : null,
                 });
                 WriteJson(ctx, list);
                 break;
@@ -4057,6 +4098,67 @@ public sealed class ApiServer : IDisposable
         explicitMods = item.ExplicitMods.Select(m => new { modId = m.ModId, values = m.Values }).ToArray(),
     };
 
+    private static object FormatPersistentInventoryJson(PersistentInventorySnapshot pinv, bool includeOk) => new
+    {
+        ok = includeOk ? (bool?)true : null,
+        hasData = pinv.HasData,
+        bagWidth = pinv.BagWidth,
+        bagHeight = pinv.BagHeight,
+        occupiedBagCells = pinv.OccupiedBagCells,
+        totalBagCells = pinv.TotalBagCells,
+        freeBagCells = pinv.FreeBagCells,
+        bagFillRatio = pinv.BagFillRatio,
+        canFit2x2 = pinv.CanFitRect(2, 2),
+        canFit2x3 = pinv.CanFitRect(2, 3),
+        scrollsOfWisdom = pinv.CountScrollsOfWisdom(),
+        hasCursorItem = pinv.HasCursorItem,
+        cursorItem = pinv.CursorItem is { } cur ? FormatMemoryItemJson(cur) : null,
+        consumableQuestRewards = pinv.GetConsumableQuestRewards().Select(FormatMemoryItemJson).ToArray(),
+        backpackItems = pinv.BackpackItems.Select(FormatMemoryItemJson).ToArray(),
+        equippedItems = pinv.EquippedItems.ToDictionary(kv => kv.Key, kv => FormatMemoryItemJson(kv.Value)),
+        flaskItems = pinv.FlaskItems.Select(FormatMemoryItemJson).ToArray(),
+        equippedSkillGems = pinv.EquippedSkillGems.Select(FormatMemoryItemJson).ToArray(),
+    };
+
+    private static object FormatCharacterMemoryJson(CharacterMemorySnapshot cm, bool includeOk) => new
+    {
+        ok = includeOk ? (bool?)true : null,
+        hasData = cm.HasData,
+        name = cm.Name,
+        level = cm.Level,
+        strength = cm.Strength,
+        dexterity = cm.Dexterity,
+        intelligence = cm.Intelligence,
+        maxLife = cm.MaxLife,
+        maxMana = cm.MaxMana,
+        maxEnergyShield = cm.MaxEnergyShield,
+        maxSpirit = cm.MaxSpirit,
+        fireResistance = cm.FireResistance,
+        coldResistance = cm.ColdResistance,
+        lightningResistance = cm.LightningResistance,
+        chaosResistance = cm.ChaosResistance,
+        armourRating = cm.ArmourRating,
+        estimatedPhysReductionPct = cm.EstimatedPhysReductionPct,
+        evasionPct = cm.EvasionPct,
+        blockChancePct = cm.BlockChancePct,
+        isLifeFlaskActive = cm.IsLifeFlaskActive,
+        isManaFlaskActive = cm.IsManaFlaskActive,
+        hasDangerousAilment = cm.HasDangerousAilment,
+        questFlagBitsetBytes = cm.QuestFlagBitset.Length,
+        questFlagBits = cm.CompletedQuestFlagBitsCount,
+        waypointBitsetBytes = cm.WaypointBitset.Length,
+        waypointBits = cm.UnlockedWaypointBitsCount,
+        rawStatCount = cm.RawStats.Count,
+        activeBuffs = cm.ActiveBuffs.Select(b => new
+        {
+            name = b.Name,
+            maxTime = b.MaxTime,
+            timeLeft = b.TimeLeft,
+            charges = b.Charges,
+            isPermanent = b.IsPermanent,
+        }).ToArray(),
+    };
+
     private static object BuildCombatAutomationPayload(CombatStrategyProfile profile, int configVersion)
     {
         var auto = profile.Automation ?? new CombatAutomationPolicy();
@@ -4900,7 +5002,8 @@ public sealed record RadarState(
     int ExploredCount = 0,
     Poe2Live.NpcDialogInfo? NpcDialog = null,
     IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
-    PersistentInventorySnapshot? PersistentInventory = null)
+    PersistentInventorySnapshot? PersistentInventory = null,
+    CharacterMemorySnapshot? CharacterMemory = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

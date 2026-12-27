@@ -6,6 +6,7 @@ using System.Text.Json;
 using Vector2 = System.Numerics.Vector2;
 using POE2Radar.Core;
 using POE2Radar.Core.Agent;
+using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
@@ -1380,7 +1381,137 @@ internal static class ReactiveFrameworkTests
                 && !recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x1B),
                 "ClaimQuestReward must click the reward button instead of pressing Escape");
 
+            var charMem = new CharacterMemorySnapshot(
+                HasData: true,
+                Name: "哈狗大帅",
+                Level: 14,
+                Strength: 7,
+                Dexterity: 7,
+                Intelligence: 68,
+                MaxLife: 198,
+                MaxMana: 222,
+                MaxEnergyShield: 117,
+                MaxSpirit: 100,
+                FireResistance: 18,
+                ColdResistance: 19,
+                LightningResistance: 8,
+                ChaosResistance: 0,
+                ArmourRating: 52,
+                EstimatedPhysReductionPct: 26,
+                EvasionPct: 2,
+                BlockChancePct: 10,
+                ActiveBuffs:
+                [
+                    new MemoryBuffSnapshot("minion_reserve_buff", 0f, 0f, 1, true),
+                    new MemoryBuffSnapshot("flask_effect_life", 4f, 2.5f, 1, false),
+                    new MemoryBuffSnapshot("poison", 3f, 1.2f, 2, false),
+                ],
+                QuestFlagBitset: [0b0000_0101, 0b0000_0010],
+                WaypointBitset: [0b0000_1001],
+                RawStats: new Dictionary<int, int>
+                {
+                    [Poe2.KnownStatIds.CharacterLevel] = 14,
+                    [Poe2.KnownStatIds.Intelligence] = 68,
+                    [Poe2.KnownStatIds.MaxSpirit] = 100,
+                });
+
+            Assert(charMem.IsLifeFlaskActive && !charMem.IsManaFlaskActive && charMem.HasDangerousAilment,
+                "CharacterMemorySnapshot buff flags must detect life flask and poison ailment");
+            Assert(charMem.CountBuffsMatching("minion_reserve") == 1
+                && charMem.CompletedQuestFlagBitsCount == 3
+                && charMem.UnlockedWaypointBitsCount == 2
+                && charMem.HasQuestFlagBit(0) && charMem.HasQuestFlagBit(2) && charMem.HasQuestFlagBit(9) && !charMem.HasQuestFlagBit(1)
+                && charMem.HasWaypointBit(0) && charMem.HasWaypointBit(3) && !charMem.HasWaypointBit(2)
+                && charMem.GetStat(Poe2.KnownStatIds.MaxSpirit) == 100,
+                "CharacterMemorySnapshot bitset and stat helpers must match exact bit positions");
+
+            var flaskKernel = new ReactiveAgentKernel();
+            var flaskBb = new AgentBlackboard();
+            var activeFlaskFrame = PerceptionProjection.Project(
+                virtualMs: 5000, inGame: true, areaCode: "G1_5", areaHash: 0x8205u,
+                playerGrid: new Vector2(50f, 50f),
+                vitals: new Poe2Live.Vitals(95, 200, 100, 100, 0, 0),
+                entities: Array.Empty<Poe2Live.EntityDot>(),
+                characterMemory: charMem);
+            Assert(activeFlaskFrame.IsLifeFlaskActive && activeFlaskFrame.HasDangerousAilment,
+                "PerceptionProjection must surface CharacterMemory buff flags on AgentFrame");
+            var suppressedTick = flaskKernel.Step(activeFlaskFrame, LayeredCostmap.Build(activeFlaskFrame), flaskBb);
+            Assert(suppressedTick.Intent.Kind != AgentIntentKind.UseLifeFlask,
+                $"Active flask_effect_life buff at 47.5% HP must suppress redundant UseLifeFlask, got {suppressedTick.Intent.Kind}");
+
+            var panicFrame = activeFlaskFrame with { VirtualMs = 6500, HpPct = 30f };
+            var panicTick = flaskKernel.Step(panicFrame, LayeredCostmap.Build(panicFrame), flaskBb);
+            Assert(panicTick.Intent.Kind == AgentIntentKind.UseLifeFlask,
+                $"Emergency <=35% HP must still trigger UseLifeFlask even while buff is active, got {panicTick.Intent.Kind}");
+
+            var divineGroundItem = new MemoryItemSnapshot(
+                EntityAddress: 0x3333, ServerSlotId: 0, Col: 0, Row: 0, CellsW: 1, CellsH: 1,
+                Metadata: "Metadata/Items/Currency/CurrencyModValues",
+                DisplayName: "神聖石",
+                BaseId: "CurrencyModValues",
+                StackSize: 1, Rarity: MemoryItemRarity.Normal, IsIdentified: true,
+                ItemLevel: 14, RequiredLevel: 0, GemLevel: 0,
+                Flags: MemoryItemFlags.Currency,
+                ImplicitMods: Array.Empty<MemoryItemMod>(),
+                ExplicitMods: Array.Empty<MemoryItemMod>());
+            var groundWorldEntity = new Poe2Live.EntityDot(
+                991, 0x9910, new Vector2(54f, 50f), default,
+                Poe2Live.EntityCategory.Loot, "Metadata/MiscellaneousObjects/WorldItem",
+                0, 0, false, 0, Poe2Live.Rarity.NonMonster, false,
+                GroundItem: divineGroundItem);
+            var lootFrame = PerceptionProjection.Project(
+                virtualMs: 7000, inGame: true, areaCode: "G1_5", areaHash: 0x8205u,
+                playerGrid: new Vector2(50f, 50f),
+                vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                entities: [groundWorldEntity],
+                lootFilter: new AgentLootFilter(Enabled: true, Currency: false, Whitelist: ["神聖石"]));
+            Assert(lootFrame.LootItems.Count == 1
+                && lootFrame.LootItems[0].Label == "神聖石"
+                && lootFrame.LootItems[0].Metadata == "Metadata/Items/Currency/CurrencyModValues",
+                $"WorldItem.GroundItem must project real item display name & metadata for whitelist matching, got count={lootFrame.LootItems.Count}");
+
+            var blacklistedLootFrame = PerceptionProjection.Project(
+                virtualMs: 7100, inGame: true, areaCode: "G1_5", areaHash: 0x8205u,
+                playerGrid: new Vector2(50f, 50f),
+                vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                entities: [groundWorldEntity],
+                lootFilter: new AgentLootFilter(Enabled: true, Currency: true, Blacklist: ["CurrencyModValues"]));
+            Assert(blacklistedLootFrame.LootItems.Count == 0,
+                "WorldItem.GroundItem BaseId blacklist must filter out matching ground items");
+
             var hub = CombatConfigHub.CreateIsolated(dir);
+            var buildProfile = hub.Builds.ListProfiles().First();
+            var liveCharSnap = townVendorSnap with { PlayerLevel = 14, CharacterMemory = charMem };
+            var synthesizedChar = AutoProgressionPlugin.BuildCharacterState(buildProfile, imported: null, liveCharSnap);
+            Assert(synthesizedChar.DataSource == "live_memory"
+                && synthesizedChar.BaseAttributes.Intelligence == 68
+                && synthesizedChar.SpiritMax == 100
+                && synthesizedChar.Level == 14,
+                $"AutoProgressionPlugin.BuildCharacterState must hydrate live attributes & Spirit when imported is null, got int={synthesizedChar.BaseAttributes.Intelligence} spirit={synthesizedChar.SpiritMax}");
+
+            var importedChar = new CharacterState
+            {
+                Name = "OldName",
+                ProfileId = buildProfile.Id,
+                ClassName = buildProfile.ClassName,
+                Level = 10,
+                BaseAttributes = new AttributeSet(7, 7, 15),
+                SpiritMax = 0,
+                EquippedItems = new Dictionary<EquipmentSlot, EquipmentItem>
+                {
+                    [EquipmentSlot.MainHand] = new EquipmentItem
+                    {
+                        Name = "Test Sceptre",
+                        Slot = EquipmentSlot.MainHand,
+                        Stats = new StatBlock { Intelligence = 20, Spirit = 30 },
+                    }
+                },
+            };
+            var hydratedImported = AutoProgressionPlugin.BuildCharacterState(buildProfile, importedChar, liveCharSnap);
+            var hydratedComputed = StatCalculator.Compute(buildProfile, hydratedImported);
+            Assert(hydratedComputed.Attributes.Intelligence == 68 && hydratedComputed.SpiritMax == 100,
+                $"Hydrating imported CharacterState with live memory must not double-count gear stats, got int={hydratedComputed.Attributes.Intelligence} spirit={hydratedComputed.SpiritMax}");
+
             int port;
             using (var probe = new TcpListener(IPAddress.Loopback, 0))
             {
@@ -1391,7 +1522,14 @@ internal static class ReactiveFrameworkTests
             var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
             var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
             var autoRules = new AutoRuleEngine(Path.Combine(dir, "auto_rules.json"));
-            var stateWithInv = RadarState.Empty with { InGame = true, AreaCode = "G1_town", PersistentInventory = pinv };
+            var stateWithInv = RadarState.Empty with
+            {
+                InGame = true,
+                AreaCode = "G1_town",
+                Entities = [groundWorldEntity],
+                PersistentInventory = pinv,
+                CharacterMemory = charMem,
+            };
             using var api = new ApiServer(() => stateWithInv, watched, settings, pathing, autoRules, port: port, combatHub: hub);
             api.Start();
             using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
@@ -1404,6 +1542,27 @@ internal static class ReactiveFrameworkTests
                 && root.GetProperty("scrollsOfWisdom").GetInt32() == 5
                 && root.GetProperty("consumableQuestRewards").GetArrayLength() == 1,
                 $"GET /api/memory/inventory must expose live memory inventory summary, got {memJson}");
+
+            var charJson = http.GetStringAsync("/api/memory/character").GetAwaiter().GetResult();
+            using var charDoc = JsonDocument.Parse(charJson);
+            var charRoot = charDoc.RootElement;
+            Assert(charRoot.GetProperty("ok").GetBoolean()
+                && charRoot.GetProperty("hasData").GetBoolean()
+                && charRoot.GetProperty("intelligence").GetInt32() == 68
+                && charRoot.GetProperty("maxSpirit").GetInt32() == 100
+                && charRoot.GetProperty("isLifeFlaskActive").GetBoolean()
+                && charRoot.GetProperty("waypointBits").GetInt32() == 2,
+                $"GET /api/memory/character must expose live stats, buffs & bitsets, got {charJson}");
+
+            var snapJson = http.GetStringAsync("/api/memory/snapshot").GetAwaiter().GetResult();
+            using var snapDoc = JsonDocument.Parse(snapJson);
+            var snapRoot = snapDoc.RootElement;
+            Assert(snapRoot.GetProperty("ok").GetBoolean()
+                && snapRoot.GetProperty("character").GetProperty("maxSpirit").GetInt32() == 100
+                && snapRoot.GetProperty("inventory").GetProperty("occupiedBagCells").GetInt32() == 17
+                && snapRoot.GetProperty("groundItems").GetArrayLength() == 1
+                && snapRoot.GetProperty("groundItems")[0].GetProperty("item").GetProperty("displayName").GetString() == "神聖石",
+                $"GET /api/memory/snapshot must combine character, inventory, and groundItems, got {snapJson}");
         }
         finally
         {

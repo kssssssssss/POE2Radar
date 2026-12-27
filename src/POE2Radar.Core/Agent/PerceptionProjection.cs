@@ -130,7 +130,10 @@ public sealed record AgentFrame(
     bool HasUnspentPassivePoints = false,
     bool HasPersistentInventory = false,
     bool HasConsumableQuestReward = false,
-    bool HasCursorItem = false)
+    bool HasCursorItem = false,
+    bool IsLifeFlaskActive = false,
+    bool IsManaFlaskActive = false,
+    bool HasDangerousAilment = false)
 {
     public bool HasActiveBoss => Bosses.Count > 0;
     public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
@@ -264,7 +267,8 @@ public static class PerceptionProjection
         int windowHeight = 1080,
         IReadOnlyList<string>? preferredWeaponTypes = null,
         AgentLootFilter? lootFilter = null,
-        PersistentInventorySnapshot? persistentInventory = null)
+        PersistentInventorySnapshot? persistentInventory = null,
+        CharacterMemorySnapshot? characterMemory = null)
     {
         var safeArea = areaCode ?? "";
         var ui = ProjectTownUi(safeArea, inventoryUi, npcDialog, progressionUi, modalOverlay);
@@ -367,12 +371,16 @@ public static class PerceptionProjection
                 && !ui.IsTownArea
                 && dist <= 52f
                 && (e.Category == Poe2Live.EntityCategory.Loot
+                    || e.GroundItem is not null
                     || (e.Metadata ?? "").Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
                     || (e.Metadata ?? "").Contains("/Items/", StringComparison.OrdinalIgnoreCase)))
             {
-                var shortName = ExtractShortName(e.Metadata);
+                var itemMeta = !string.IsNullOrWhiteSpace(e.GroundItem?.Metadata) ? e.GroundItem!.Metadata : (e.Metadata ?? "");
+                var shortName = !string.IsNullOrWhiteSpace(e.GroundItem?.DisplayName)
+                    ? e.GroundItem!.DisplayName
+                    : ExtractShortName(itemMeta);
                 var key = $"ent:{e.Id}";
-                if (TryClassifyFilteredLoot(e.Metadata ?? "", shortName, in activeLootFilter, preferredWeaponTypes, out var cls)
+                if (TryClassifyFilteredLoot(itemMeta, shortName, in activeLootFilter, preferredWeaponTypes, out var cls, e.GroundItem)
                     && seenLootKeys.Add(key))
                 {
                     lootItems.Add(new ProjectedLoot(
@@ -383,7 +391,7 @@ public static class PerceptionProjection
                         Priority: cls.Priority,
                         Kind: cls.Kind,
                         Label: string.IsNullOrWhiteSpace(shortName) ? cls.CategoryZh : shortName,
-                        Metadata: e.Metadata ?? "",
+                        Metadata: itemMeta,
                         HasScreenPoint: false,
                         ScreenX: 0,
                         ScreenY: 0));
@@ -449,7 +457,10 @@ public static class PerceptionProjection
             HasUnspentPassivePoints: progressionUi is { UnspentPassivePoints: > 0 } or { HasUnspentPassiveIndicator: true },
             HasPersistentInventory: hasPersistentInv,
             HasConsumableQuestReward: hasConsumableReward,
-            HasCursorItem: hasCursorItem);
+            HasCursorItem: hasCursorItem,
+            IsLifeFlaskActive: characterMemory is { HasData: true, IsLifeFlaskActive: true },
+            IsManaFlaskActive: characterMemory is { HasData: true, IsManaFlaskActive: true },
+            HasDangerousAilment: characterMemory is { HasData: true, HasDangerousAilment: true });
     }
 
     private static bool TryFindInteractableLabelPoint(
@@ -506,17 +517,19 @@ public static class PerceptionProjection
         string? label,
         in AgentLootFilter filter,
         IReadOnlyList<string>? preferredWeaponTypes,
-        out ClassifiedLoot classified)
+        out ClassifiedLoot classified,
+        MemoryItemSnapshot? groundItem = null)
     {
         var meta = metadata ?? "";
         var text = label ?? "";
+        var baseId = groundItem?.BaseId ?? "";
         if (!filter.Enabled)
         {
             classified = new ClassifiedLoot(LootKind.Other, 0, false, "", text, meta);
             return false;
         }
 
-        if (MatchesCustomList(meta, text, filter.Blacklist))
+        if (MatchesCustomList(meta, text, baseId, filter.Blacklist))
         {
             classified = new ClassifiedLoot(LootKind.Other, 0, false, "", text, meta);
             return false;
@@ -532,7 +545,12 @@ public static class PerceptionProjection
             pickupFlasks: filter.Flasks,
             preferredWeaponTypes: preferredWeaponTypes);
 
-        if (MatchesCustomList(meta, text, filter.Whitelist))
+        if (groundItem is { IsQuestItem: true })
+            raw = raw with { Kind = LootKind.QuestItem, Priority = Math.Max(raw.Priority, 100), ShouldPickup = filter.QuestItems };
+        else if (groundItem is { Rarity: MemoryItemRarity.Unique } && raw.Kind == LootKind.Equipment && filter.Equipment)
+            raw = raw with { Priority = Math.Max(raw.Priority, 92), ShouldPickup = true };
+
+        if (MatchesCustomList(meta, text, baseId, filter.Whitelist))
         {
             classified = raw with { Priority = 99, ShouldPickup = true };
             return true;
@@ -548,7 +566,7 @@ public static class PerceptionProjection
         return raw.ShouldPickup;
     }
 
-    private static bool MatchesCustomList(string metadata, string label, IReadOnlyList<string>? patterns)
+    private static bool MatchesCustomList(string metadata, string label, string baseId, IReadOnlyList<string>? patterns)
     {
         if (patterns is null || patterns.Count == 0)
             return false;
@@ -559,7 +577,8 @@ public static class PerceptionProjection
                 continue;
             var trimmed = token.Trim();
             if (metadata.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
-                || label.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                || label.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(baseId) && baseId.Contains(trimmed, StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
