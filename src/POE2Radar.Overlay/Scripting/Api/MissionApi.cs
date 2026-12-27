@@ -2011,7 +2011,7 @@ public sealed class MissionApi
 
                 (int Sx, int Sy)? GetEquipSlotScreenCenter(EquipmentSlot slot)
                 {
-                    if (!equipSlots.TryGetValue(slot.ToString(), out var r))
+                    if (!TryResolveEquipmentSlotRect(equipSlots, slot, out var r))
                         return null;
                     var ex = snap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
                     var ey = snap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
@@ -2062,7 +2062,7 @@ public sealed class MissionApi
                 {
                     _ctx.CancellationToken.ThrowIfCancellationRequested();
                     var cand = entry.Parsed;
-                    if (cand is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
+                    if (cand is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask or Poe2ItemCategory.Charm, IsUnidentified: false, Slot: not null })
                         continue;
 
                     var slot = cand.Slot.Value;
@@ -2772,7 +2772,7 @@ public sealed class MissionApi
 
         (int Sx, int Sy)? GetEquipCenter(EquipmentSlot slot)
         {
-            if (equipSlots is null || !equipSlots.TryGetValue(slot.ToString(), out var r))
+            if (equipSlots is null || !TryResolveEquipmentSlotRect(equipSlots, slot, out var r))
                 return null;
             var ex = snap.WindowX + Math.Clamp((int)Math.Round((r.AbsX + r.Width * 0.5) * scale), 12, winW - 12);
             var ey = snap.WindowY + Math.Clamp((int)Math.Round((r.AbsY + r.Height * 0.5) * scale), 12, winH - 12);
@@ -2835,7 +2835,7 @@ public sealed class MissionApi
                 var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
                 var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
                 var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-                if (parsed is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask, IsUnidentified: false, Slot: not null })
+                if (parsed is not { Category: Poe2ItemCategory.Equipment or Poe2ItemCategory.Flask or Poe2ItemCategory.Charm, IsUnidentified: false, Slot: not null })
                     continue;
                 parsedShopCount++;
 
@@ -2851,7 +2851,7 @@ public sealed class MissionApi
                     candidates.Add((sSlot, sx, sy, parsed, buyDec));
             }
 
-            _ctx.Log($"[MISSION][SHOP] 扫描商店页 {tabIdx + 1}/{tabCount} ({maxScan}/{shopSlots.Count} 格，解析装备/药剂 {parsedShopCount} 件)，候选升级 {candidates.Count} 件 (金币={inv.Gold})");
+            _ctx.Log($"[MISSION][SHOP] 扫描商店页 {tabIdx + 1}/{tabCount} ({maxScan}/{shopSlots.Count} 格，解析装备/药剂/护符 {parsedShopCount} 件)，候选升级 {candidates.Count} 件 (金币={inv.Gold})");
             if (candidates.Count == 0)
                 continue;
 
@@ -3007,6 +3007,38 @@ public sealed class MissionApi
         }
 
         return bought;
+    }
+
+    private static bool TryResolveEquipmentSlotRect(
+        IReadOnlyDictionary<string, Poe2Live.EquipmentSlotRect> equipSlots,
+        EquipmentSlot slot,
+        out Poe2Live.EquipmentSlotRect rect)
+    {
+        if (equipSlots.TryGetValue(slot.ToString(), out rect))
+            return true;
+
+        if (slot == EquipmentSlot.Charm1
+            && equipSlots.TryGetValue("Belt", out var beltRect)
+            && equipSlots.TryGetValue("LifeFlask", out var lifeRect)
+            && equipSlots.TryGetValue("ManaFlask", out var manaRect))
+        {
+            var charmLeft = lifeRect.AbsX + lifeRect.Width;
+            var charmRight = manaRect.AbsX;
+            var charmTop = beltRect.AbsY + beltRect.Height;
+            var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
+            if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
+            {
+                var cw = MathF.Min(78f, (charmRight - charmLeft) * 0.45f);
+                var ch = MathF.Min(110f, charmBottom - charmTop);
+                var cx = (charmLeft + charmRight - cw) * 0.5f;
+                var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
+                rect = new Poe2Live.EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
+                return true;
+            }
+        }
+
+        rect = default;
+        return false;
     }
 
     private const string VendorRefreshLevelStateKey = "vendor_refresh_last_level";

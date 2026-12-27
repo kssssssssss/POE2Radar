@@ -12,6 +12,9 @@ public sealed class TargetVelocityTracker
 {
     private const int MaxSamplesPerEntity = 8;
     private readonly Dictionary<uint, Queue<(long TimeMs, NumVec2 Pos)>> _history = new();
+    private readonly Dictionary<uint, long> _firstSeenMs = new();
+    private readonly Dictionary<uint, NumVec2> _lastPos = new();
+    private readonly Dictionary<uint, float> _cumulativeMoved = new();
     private readonly Dictionary<uint, long> _lastReversalMs = new();
     private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
     private readonly HashSet<uint> _bossTargetedFeetEffects = new();
@@ -32,6 +35,13 @@ public sealed class TargetVelocityTracker
             _hasObserved = true;
         }
 
+        if (!_firstSeenMs.ContainsKey(id))
+        {
+            _firstSeenMs[id] = nowMs;
+            _lastPos[id] = pos;
+            _cumulativeMoved[id] = 0f;
+        }
+
         if (!_history.TryGetValue(id, out var q))
         {
             q = new Queue<(long, NumVec2)>(MaxSamplesPerEntity + 1);
@@ -46,6 +56,14 @@ public sealed class TargetVelocityTracker
                 return;
         }
 
+        if (_lastPos.TryGetValue(id, out var prevPos))
+        {
+            var step = NumVec2.Distance(prevPos, pos);
+            if (float.IsFinite(step))
+                _cumulativeMoved[id] = (_cumulativeMoved.TryGetValue(id, out var acc) ? acc : 0f) + step;
+        }
+        _lastPos[id] = pos;
+
         q.Enqueue((nowMs, pos));
         while (q.Count > MaxSamplesPerEntity)
             q.Dequeue();
@@ -59,6 +77,9 @@ public sealed class TargetVelocityTracker
     public void Clear()
     {
         _history.Clear();
+        _firstSeenMs.Clear();
+        _lastPos.Clear();
+        _cumulativeMoved.Clear();
         _lastReversalMs.Clear();
         _oscBounds.Clear();
         _bossTargetedFeetEffects.Clear();
@@ -70,26 +91,52 @@ public sealed class TargetVelocityTracker
     /// Tracks dynamic Boss-fight ground effects that spawn directly on top of the player's feet
     /// (e.g. Asinia's 1.95s Triple Ritual Circle, Lachlann/Geonor delayed ground telegraphs) so
     /// evasion keeps pushing the player past the full blast radius even as dist increases past 5.5 cells.
+    /// Rejects stale static arena props (> <paramref name="maxSpawnAgeMs"/> old when first stepped on, or > 4500ms total age).
     /// </summary>
-    public bool MarkOrCheckBossTargetedFeetEffect(uint entityId, float distToPlayer, float spawnDistThreshold = 5.5f)
+    public bool MarkOrCheckBossTargetedFeetEffect(
+        uint entityId,
+        float distToPlayer,
+        float spawnDistThreshold = 5.5f,
+        long maxSpawnAgeMs = 650)
     {
         if (entityId == 0)
             return distToPlayer <= spawnDistThreshold;
-        if (distToPlayer <= spawnDistThreshold)
+
+        var ageMs = GetTrackedAgeMs(entityId);
+        if (_bossTargetedFeetEffects.Contains(entityId))
+        {
+            if (ageMs > 4500)
+            {
+                _bossTargetedFeetEffects.Remove(entityId);
+                return false;
+            }
+            return true;
+        }
+
+        if (distToPlayer <= spawnDistThreshold && ageMs <= maxSpawnAgeMs)
         {
             _bossTargetedFeetEffects.Add(entityId);
             return true;
         }
-        return _bossTargetedFeetEffects.Contains(entityId);
+        return false;
     }
 
+    /// <summary>
+    /// Returns true elapsed milliseconds since <paramref name="entityId"/> was first observed
+    /// (never truncated by the 8-sample velocity sliding window).
+    /// </summary>
     public long GetTrackedAgeMs(uint entityId)
     {
-        if (!_hasObserved || !_history.TryGetValue(entityId, out var q) || q.Count < 2)
+        if (!_hasObserved || !_firstSeenMs.TryGetValue(entityId, out var firstMs))
             return 0;
-        var oldest = q.Peek().TimeMs;
-        return Math.Max(0, _latestObservedMs - oldest);
+        return Math.Max(0, _latestObservedMs - firstMs);
     }
+
+    /// <summary>
+    /// Returns cumulative grid cells moved since <paramref name="entityId"/> was first observed.
+    /// </summary>
+    public float GetMovedCells(uint entityId)
+        => _cumulativeMoved.TryGetValue(entityId, out var moved) ? moved : 0f;
 
     /// <summary>
     /// Returns the tracked causal velocity (cells/sec) for <paramref name="entityId"/> at the latest observed timestamp,

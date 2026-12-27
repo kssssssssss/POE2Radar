@@ -650,6 +650,7 @@ public sealed class BuildAdvisor
         EquipmentSlot.Belt => "腰带",
         EquipmentSlot.LifeFlask => "生命药瓶",
         EquipmentSlot.ManaFlask => "魔力药瓶",
+        EquipmentSlot.Charm1 => "护符 1",
         _ => slot.ToString()
     };
 

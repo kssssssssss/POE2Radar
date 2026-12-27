@@ -592,6 +592,7 @@ public static class RequirementChecker
         EquipmentSlot.Belt => ("Belt", "腰带"),
         EquipmentSlot.LifeFlask => ("Life Flask", "生命药瓶"),
         EquipmentSlot.ManaFlask => ("Mana Flask", "魔力药瓶"),
+        EquipmentSlot.Charm1 => ("Charm", "护符"),
         _ => (slot.ToString(), slot.ToString())
     };
 

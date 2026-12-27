@@ -1187,6 +1187,14 @@ public sealed class Poe2Live
         [1230]  = new SkillFrameProfile(StartupMs: 380f, ActiveMs: 320f, RecoveryMs: 400f, ShapeHint: "Cone", Range: 34f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
         [33625] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 340f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
         [34378] = new SkillFrameProfile(StartupMs: 400f, ActiveMs: 340f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 15f, HalfAngleDeg: 46f),
+        // Lachlann of Endless Lament (BitterGuyBoss, G1_7) — live-measured from inc_20261227_011229 & boss_probe_011227
+        // + PoE2DB act1_boss_moves.json (1785ms slams/melees, 1000..2000ms cold storms/surges).
+        [22210] = new SkillFrameProfile(StartupMs: 650f, ActiveMs: 750f, RecoveryMs: 420f, ShapeHint: "Cone", Range: 34f, WidthOrRadius: 16f, HalfAngleDeg: 52f),
+        [24333] = new SkillFrameProfile(StartupMs: 550f, ActiveMs: 800f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 16f, HalfAngleDeg: 50f),
+        [56035] = new SkillFrameProfile(StartupMs: 550f, ActiveMs: 700f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 42f, WidthOrRadius: 16f, HalfAngleDeg: 48f),
+        [58175] = new SkillFrameProfile(StartupMs: 650f, ActiveMs: 850f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 17f, HalfAngleDeg: 55f),
+        [20113] = new SkillFrameProfile(StartupMs: 500f, ActiveMs: 700f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 40f, WidthOrRadius: 16f, HalfAngleDeg: 48f),
+        [53925] = new SkillFrameProfile(StartupMs: 550f, ActiveMs: 750f, RecoveryMs: 450f, ShapeHint: "Cone", Range: 36f, WidthOrRadius: 16f, HalfAngleDeg: 50f),
     };
 
     /// <summary>
@@ -1198,16 +1206,17 @@ public sealed class Poe2Live
         if (skillId > 0 && KnownSkillFrameProfiles.TryGetValue(skillId, out var known))
             return known;
 
-        if (learnedTotalMs >= 600f && learnedTotalMs <= 3200f)
+        if (learnedTotalMs >= 600f && learnedTotalMs <= 4500f)
         {
-            var startup = Math.Clamp(learnedTotalMs * 0.30f, 260f, 480f);
-            var active = Math.Clamp(learnedTotalMs * 0.24f, 220f, 520f);
+            var startup = Math.Clamp(learnedTotalMs * 0.34f, 280f, 680f);
+            var active = Math.Clamp(learnedTotalMs * 0.40f, 260f, 950f);
             var recovery = MathF.Max(320f, learnedTotalMs - startup - active);
             return new SkillFrameProfile(startup, active, recovery);
         }
 
-        // Conservative default tightened from 450/300/450 -> 350/280/470 so fast ~1.1s Boss swings trigger early RollEscape.
-        return new SkillFrameProfile(StartupMs: 350f, ActiveMs: 280f, RecoveryMs: 470f);
+        // Conservative default keeps Startup tight (360ms) for early RollEscape while keeping Active wide enough
+        // (440ms -> 800ms total) so unmapped Boss slams don't prematurely enter fake Recovery at 630ms.
+        return new SkillFrameProfile(StartupMs: 360f, ActiveMs: 440f, RecoveryMs: 450f);
     }
 
     private EntityActionState? ReadActorAction(
@@ -1236,7 +1245,7 @@ public sealed class Poe2Live
         var state = DecodeActorActionState(stateBuf, ref track, nowUtc, isBossOrUnique, frameProfile);
 
         // Online EMA calibration when a genuine cast finishes (1 -> 0 falling edge on ActionFlagCastingBit)
-        if (wasCastingBefore && !track.WasCasting && prevSkillId > 0 && prevPeakMs is >= 600f and <= 3200f)
+        if (wasCastingBefore && !track.WasCasting && prevSkillId > 0 && prevPeakMs is >= 600f and <= 4500f)
         {
             _learnedSkillDurationMs[prevSkillId] = _learnedSkillDurationMs.TryGetValue(prevSkillId, out var existing)
                 ? existing * 0.65f + prevPeakMs * 0.35f
@@ -1316,9 +1325,13 @@ public sealed class Poe2Live
             if (elapsedMs > track.PeakElapsedMs)
                 track.PeakElapsedMs = elapsedMs;
 
+            var isUncalibratedLongCast = isBossOrUnique
+                && frameOverride is null
+                && !(skillId > 0 && KnownSkillFrameProfiles.ContainsKey(skillId))
+                && elapsedMs > startupMs + activeMs + recoveryMs;
             var phase = elapsedMs < startupMs
                 ? ActorActionPhase.Startup
-                : elapsedMs < startupMs + activeMs
+                : (elapsedMs < startupMs + activeMs || isUncalibratedLongCast)
                     ? ActorActionPhase.Active
                     : ActorActionPhase.Recovery;
 
@@ -1342,10 +1355,13 @@ public sealed class Poe2Live
         }
 
         // Casting flag (0x0080) is clear: transition into brief post-cast Recovery grace for Whiff Punish
+        // ONLY if the observed cast actually progressed through a real windup/swing (never emit fake
+        // Recovery at 630ms after a short 99-264ms step-in/multi-stage blip like Lachlann skill_58175/22210!).
         if (track.WasCasting)
         {
             track.WasCasting = false;
-            if (track.PeakElapsedMs >= 120f)
+            var minCompletedCastMs = MathF.Max(300f, MathF.Min(startupMs + activeMs * 0.5f, 750f));
+            if (track.PeakElapsedMs >= minCompletedCastMs)
             {
                 track.CastEndedUtc = nowUtc;
                 track.RecoveryWindowMs = PostCastRecoveryGraceMs;
@@ -3381,6 +3397,27 @@ public sealed class Poe2Live
                 }
                 if (sw >= 60f && sh >= 60f)
                     equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh, isSlotOccupied);
+            }
+
+            // Derive primary Charm slot (Charm1) directly below Belt and centered between LifeFlask & ManaFlask
+            // on PoE2's paper-doll layout when all three live-verified anchor slots are present.
+            if (!equipSlots.ContainsKey("Charm1")
+                && equipSlots.TryGetValue("Belt", out var beltRect)
+                && equipSlots.TryGetValue("LifeFlask", out var lifeRect)
+                && equipSlots.TryGetValue("ManaFlask", out var manaRect))
+            {
+                var charmLeft = lifeRect.AbsX + lifeRect.Width;
+                var charmRight = manaRect.AbsX;
+                var charmTop = beltRect.AbsY + beltRect.Height;
+                var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
+                if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
+                {
+                    var cw = MathF.Min(78f, (charmRight - charmLeft) * 0.45f);
+                    var ch = MathF.Min(110f, charmBottom - charmTop);
+                    var cx = (charmLeft + charmRight - cw) * 0.5f;
+                    var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
+                    equipSlots["Charm1"] = new EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
+                }
             }
 
             // [36.5.39] 12x5 backpack grid (936x390 on 1600p virtual canvas).

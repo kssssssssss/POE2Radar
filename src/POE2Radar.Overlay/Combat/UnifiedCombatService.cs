@@ -1332,7 +1332,7 @@ public sealed class UnifiedCombatService
             if (session.LastHitTrackingPlayerHp > 0 && playerHpCur <= session.LastHitTrackingPlayerHp - 3)
             {
                 var dmg = session.LastHitTrackingPlayerHp - playerHpCur;
-                var hitSource = AttributeUndodgedHitSource(snap.PlayerGrid, hazards, hostileMonsters, enclosedByBoneCage);
+                var hitSource = AttributeUndodgedHitSource(snap.PlayerGrid, hazards, hostileMonsters, enclosedByBoneCage, damageTaken: dmg, allEntities: snap.Entities);
                 session.RecordUndodgedHit(hitSource, dmg);
             }
             session.LastHitTrackingPlayerHp = playerHpCur;
@@ -2096,9 +2096,12 @@ public sealed class UnifiedCombatService
                 ? Math.Min(320, Math.Max(200, effRangePolicy.KiteCooldownMs))
                 : Math.Max(400, effRangePolicy.KiteCooldownMs));
         var kiteWalkHoldMs = criticallyCloseRanged ? 240 : (isMinionSummoner ? 185 : 130);
+        var whiffPunishSafeFloor = isRangedArchetype && primaryIsBossLike
+            ? MathF.Min(effMinRange * 0.85f, 20f)
+            : MathF.Min(effMinRange * 0.72f, 14f);
         var suppressKiteForWhiffPunish = bossInRecovery
             && hpPct >= effKiteHp
-            && primaryDist >= MathF.Min(effMinRange * 0.72f, 14f);
+            && primaryDist >= whiffPunishSafeFloor;
         // Deadband + Hysteresis: enter kite when primaryDist < effMinRange (or low HP & close < effMinRange + 2),
         // exit back to stable DPS Deadband once primaryDist >= effMinRange + 3.5 so the character holds ground and casts.
         var kiteEnterDist = hpPct < effKiteHp ? MathF.Min(effMinRange + 2.5f, 24f) : effMinRange;
@@ -2913,7 +2916,7 @@ public sealed class UnifiedCombatService
             lastBossHpPct = startBossHpPct;
             var hm = IsOfflineSimulator(runtime) || spec.OverrideBossProfile is not null
                 ? Math.Clamp(2.5f + bossStrat.HazardMarginBonus * 0.4f, 2.5f, 5.0f)
-                : Math.Clamp(1.8f + bossStrat.HazardMarginBonus * 0.16f, 1.8f, 2.8f);
+                : Math.Clamp(1.8f + bossStrat.HazardMarginBonus * 0.18f, 1.8f, 3.4f);
             spec = spec with { OverrideHazardMargin = spec.OverrideHazardMargin ?? hm };
             var activeProf = ResolveEffectiveProfile(session, out _, out _, out _);
             var isRangedLog = activeProf.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
@@ -3134,33 +3137,93 @@ public sealed class UnifiedCombatService
         return maxGap < 0.90f;
     }
 
-    private static string AttributeUndodgedHitSource(
+    internal static string AttributeUndodgedHitSource(
         NumVec2 playerGrid,
         IReadOnlyList<GroundHazard> hazards,
         IReadOnlyList<Poe2Live.EntityDot> hostileMonsters,
-        bool insideBoneCage)
+        bool insideBoneCage,
+        int damageTaken = 0,
+        IReadOnlyList<Poe2Live.EntityDot>? allEntities = null)
     {
         string? best = null;
         var bestScore = float.NegativeInfinity;
+        string? bestLowThreatPool = null;
+        var bestLowThreatScore = float.NegativeInfinity;
+        var isBurstHit = damageTaken >= 15;
 
         for (int i = 0; i < hazards.Count; i++)
         {
             var h = hazards[i];
             var clr = WorldModel.ComputeHazardClearance(playerGrid, h);
-            if (clr > 6.5f) continue;
-            var score = (6.5f - clr) * 2.5f + h.ThreatWeight * 4.0f;
+            var isVsge = !string.IsNullOrEmpty(h.Metadata)
+                && h.Metadata.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase);
+            var isHighThreatBossHazard = h.IsFromActorAction
+                || h.ThreatWeight >= 3.4f
+                || WorldModel.IsSurgeHazardMetadata(h.Metadata)
+                || WorldModel.IsChasingHazardMetadata(h.Metadata);
+            var maxClr = isHighThreatBossHazard ? 8.5f : 6.5f;
+            if (clr > maxClr) continue;
+
+            var label = string.IsNullOrWhiteSpace(h.ShortName) ? ExtractShortName(h.Metadata) : h.ShortName;
+            // Static VisibleServerGroundEffect chilled pools only tick -1..-4 HP degen; penalize them strongly
+            // against active Surges / ChasingDaemons / Boss Slams / BossEffects so burst damage isn't misattributed!
+            if (isVsge || h.ThreatWeight <= 1.2f)
+            {
+                var poolScore = (6.5f - clr) * 1.4f + h.ThreatWeight * 2.0f - (isBurstHit ? 18.0f : 6.0f);
+                if (poolScore > bestLowThreatScore)
+                {
+                    bestLowThreatScore = poolScore;
+                    bestLowThreatPool = label;
+                }
+                if (!isBurstHit && poolScore > bestScore)
+                {
+                    bestScore = poolScore;
+                    best = label;
+                }
+                continue;
+            }
+
+            var score = (maxClr - clr) * 2.5f + h.ThreatWeight * 5.0f;
+            if (WorldModel.IsSurgeHazardMetadata(h.Metadata) || WorldModel.IsChasingHazardMetadata(h.Metadata))
+                score += 6.0f;
+            if (h.IsFromActorAction)
+                score += 4.0f;
+
             if (score > bestScore)
             {
                 bestScore = score;
-                best = string.IsNullOrWhiteSpace(h.ShortName) ? ExtractShortName(h.Metadata) : h.ShortName;
+                best = label;
             }
+        }
+
+        // Check nearby Boss-hazard monsters (Surges/Ghosts/ChasingDaemons) directly if not already matched
+        if (best is null && allEntities is { Count: > 0 })
+        {
+            var bestHazMobDist = float.PositiveInfinity;
+            string? bestHazMob = null;
+            for (int i = 0; i < allEntities.Count; i++)
+            {
+                var e = allEntities[i];
+                if (!WorldModel.IsBossHazardMonster(e, out _, out _))
+                    continue;
+                var d = (e.Grid - playerGrid).Length();
+                if (d <= 16f && d < bestHazMobDist)
+                {
+                    bestHazMobDist = d;
+                    bestHazMob = ExtractShortName(e.Metadata);
+                }
+            }
+            if (bestHazMob is not null)
+                best = bestHazMob;
         }
 
         if (best is null)
         {
+            var mobScanDist = isBurstHit ? 26f : 18f;
             var nearestMob = hostileMonsters
-                .Where(m => !WorldModel.IsDestructibleWallMonster(m) && (m.Grid - playerGrid).Length() <= 18f)
-                .OrderBy(m => (m.Grid - playerGrid).Length())
+                .Where(m => !WorldModel.IsDestructibleWallMonster(m) && (m.Grid - playerGrid).Length() <= mobScanDist)
+                .OrderByDescending(m => (m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique) ? 1 : 0)
+                .ThenBy(m => (m.Grid - playerGrid).Length())
                 .FirstOrDefault();
             if (nearestMob.Id != 0)
             {
@@ -3170,7 +3233,7 @@ public sealed class UnifiedCombatService
             }
         }
 
-        best ??= "UntrackedEffect";
+        best ??= bestLowThreatPool ?? "UntrackedEffect";
         return insideBoneCage ? $"{best}[骨牢内]" : best;
     }
 
@@ -3814,14 +3877,33 @@ public sealed class UnifiedCombatService
                     session.LastSeenEnemyHp[e.Id] = 0;
                 }
             }
-            else if (e.Id != 0 && WorldModel.TryClassifyGroundHazard(e, out _, out _))
+            else if (e.Id != 0 && (WorldModel.TryClassifyGroundHazard(e, out _, out _) || WorldModel.IsDynamicGenericEffect(e)))
             {
                 session.Velocity.ObserveOne(vMs, e.Id, e.Grid);
             }
         }
     }
 
-    private static bool TryPickMostUrgentHazard(
+    private static float ResolveEffectiveTriggerMargin(GroundHazard h, float margin)
+    {
+        var isStaticCircle = !h.IsFromActorAction
+            && h.Shape == HazardShapeKind.Circle
+            && h.Velocity.LengthSquared() < 9f;
+        // Mature low-threat chilled/degen ground pools (ThreatWeight <= 1.2): tight 0.9f margin so we step off
+        // if standing inside without letting 45 arena pools trigger wall-to-wall panic dodges!
+        // Moderate static circles (ThreatWeight <= 2.2): cap margin at 2.0f.
+        // FireWake trails keep their calibrated 2.8f cap (4.2 + 2.8 = 7.0f total radius on Draven).
+        // High-threat lethal Boss slams / Surges / ChasingDaemons / BossEffects (ThreatWeight >= 3.4) get full margin!
+        if (isStaticCircle && h.ThreatWeight <= 1.2f)
+            return MathF.Min(margin, 0.9f);
+        if (isStaticCircle && h.ThreatWeight <= 2.2f)
+            return MathF.Min(margin, 2.0f);
+        if (isStaticCircle && !string.IsNullOrEmpty(h.ShortName) && h.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase))
+            return MathF.Min(margin, 2.8f);
+        return margin;
+    }
+
+    internal static bool TryPickMostUrgentHazard(
         IReadOnlyList<GroundHazard> hazards,
         NumVec2 playerGrid,
         float margin,
@@ -3837,14 +3919,7 @@ public sealed class UnifiedCombatService
         {
             var h = hazards[i];
             var clearance = WorldModel.ComputeHazardClearance(playerGrid, h);
-            // Low-threat stationary non-action ground circles (e.g. ServerEffect / lingering waves, ThreatWeight <= 2.2):
-            // cap trigger margin at 2.2 cells so standing 2.5..5.0 cells safely outside never fires exit=0ms walk_escape,
-            // while high-threat lethal slams/explosions/spikes (ThreatWeight >= 3.0) retain full effHazardMargin!
-            var isLowThreatStaticCircle = !h.IsFromActorAction
-                && h.Shape == HazardShapeKind.Circle
-                && h.Velocity.LengthSquared() < 9f
-                && h.ThreatWeight <= 2.2f;
-            var effMargin = isLowThreatStaticCircle ? MathF.Min(margin, 2.2f) : margin;
+            var effMargin = ResolveEffectiveTriggerMargin(h, margin);
             if (clearance > effMargin)
                 continue;
 
@@ -4159,7 +4234,8 @@ public sealed class UnifiedCombatService
             var h = synth[i];
             if (ignoreHazardId != 0 && h.EntityId == ignoreHazardId)
                 continue;
-            if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= hazardMargin)
+            var effMargin = ResolveEffectiveTriggerMargin(h, hazardMargin);
+            if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= effMargin)
                 return true;
         }
         return false;

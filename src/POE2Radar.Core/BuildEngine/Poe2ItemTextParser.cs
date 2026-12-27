@@ -200,6 +200,19 @@ public static partial class Poe2ItemTextParser
                 FlaskHasInstantRecovery: fInstant);
         }
 
+        if (category == Poe2ItemCategory.Charm && slot == EquipmentSlot.Charm1)
+        {
+            var (cReqLv, cModCount) = ParseCharmDetails(sections);
+            return new ParsedPoe2Item(
+                normalized, name, baseType, itemClass, rarity, category, slot,
+                isUnidentified, isScrollOfWisdom, isProtected, Equipment: null,
+                IsPermanentStatConsumable: isPermanentStatConsumable,
+                CraftOrbKind: SafeCraftOrbKind.None,
+                IsHighValueProtectedCurrency: false,
+                ModLineCount: cModCount,
+                FlaskRequiredLevel: cReqLv);
+        }
+
         if (category != Poe2ItemCategory.Equipment || slot is null)
         {
             return new ParsedPoe2Item(
@@ -608,6 +621,126 @@ public static partial class Poe2ItemTextParser
             delta);
     }
 
+    private static (int RequiredLevel, int ModCount) ParseCharmDetails(List<string[]> sections)
+    {
+        int reqLevel = 1;
+        int modCount = 0;
+        for (int sIdx = 1; sIdx < sections.Count; sIdx++)
+        {
+            var sec = sections[sIdx];
+            if (sec.Length == 0 || sec.Any(IsUnidentifiedLine)) continue;
+            var isReqSection = sec[0].StartsWith("Requirements", StringComparison.OrdinalIgnoreCase)
+                || sec[0].StartsWith("需求", StringComparison.Ordinal);
+
+            foreach (var rawLine in sec)
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+                if (isReqSection)
+                {
+                    if (TryReadPrefixedValue(line, ["Level:", "等級:", "等級：", "等级:", "等级："], out var lvStr)
+                        && TryReadFirstNumber(lvStr, out var lvVal))
+                        reqLevel = Math.Max(reqLevel, (int)Math.Round(lvVal));
+                    else if (ContainsAny(line, ["Level", "等級", "等级"])
+                        && TryReadNumberAfter(line, ["Level", "等級", "等级"], out var rlv0))
+                        reqLevel = Math.Max(reqLevel, (int)Math.Round(rlv0));
+                    continue;
+                }
+                if ((line.StartsWith("Requires ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("需求", StringComparison.Ordinal))
+                    && ContainsAny(line, ["Level", "等級", "等级"])
+                    && TryReadNumberAfter(line, ["Level", "等級", "等级"], out var rlv))
+                {
+                    reqLevel = Math.Max(reqLevel, (int)Math.Round(rlv));
+                    continue;
+                }
+                if (line.StartsWith("Item Level:", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("物品等級", StringComparison.Ordinal)
+                    || line.StartsWith("物品等级", StringComparison.Ordinal)
+                    || line.StartsWith("Lasts ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("持續 ", StringComparison.Ordinal)
+                    || line.StartsWith("持续 ", StringComparison.Ordinal)
+                    || line.StartsWith("Consumes ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("消耗 ", StringComparison.Ordinal)
+                    || line.StartsWith("Currently has ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("目前有 ", StringComparison.Ordinal)
+                    || line.StartsWith("Used when ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("當你", StringComparison.Ordinal)
+                    || line.StartsWith("当你", StringComparison.Ordinal)
+                    || line.StartsWith("Automatically used", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (ContainsAny(line, ["%", "+", "increased", "reduced", "more", "Guard", "Charge", "Duration", "增加", "減少", "减少", "充能", "持續", "持续", "抗性", "護盾", "护盾"]))
+                    modCount++;
+            }
+        }
+        return (reqLevel, modCount);
+    }
+
+    private static double ScoreCharm(ParsedPoe2Item? charm)
+    {
+        if (charm is null) return 0.0;
+        var combined = $"{charm.Name} {charm.BaseType} {charm.RawText}";
+        double score = 50.0;
+
+        // Prioritize campaign Boss-killer defensive Charms: Freeze immunity & Cold/Fire/Lightning/Chaos Resistance
+        if (ContainsAny(combined, ["Thawing", "解凍", "解冻", "Frozen", "冰凍", "冰冻"]))
+            score = Math.Max(score, 100.0);
+        else if (ContainsAny(combined, ["Sapphire", "藍寶石", "蓝宝石", "藍玉", "蓝玉", "Cold Resistance", "冰冷抗性", "冰抗"]))
+            score = Math.Max(score, 94.0);
+        else if (ContainsAny(combined, ["Ruby", "紅玉", "红玉", "紅寶石", "红宝石", "Fire Resistance", "火焰抗性", "火抗"]))
+            score = Math.Max(score, 86.0);
+        else if (ContainsAny(combined, ["Topaz", "黃玉", "黄玉", "Lightning Resistance", "閃電抗性", "闪电抗性"]))
+            score = Math.Max(score, 82.0);
+        else if (ContainsAny(combined, ["Amethyst", "紫晶", "Chaos Resistance", "混沌抗性"]))
+            score = Math.Max(score, 80.0);
+        else if (ContainsAny(combined, ["Stone", "堅石", "坚石", "Staunching", "止血", "Antidote", "解毒", "Grounding", "避雷", "Dousing", "滅火", "灭火", "Silver", "白銀", "白银", "Golden", "黃金", "黄金"]))
+            score = Math.Max(score, 72.0);
+
+        if (string.Equals(charm.Rarity, "Unique", StringComparison.OrdinalIgnoreCase))
+            score += 45.0;
+        else if (string.Equals(charm.Rarity, "Magic", StringComparison.OrdinalIgnoreCase))
+            score += 16.0 + Math.Min(24.0, charm.ModLineCount * 6.0);
+
+        return score;
+    }
+
+    private static TownGearUpgradeDecision EvaluateCharmUpgrade(
+        CharacterState baseCharacter,
+        ParsedPoe2Item candidate,
+        ParsedPoe2Item? equipped)
+    {
+        var slot = candidate.Slot ?? EquipmentSlot.Charm1;
+        var charLevel = Math.Max(1, baseCharacter.Level);
+        if (candidate.FlaskRequiredLevel > charLevel)
+        {
+            return new TownGearUpgradeDecision(false, slot, SwapVerdict.BlockedByRequirements,
+                $"护符需求等级 {candidate.FlaskRequiredLevel} 高于当前角色等级 {charLevel}",
+                $"Charm requires Lv {candidate.FlaskRequiredLevel} > current Lv {charLevel}");
+        }
+
+        var candScore = ScoreCharm(candidate);
+        var curScore = ScoreCharm(equipped);
+        var delta = candScore - curScore;
+
+        if (equipped is null || delta >= 12.0)
+        {
+            return new TownGearUpgradeDecision(true, slot, SwapVerdict.Upgrade,
+                equipped is null
+                    ? $"补齐空护符槽: {candidate.Name} (评分 {candScore:F0})"
+                    : $"护符评分 {curScore:F0}->{candScore:F0} (+{delta:F0})",
+                equipped is null
+                    ? $"Fill empty charm slot: {candidate.Name} (score {candScore:F0})"
+                    : $"Charm score {curScore:F0}->{candScore:F0} (+{delta:F0})",
+                delta);
+        }
+
+        return new TownGearUpgradeDecision(false, slot, SwapVerdict.Downgrade,
+            $"护符未优于当前已装备护符 ({candScore:F0} vs {curScore:F0})",
+            $"Charm not an upgrade ({candScore:F0} vs {curScore:F0})",
+            delta);
+    }
+
     private static (Poe2GemKind Kind, int GemLevel, int ReqStr, int ReqDex, int ReqInt) ClassifyGem(
         Poe2ItemCategory category,
         string itemClass,
@@ -821,6 +954,23 @@ public static partial class Poe2ItemTextParser
                     HasPremiumAffix: shopItem.Slot == EquipmentSlot.LifeFlask && flaskDec.ScoreDelta >= 40.0);
             }
             return new VendorPurchaseDecision(false, shopItem.Slot.Value, 0, flaskDec.ReasonZh, flaskDec.ReasonEn);
+        }
+
+        if (shopItem.Category == Poe2ItemCategory.Charm && !shopItem.IsUnidentified && shopItem.Slot == EquipmentSlot.Charm1)
+        {
+            if (playerGold < 40 || (shopPriceGold.HasValue && shopPriceGold.Value > playerGold))
+                return new VendorPurchaseDecision(false, EquipmentSlot.Charm1, 0, "金币不足", "Insufficient gold");
+            var charmDec = DecideUpgrade(profile, baseCharacter, shopItem, equippedPrimary);
+            var worthBuying = charmDec.ShouldEquip && (equippedPrimary is null || charmDec.ScoreDelta >= 15.0);
+            if (worthBuying)
+            {
+                var pScore = 55.0 + charmDec.ScoreDelta + (equippedPrimary is null ? 30.0 : 0.0);
+                return new VendorPurchaseDecision(true, EquipmentSlot.Charm1, pScore,
+                    $"商店护符升级 [Charm1] ({charmDec.ReasonZh}): {shopItem.Name}",
+                    $"Vendor charm upgrade [Charm1] ({charmDec.ReasonEn}): {shopItem.Name}",
+                    HasPremiumAffix: charmDec.ScoreDelta >= 80.0);
+            }
+            return new VendorPurchaseDecision(false, EquipmentSlot.Charm1, 0, charmDec.ReasonZh, charmDec.ReasonEn);
         }
 
         if (shopItem.Category != Poe2ItemCategory.Equipment || shopItem.IsUnidentified || shopItem.Equipment is null || shopItem.Slot is null)
@@ -1091,6 +1241,12 @@ public static partial class Poe2ItemTextParser
             return EvaluateFlaskUpgrade(baseCharacter, candidate, equippedPrimary);
         }
 
+        if (candidate.Category == Poe2ItemCategory.Charm && !candidate.IsUnidentified
+            && candidate.Slot == EquipmentSlot.Charm1)
+        {
+            return EvaluateCharmUpgrade(baseCharacter, candidate, equippedPrimary);
+        }
+
         if (candidate.Category != Poe2ItemCategory.Equipment || candidate.IsUnidentified || candidate.Equipment is null || candidate.Slot is null)
         {
             return new TownGearUpgradeDecision(false, candidate.Slot ?? EquipmentSlot.MainHand, SwapVerdict.Downgrade,
@@ -1338,10 +1494,10 @@ public static partial class Poe2ItemTextParser
             var isWeaponTalisman = ContainsAny(rawText, ["Physical Damage:", "物理傷害:", "物理伤害:", "Attacks per Second:", "每秒攻擊次數:", "每秒攻击次数:"]);
             return isWeaponTalisman
                 ? (Poe2ItemCategory.Equipment, EquipmentSlot.MainHand, "TalismanWeapon", true)
-                : (Poe2ItemCategory.Charm, null, "Charm", false);
+                : (Poe2ItemCategory.Charm, EquipmentSlot.Charm1, "Charm", false);
         }
         if (ContainsAny(itemClass, ["Charm", "護符", "护符"]))
-            return (Poe2ItemCategory.Charm, null, "Charm", false);
+            return (Poe2ItemCategory.Charm, EquipmentSlot.Charm1, "Charm", false);
         if (ContainsAny(itemClass, ["Life Flask", "生命藥劑", "生命药剂"]))
             return (Poe2ItemCategory.Flask, EquipmentSlot.LifeFlask, "LifeFlask", false);
         if (ContainsAny(itemClass, ["Mana Flask", "魔力藥劑", "魔力药剂"]))
