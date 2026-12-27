@@ -2125,6 +2125,13 @@ public sealed class MissionApi
                 {
                     if (equippedCache.TryGetValue(slot, out var cached))
                         return cached;
+                    if (hasMemInv
+                        && slot is not (EquipmentSlot.LifeFlask or EquipmentSlot.ManaFlask or EquipmentSlot.Charm1)
+                        && !pinv!.EquippedItems.ContainsKey(slot.ToString()))
+                    {
+                        equippedCache[slot] = null;
+                        return null;
+                    }
                     var pt = GetEquipSlotScreenCenter(slot);
                     if (pt is null)
                     {
@@ -2245,6 +2252,34 @@ public sealed class MissionApi
                     var preInvSnap = _ctx.Snap().InventoryUi;
                     var preEquipItems = preInvSnap?.Items.Count ?? 0;
                     var preEquipOcc = preInvSnap?.OccupiedCells ?? 0;
+
+                    if (hasMemInv && _ctx.Snap().PersistentInventory?.FindBackpackItemAt(entry.Slot.Col, entry.Slot.Row) is { } memBagEquip)
+                    {
+                        var uiOps = _ctx.CreateUiOps();
+                        var opRes = uiOps.EquipItemFromBag(
+                            memBagEquip.Col,
+                            memBagEquip.Row,
+                            decision.TargetSlot.ToString(),
+                            allowOffHandSlide: slideSceptreToEmptyOffHand,
+                            keepInventoryOpen: true);
+                        if (opRes.Ok)
+                        {
+                            equippedCount++;
+                            equippedCache[decision.TargetSlot] = cand;
+                            var afterBagMem = _ctx.Snap().PersistentInventory?.FindBackpackItemAt(memBagEquip.Col, memBagEquip.Row);
+                            entry.Parsed = afterBagMem is not null ? BuildParsedFromMemory(afterBagMem) : null;
+                            entry.IsNowEmpty = afterBagMem is null;
+                            _ctx.Log($"[MISSION][EQUIP] 升级换装 [{decision.TargetSlot}]: 换上 \"{cand.Name}\" (原 \"{oldName}\", 内存闭环 {opRes.ElapsedMs}ms) | {decision.ReasonZh}");
+                        }
+                        else
+                        {
+                            entry.KeepForStash = true;
+                            _ctx.Log($"[MISSION][EQUIP] 暂不满足穿戴条件 ({opRes.Code})，保留提升装 \"{cand.Name}\" [{decision.TargetSlot}] 存入仓库（绝不出售）");
+                        }
+                        if (_ctx.Snap().PersistentInventory?.HasCursorItem == true)
+                            break;
+                        continue;
+                    }
 
                     // 3-click atomic safe swap: pick up bag item -> verify cursor lifted item -> click equip slot ->
                     // slide displaced MainHand Sceptre into empty OffHand (if applicable) OR drop old item into original bag cell.
@@ -3610,7 +3645,26 @@ public sealed class MissionApi
         var result = new List<BagGemCandidate>();
         var snap = _ctx.Snap();
         var inv = snap.InventoryUi;
-        if (inv is null || !inv.IsInventoryOpen || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+        if (inv is null || !inv.IsInventoryOpen || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            return result;
+
+        if (snap.PersistentInventory is { HasData: true } pinv)
+        {
+            var memGems = pinv.GetBackpackGems();
+            for (int i = 0; i < memGems.Count; i++)
+            {
+                var g = memGems[i];
+                if (!POE2Radar.Overlay.Runtime.MemoryVerifiedUiOps.TryBagCellToScreenPixel(
+                        snap, g.Col, g.Row, g.CellsW, g.CellsH, out var gx, out var gy))
+                    continue;
+                var parsed = BuildParsedFromMemory(g);
+                if (parsed.GemKind != Poe2GemKind.None)
+                    result.Add(new BagGemCandidate(g.Row * pinv.BagWidth + g.Col, gx, gy, parsed));
+            }
+            return result;
+        }
+
+        if (inv.Items.Count == 0)
             return result;
 
         var ch = inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600f;
@@ -3640,6 +3694,9 @@ public sealed class MissionApi
         ref int skillsEquipped,
         ref int supportsSocketed)
     {
+        if (_ctx.Snap().PersistentInventory is { HasData: true, HasBackpackGem: false })
+            return;
+
         var openedInv = false;
         var openedSkills = false;
         try
@@ -3690,6 +3747,18 @@ public sealed class MissionApi
             {
                 _ctx.CancellationToken.ThrowIfCancellationRequested();
                 if (!bagByIdx.TryGetValue(step.BagIndex, out var bg)) continue;
+                if (_ctx.Snap().PersistentInventory is { HasData: true } cutPinv)
+                {
+                    int cutCol = step.BagIndex % Math.Max(1, cutPinv.BagWidth);
+                    int cutRow = step.BagIndex / Math.Max(1, cutPinv.BagWidth);
+                    var res = _ctx.CreateUiOps().EngraveUncutGemFromBag(cutCol, cutRow, step.TargetNameEn, keepInventoryOpen: true);
+                    if (res.Ok)
+                    {
+                        gemsEngraved++;
+                        _ctx.Log($"[MISSION][GEM-CUT] 铭刻成功: \"{step.TargetNameEn}\" ({res.ElapsedMs}ms)");
+                    }
+                    continue;
+                }
                 if (!_ctx.EnsureInputReady($"mission.engrave({step.TargetGemId})", needsMouse: true, allowModalOverlay: true))
                     break;
 
@@ -3911,6 +3980,20 @@ public sealed class MissionApi
             {
                 _ctx.CancellationToken.ThrowIfCancellationRequested();
                 if (!bagByIdx.TryGetValue(eq.BagIndex, out var bg)) continue;
+                if (_ctx.Snap().PersistentInventory is { HasData: true } eqPinv)
+                {
+                    int eqCol = eq.BagIndex % Math.Max(1, eqPinv.BagWidth);
+                    int eqRow = eq.BagIndex / Math.Max(1, eqPinv.BagWidth);
+                    var res = _ctx.CreateUiOps().EquipSkillGemFromBag(eqCol, eqRow, keepPanelsOpen: true);
+                    if (res.Ok)
+                    {
+                        skillsEquipped++;
+                        _lastSpiritExhaustedKey = "";
+                        bagByIdx.Remove(eq.BagIndex);
+                        _ctx.Log($"[MISSION][GEM-EQUIP] 已装备技能宝石 \"{eq.GemName}\" ({res.ElapsedMs}ms)");
+                    }
+                    continue;
+                }
                 if (!_ctx.EnsureInputReady($"mission.equip_gem({eq.GemName})", needsMouse: true, allowModalOverlay: true))
                     break;
 
@@ -4001,6 +4084,19 @@ public sealed class MissionApi
             {
                 _ctx.CancellationToken.ThrowIfCancellationRequested();
                 if (!bagByIdx.TryGetValue(spStep.BagIndex, out var bg)) continue;
+                if (_ctx.Snap().PersistentInventory is { HasData: true } spPinv)
+                {
+                    int spCol = spStep.BagIndex % Math.Max(1, spPinv.BagWidth);
+                    int spRow = spStep.BagIndex / Math.Max(1, spPinv.BagWidth);
+                    var res = _ctx.CreateUiOps().SocketSupportGemFromBag(spCol, spRow, spStep.TargetRowIndex.ToString(), keepPanelsOpen: true);
+                    if (res.Ok)
+                    {
+                        supportsSocketed++;
+                        bagByIdx.Remove(spStep.BagIndex);
+                        _ctx.Log($"[MISSION][SUPPORT] 已嵌入辅助宝石 \"{spStep.SupportName}\" -> \"{spStep.TargetSkillTitle}\" ({res.ElapsedMs}ms)");
+                    }
+                    continue;
+                }
                 if (!_ctx.EnsureInputReady($"mission.socket_support({spStep.SupportName})", needsMouse: true, allowModalOverlay: true))
                     break;
 
@@ -4315,7 +4411,8 @@ public sealed class MissionApi
                 || string.Equals(s.KeyName, "W", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s.KeyName, "E", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(s.KeyName, "R", StringComparison.OrdinalIgnoreCase)));
-        if (!_ctx.DryRun && (skillsPanel is null || skillsPanel.Rows.Count == 0) && hasFreeActiveSlot)
+        var hasActorSkills = snap.CharacterMemory is { HasData: true, ActorSkills.Count: > 0 };
+        if (!_ctx.DryRun && !hasActorSkills && (skillsPanel is null || skillsPanel.Rows.Count == 0) && hasFreeActiveSlot)
         {
             if (TapUiKey(SkillsKeyVk, 50, "mission.prepareCombat.peek_skills_for_bind"))
             {
@@ -4336,97 +4433,23 @@ public sealed class MissionApi
             return 0;
 
         int bound = 0;
+        var uiOps = _ctx.CreateUiOps();
         foreach (var step in plan)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             if (string.Equals(step.TargetKey, "LMB", StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!_ctx.EnsureInputReady($"mission.bind_skill({step.TargetKey}={step.DesiredSkillName})", needsMouse: true, allowModalOverlay: true))
-                break;
-
-            snap = _ctx.Snap();
-            var sb = snap.ProgressionUi?.SkillBar;
-            if (sb is { IsPickerOpen: true })
-            {
-                TapUiKey(EscapeVk, 35, "mission.bind_skill.close_stale_picker");
-                var waitCloseStale = _ctx.Clock.UtcNow.AddMilliseconds(450);
-                while (_ctx.Clock.UtcNow < waitCloseStale && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
-                    _ctx.Sleep(55);
-                _ctx.Sleep(90);
-                snap = _ctx.Snap();
-                sb = snap.ProgressionUi?.SkillBar;
-            }
-            var curSlot = sb?.Slots.FirstOrDefault(s => string.Equals(s.KeyName, step.TargetKey, StringComparison.OrdinalIgnoreCase));
-            if (curSlot is null || curSlot.IsBound || !curSlot.Rect.IsValid)
-                continue;
-
-            var (sx, sy) = CanvasRectToScreenPixel(snap, curSlot.Rect, sb!.CanvasHeight);
             _ctx.Log($"[MISSION][SKILLBAR] {step.ReasonZh}");
-            _ctx.EffectiveInput.MouseMove(sx, sy);
-            _ctx.Sleep(35);
-            _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 45, _ctx.CancellationToken);
-
-            // Wait for skills_list picker popup to open
-            var waitPicker = _ctx.Clock.UtcNow.AddMilliseconds(800);
-            while (_ctx.Clock.UtcNow < waitPicker && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen != true)
-                _ctx.Sleep(65);
-
-            var pickerSnap = _ctx.Snap();
-            var pickerBar = pickerSnap.ProgressionUi?.SkillBar;
-            if (pickerBar is not { IsPickerOpen: true })
+            var query = !string.IsNullOrWhiteSpace(step.DesiredSkillId) ? step.DesiredSkillId : step.DesiredSkillName;
+            var res = uiOps.SwapSkillBarSlot(step.TargetKey, query, allowReplace: false, fallbackAnyUnbound: step.FallbackAnyUnboundGemSkill);
+            if (res.Ok)
             {
-                _ctx.Log($"[MISSION][SKILLBAR] 点击 {step.TargetKey} 槽位后技能选择面板未弹出，跳过");
-                continue;
+                bound++;
+                _ctx.Log($"[MISSION][SKILLBAR] {res.Detail} ({res.ElapsedMs}ms)");
             }
-
-            var tile = CombatPrepPlanner.MatchPickerTile(pickerBar.PickerTiles, step);
-            if (tile is not null)
+            else if (string.Equals(res.Code, "input_not_ready", StringComparison.Ordinal))
             {
-                var (tx, ty) = CanvasRectToScreenPixel(pickerSnap, tile.Rect, pickerBar.CanvasHeight);
-                _ctx.EffectiveInput.MouseMove(tx, ty);
-                _ctx.Sleep(35);
-                _ctx.EffectiveInput.MouseClick(tx, ty, MouseButton.Left, 45, _ctx.CancellationToken);
-
-                var waitBound = _ctx.Clock.UtcNow.AddMilliseconds(650);
-                var confirmed = false;
-                while (_ctx.Clock.UtcNow < waitBound)
-                {
-                    _ctx.Sleep(65);
-                    var afterSlot = _ctx.Snap().ProgressionUi?.SkillBar?.Slots
-                        .FirstOrDefault(s => string.Equals(s.KeyName, step.TargetKey, StringComparison.OrdinalIgnoreCase));
-                    if (afterSlot is { IsBound: true })
-                    {
-                        confirmed = true;
-                        bound++;
-                        _ctx.Log($"[MISSION][SKILLBAR] 已将 {step.DesiredSkillName} ({SkillAliasCatalog.ExtractIconStem(afterSlot.IconPath)}) 绑定至 {step.TargetKey}");
-                        break;
-                    }
-                }
-                // Wait for PoE2 to finish closing skills_list before clicking the next skill-bar slot
-                var waitPickerClosed = _ctx.Clock.UtcNow.AddMilliseconds(500);
-                while (_ctx.Clock.UtcNow < waitPickerClosed && _ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
-                    _ctx.Sleep(55);
-                if (_ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
-                {
-                    TapUiKey(EscapeVk, 35, "mission.bind_skill.close_picker_post");
-                    _ctx.Sleep(120);
-                }
-                else if (confirmed)
-                {
-                    _ctx.Sleep(130);
-                }
-            }
-            else
-            {
-                // Close picker cleanly by clicking the slot again or pressing Esc
-                _ctx.Log($"[MISSION][SKILLBAR] 技能选择列表中未找到 {step.DesiredSkillName}，关闭弹窗");
-                _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
-                _ctx.Sleep(140);
-                if (_ctx.Snap().ProgressionUi?.SkillBar?.IsPickerOpen == true)
-                {
-                    TapUiKey(EscapeVk, 35, "mission.bind_skill.close_picker_esc");
-                    _ctx.Sleep(140);
-                }
+                break;
             }
         }
 

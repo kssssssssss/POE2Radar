@@ -7,6 +7,7 @@ using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Native;
+using POE2Radar.Overlay.Runtime;
 
 namespace POE2Radar.Overlay.Scripting;
 
@@ -498,6 +499,18 @@ internal sealed class ScriptHostContext
         => after is not { IsOpen: true }
            || !string.Equals(after.SignatureKey, sig, StringComparison.Ordinal);
 
+    public MemoryVerifiedUiOps CreateUiOps(Action? onSkillBarChanged = null)
+        => new(
+            Runtime,
+            Arbiter,
+            Clock,
+            CancellationToken,
+            log: Log,
+            dryRun: DryRun,
+            isLiveNativeInput: IsLiveNativeInput,
+            ensureInputReady: EnsureInputReady,
+            onSkillBarChanged: onSkillBarChanged);
+
     /// <summary>
     /// Safely parks an item accidentally held on the mouse cursor back into the largest fitting free rectangle
     /// of the 12x5 backpack grid, verified closed-loop via OccupiedCells / Items.Count growth. Never destroys items.
@@ -508,6 +521,22 @@ internal sealed class ScriptHostContext
     {
         if (DryRun || _inCursorParkRecovery)
             return false;
+
+        var preSnap = Snap();
+        if (preSnap.PersistentInventory is { HasData: true } prePinv)
+        {
+            if (!prePinv.HasCursorItem)
+                return false;
+            _inCursorParkRecovery = true;
+            try
+            {
+                return CreateUiOps().TryParkCursorToFreeCell(keepInventoryOpen: keepInventoryOpen);
+            }
+            finally
+            {
+                _inCursorParkRecovery = false;
+            }
+        }
 
         var now = Clock.UtcNow;
         if (caller.StartsWith("modal:", StringComparison.Ordinal)

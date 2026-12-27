@@ -50,6 +50,8 @@ public sealed class ApiServer : IDisposable
     private readonly Func<InputExecutionOptions, object>? _updateInputOptions;
     private readonly Func<object>? _getProgressionPluginStatus;
     private readonly Func<bool, object>? _setProgressionPluginEnabled;
+    private readonly Func<ScriptGameSnapshot>? _getScriptSnapshot;
+    private readonly Func<string, Dictionary<string, JsonElement>, UiOpResult>? _executeUiOp;
     private readonly AgentDebugRepairService? _postmortemRepair;
     private readonly FlightRecorderService? _flightRecorder;
     private readonly int _port;
@@ -102,7 +104,9 @@ public sealed class ApiServer : IDisposable
         Func<object>? getProgressionPluginStatus = null,
         Func<bool, object>? setProgressionPluginEnabled = null,
         AgentDebugRepairService? postmortemRepair = null,
-        FlightRecorderService? flightRecorder = null)
+        FlightRecorderService? flightRecorder = null,
+        Func<ScriptGameSnapshot>? getScriptSnapshot = null,
+        Func<string, Dictionary<string, JsonElement>, UiOpResult>? executeUiOp = null)
     {
         _state = state;
         _watched = watched;
@@ -116,6 +120,8 @@ public sealed class ApiServer : IDisposable
         _updateInputOptions = updateInputOptions;
         _getProgressionPluginStatus = getProgressionPluginStatus;
         _setProgressionPluginEnabled = setProgressionPluginEnabled;
+        _getScriptSnapshot = getScriptSnapshot;
+        _executeUiOp = executeUiOp;
         _postmortemRepair = postmortemRepair;
         _flightRecorder = flightRecorder
             ?? (postmortemRepair is not null
@@ -445,6 +451,65 @@ public sealed class ApiServer : IDisposable
                     inventory = FormatPersistentInventoryJson(pinv, includeOk: false),
                     quests = s.Quests ?? Array.Empty<Poe2Live.QuestEntry>(),
                     groundItems,
+                });
+                break;
+            }
+
+            case "/api/ops/state":
+            {
+                if (_getScriptSnapshot is not null)
+                {
+                    WriteBuildJson(ctx, MemoryVerifiedUiOps.BuildOpsState(_getScriptSnapshot()));
+                }
+                else
+                {
+                    var fallbackSnap = new ScriptGameSnapshot(
+                        s.InGame, false, s.AreaCode, s.AreaLevel, s.AreaHash, s.MapVisible,
+                        s.Player, default, s.CharName, s.CharLevel, null, s.Entities, s.Landmarks,
+                        null, s.ExploredCount, static (_, _) => false, null, 0, 0, 0, 0,
+                        PersistentInventory: s.PersistentInventory,
+                        CharacterMemory: s.CharacterMemory);
+                    WriteBuildJson(ctx, MemoryVerifiedUiOps.BuildOpsState(fallbackSnap));
+                }
+                break;
+            }
+
+            case "/api/ops/equip-item":
+            case "/api/ops/swap-skill":
+            case "/api/ops/equip-gem":
+            case "/api/ops/socket-support":
+            case "/api/ops/engrave-gem":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    break;
+                }
+                if (_executeUiOp is null)
+                {
+                    WriteJson(ctx, new { ok = false, code = "ops_unavailable", detail = "Live UI ops handler not attached" }, 503);
+                    break;
+                }
+                var rawBody = ReadBody(ctx);
+                Dictionary<string, JsonElement>? payload = null;
+                if (!string.IsNullOrWhiteSpace(rawBody))
+                {
+                    try { payload = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(rawBody, BuildJson); }
+                    catch (JsonException)
+                    {
+                        WriteJson(ctx, new { ok = false, code = "invalid_json", detail = "Invalid JSON payload" }, 400);
+                        break;
+                    }
+                }
+                var opName = path["/api/ops/".Length..];
+                var res = _executeUiOp(opName, payload ?? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase));
+                WriteBuildJson(ctx, new
+                {
+                    ok = res.Ok,
+                    code = res.Code,
+                    detail = res.Detail,
+                    elapsedMs = res.ElapsedMs,
+                    data = res.Data,
                 });
                 break;
             }

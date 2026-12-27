@@ -1727,6 +1727,16 @@ internal static class ReactiveFrameworkTests
                 dryRun: true, disableAutoFlask: true, CancellationToken.None);
             Assert(edTick.Handled && string.Equals(edTick.Trace.ChosenKey, "W", StringComparison.OrdinalIgnoreCase),
                 $"Active Contagion debuff on Boss must skip redundant Contagion(Q) & locked Cold Snap(E) and cast Essence Drain(W), got kind={edTick.Kind} key={edTick.Trace.ChosenKey} reason={edTick.Trace.ChosenReason}");
+
+            var opsStateJson = http.GetStringAsync("/api/ops/state").GetAwaiter().GetResult();
+            using var opsDoc = JsonDocument.Parse(opsStateJson);
+            var opsRoot = opsDoc.RootElement;
+            Assert(opsRoot.GetProperty("ok").GetBoolean()
+                && opsRoot.GetProperty("hasPersistentInventory").GetBoolean()
+                && opsRoot.GetProperty("actorSkills").GetArrayLength() == 3,
+                $"GET /api/ops/state must expose live memory ops snapshot, got {opsStateJson}");
+
+            TestMemoryVerifiedUiOpsTransactions(vClock);
         }
         finally
         {
@@ -1734,21 +1744,284 @@ internal static class ReactiveFrameworkTests
         }
     }
 
+    private static void TestMemoryVerifiedUiOpsTransactions(VirtualClock vClock)
+    {
+        var newHelm = new MemoryItemSnapshot(
+            0x5101, 1, 2, 0, 2, 2, "Metadata/Items/Armours/Helmets/HelmetInt2", "靈魂頭冠", "HelmetInt2",
+            1, MemoryItemRarity.Rare, true, 14, 10, 0, MemoryItemFlags.Armour,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+        var oldHelm = new MemoryItemSnapshot(
+            0x5100, 2, 0, 0, 2, 2, "Metadata/Items/Armours/Helmets/HelmetInt1", "舊頭盔", "HelmetInt1",
+            1, MemoryItemRarity.Magic, true, 8, 6, 0, MemoryItemFlags.Armour,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+        var rejectedChest = new MemoryItemSnapshot(
+            0x5102, 3, 4, 0, 2, 3, "Metadata/Items/Armours/BodyArmours/BodyStr9", "高需求胸甲", "BodyStr9",
+            1, MemoryItemRarity.Rare, true, 50, 50, 0, MemoryItemFlags.Armour,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+        var cutSkillGem = new MemoryItemSnapshot(
+            0x5201, 4, 0, 1, 1, 1, "Metadata/Items/Gems/SkillGemContagion", "瘟疫", "SkillGemContagion",
+            1, MemoryItemRarity.Normal, true, 1, 1, 3, MemoryItemFlags.SkillGem,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+        var cutSupportGem = new MemoryItemSnapshot(
+            0x5202, 5, 1, 1, 1, 1, "Metadata/Items/Gems/SupportGemSwiftAffliction", "極速苦痛", "SupportGemSwiftAffliction",
+            1, MemoryItemRarity.Normal, true, 1, 1, 1, MemoryItemFlags.SkillGem,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+        var uncutSkillGem = new MemoryItemSnapshot(
+            0x5203, 6, 7, 0, 1, 1, "Metadata/Items/Gems/SkillGemUncut", "未切割的技能寶石", "SkillGemUncut",
+            1, MemoryItemRarity.Normal, true, 5, 1, 5, MemoryItemFlags.SkillGem,
+            Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>());
+
+        Assert(newHelm.InferredEquipmentSlot == "Helm"
+            && rejectedChest.InferredEquipmentSlot == "BodyArmour"
+            && uncutSkillGem.IsUncutSkillGem
+            && cutSupportGem.IsCutGem && cutSupportGem.IsSupportGem,
+            "MemoryItemSnapshot gem and equipment-slot classifiers must match metadata paths");
+
+        var bagItems = new List<MemoryItemSnapshot> { newHelm, rejectedChest, cutSkillGem, cutSupportGem, uncutSkillGem };
+        var equippedMap = new Dictionary<string, MemoryItemSnapshot>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Helm"] = oldHelm,
+        };
+        var equippedGems = new List<MemoryItemSnapshot>();
+        MemoryItemSnapshot? cursorItem = null;
+        bool invOpen = false;
+        bool skillsOpen = false;
+        bool gemCutOpen = false;
+        bool gemCardSelected = false;
+        bool pickerOpen = false;
+        bool supportSocketOccupied = false;
+        string qIcon = "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds";
+
+        var equipRects = new Dictionary<string, Poe2Live.EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Helm"] = new("Helm", 2100f, 220f, 156f, 156f, true),
+            ["BodyArmour"] = new("BodyArmour", 2100f, 410f, 156f, 234f, false),
+        };
+
+        ScriptGameSnapshot BuildSnap()
+        {
+            var occ = new bool[60];
+            int occCount = 0;
+            foreach (var it in bagItems)
+            {
+                for (int dc = 0; dc < it.CellsW; dc++)
+                {
+                    for (int dr = 0; dr < it.CellsH; dr++)
+                    {
+                        int idx = (it.Row + dr) * 12 + (it.Col + dc);
+                        if (idx >= 0 && idx < 60 && !occ[idx]) { occ[idx] = true; occCount++; }
+                    }
+                }
+            }
+            var pinv = new PersistentInventorySnapshot(
+                true, 12, 5, occCount, 60, occ,
+                bagItems.ToArray(),
+                new Dictionary<string, MemoryItemSnapshot>(equippedMap, StringComparer.OrdinalIgnoreCase),
+                Array.Empty<MemoryItemSnapshot>(),
+                cursorItem,
+                equippedGems.ToArray());
+            var invUi = new Poe2Live.InventoryUiInfo(
+                invOpen, false, 1000, 1800f, 800f, 960f, 400f,
+                Array.Empty<Poe2Live.InventorySlotItem>(), occCount, 60, 1600f,
+                EquipmentSlots: equipRects,
+                HasCursorItem: cursorItem is not null,
+                CursorItemCellsW: cursorItem?.CellsW ?? 0,
+                CursorItemCellsH: cursorItem?.CellsH ?? 0);
+            var skillsPanel = new Poe2Live.SkillsPanelUiInfo(
+                skillsOpen, 40, 100, 1, 5, 1, 5, 2, 10,
+                Rows:
+                [
+                    new Poe2Live.SkillPanelRowInfo(
+                        0, "瘟疫", 3, "", false, false, 0, null, null,
+                        new Poe2Live.UiRect(160f, 360f, 70f, 70f),
+                        [new Poe2Live.SupportSocketUiInfo(0, new Poe2Live.UiRect(260f, 360f, 56f, 56f), supportSocketOccupied)])
+                ],
+                EmptySkillGemSlots: [new Poe2Live.UiRect(160f, 500f, 70f, 70f)],
+                CanvasHeight: 1600f);
+            var skillBar = new Poe2Live.SkillBarUiInfo(
+                Slots:
+                [
+                    new Poe2Live.SkillBarSlotInfo(0, "LMB", new Poe2Live.UiRect(1800f, 1460f, 64f, 64f), "", false),
+                    new Poe2Live.SkillBarSlotInfo(1, "MMB", new Poe2Live.UiRect(1870f, 1460f, 64f, 64f), "", false),
+                    new Poe2Live.SkillBarSlotInfo(2, "RMB", new Poe2Live.UiRect(1940f, 1460f, 64f, 64f), "", false),
+                    new Poe2Live.SkillBarSlotInfo(3, "Q", new Poe2Live.UiRect(2020f, 1460f, 64f, 64f), qIcon, true),
+                ],
+                IsPickerOpen: pickerOpen,
+                PickerTiles: pickerOpen
+                    ? [new Poe2Live.SkillPickerTileInfo("Skills", new Poe2Live.UiRect(2020f, 1200f, 64f, 64f), "Art/2DArt/SkillIcons/EssenceDrain.dds", false)]
+                    : Array.Empty<Poe2Live.SkillPickerTileInfo>(),
+                CanvasHeight: 1600f);
+            var gemCut = new Poe2Live.GemCuttingUiInfo(
+                gemCutOpen, 57, "Skill",
+                new Poe2Live.UiRect(200f, 160f, 300f, 44f),
+                null, null,
+                gemCardSelected ? new Poe2Live.UiRect(400f, 920f, 180f, 56f) : null,
+                gemCutOpen ? [new Poe2Live.GemCutCardInfo(3, "精華吸取", new Poe2Live.UiRect(320f, 420f, 260f, 100f), gemCardSelected, false)] : Array.Empty<Poe2Live.GemCutCardInfo>(),
+                1600f);
+            var progUi = new Poe2Live.ProgressionUiInfo(
+                false, false, 0, 0, skillsOpen, gemCutOpen,
+                CanvasHeight: 1600f, SkillsPanel: skillsPanel, SkillBar: skillBar, GemCutting: gemCut);
+            return new ScriptGameSnapshot(
+                true, true, "G1_town", 14, 0x8200u, false, new Vector2(50f, 50f), default,
+                "哈狗大帅", 14, new Poe2Live.Vitals(200, 200, 200, 200, 0, 0),
+                Array.Empty<Poe2Live.EntityDot>(), Array.Empty<Poe2Live.Landmark>(),
+                null, 0, static (_, _) => false, null, 0, 0, 2844, 1600,
+                ProgressionUi: progUi, InventoryUi: invUi, PersistentInventory: pinv);
+        }
+
+        var simInput = new TestRecordingInput();
+        var simRt = new MockClipboardRuntime(simInput, vClock);
+        simRt.CurrentSnapshot = BuildSnap();
+
+        bool InRect(int x, int y, float rx, float ry, float rw, float rh)
+            => x >= rx - 6 && x <= rx + rw + 6 && y >= ry - 6 && y <= ry + rh + 6;
+
+        simInput.OnTap = vk =>
+        {
+            if (vk == 0x49) invOpen = !invOpen;
+            else if (vk == 0x47) skillsOpen = !skillsOpen;
+            else if (vk == 0x1B) { invOpen = false; skillsOpen = false; gemCutOpen = false; pickerOpen = false; }
+            simRt.CurrentSnapshot = BuildSnap();
+        };
+
+        simInput.OnClick = (btn, x, y) =>
+        {
+            if (btn == MouseButton.Right && invOpen && x >= 1800 && x <= 2760 && y >= 800 && y <= 1200)
+            {
+                int c = Math.Clamp((x - 1800) / 80, 0, 11);
+                int r = Math.Clamp((y - 800) / 80, 0, 4);
+                var hit = bagItems.FirstOrDefault(it => c >= it.Col && c < it.Col + it.CellsW && r >= it.Row && r < it.Row + it.CellsH);
+                if (hit is not null && hit.IsUncutGem)
+                {
+                    gemCutOpen = true;
+                    gemCardSelected = false;
+                }
+                else if (hit is not null && hit.IsCutGem && !hit.IsSupportGem)
+                {
+                    bagItems.Remove(hit);
+                    equippedGems.Add(hit);
+                }
+            }
+            else if (btn == MouseButton.Left)
+            {
+                if (gemCutOpen)
+                {
+                    if (gemCardSelected && InRect(x, y, 400f, 920f, 180f, 56f))
+                    {
+                        bagItems.RemoveAll(it => it.EntityAddress == uncutSkillGem.EntityAddress);
+                        bagItems.Add(uncutSkillGem with
+                        {
+                            EntityAddress = 0x5299,
+                            Metadata = "Metadata/Items/Gems/SkillGemEssenceDrain",
+                            DisplayName = "精華吸取",
+                        });
+                        gemCutOpen = false;
+                        gemCardSelected = false;
+                    }
+                    else if (InRect(x, y, 320f, 420f, 260f, 100f))
+                    {
+                        gemCardSelected = true;
+                    }
+                }
+                else if (pickerOpen && InRect(x, y, 2020f, 1200f, 64f, 64f))
+                {
+                    qIcon = "Art/2DArt/SkillIcons/EssenceDrain.dds";
+                    pickerOpen = false;
+                }
+                else if (!invOpen && !skillsOpen && InRect(x, y, 2020f, 1460f, 64f, 64f))
+                {
+                    pickerOpen = !pickerOpen;
+                }
+                else if (skillsOpen && cursorItem is not null && InRect(x, y, 260f, 360f, 56f, 56f))
+                {
+                    supportSocketOccupied = true;
+                    cursorItem = null;
+                }
+                else if (invOpen && InRect(x, y, 2100f, 220f, 156f, 156f) && cursorItem is not null)
+                {
+                    var prev = equippedMap["Helm"];
+                    equippedMap["Helm"] = cursorItem;
+                    cursorItem = prev;
+                }
+                else if (invOpen && InRect(x, y, 2100f, 410f, 156f, 234f) && cursorItem is not null)
+                {
+                }
+                else if (invOpen && x >= 1800 && x <= 2760 && y >= 800 && y <= 1200)
+                {
+                    int c = Math.Clamp((x - 1800) / 80, 0, 11);
+                    int r = Math.Clamp((y - 800) / 80, 0, 4);
+                    if (cursorItem is null)
+                    {
+                        var hit = bagItems.FirstOrDefault(it => c >= it.Col && c < it.Col + it.CellsW && r >= it.Row && r < it.Row + it.CellsH);
+                        if (hit is not null) { bagItems.Remove(hit); cursorItem = hit; }
+                    }
+                    else
+                    {
+                        bagItems.Add(cursorItem with { Col = c, Row = r });
+                        cursorItem = null;
+                    }
+                }
+            }
+            simRt.CurrentSnapshot = BuildSnap();
+        };
+
+        var simArbiter = new InputArbiter(simInput, vClock);
+        var ops = new MemoryVerifiedUiOps(simRt, simArbiter, vClock, CancellationToken.None, dryRun: true);
+
+        simInput.Clear();
+        var eqRes = ops.EquipItemByName("靈魂頭冠");
+        Assert(eqRes.Ok && equippedMap["Helm"].EntityAddress == newHelm.EntityAddress && cursorItem is null,
+            $"EquipItemByName must swap helm and auto-park displaced helm with 0 Ctrl+C, got {eqRes.Code}: {eqRes.Detail}");
+        Assert(!simInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x43), "EquipItemByName must execute 0 Ctrl+C taps");
+
+        var rejRes = ops.EquipItemByName("高需求胸甲");
+        Assert(!rejRes.Ok && rejRes.Code == "equip_rejected_rolled_back" && cursorItem is null
+            && bagItems.Any(it => it.EntityAddress == rejectedChest.EntityAddress),
+            $"Rejected equip must atomically roll back item to backpack, got {rejRes.Code}");
+
+        var swapRes = ops.SwapSkillBarSlot("Q", "EssenceDrainPlayer", allowReplace: true);
+        Assert(swapRes.Ok && qIcon.Contains("EssenceDrain", StringComparison.OrdinalIgnoreCase) && !pickerOpen,
+            $"SwapSkillBarSlot must replace already-bound Q slot with EssenceDrain, got {swapRes.Code}: {swapRes.Detail}");
+
+        var gemEqRes = ops.EquipSkillGemByName("瘟疫");
+        Assert(gemEqRes.Ok && equippedGems.Any(g => g.EntityAddress == cutSkillGem.EntityAddress),
+            $"EquipSkillGemByName must socket cut skill gem via memory diff with 0 Ctrl+C, got {gemEqRes.Code}");
+
+        var supRes = ops.SocketSupportGemByName("極速苦痛", "Contagion");
+        Assert(supRes.Ok && supportSocketOccupied && cursorItem is null,
+            $"SocketSupportGemByName must resolve target row by alias and socket support gem, got {supRes.Code}: {supRes.Detail}");
+
+        var cutRes = ops.EngraveGemByName("Essence Drain");
+        Assert(cutRes.Ok && bagItems.Any(it => it.EntityAddress == 0x5299 && !it.IsUncutGem),
+            $"EngraveGemByName must engrave uncut gem and verify mutation in PersistentInventory with 0 Ctrl+C, got {cutRes.Code}: {cutRes.Detail}");
+        Assert(!simInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x43),
+            "All 4 MemoryVerifiedUiOps workflows must complete with ZERO Ctrl+C clipboard sweeps");
+    }
+
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);
 
     private sealed class TestRecordingInput : IScriptInput
     {
         public List<RecordedTestInputAction> Actions { get; } = new();
+        public Action<ushort>? OnTap { get; set; }
+        public Action<MouseButton, int, int>? OnClick { get; set; }
 
         public void Clear() => Actions.Clear();
         public void KeyDown(ushort vk) => Actions.Add(new("keydown", Vk: vk));
         public void KeyUp(ushort vk) => Actions.Add(new("keyup", Vk: vk));
-        public void Tap(ushort vk, int holdMs, CancellationToken ct) => Actions.Add(new("tap", Vk: vk));
+        public void Tap(ushort vk, int holdMs, CancellationToken ct)
+        {
+            Actions.Add(new("tap", Vk: vk));
+            OnTap?.Invoke(vk);
+        }
         public void MouseMove(int screenX, int screenY) => Actions.Add(new("move", X: screenX, Y: screenY));
         public void MouseDown(MouseButton button) => Actions.Add(new("mousedown", Button: button));
         public void MouseUp(MouseButton button) => Actions.Add(new("mouseup", Button: button));
         public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct)
-            => Actions.Add(new("click", Button: button, X: screenX, Y: screenY));
+        {
+            Actions.Add(new("click", Button: button, X: screenX, Y: screenY));
+            OnClick?.Invoke(button, screenX, screenY);
+        }
         public void ReleaseAll() => Actions.Add(new("release"));
     }
 

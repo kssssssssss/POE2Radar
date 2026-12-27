@@ -41,6 +41,7 @@ public sealed class RadarApp : IDisposable
     private readonly SwappableScriptInput _inputRouter;
     private readonly InputArbiter _inputArbiter;
     private readonly ScriptEngine _scripts;
+    private readonly IScriptRuntime _scriptRuntime;
     private readonly DeathRecoveryPlugin _deathRecovery;
     private readonly HazardDodgePlugin _hazardDodge;
     private readonly AutoProgressionPlugin _autoProgression;
@@ -261,6 +262,7 @@ public sealed class RadarApp : IDisposable
             _ownsAutoLogin = true;
         }
         var scriptRuntime = new RadarScriptRuntime(this);
+        _scriptRuntime = scriptRuntime;
         _scripts = new ScriptEngine(
             scriptRuntime,
             scriptStorage,
@@ -321,7 +323,9 @@ public sealed class RadarApp : IDisposable
             getProgressionPluginStatus: GetAutoProgressionPluginStatus,
             setProgressionPluginEnabled: SetAutoProgressionPluginEnabled,
             postmortemRepair: _postmortemRepair,
-            flightRecorder: _flightRecorder);
+            flightRecorder: _flightRecorder,
+            getScriptSnapshot: () => _scriptSnapshot,
+            executeUiOp: ExecuteHttpUiOp);
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
 
@@ -1286,6 +1290,71 @@ public sealed class RadarApp : IDisposable
             MinionsActivelyAttacking: activelyAttacking,
             CorpsesNearby: corpsesNearby,
             Units: units);
+    }
+
+    private UiOpResult ExecuteHttpUiOp(string opName, Dictionary<string, System.Text.Json.JsonElement> payload)
+    {
+        static string ReadStr(Dictionary<string, System.Text.Json.JsonElement> d, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return el.GetString() ?? "";
+            }
+            return "";
+        }
+
+        static int ReadInt(Dictionary<string, System.Text.Json.JsonElement> d, int fallback, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.Number && el.TryGetInt32(out var v))
+                    return v;
+            }
+            return fallback;
+        }
+
+        static bool ReadBool(Dictionary<string, System.Text.Json.JsonElement> d, bool fallback, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var el) && el.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+                    return el.GetBoolean();
+            }
+            return fallback;
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ops = new MemoryVerifiedUiOps(
+            _scriptRuntime,
+            _inputArbiter,
+            POE2Radar.Core.Time.SystemClock.Instance,
+            cts.Token,
+            log: msg => Console.WriteLine(msg),
+            dryRun: false,
+            isLiveNativeInput: true,
+            onSkillBarChanged: () => SyncLiveSkillBarToCombatHub(_scriptSnapshot.ProgressionUi?.SkillBar, Math.Max(1, _charLevel)));
+
+        return opName.ToLowerInvariant() switch
+        {
+            "equip-item" => !string.IsNullOrWhiteSpace(ReadStr(payload, "item", "itemQuery", "name"))
+                ? ops.EquipItemByName(ReadStr(payload, "item", "itemQuery", "name"), ReadStr(payload, "slot", "targetSlot"), ReadBool(payload, false, "allowOffHandSlide"))
+                : ops.EquipItemFromBag(ReadInt(payload, -1, "col"), ReadInt(payload, -1, "row"), ReadStr(payload, "slot", "targetSlot"), ReadBool(payload, false, "allowOffHandSlide")),
+            "swap-skill" => ops.SwapSkillBarSlot(
+                ReadStr(payload, "key", "keyName"),
+                ReadStr(payload, "skill", "skillQuery", "name"),
+                ReadBool(payload, true, "allowReplace")),
+            "equip-gem" => !string.IsNullOrWhiteSpace(ReadStr(payload, "gem", "gemQuery", "name"))
+                ? ops.EquipSkillGemByName(ReadStr(payload, "gem", "gemQuery", "name"), ReadInt(payload, -1, "replaceRowIndex"))
+                : ops.EquipSkillGemFromBag(ReadInt(payload, -1, "col"), ReadInt(payload, -1, "row"), ReadInt(payload, -1, "replaceRowIndex")),
+            "socket-support" => !string.IsNullOrWhiteSpace(ReadStr(payload, "support", "supportQuery", "name"))
+                ? ops.SocketSupportGemByName(ReadStr(payload, "support", "supportQuery", "name"), ReadStr(payload, "targetSkill", "target", "row"))
+                : ops.SocketSupportGemFromBag(ReadInt(payload, -1, "col"), ReadInt(payload, -1, "row"), ReadStr(payload, "targetSkill", "target", "row")),
+            "engrave-gem" => ReadInt(payload, -1, "col") >= 0 && ReadInt(payload, -1, "row") >= 0
+                ? ops.EngraveUncutGemFromBag(ReadInt(payload, -1, "col"), ReadInt(payload, -1, "row"), ReadStr(payload, "targetGem", "skill", "name"))
+                : ops.EngraveGemByName(ReadStr(payload, "targetGem", "skill", "name"), ReadStr(payload, "uncutKind", "kind")),
+            _ => new UiOpResult(false, "unknown_op", $"Unknown UI operation \"{opName}\"", 0),
+        };
     }
 
     public void Dispose()

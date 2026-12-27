@@ -286,6 +286,45 @@ public sealed class UiApi
 
         return new { ok = false, reason = "resurrect_button_not_found", button = (ScriptUiOption?)null };
     }
+
+    public object opsState()
+        => POE2Radar.Overlay.Runtime.MemoryVerifiedUiOps.BuildOpsState(_ctx.Snap());
+
+    public object equipItem(int col, int row, string? targetSlot = null, bool allowOffHandSlide = false)
+        => FormatUiOpResult(_ctx.CreateUiOps().EquipItemFromBag(col, row, targetSlot, allowOffHandSlide));
+
+    public object equipItemByName(string itemQuery, string? targetSlot = null, bool allowOffHandSlide = false)
+        => FormatUiOpResult(_ctx.CreateUiOps().EquipItemByName(itemQuery, targetSlot, allowOffHandSlide));
+
+    public object swapSkill(string keyName, string skillQuery, bool allowReplace = true)
+        => FormatUiOpResult(_ctx.CreateUiOps().SwapSkillBarSlot(keyName, skillQuery, allowReplace));
+
+    public object equipSkillGem(int col, int row, int replaceRowIndex = -1)
+        => FormatUiOpResult(_ctx.CreateUiOps().EquipSkillGemFromBag(col, row, replaceRowIndex));
+
+    public object equipSkillGemByName(string gemQuery, int replaceRowIndex = -1)
+        => FormatUiOpResult(_ctx.CreateUiOps().EquipSkillGemByName(gemQuery, replaceRowIndex));
+
+    public object socketSupportGem(int col, int row, string targetSkillOrRow)
+        => FormatUiOpResult(_ctx.CreateUiOps().SocketSupportGemFromBag(col, row, targetSkillOrRow));
+
+    public object socketSupportGemByName(string supportQuery, string targetSkillOrRow)
+        => FormatUiOpResult(_ctx.CreateUiOps().SocketSupportGemByName(supportQuery, targetSkillOrRow));
+
+    public object engraveGem(int col, int row, string targetGemQuery)
+        => FormatUiOpResult(_ctx.CreateUiOps().EngraveUncutGemFromBag(col, row, targetGemQuery));
+
+    public object engraveGemByName(string targetGemQuery, string? uncutKind = null)
+        => FormatUiOpResult(_ctx.CreateUiOps().EngraveGemByName(targetGemQuery, uncutKind));
+
+    private static object FormatUiOpResult(POE2Radar.Overlay.Runtime.UiOpResult r) => new
+    {
+        ok = r.Ok,
+        code = r.Code,
+        detail = r.Detail,
+        elapsedMs = r.ElapsedMs,
+        data = r.Data,
+    };
 }
 
 public sealed class QuestApi
