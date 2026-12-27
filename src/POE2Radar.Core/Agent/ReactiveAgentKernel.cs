@@ -703,7 +703,7 @@ public sealed class ReactiveAgentKernel
                     bb.ActiveIntent = new AgentIntent(
                         SubsumptionBand.Objective,
                         AgentIntentKind.SelectDialogOption,
-                        Label: "Disenchant Items|分解物品|拆解物品",
+                        Label: "Disenchant Items|祛魔物品|祛魔|分解物品|拆解物品",
                         Reason: "open_disenchant_window");
                     return BtStatus.Running;
                 }

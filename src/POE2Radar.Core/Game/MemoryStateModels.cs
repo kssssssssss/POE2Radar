@@ -71,6 +71,7 @@ public sealed record MemoryItemSnapshot(
         && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
         && !Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase)
         && !Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase)
+        && !Metadata.Contains("ReservationGem", StringComparison.OrdinalIgnoreCase)
         && !Metadata.Contains("MetaGem", StringComparison.OrdinalIgnoreCase);
 
     public bool IsUncutSupportGem => IsSkillGem
@@ -80,6 +81,7 @@ public sealed record MemoryItemSnapshot(
     public bool IsUncutSpiritGem => IsSkillGem
         && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
         && (Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase)
+            || Metadata.Contains("ReservationGem", StringComparison.OrdinalIgnoreCase)
             || Metadata.Contains("MetaGem", StringComparison.OrdinalIgnoreCase));
 
     public bool IsUncutGem => IsSkillGem && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase);
@@ -87,6 +89,44 @@ public sealed record MemoryItemSnapshot(
     public bool IsSupportGem => IsSkillGem && Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase);
 
     public bool IsCutGem => IsSkillGem && !IsUncutGem;
+
+    public int EffectiveGemLevel
+    {
+        get
+        {
+            if (GemLevel > 0) return GemLevel;
+            if (!IsUncutGem) return 0;
+            static int ParseUncutTier(string text)
+            {
+                if (string.IsNullOrEmpty(text)) return 0;
+                int idx = text.IndexOf("Uncut", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    int start = idx + 5;
+                    while (start < text.Length && !char.IsDigit(text[start])) start++;
+                    int end = start;
+                    while (end < text.Length && char.IsDigit(text[end])) end++;
+                    if (end > start && int.TryParse(text.AsSpan(start, end - start), out var t) && t is >= 1 and <= 25)
+                        return t;
+                }
+                return 0;
+            }
+            var fromMeta = ParseUncutTier(Metadata);
+            if (fromMeta > 0) return fromMeta;
+            var fromBase = ParseUncutTier(BaseId);
+            if (fromBase > 0) return fromBase;
+            for (int i = 0; i < DisplayName.Length; i++)
+            {
+                if (!char.IsDigit(DisplayName[i])) continue;
+                int j = i;
+                while (j < DisplayName.Length && char.IsDigit(DisplayName[j])) j++;
+                if (int.TryParse(DisplayName.AsSpan(i, j - i), out var lv) && lv is >= 1 and <= 25)
+                    return lv;
+                break;
+            }
+            return 0;
+        }
+    }
 
     public bool IsCharm => Metadata.Contains("/Charms/", StringComparison.OrdinalIgnoreCase)
         || Metadata.Contains("Charm", StringComparison.OrdinalIgnoreCase);

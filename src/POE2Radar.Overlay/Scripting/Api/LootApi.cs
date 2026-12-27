@@ -1,4 +1,6 @@
+using System.Collections;
 using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Overlay.Input;
@@ -49,14 +51,10 @@ public sealed class LootApi
     public object[] findGroundItems(IDictionary<string, object?>? opts = null)
     {
         var maxDist = ScriptHostContext.OptDouble(opts, "maxDist", 55);
-        var pickupGold = ScriptHostContext.OptBool(opts, "gold", true);
-        var pickupCurrency = ScriptHostContext.OptBool(opts, "currency", true);
-        var pickupGems = ScriptHostContext.OptBool(opts, "gems", true);
-        var pickupEquipment = ScriptHostContext.OptBool(opts, "equipment", true);
-        var pickupFlasks = ScriptHostContext.OptBool(opts, "flasks", true);
+        var filter = BuildLootFilter(opts, ignoreFullBag: true);
         var onlyPickupable = ScriptHostContext.OptBool(opts, "onlyPickupable", true);
 
-        var items = CollectLootCandidates(maxDist, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, onlyPickupable);
+        var items = CollectLootCandidates(maxDist, filter, onlyPickupable);
         return items.Select(i => new
         {
             key = i.Key,
@@ -151,11 +149,7 @@ public sealed class LootApi
         var maxItems = ScriptHostContext.OptInt(opts, "maxItems", 6);
         var dangerRadius = ScriptHostContext.OptDouble(opts, "dangerRadius", 28);
         var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 8000);
-        var pickupGold = ScriptHostContext.OptBool(opts, "gold", true);
-        var pickupCurrency = ScriptHostContext.OptBool(opts, "currency", true);
-        var pickupGems = ScriptHostContext.OptBool(opts, "gems", true);
-        var pickupEquipment = ScriptHostContext.OptBool(opts, "equipment", true);
-        var pickupFlasks = ScriptHostContext.OptBool(opts, "flasks", true);
+        var baseFilter = BuildLootFilter(opts, ignoreFullBag: true);
         var ignoreFullBag = ScriptHostContext.OptBool(opts, "ignoreFullBag", false);
 
         var s0 = _ctx.Snap();
@@ -182,13 +176,11 @@ public sealed class LootApi
             // When backpack is already latched full, still allow Gold & QuestItems, but suppress bulky items
             // so the bot never spams ground equipment clicks instead of TPing to town to sell.
             var fullNow = !ignoreFullBag && isInventoryFull();
-            var effGold = pickupGold;
-            var effCurrency = fullNow ? false : pickupCurrency;
-            var effGems = fullNow ? false : pickupGems;
-            var effEquip = fullNow ? false : pickupEquipment;
-            var effFlasks = fullNow ? false : pickupFlasks;
+            var filter = fullNow
+                ? baseFilter with { Currency = false, Gems = false, Equipment = false, Flasks = false }
+                : baseFilter;
 
-            var candidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
+            var candidates = CollectLootCandidates(maxDist, filter, onlyPickupable: true);
             var target = candidates.FirstOrDefault(c => !IsBlacklisted(c));
             if (target is null)
                 break;
@@ -228,7 +220,7 @@ public sealed class LootApi
                     totalMoved = (curSnap.PlayerGrid - posBeforeClick).Length();
                     lastPos = curSnap.PlayerGrid;
 
-                    var afterCandidates = CollectLootCandidates(maxDist, effGold, effCurrency, effGems, effEquip, effFlasks, onlyPickupable: true);
+                    var afterCandidates = CollectLootCandidates(maxDist, filter, onlyPickupable: true);
                     stillThere = afterCandidates.Any(c =>
                         string.Equals(c.Key, target.Key, StringComparison.OrdinalIgnoreCase)
                         || string.Equals(c.StableKey, target.StableKey, StringComparison.OrdinalIgnoreCase)
@@ -474,13 +466,50 @@ public sealed class LootApi
         float Dist,
         uint EntityId = 0);
 
+    private static IReadOnlyList<string>? OptStringList(IDictionary<string, object?>? opts, string key)
+    {
+        if (opts is null || !opts.TryGetValue(key, out var raw) || raw is null)
+            return null;
+        if (raw is IReadOnlyList<string> strList)
+            return strList;
+        if (raw is IEnumerable seq && raw is not string)
+        {
+            var res = new List<string>();
+            foreach (var item in seq)
+            {
+                var s = item?.ToString()?.Trim();
+                if (!string.IsNullOrEmpty(s))
+                    res.Add(s);
+            }
+            return res;
+        }
+        return null;
+    }
+
+    private AgentLootFilter BuildLootFilter(IDictionary<string, object?>? opts, bool ignoreFullBag)
+    {
+        var auto = _ctx.CombatHub.ResolveActiveProfile(out _, out _).Automation;
+        var hasCustom = opts is not null;
+        var enabled = !hasCustom || !opts!.ContainsKey("enabled")
+            ? true
+            : ScriptHostContext.OptBool(opts, "enabled", true);
+        var questItems = hasCustom && opts!.ContainsKey("questItems")
+            ? ScriptHostContext.OptBool(opts, "questItems", true)
+            : (auto?.LootQuestItems ?? true);
+        var gold = ScriptHostContext.OptBool(opts, "gold", auto?.LootGold ?? true);
+        var currency = ScriptHostContext.OptBool(opts, "currency", auto?.LootCurrency ?? true);
+        var gems = ScriptHostContext.OptBool(opts, "gems", auto?.LootGems ?? true);
+        var equipment = ScriptHostContext.OptBool(opts, "equipment", auto?.LootEquipment ?? true);
+        var flasks = ScriptHostContext.OptBool(opts, "flasks", auto?.LootFlasks ?? true);
+        var whitelist = OptStringList(opts, "whitelist") ?? auto?.LootWhitelist;
+        var blacklist = OptStringList(opts, "blacklist") ?? auto?.LootBlacklist;
+        _ = ignoreFullBag;
+        return new AgentLootFilter(enabled, questItems, currency, gems, gold, equipment, flasks, whitelist, blacklist);
+    }
+
     private List<LootCandidate> CollectLootCandidates(
         double maxDist,
-        bool pickupGold,
-        bool pickupCurrency,
-        bool pickupGems,
-        bool pickupEquipment,
-        bool pickupFlasks,
+        AgentLootFilter filter,
         bool onlyPickupable)
     {
         var s = _ctx.Snap();
@@ -517,8 +546,10 @@ public sealed class LootApi
             for (int i = 0; i < labels.Count; i++)
             {
                 var lb = labels[i];
-                var cls = LootClassifier.Classify(lb.Metadata, lb.Text, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
-                if (onlyPickupable && !cls.ShouldPickup) continue;
+                var okPick = PerceptionProjection.TryClassifyFilteredLoot(
+                    lb.Metadata, lb.Text, in filter, preferredWeapons, out var cls,
+                    groundItem: null, emptyEquipSlots: _lastObservedEmptyEquipSlots);
+                if (onlyPickupable && !okPick) continue;
 
                 var scale = winH / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
                 var cx = (int)Math.Round((lb.X + lb.Width * 0.5) * scale);
@@ -549,12 +580,10 @@ public sealed class LootApi
 
             var itemMeta = !string.IsNullOrWhiteSpace(e.GroundItem?.Metadata) ? e.GroundItem!.Metadata : e.Metadata;
             var itemLabel = !string.IsNullOrWhiteSpace(e.GroundItem?.DisplayName) ? e.GroundItem!.DisplayName : "";
-            var cls = LootClassifier.Classify(itemMeta, itemLabel, pickupGold, pickupCurrency, pickupGems, pickupEquipment, pickupFlasks, preferredWeapons, _lastObservedEmptyEquipSlots);
-            if (e.GroundItem is { IsQuestItem: true })
-                cls = cls with { Kind = LootKind.QuestItem, Priority = Math.Max(cls.Priority, 100), ShouldPickup = true };
-            else if (e.GroundItem is { Rarity: MemoryItemRarity.Unique } && cls.Kind == LootKind.Equipment && pickupEquipment)
-                cls = cls with { Priority = Math.Max(cls.Priority, 92), ShouldPickup = true };
-            if (onlyPickupable && !cls.ShouldPickup) continue;
+            var okPick = PerceptionProjection.TryClassifyFilteredLoot(
+                itemMeta, itemLabel, in filter, preferredWeapons, out var cls,
+                groundItem: e.GroundItem, emptyEquipSlots: _lastObservedEmptyEquipSlots);
+            if (onlyPickupable && !okPick) continue;
 
             var key = $"ent:{e.Id}";
             if (!seenKeys.Add(key)) continue;

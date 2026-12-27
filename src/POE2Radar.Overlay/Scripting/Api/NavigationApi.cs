@@ -1001,8 +1001,12 @@ public sealed class NavApi
         int ClampX(int sx) => Math.Clamp(sx, s.WindowX + 12, s.WindowX + winW - 12);
         int ClampY(int sy) => Math.Clamp(sy, s.WindowY + 12, s.WindowY + winH - 12);
 
-        // Attempt 0 (and Attempt 2 after stepping closer): prefer exact UiRoot[8] floating nameplate when present
-        if ((attempt == 0 || attempt == 2) && TryFindMatchingInteractLabel(s, entity, sp, out var lx, out var ly, out var labelText))
+        var isAnimatedAreaGate = (entity.metadata ?? "").Contains("AreaTransition_Animate", StringComparison.OrdinalIgnoreCase);
+        if (isAnimatedAreaGate && attempt == 0)
+            return (ClampX(sp.screenX), ClampY(sp.screenY - (int)Math.Round(52 * hScale)), "portal_body_mid");
+
+        if (((!isAnimatedAreaGate && (attempt == 0 || attempt == 2)) || (isAnimatedAreaGate && attempt == 1))
+            && TryFindMatchingInteractLabel(s, entity, sp, out var lx, out var ly, out var labelText))
             return (ClampX(lx), ClampY(ly), $"ui_label:{labelText}");
 
         if (isPortalOrTransition)

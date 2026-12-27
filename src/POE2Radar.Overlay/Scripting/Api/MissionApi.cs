@@ -1,6 +1,9 @@
 using System.Collections;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.BuildEngine;
+using POE2Radar.Core.Combat;
 using POE2Radar.Core.Game;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 
 #pragma warning disable IDE1006 // camelCase method names are intentional for JavaScript API ergonomics
@@ -27,6 +30,10 @@ public sealed class MissionApi
         "Renly|Una|Zarka|Shambrin|Oswald|Servi|伦利|倫利|乌娜|烏娜|扎卡";
     private const string DefaultVendorSellOptionPattern =
         "Buy or Sell|Sell Items|Purchase|Sell|Trade|購買或出售|购买或出售|購買或販售|购买或贩售|購買物品|购买物品|買賣|买卖|出售物品|出售|販售|贩售|交易|購買|购买";
+    private const string DefaultVendorDisenchantOptionPattern =
+        "Disenchant|祛魔物品|祛魔|分解物品|分解|拆解物品|拆解";
+    private const string DefaultDisenchantVendorPattern =
+        "Una|烏娜|乌娜|Servi|Zarka|Shambrin";
     private const string DefaultHoodedOnePattern =
         "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂|辛";
     private const string DefaultIdentifyOptionPattern =
@@ -52,8 +59,10 @@ public sealed class MissionApi
     private readonly BuildApi _build;
     private string _lastPassivesAttemptKey = "";
     private string _lastSpiritExhaustedKey = "";
+    private string _lastBagGemPrepSig = "";
     private uint _enRouteAreaHash;
     private readonly HashSet<uint> _enRouteInteractedIds = new();
+    private readonly HashSet<nint> _attemptedConsumableAddrs = new();
     private readonly Dictionary<uint, (int CloseAttempts, int TotalAttempts, DateTime CooldownUntilUtc)> _enRoutePoiCooldowns = new();
     private readonly HashSet<uint> _activatedCheckpoints = new();
     private readonly HashSet<uint> _activatedWaypoints = new();
@@ -232,9 +241,10 @@ public sealed class MissionApi
                     _ctx.Log($"[MISSION] KillBoss(\"{bossPattern}\") 完成！");
                     if (!_ctx.DryRun)
                     {
-                        TryUsePermanentConsumablesAfterLoot();
+                        var (auto, _) = ResolveAutomationPolicies();
+                        TryUsePermanentConsumablesIfSafe("KillBoss.Complete");
                         TryAllocatePassivesIfSafe("KillBoss.Complete");
-                        if (autoLoot && _loot.isInventoryFull() && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc
+                        if (autoLoot && auto.AutoTownOnFullBag && _loot.isInventoryFull() && _ctx.Clock.UtcNow >= _autoSellBlockedUntilUtc
                             && VerifyBackpackActuallyFullBeforePortal("KillBoss.PostLoot"))
                         {
                             _lastAutoSellUtc = _ctx.Clock.UtcNow;
@@ -1047,6 +1057,8 @@ public sealed class MissionApi
         if (!string.IsNullOrWhiteSpace(landmarkOverride))
             navOpts["landmark"] = landmarkOverride;
         var navRes = navTo(transitionPattern, navOpts);
+        if (!_ctx.DryRun && _ctx.Snap().AreaHash != startHash)
+            return new { ok = true, zoneChanged = true, reason = "zone_changed" };
         if (!ReadBoolProp(navRes, "ok"))
         {
             var available = _world.findTransitions();
@@ -1098,11 +1110,29 @@ public sealed class MissionApi
         if (!_ctx.AllowSideEffect("mission.sellInTown", "town portal + vendor sell"))
             return new { ok = false, sold = 0, returned = false, reason = "blocked_by_qa_guard" };
 
+        var (autoPolicy, progPolicy) = ResolveAutomationPolicies();
         var vendorPattern = ScriptHostContext.OptString(opts, "vendorPattern", DefaultVendorPattern);
         var returnToField = ScriptHostContext.OptBool(opts, "returnToField", true);
         var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 36.0);
         var portalKey = ScriptHostContext.OptString(opts, "portalKey", "");
-        var identifyAndEquip = ScriptHostContext.OptBool(opts, "identifyAndEquip", true);
+        var identifyAndEquip = opts is not null && opts.ContainsKey("identifyAndEquip")
+            ? ScriptHostContext.OptBool(opts, "identifyAndEquip", true)
+            : (progPolicy.AutoEquipUpgrades || autoPolicy.AutoUseConsumableRewards || autoPolicy.AutoSellInTown || autoPolicy.AutoDisenchantInTown);
+        var allowEquipUpgrades = opts is not null && opts.ContainsKey("equipUpgrades")
+            ? ScriptHostContext.OptBool(opts, "equipUpgrades", true)
+            : progPolicy.AutoEquipUpgrades;
+        var allowConsumeRewards = opts is not null && opts.ContainsKey("consumeRewards")
+            ? ScriptHostContext.OptBool(opts, "consumeRewards", true)
+            : autoPolicy.AutoUseConsumableRewards;
+        var allowDisenchantInTown = opts is not null && opts.ContainsKey("disenchant")
+            ? ScriptHostContext.OptBool(opts, "disenchant", true)
+            : autoPolicy.AutoDisenchantInTown;
+        var allowSellInTown = opts is not null && opts.ContainsKey("sell")
+            ? ScriptHostContext.OptBool(opts, "sell", true)
+            : autoPolicy.AutoSellInTown;
+        var allowManageGems = opts is not null && opts.ContainsKey("manageGems")
+            ? ScriptHostContext.OptBool(opts, "manageGems", true)
+            : autoPolicy.AutoCutAndEquipGems;
 
         var startSnap = _ctx.Snap();
         if (!startSnap.InGame || _player.isDead())
@@ -1217,8 +1247,8 @@ public sealed class MissionApi
                     ["arriveDist"] = 20.0,
                     ["expectZoneChange"] = true,
                     ["retries"] = 3,
-                    ["timeoutMs"] = 12_000,
-                    ["zoneChangeWaitMs"] = 3500,
+                    ["timeoutMs"] = 18_000,
+                    ["zoneChangeWaitMs"] = 6500,
                 });
 
             if (_ctx.DryRun)
@@ -1250,7 +1280,9 @@ public sealed class MissionApi
             TryIdentifyAndEquipInTown(
                 out identifiedCount, out equippedCount, out consumedCount, out craftedCount,
                 out scannedSellTargets, out scannedStashTargets, out var phaseBOccupied, out var needsScrollBuyInPhaseC,
-                out phaseBSawGems);
+                out phaseBSawGems,
+                allowEquipAndCraft: allowEquipUpgrades,
+                allowConsumeRewards: allowConsumeRewards);
             if (phaseBOccupied.HasValue)
                 occupiedCellsWhileOpen = phaseBOccupied;
             if (needsScrollBuyInPhaseC)
@@ -1260,9 +1292,8 @@ public sealed class MissionApi
             }
         }
 
-        // ── Phase B.2: Engrave uncut gems, equip cut skills & socket supports BEFORE stashing spare gems ──
         var prepareCombatInTown = ScriptHostContext.OptBool(opts, "prepareCombat", true);
-        if (prepareCombatInTown && phaseBSawGems && !_ctx.DryRun)
+        if (prepareCombatInTown && allowManageGems && phaseBSawGems && !_ctx.DryRun)
         {
             var prepGemRes = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -1277,9 +1308,18 @@ public sealed class MissionApi
                 || ReadIntProp(prepGemRes, "skillsEquipped") > 0
                 || ReadIntProp(prepGemRes, "supportsSocketed") > 0)
             {
-                // Re-filter stash targets so slots consumed by gem engraving/socketing are not clicked blindly
                 scannedStashTargets = null;
             }
+        }
+
+        var disenchantedCount = 0;
+        if (allowDisenchantInTown && !_ctx.DryRun
+            && _ctx.Snap().PersistentInventory is { HasData: true } disPinv
+            && disPinv.GetDisenchantableGear().Count > 0)
+        {
+            disenchantedCount = TryDisenchantInTown(ref occupiedCellsWhileOpen);
+            if (disenchantedCount > 0)
+                scannedSellTargets = null;
         }
 
         // ── Phase B.5: Auto-Stash Uniques, high-value currency, gems, and un-equippable upgrade gear into town Stash ──
@@ -1296,8 +1336,9 @@ public sealed class MissionApi
         var goldBefore = _ctx.Snap().InventoryUi?.Gold ?? 0;
         int? goldAfterOpen = null;
         var vendorOpened = false;
-        var scanVendorShop = ScriptHostContext.OptBool(opts, "buyUpgrades", true);
-        var needVendorVisit = (scannedSellTargets is null || scannedSellTargets.Count > 0) || (scanVendorShop && goldBefore >= 60);
+        var scanVendorShop = ScriptHostContext.OptBool(opts, "buyUpgrades", allowEquipUpgrades);
+        var needVendorVisit = (allowSellInTown && (scannedSellTargets is null || scannedSellTargets.Count > 0))
+            || (scanVendorShop && goldBefore >= 60);
 
         if (needVendorVisit)
         {
@@ -1407,7 +1448,9 @@ public sealed class MissionApi
                     if (scannedSellTargets is null && !_ctx.DryRun)
                     {
                         var waitItemsUntil = _ctx.Clock.UtcNow.AddMilliseconds(500);
-                        while (_ctx.Clock.UtcNow < waitItemsUntil && (_ctx.Snap().InventoryUi?.Items.Count ?? 0) == 0)
+                        while (_ctx.Clock.UtcNow < waitItemsUntil
+                            && (_ctx.Snap().InventoryUi?.Items.Count ?? 0) == 0
+                            && _ctx.Snap().PersistentInventory is not { HasData: true, BackpackItems.Count: > 0 })
                             _ctx.Sleep(75);
                         TryIdentifyAndEquipInTown(
                             out var cId, out var cEq, out var cCons, out var cCraft, out scannedSellTargets,
@@ -1428,7 +1471,11 @@ public sealed class MissionApi
                     var invUi = snapNow.InventoryUi ?? Poe2Live.InventoryUiInfo.Empty;
                     goldBefore = invUi.Gold;
                     List<(int ScreenX, int ScreenY)> targets;
-                    if (scannedSellTargets is not null)
+                    if (!allowSellInTown)
+                    {
+                        targets = new List<(int ScreenX, int ScreenY)>();
+                    }
+                    else if (scannedSellTargets is not null)
                     {
                         targets = scannedSellTargets;
                     }
@@ -1455,10 +1502,12 @@ public sealed class MissionApi
                             for (int i = 0; i < targets.Count; i++)
                             {
                                 _ctx.CancellationToken.ThrowIfCancellationRequested();
-                                var curInv = _ctx.Snap().InventoryUi;
+                                var curSnap = _ctx.Snap();
+                                var curInv = curSnap.InventoryUi;
                                 if (curInv is { IsVendorWindowOpen: false, IsInventoryOpen: false })
                                     break;
                                 var preItems = curInv?.Items.Count ?? 0;
+                                var preMemItems = curSnap.PersistentInventory?.BackpackItems.Count ?? 0;
                                 var preGold = curInv?.Gold ?? 0;
                                 var (sx, sy) = targets[i];
                                 _ctx.EffectiveInput.MouseMove(sx, sy);
@@ -1467,8 +1516,11 @@ public sealed class MissionApi
                                 _ctx.Sleep(110);
                                 if (_ctx.IsLiveNativeInput)
                                 {
-                                    var afterClick = _ctx.Snap().InventoryUi;
-                                    if (afterClick is not null && (afterClick.Items.Count < preItems || afterClick.Gold > preGold))
+                                    var afterSnap = _ctx.Snap();
+                                    var afterClick = afterSnap.InventoryUi;
+                                    var afterMemItems = afterSnap.PersistentInventory?.BackpackItems.Count ?? preMemItems;
+                                    if (afterMemItems < preMemItems
+                                        || (afterClick is not null && (afterClick.Items.Count < preItems || afterClick.Gold > preGold)))
                                         soldCount++;
                                 }
                                 else
@@ -1532,7 +1584,7 @@ public sealed class MissionApi
         }
 
         // Phase C.2.5: Engrave uncut gems, equip cut skills & socket supports BEFORE Phase C.3 stashes spare gems!
-        if (prepareCombatInTown && phaseCSawGems && !_ctx.DryRun)
+        if (prepareCombatInTown && allowManageGems && phaseCSawGems && !_ctx.DryRun)
         {
             var prepGemRes = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -1558,7 +1610,7 @@ public sealed class MissionApi
         }
 
         var goldAfter = goldAfterOpen ?? (_ctx.Snap().InventoryUi?.Gold ?? goldBefore);
-        if (soldCount > 0 || stashedCount > 0 || equippedCount > 0 || consumedCount > 0 || goldAfter > goldBefore
+        if (soldCount > 0 || disenchantedCount > 0 || stashedCount > 0 || equippedCount > 0 || consumedCount > 0 || goldAfter > goldBefore
             || occupiedCellsWhileOpen is < 48
             || (_ctx.Snap().InventoryUi is { HasItemScan: true, OccupiedCells: < 48 }))
         {
@@ -1799,16 +1851,17 @@ public sealed class MissionApi
         var gemKind = Poe2GemKind.None;
         if (m.IsSkillGem)
         {
-            if (m.Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase))
+            if (m.IsUncutGem)
             {
-                gemKind = m.Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.UncutSupport
-                    : m.Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.UncutSpirit
+                gemKind = m.IsUncutSupportGem ? Poe2GemKind.UncutSupport
+                    : m.IsUncutSpiritGem ? Poe2GemKind.UncutSpirit
                     : Poe2GemKind.UncutSkill;
             }
             else
             {
-                gemKind = m.Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.CutSupport
-                    : m.Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase) ? Poe2GemKind.CutSpirit
+                gemKind = m.IsSupportGem ? Poe2GemKind.CutSupport
+                    : (m.Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase)
+                        || m.Metadata.Contains("Reservation", StringComparison.OrdinalIgnoreCase)) ? Poe2GemKind.CutSpirit
                     : Poe2GemKind.CutSkill;
             }
         }
@@ -1834,7 +1887,7 @@ public sealed class MissionApi
             ModLineCount: m.ExplicitMods.Count,
             QualityPct: 0,
             GemKind: gemKind,
-            GemLevel: m.GemLevel);
+            GemLevel: m.EffectiveGemLevel);
     }
 
     internal void RunTownIdentifyAndEquipOnly(bool allowConsumeRewards = true)
@@ -1896,62 +1949,80 @@ public sealed class MissionApi
         {
             var snap = _ctx.Snap();
             var inv = snap.InventoryUi;
-            if (inv is null || (!inv.IsInventoryOpen && !inv.IsVendorWindowOpen) || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            var pinv = snap.PersistentInventory;
+            var hasMemInv = pinv is { HasData: true } && pinv.BackpackItems.Count > 0;
+            if (inv is null || (!inv.IsInventoryOpen && !inv.IsVendorWindowOpen) || (!hasMemInv && inv.Items.Count == 0) || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
             {
                 if (inv is not null && (inv.IsInventoryOpen || inv.IsVendorWindowOpen))
-                    observedOccupiedCells = inv.OccupiedCells;
-                _ctx.Log($"[MISSION][SELL] {(allowVendorScrollBuy ? "PhaseC" : "PhaseB")} 背包未就绪 (invOpen={inv?.IsInventoryOpen ?? false}, vendorOpen={inv?.IsVendorWindowOpen ?? false}, items={inv?.Items.Count ?? 0})");
+                    observedOccupiedCells = hasMemInv ? pinv!.OccupiedBagCells : inv.OccupiedCells;
+                _ctx.Log($"[MISSION][SELL] {(allowVendorScrollBuy ? "PhaseC" : "PhaseB")} 背包未就绪 (invOpen={inv?.IsInventoryOpen ?? false}, vendorOpen={inv?.IsVendorWindowOpen ?? false}, items={inv?.Items.Count ?? 0}, memItems={pinv?.BackpackItems.Count ?? 0})");
                 return;
             }
-            observedOccupiedCells = inv.OccupiedCells;
+            observedOccupiedCells = hasMemInv ? pinv!.OccupiedBagCells : inv.OccupiedCells;
 
             var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
             var winW = Math.Max(800, snap.WindowWidth);
             var winH = Math.Max(600, snap.WindowHeight);
 
-            var pinv = snap.PersistentInventory;
-            var hasMemInv = pinv is { HasData: true };
-            var entries = new List<ScannedBagEntry>(inv.Items.Count);
+            var entries = new List<ScannedBagEntry>(hasMemInv ? pinv!.BackpackItems.Count : inv.Items.Count);
             int parsedCount = 0;
             (int Sx, int Sy)? wisdomScrollPt = null;
             ScannedBagEntry? wisdomScrollEntry = null;
 
-            for (int i = 0; i < inv.Items.Count; i++)
+            if (hasMemInv)
             {
-                _ctx.CancellationToken.ThrowIfCancellationRequested();
-                var it = inv.Items[i];
-                var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
-                var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
-
-                ParsedPoe2Item? parsed = null;
-                var memItem = hasMemInv ? pinv!.FindBackpackItemAt(it.Col, it.Row) : null;
-                if (memItem is not null)
+                for (int i = 0; i < pinv!.BackpackItems.Count; i++)
                 {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var memItem = pinv.BackpackItems[i];
+                    if (!POE2Radar.Overlay.Runtime.MemoryVerifiedUiOps.TryBagCellToScreenPixel(
+                            snap, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var sx, out var sy))
+                        continue;
+
                     bool needsFullTooltip = allowEquipAndCraft
                         && memItem.IsIdentified
                         && ((memItem.IsEquipment && memItem.Rarity != MemoryItemRarity.Normal)
                             || memItem.IsFlask
                             || (memItem.IsCurrency && !memItem.IsScrollOfWisdom && memItem.Metadata.Contains("Upgrade", StringComparison.OrdinalIgnoreCase)));
-                    parsed = needsFullTooltip
+                    var parsed = needsFullTooltip
                         ? Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy)) ?? BuildParsedFromMemory(memItem)
                         : BuildParsedFromMemory(memItem);
-                }
-                else
-                {
-                    parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-                }
 
-                var entryObj = new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed };
-                if (parsed is not null)
-                {
+                    var syntheticSlot = new Poe2Live.InventorySlotItem(
+                        memItem.EntityAddress, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH,
+                        0f, 0f, 0f, 0f);
+                    var entryObj = new ScannedBagEntry { Slot = syntheticSlot, ScreenX = sx, ScreenY = sy, Parsed = parsed };
                     parsedCount++;
                     if (parsed.IsScrollOfWisdom && wisdomScrollPt is null)
                     {
                         wisdomScrollPt = (sx, sy);
                         wisdomScrollEntry = entryObj;
                     }
+                    entries.Add(entryObj);
                 }
-                entries.Add(entryObj);
+            }
+            else
+            {
+                for (int i = 0; i < inv.Items.Count; i++)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var it = inv.Items[i];
+                    var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
+                    var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
+
+                    var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
+                    var entryObj = new ScannedBagEntry { Slot = it, ScreenX = sx, ScreenY = sy, Parsed = parsed };
+                    if (parsed is not null)
+                    {
+                        parsedCount++;
+                        if (parsed.IsScrollOfWisdom && wisdomScrollPt is null)
+                        {
+                            wisdomScrollPt = (sx, sy);
+                            wisdomScrollEntry = entryObj;
+                        }
+                    }
+                    entries.Add(entryObj);
+                }
             }
 
             // If clipboard copy returned nothing (e.g. headless/offline mock without clipboard), let Phase C fall back cleanly
@@ -3412,57 +3483,227 @@ public sealed class MissionApi
         _ = (profile, equippedCache, getEquipCenter, getEquipped, neutralX, neutralY);
     }
 
-    private void TryUsePermanentConsumablesAfterLoot()
+    private (CombatAutomationPolicy Auto, AutoProgressionPolicy Prog) ResolveAutomationPolicies()
     {
-        if (_ctx.DryRun || _player.isDead() || _world.inHazard() || _world.findMonsters(32.0).Length > 0)
-            return;
+        var active = _ctx.CombatHub.ResolveActiveProfile(out _, out _);
+        return (active.Automation ?? new CombatAutomationPolicy(), active.Progression ?? new AutoProgressionPolicy());
+    }
 
-        var openedByUs = false;
-        if (!(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+    private int TryDisenchantInTown(ref int? occupiedCellsWhileOpen)
+    {
+        var pinv0 = _ctx.Snap().PersistentInventory;
+        if (pinv0 is not { HasData: true })
+            return 0;
+        var initialTargets = pinv0.GetDisenchantableGear();
+        if (initialTargets.Count == 0)
+            return 0;
+
+        var disNpc = _world.findNpcs(DefaultDisenchantVendorPattern).FirstOrDefault(n => n.targetable);
+        if (disNpc is null)
+            return 0;
+
+        _ctx.Log($"[MISSION][DISENCHANT] 前往 {disNpc.shortName} (#{disNpc.id}, d={disNpc.dist:F1}) 自动分解 {initialTargets.Count} 件魔法/稀有装备");
+        var windowOpened = false;
+        for (int attempt = 0; attempt < 2 && !windowOpened; attempt++)
         {
-            if (!_ctx.EnsureInputReady("mission.post_boss_consumable.open_inv", needsMouse: false, allowModalOverlay: true))
-                return;
-            _ctx.EffectiveInput.Tap(InventoryKeyVk, 40, _ctx.CancellationToken);
-            openedByUs = true;
-            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(800);
-            while (_ctx.Clock.UtcNow < waitOpen && !(_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
-                _ctx.Sleep(80);
+            var vr = _nav.interact(
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)disNpc.id },
+                new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 18.0,
+                    ["expectZoneChange"] = false,
+                    ["retries"] = 2,
+                    ["timeoutMs"] = 14_000,
+                });
+            if (!ReadBoolProp(vr, "ok")) continue;
+
+            var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1500);
+            while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen() && !IsVendorOrInventoryOpen())
+                _ctx.Sleep(100);
+
+            if (_ui.isDialogOpen())
+            {
+                if (!ReadBoolProp(_ui.selectDialog(DefaultVendorDisenchantOptionPattern, 350), "ok"))
+                {
+                    _ui.closeDialog();
+                    return 0;
+                }
+            }
+
+            var waitWin = _ctx.Clock.UtcNow.AddMilliseconds(1400);
+            while (_ctx.Clock.UtcNow < waitWin && !IsVendorOrInventoryOpen())
+                _ctx.Sleep(100);
+            windowOpened = IsVendorOrInventoryOpen();
         }
 
+        if (!windowOpened)
+            return 0;
+
+        var disenchanted = 0;
         try
         {
-            var snap = _ctx.Snap();
-            var inv = snap.InventoryUi;
-            if (inv is not { IsInventoryOpen: true } || inv.Items.Count == 0 || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
-                return;
+            var snapNow = _ctx.Snap();
+            var pinv = snapNow.PersistentInventory;
+            if (pinv is not { HasData: true }) return 0;
+            var targets = pinv.GetDisenchantableGear();
+            if (targets.Count == 0 || !_ctx.EnsureInputReady("mission.disenchant.ctrl_click", needsMouse: true, allowModalOverlay: true))
+                return 0;
 
-            var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
-            var winW = Math.Max(800, snap.WindowWidth);
-            var winH = Math.Max(600, snap.WindowHeight);
-            for (int i = 0; i < inv.Items.Count; i++)
+            if (snapNow.InventoryUi?.HasCursorItem == true)
+                _ctx.TryParkStuckCursorItemInBag("mission.disenchant.pre_cursor", keepInventoryOpen: true, allowSwapPark: true);
+
+            var useNativeCtrl = UseNativeModifierKeys();
+            if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
+            else _ctx.EffectiveInput.KeyDown(LeftControlVk);
+            try
             {
-                var it = inv.Items[i];
-                if (it.CellsW > 2 || it.CellsH > 2) continue;
-                var sx = snap.WindowX + Math.Clamp((int)Math.Round((it.AbsX + it.Width * 0.5) * scale), 12, winW - 12);
-                var sy = snap.WindowY + Math.Clamp((int)Math.Round((it.AbsY + it.Height * 0.5) * scale), 12, winH - 12);
-                var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));
-                if (parsed is not { IsPermanentStatConsumable: true })
+                _ctx.Sleep(45);
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    _ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var curSnap = _ctx.Snap();
+                    if (curSnap.InventoryUi is { IsVendorWindowOpen: false, IsInventoryOpen: false })
+                        break;
+                    var item = targets[i];
+                    if (!POE2Radar.Overlay.Runtime.MemoryVerifiedUiOps.TryBagCellToScreenPixel(
+                            curSnap, item.Col, item.Row, item.CellsW, item.CellsH, out var sx, out var sy))
+                        continue;
+                    var preCount = curSnap.PersistentInventory?.BackpackItems.Count ?? 0;
+                    _ctx.EffectiveInput.MouseMove(sx, sy);
+                    _ctx.Sleep(25);
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 35, _ctx.CancellationToken);
+                    _ctx.Sleep(120);
+                    var postCount = _ctx.Snap().PersistentInventory?.BackpackItems.Count ?? preCount;
+                    if (postCount < preCount || !_ctx.IsLiveNativeInput)
+                        disenchanted++;
+                }
+            }
+            finally
+            {
+                if (useNativeCtrl) SendInputNative.KeyUp(LeftControlVk);
+                else _ctx.EffectiveInput.KeyUp(LeftControlVk);
+            }
+
+            if (_ctx.Snap().PersistentInventory is { HasData: true } postPinv)
+                occupiedCellsWhileOpen = postPinv.OccupiedBagCells;
+            _ctx.Log($"[MISSION][DISENCHANT] 城镇自动分解完成: disenchanted={disenchanted}/{targets.Count}");
+        }
+        finally
+        {
+            for (int c = 0; c < 2 && (IsVendorOrInventoryOpen() || _ui.isDialogOpen()); c++)
+            {
+                if (TapUiKey(EscapeVk, 35, "mission.disenchant.close"))
+                    _ctx.Sleep(180);
+            }
+        }
+        return disenchanted;
+    }
+
+    private int TryUsePermanentConsumablesIfSafe(string caller)
+    {
+        if (_ctx.DryRun || _player.isDead() || _world.inHazard())
+            return 0;
+
+        var (auto, _) = ResolveAutomationPolicies();
+        if (!auto.AutoUseConsumableRewards)
+            return 0;
+
+        var snap0 = _ctx.Snap();
+        var pinv0 = snap0.PersistentInventory;
+        if (pinv0 is not { HasData: true })
+            return 0;
+
+        var pending = pinv0.GetConsumableQuestRewards()
+            .Where(item => !_attemptedConsumableAddrs.Contains(item.EntityAddress))
+            .ToList();
+        if (pending.Count == 0)
+            return 0;
+
+        var inTown = (snap0.AreaCode ?? "").Contains("town", StringComparison.OrdinalIgnoreCase);
+        if (!inTown && _world.findMonsters(28.0).Length > 0)
+            return 0;
+
+        var openedByUs = false;
+        if (snap0.InventoryUi?.IsInventoryOpen != true)
+        {
+            _ctx.DismissBlockingModalIfOpen("mission.consumable.pre_inv");
+            if (!TapUiKey(InventoryKeyVk, 45, "mission.consumable.open_inv"))
+                return 0;
+            openedByUs = true;
+            var waitOpen = _ctx.Clock.UtcNow.AddMilliseconds(900);
+            while (_ctx.Clock.UtcNow < waitOpen && _ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+                _ctx.Sleep(75);
+        }
+
+        var consumed = 0;
+        try
+        {
+            if (_ctx.Snap().InventoryUi?.IsInventoryOpen != true)
+                return 0;
+            if (_ctx.Snap().InventoryUi?.HasCursorItem == true)
+                _ctx.TryParkStuckCursorItemInBag("mission.consumable.pre_cursor", keepInventoryOpen: true, allowSwapPark: true);
+
+            for (int i = 0; i < pending.Count; i++)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var item = pending[i];
+                _attemptedConsumableAddrs.Add(item.EntityAddress);
+                var snap = _ctx.Snap();
+                if (!POE2Radar.Overlay.Runtime.MemoryVerifiedUiOps.TryBagCellToScreenPixel(
+                        snap, item.Col, item.Row, item.CellsW, item.CellsH, out var sx, out var sy))
                     continue;
-                _ctx.Log($"[MISSION][CONSUME] 战后自动右键使用永久属性任务物品 \"{parsed.Name}\"");
+                if (!_ctx.EnsureInputReady($"mission.consumable({item.DisplayName})", needsMouse: true, allowModalOverlay: true))
+                    break;
+
+                var beforeSpirit = snap.CharacterMemory?.MaxSpirit ?? 0;
+                var beforeLife = snap.CharacterMemory?.MaxLife ?? 0;
+                var beforeCold = snap.CharacterMemory?.ColdResistance ?? 0;
+                var beforePts = snap.ProgressionUi?.UnspentPassivePoints ?? 0;
+
                 _ctx.EffectiveInput.MouseMove(sx, sy);
                 _ctx.Sleep(35);
                 _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Right, 45, _ctx.CancellationToken);
-                _ctx.Sleep(240);
+
+                var ok = false;
+                var waitDone = _ctx.Clock.UtcNow.AddMilliseconds(750);
+                while (_ctx.Clock.UtcNow < waitDone)
+                {
+                    _ctx.Sleep(80);
+                    var cur = _ctx.Snap();
+                    var gone = cur.PersistentInventory is { HasData: true } cp
+                        && !cp.BackpackItems.Any(b => b.EntityAddress == item.EntityAddress);
+                    var statGrew = (cur.CharacterMemory?.MaxSpirit ?? 0) > beforeSpirit
+                        || (cur.CharacterMemory?.MaxLife ?? 0) > beforeLife
+                        || (cur.CharacterMemory?.ColdResistance ?? 0) > beforeCold
+                        || (cur.ProgressionUi?.UnspentPassivePoints ?? 0) > beforePts;
+                    if (gone || statGrew)
+                    {
+                        ok = true;
+                        break;
+                    }
+                }
+
+                var after = _ctx.Snap();
+                if (ok) consumed++;
+                _ctx.Log($"[MISSION][CONSUME] 自动使用永久属性任务奖励 \"{item.DisplayName}\" ({caller}) -> ok={ok} spirit={beforeSpirit}->{after.CharacterMemory?.MaxSpirit ?? beforeSpirit} life={beforeLife}->{after.CharacterMemory?.MaxLife ?? beforeLife}");
             }
         }
         finally
         {
-            if (openedByUs && (_ctx.Snap().InventoryUi?.IsInventoryOpen ?? false))
+            if (openedByUs && _ctx.Snap().InventoryUi?.IsInventoryOpen == true)
             {
-                _ctx.EffectiveInput.Tap(EscapeVk, 35, _ctx.CancellationToken);
+                TapUiKey(EscapeVk, 35, "mission.consumable.close_inv");
                 _ctx.Sleep(160);
             }
         }
+        return consumed;
+    }
+
+    private string BuildBagGemPrepSignature(PersistentInventorySnapshot pinv, int charLevel)
+    {
+        var gems = pinv.GetBackpackGems();
+        if (gems.Count == 0) return "";
+        return string.Join("|", gems.Select(g => $"{g.Col},{g.Row}:{g.Metadata}:{g.EffectiveGemLevel}")) + $"@L{charLevel}";
     }
 
     private void TryAllocatePassivesIfSafe(string caller)
@@ -3473,25 +3714,37 @@ public sealed class MissionApi
         if (!inTown && _world.findMonsters(38.0).Length > 0)
             return;
 
-        if (_build.hasUnspentPassives())
+        var (auto, prog) = ResolveAutomationPolicies();
+
+        if (prog.AutoAllocatePassives && _build.hasUnspentPassives())
         {
             _ctx.Log($"[MISSION][LEVEL-UP] 检测到未分配天赋点 ({caller})，安全自动加点");
             TryRunPassivesOncePerState();
         }
 
-        // Also check lightweight memory-only combat readiness (unused Spirit >= 20 or unbound skill bar)
         if (HasLightweightCombatPrepNeed())
         {
-            _ctx.Log($"[MISSION][PREP] 检测到未分配精魂或未上栏技能 ({caller})，执行战备同步");
-            prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            var (_, _, ch) = _build.GetActiveStageContext();
+            var preGemSig = _ctx.Snap().PersistentInventory is { HasData: true } prePinv && ch is not null
+                ? BuildBagGemPrepSignature(prePinv, ch.Level)
+                : "";
+            _ctx.Log($"[MISSION][PREP] 检测到待切割宝石/未分配精魂或未上栏技能 ({caller})，执行战备同步");
+            var prepRes = prepareCombat(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["allocatePassives"] = false,
-                ["manageGems"] = inTown,
+                ["manageGems"] = auto.AutoCutAndEquipGems,
                 ["allocateSpirit"] = true,
                 ["bindSkillBar"] = true,
                 ["syncCombat"] = true,
                 ["requireSafe"] = !inTown,
             });
+            if (!string.IsNullOrEmpty(preGemSig)
+                && ReadIntProp(prepRes, "gemsEngraved") == 0
+                && ReadIntProp(prepRes, "skillsEquipped") == 0
+                && ReadIntProp(prepRes, "supportsSocketed") == 0)
+            {
+                _lastBagGemPrepSig = preGemSig;
+            }
         }
     }
 
@@ -3499,7 +3752,15 @@ public sealed class MissionApi
     {
         var (profile, stage, ch) = _build.GetActiveStageContext();
         if (profile is null || stage is null || ch is null) return false;
-        var prog = _ctx.Snap().ProgressionUi;
+        var snap = _ctx.Snap();
+        var (auto, _) = ResolveAutomationPolicies();
+        if (auto.AutoCutAndEquipGems && snap.PersistentInventory is { HasData: true, HasBackpackGem: true } pinv)
+        {
+            var gemSig = BuildBagGemPrepSignature(pinv, ch.Level);
+            if (!string.IsNullOrEmpty(gemSig) && !string.Equals(_lastBagGemPrepSig, gemSig, StringComparison.Ordinal))
+                return true;
+        }
+        var prog = snap.ProgressionUi;
         if (prog is null) return false;
         var sp = prog.SkillsPanel;
         if (sp is { SpiritAvailable: >= 20 })
@@ -3742,6 +4003,10 @@ public sealed class MissionApi
                     {
                         gemsEngraved++;
                         _ctx.Log($"[MISSION][GEM-CUT] 铭刻成功: \"{step.TargetNameEn}\" ({res.ElapsedMs}ms)");
+                    }
+                    else
+                    {
+                        _ctx.Log($"[MISSION][GEM-CUT] 铭刻跳过: \"{step.TargetNameEn}\" code={res.Code} ({res.Detail})");
                     }
                     continue;
                 }
@@ -4549,7 +4814,9 @@ public sealed class MissionApi
 
             var areaCode = _game.areaCode();
             _build.SyncLiveSkillBarRotationIfChanged();
-            if (autoPassivesInTown && (_build.hasUnspentPassives() || HasLightweightCombatPrepNeed()))
+            TryUsePermanentConsumablesIfSafe($"RunMission:{areaCode}");
+            var (_, runProg) = ResolveAutomationPolicies();
+            if (autoPassivesInTown && ((runProg.AutoAllocatePassives && _build.hasUnspentPassives()) || HasLightweightCombatPrepNeed()))
             {
                 TryAllocatePassivesIfSafe($"RunMission:{areaCode}");
             }
@@ -4807,6 +5074,7 @@ public sealed class MissionApi
         {
             _enRouteAreaHash = s.AreaHash;
             _enRouteInteractedIds.Clear();
+            _attemptedConsumableAddrs.Clear();
             _enRoutePoiCooldowns.Clear();
             _activatedCheckpoints.Clear();
             _activatedWaypoints.Clear();
@@ -4818,10 +5086,10 @@ public sealed class MissionApi
         if (inTown)
             return false;
 
+        var (autoPolicy, _) = ResolveAutomationPolicies();
         var didAction = false;
 
-        // 1) En-route Auto-Loot: even when caller disables full autoLoot, ALWAYS grab Gems, Currency & Quest items
-        //    along the road so we never walk past Uncut Skill/Support/Spirit Gems!
+        if (autoPolicy.AutoLootEnabled)
         {
             var now = _ctx.Clock.UtcNow;
             if (forceLoot || (now - _lastEnRouteLootUtc).TotalMilliseconds >= 1200.0)
@@ -4833,11 +5101,14 @@ public sealed class MissionApi
                     {
                         ["maxDist"] = autoLoot ? 48.0 : 60.0,
                         ["onlyPickupable"] = true,
-                        ["gold"] = autoLoot,
-                        ["currency"] = true,
-                        ["gems"] = true,
-                        ["equipment"] = autoLoot,
-                        ["flasks"] = autoLoot,
+                        ["gold"] = autoLoot && autoPolicy.LootGold,
+                        ["currency"] = autoPolicy.LootCurrency,
+                        ["gems"] = autoPolicy.LootGems,
+                        ["equipment"] = autoLoot && autoPolicy.LootEquipment,
+                        ["flasks"] = autoLoot && autoPolicy.LootFlasks,
+                        ["questItems"] = autoPolicy.LootQuestItems,
+                        ["whitelist"] = autoPolicy.LootWhitelist,
+                        ["blacklist"] = autoPolicy.LootBlacklist,
                     };
                     var items = _loot.findGroundItems(findOpts);
                     if (items.Length > 0)
@@ -4848,20 +5119,27 @@ public sealed class MissionApi
                             ["maxItems"] = 6,
                             ["dangerRadius"] = 20.0,
                             ["timeoutMs"] = 5500,
-                            ["gold"] = autoLoot,
-                            ["currency"] = true,
-                            ["gems"] = true,
-                            ["equipment"] = autoLoot,
-                            ["flasks"] = autoLoot,
+                            ["gold"] = autoLoot && autoPolicy.LootGold,
+                            ["currency"] = autoPolicy.LootCurrency,
+                            ["gems"] = autoPolicy.LootGems,
+                            ["equipment"] = autoLoot && autoPolicy.LootEquipment,
+                            ["flasks"] = autoLoot && autoPolicy.LootFlasks,
+                            ["questItems"] = autoPolicy.LootQuestItems,
+                            ["whitelist"] = autoPolicy.LootWhitelist,
+                            ["blacklist"] = autoPolicy.LootBlacklist,
                         });
                         if (ReadIntProp(lr, "picked") > 0)
+                        {
                             didAction = true;
+                            if (TryUsePermanentConsumablesIfSafe($"{caller}.post_loot") > 0)
+                                didAction = true;
+                        }
                     }
                 }
             }
         }
 
-        if (autoLoot)
+        if (autoLoot && autoPolicy.AutoTownOnFullBag)
         {
 
             // 1.5) Full-Bag Auto-Sell in Town: when backpack is full, TP to town, vendor bulky gear, and return!
@@ -4919,7 +5197,7 @@ public sealed class MissionApi
                         skipIds.Add(kv.Key);
                 }
             }
-            var poi = FindNearbyQuestInteractable(_ctx.Snap(), skipIds, maxDist: poiMaxDist);
+            var poi = FindNearbyQuestInteractable(_ctx.Snap(), skipIds, maxDist: poiMaxDist, includeCommonChests: autoPolicy.AutoOpenChests);
             if (poi is { } maybeSkipPoi
                 && IsMilestoneDone("a1_hooded_freed")
                 && (maybeSkipPoi.Metadata?.Contains("NailStake", StringComparison.OrdinalIgnoreCase) == true
@@ -5096,7 +5374,8 @@ public sealed class MissionApi
     internal static Poe2Live.EntityDot? FindNearbyQuestInteractable(
         ScriptGameSnapshot s,
         IReadOnlySet<uint> attemptedIds,
-        double maxDist = 48.0)
+        double maxDist = 48.0,
+        bool includeCommonChests = true)
     {
         Poe2Live.EntityDot? best = null;
         var bestScore = double.MaxValue;
@@ -5112,6 +5391,8 @@ public sealed class MissionApi
                 or POE2Radar.Core.Agent.InteractableKind.Transition
                 or POE2Radar.Core.Agent.InteractableKind.Waypoint
                 or POE2Radar.Core.Agent.InteractableKind.Checkpoint)
+                continue;
+            if (!includeCommonChests && kind == POE2Radar.Core.Agent.InteractableKind.CommonChest)
                 continue;
 
             var dist = (e.Grid - s.PlayerGrid).Length();

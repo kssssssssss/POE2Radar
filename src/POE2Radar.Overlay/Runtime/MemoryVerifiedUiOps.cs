@@ -106,7 +106,7 @@ public sealed class MemoryVerifiedUiOps
                 col = g.Col,
                 row = g.Row,
                 displayName = g.DisplayName,
-                gemLevel = g.GemLevel,
+                gemLevel = g.EffectiveGemLevel,
                 isUncut = g.IsUncutGem,
                 isSupport = g.IsSupportGem,
                 kind = g.IsUncutSkillGem ? "UncutSkill"
@@ -767,11 +767,11 @@ public sealed class MemoryVerifiedUiOps
 
         MemoryItemSnapshot? picked = kind.ToLowerInvariant() switch
         {
-            "support" => uncut.Where(g => g.IsUncutSupportGem).OrderByDescending(g => g.GemLevel).FirstOrDefault(),
-            "spirit" => uncut.Where(g => g.IsUncutSpiritGem).OrderByDescending(g => g.GemLevel).FirstOrDefault(),
-            "skill" => uncut.Where(g => g.IsUncutSkillGem).OrderByDescending(g => g.GemLevel).FirstOrDefault(),
-            _ => uncut.Where(g => g.IsUncutSkillGem).OrderByDescending(g => g.GemLevel).FirstOrDefault()
-                ?? uncut.OrderByDescending(g => g.GemLevel).FirstOrDefault(),
+            "support" => uncut.Where(g => g.IsUncutSupportGem).OrderByDescending(g => g.EffectiveGemLevel).FirstOrDefault(),
+            "spirit" => uncut.Where(g => g.IsUncutSpiritGem).OrderByDescending(g => g.EffectiveGemLevel).FirstOrDefault(),
+            "skill" => uncut.Where(g => g.IsUncutSkillGem).OrderByDescending(g => g.EffectiveGemLevel).FirstOrDefault(),
+            _ => uncut.Where(g => g.IsUncutSkillGem).OrderByDescending(g => g.EffectiveGemLevel).FirstOrDefault()
+                ?? uncut.OrderByDescending(g => g.EffectiveGemLevel).FirstOrDefault(),
         };
         if (picked is null)
             return Fail("matching_uncut_gem_not_found", $"No uncut {kind} gem found in backpack", sw);

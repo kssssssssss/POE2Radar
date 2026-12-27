@@ -530,13 +530,14 @@ public static class PerceptionProjection
         return false;
     }
 
-    private static bool TryClassifyFilteredLoot(
+    public static bool TryClassifyFilteredLoot(
         string? metadata,
         string? label,
         in AgentLootFilter filter,
         IReadOnlyList<string>? preferredWeaponTypes,
         out ClassifiedLoot classified,
-        MemoryItemSnapshot? groundItem = null)
+        MemoryItemSnapshot? groundItem = null,
+        IReadOnlySet<string>? emptyEquipSlots = null)
     {
         var meta = metadata ?? "";
         var text = label ?? "";
@@ -561,7 +562,8 @@ public static class PerceptionProjection
             pickupGems: filter.Gems,
             pickupEquipment: filter.Equipment,
             pickupFlasks: filter.Flasks,
-            preferredWeaponTypes: preferredWeaponTypes);
+            preferredWeaponTypes: preferredWeaponTypes,
+            emptyEquipmentSlots: emptyEquipSlots);
 
         if (groundItem is { IsQuestItem: true })
             raw = raw with { Kind = LootKind.QuestItem, Priority = Math.Max(raw.Priority, 100), ShouldPickup = filter.QuestItems };
