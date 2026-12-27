@@ -332,6 +332,11 @@ internal static class ReactiveFrameworkTests
             $"Low HP (40%) must immediately preempt RUNNING objective band, got {tick2.Band}/{tick2.Intent.Kind}");
         Assert(bb.HaltCount >= 1 && bb.ActionSupervisor.State == ActionLifecycleState.Preempted,
             $"ReactiveFallback preemption must Halt objective node and preempt ActionSupervisor, halts={bb.HaltCount}, state={bb.ActionSupervisor.State}");
+
+        var frameLowHpNextTick = frameLowHp with { VirtualMs = 5300 };
+        var tick3 = kernel.Step(frameLowHpNextTick, LayeredCostmap.Build(frameLowHpNextTick, 32), bb, steps);
+        Assert(tick3.Intent.Kind != AgentIntentKind.UseLifeFlask,
+            $"Band 1 Survival preemption halt must preserve UseLifeFlask cooldown on immediate next tick, got {tick3.Band}/{tick3.Intent.Kind}");
     }
 
     private static void TestStrategyRunnerReactiveModeIntegration()

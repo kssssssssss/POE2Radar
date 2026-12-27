@@ -118,6 +118,12 @@ public sealed class UtilityMemory
         CurrentActionStartedMs = nowMs;
     }
 
+    public void ClearActiveAction()
+    {
+        CurrentActionId = null;
+        CurrentActionStartedMs = 0L;
+    }
+
     public void Reset()
     {
         CurrentActionId = null;

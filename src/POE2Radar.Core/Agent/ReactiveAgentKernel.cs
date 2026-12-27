@@ -113,7 +113,7 @@ public sealed class ReactiveAgentKernel
             new ConditionNode("InDangerOrCombat", ctx =>
                 !ctx.Frame.Ui.IsTownArea
                 && (ctx.Costmap.Sample(ctx.Frame.PlayerGrid).TotalDangerCost >= 0.35f || PickPrimaryTarget(ctx.Frame, EngageRadius).HasValue)),
-            new ActionNode("EvaluateCombatUtility", EvaluateCombatUtility, onHalt: bb => bb.UtilityMemory.Reset()),
+            new ActionNode("EvaluateCombatUtility", EvaluateCombatUtility, onHalt: bb => bb.UtilityMemory.ClearActiveAction()),
         ]);
 
         var objectiveBand = new ReactiveSequence("Band.Objective",

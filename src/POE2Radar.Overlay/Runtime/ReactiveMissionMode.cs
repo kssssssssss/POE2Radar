@@ -138,12 +138,12 @@ public sealed class ReactiveMissionMode : IBotMode
     {
         for (int i = 0; i < _missionSteps.Count; i++)
         {
-            var ms = _missionSteps[i].Milestone;
-            if (string.IsNullOrWhiteSpace(ms) || _blackboard.CompletedMilestones.Contains(ms))
+            var step = _missionSteps[i];
+            if (step.InteractAll || string.IsNullOrWhiteSpace(step.Milestone) || _blackboard.CompletedMilestones.Contains(step.Milestone))
                 continue;
-            var val = storage.GetState($"mission:{ms}");
+            var val = storage.GetState($"mission:{step.Milestone}");
             if (val is bool b && b)
-                _blackboard.CompletedMilestones.Add(ms);
+                _blackboard.CompletedMilestones.Add(step.Milestone);
         }
     }
 
