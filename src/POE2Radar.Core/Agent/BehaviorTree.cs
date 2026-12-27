@@ -18,6 +18,7 @@ public enum SubsumptionBand
     HazardDodge,
     Interrupt,
     Combat,
+    Loot,
     Objective,
     Navigation,
 }
@@ -30,6 +31,7 @@ public enum AgentIntentKind
     DodgeRoll,
     MoveTo,
     CastPrimarySkill,
+    PickupLoot,
     InteractEntity,
     EnterTransition,
     TalkNpc,
@@ -44,7 +46,10 @@ public sealed record AgentIntent(
     Vector2 TargetGrid = default,
     uint TargetEntityId = 0,
     string Label = "",
-    string Reason = "");
+    string Reason = "",
+    bool HasScreenPoint = false,
+    int ScreenX = 0,
+    int ScreenY = 0);
 
 public readonly record struct BtTickContext(
     AgentFrame Frame,
@@ -60,6 +65,8 @@ public sealed class AgentBlackboard
     public HashSet<string> CompletedMilestones { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> TransientInteractMilestones { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<uint> BlacklistedInteractableIds { get; } = new();
+    public HashSet<string> BlacklistedLootKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public string PendingLootKey { get; set; } = "";
     public Vector2 LastHeading { get; set; }
     public int OrbitSign { get; set; } = 1;
     public AgentIntent ActiveIntent { get; set; } = new(SubsumptionBand.Idle, AgentIntentKind.None);
@@ -94,6 +101,8 @@ public sealed class AgentBlackboard
             CompletedMilestones.Remove(ms);
         TransientInteractMilestones.Clear();
         BlacklistedInteractableIds.Clear();
+        BlacklistedLootKeys.Clear();
+        PendingLootKey = "";
         ActionSupervisor.Cancel("player_died");
         UtilityMemory.Reset();
         LastHeading = Vector2.Zero;
@@ -107,6 +116,8 @@ public sealed class AgentBlackboard
     public void OnZoneChanged()
     {
         BlacklistedInteractableIds.Clear();
+        BlacklistedLootKeys.Clear();
+        PendingLootKey = "";
         ActionSupervisor.Cancel("zone_changed");
         LastHeading = Vector2.Zero;
         PendingGoalKey = "";

@@ -110,7 +110,12 @@ public sealed class ReactiveMissionMode : IBotMode
             inventoryUi: snap.InventoryUi,
             npcDialog: snap.NpcDialog,
             progressionUi: snap.ProgressionUi,
-            modalOverlay: snap.ModalOverlay);
+            modalOverlay: snap.ModalOverlay,
+            groundLabels: snap.GroundLabels,
+            windowX: snap.WindowX,
+            windowY: snap.WindowY,
+            windowWidth: snap.WindowWidth,
+            windowHeight: snap.WindowHeight);
 
         var activeProfile = _combatHub?.ResolveActiveProfile(out _, out _);
         if (activeProfile is not null)
@@ -220,6 +225,26 @@ public sealed class ReactiveMissionMode : IBotMode
                 }
                 var approach = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 28f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
                 return approach.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
+            }
+
+            case AgentIntentKind.PickupLoot:
+            {
+                if (intent.HasScreenPoint)
+                    return arbiter.MouseClickWithPriority(intent.ScreenX, intent.ScreenY, MouseButton.Left, 45, InputPriority.Objective, ct);
+
+                var lootEntity = FindEntityById(snap, intent.TargetEntityId);
+                if (lootEntity is { } drop)
+                {
+                    var dist = System.Numerics.Vector2.Distance(drop.Grid, snap.PlayerGrid);
+                    if (dist <= InteractClickRange)
+                    {
+                        var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, drop);
+                        if (onScreen)
+                            return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Left, 45, InputPriority.Objective, ct);
+                    }
+                }
+                var lootNav = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 8f, targetEntityId: intent.TargetEntityId, label: $"loot:{intent.Label}", ct: ct);
+                return lootNav.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
             }
 
             case AgentIntentKind.InteractEntity:

@@ -337,6 +337,51 @@ internal static class ReactiveFrameworkTests
         var tick3 = kernel.Step(frameLowHpNextTick, LayeredCostmap.Build(frameLowHpNextTick, 32), bb, steps);
         Assert(tick3.Intent.Kind != AgentIntentKind.UseLifeFlask,
             $"Band 1 Survival preemption halt must preserve UseLifeFlask cooldown on immediate next tick, got {tick3.Band}/{tick3.Intent.Kind}");
+
+        var lootBb = new AgentBlackboard();
+        var nearMonster = MakeEntity(50, new Vector2(72f, 60f), Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Undead/Skeleton", hpCur: 80, hpMax: 80, rarity: Poe2Live.Rarity.Normal);
+        var exaltedLabel = new Poe2Live.GroundLabelInfo(0x5555, "Metadata/Items/Currency/CurrencyAddModToRare", "崇高石", 900f, 600f, 120f, 28f, 1600f);
+        var combatWithLootFrame = PerceptionProjection.Project(
+            virtualMs: 6000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar, nearMonster],
+            groundLabels: [exaltedLabel],
+            windowWidth: 1920,
+            windowHeight: 1080);
+        var combatFirst = kernel.Step(combatWithLootFrame, LayeredCostmap.Build(combatWithLootFrame, 32), lootBb, steps);
+        Assert(combatFirst.Band == SubsumptionBand.Combat,
+            $"Active nearby combat must preempt loot pickup, got {combatFirst.Band}/{combatFirst.Intent.Kind}");
+
+        var postCombatLootFrame = PerceptionProjection.Project(
+            virtualMs: 6200,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar],
+            groundLabels: [exaltedLabel],
+            windowWidth: 1920,
+            windowHeight: 1080);
+        var lootTick = kernel.Step(postCombatLootFrame, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
+        Assert(lootTick.Band == SubsumptionBand.Loot
+            && lootTick.Intent.Kind == AgentIntentKind.PickupLoot
+            && lootTick.Intent.HasScreenPoint
+            && lootTick.Intent.ScreenX > 0
+            && lootTick.Intent.ScreenY > 0,
+            $"Post-combat must immediately pick up Exalted Orb before Objective, got {lootTick.Band}/{lootTick.Intent.Kind}");
+
+        kernel.Step(postCombatLootFrame with { VirtualMs = 9000 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
+        kernel.Step(postCombatLootFrame with { VirtualMs = 11800 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
+        var afterTimeout = kernel.Step(postCombatLootFrame with { VirtualMs = 14600 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
+        Assert(lootBb.BlacklistedLootKeys.Contains("lbl:5555"),
+            "Unpickable loot must be blacklisted after supervisor retries exhaust");
+        Assert(afterTimeout.Band == SubsumptionBand.Objective,
+            $"After blacklisting unpickable loot, Objective band must resume, got {afterTimeout.Band}");
     }
 
     private static void TestStrategyRunnerReactiveModeIntegration()

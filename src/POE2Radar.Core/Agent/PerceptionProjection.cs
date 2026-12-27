@@ -57,6 +57,19 @@ public readonly record struct ProjectedHazard(
     ProjectedHazardKind Kind,
     GroundHazard Hazard);
 
+public readonly record struct ProjectedLoot(
+    string Key,
+    uint EntityId,
+    Vector2 Grid,
+    float Distance,
+    int Priority,
+    LootKind Kind,
+    string Label,
+    string Metadata,
+    bool HasScreenPoint,
+    int ScreenX,
+    int ScreenY);
+
 public readonly record struct TownUiState(
     bool IsTownArea,
     bool IsVendorOpen,
@@ -88,6 +101,7 @@ public sealed record AgentFrame(
     IReadOnlyList<ProjectedActor> DeadBosses,
     IReadOnlyList<ProjectedHazard> Hazards,
     IReadOnlyList<ProjectedInteractable> Interactables,
+    IReadOnlyList<ProjectedLoot> LootItems,
     Poe2Live.TerrainData? Terrain)
 {
     public bool HasActiveBoss => Bosses.Count > 0;
@@ -212,7 +226,13 @@ public static class PerceptionProjection
         Poe2Live.InventoryUiInfo? inventoryUi = null,
         Poe2Live.NpcDialogInfo? npcDialog = null,
         Poe2Live.ProgressionUiInfo? progressionUi = null,
-        Poe2Live.ModalOverlayInfo? modalOverlay = null)
+        Poe2Live.ModalOverlayInfo? modalOverlay = null,
+        IReadOnlyList<Poe2Live.GroundLabelInfo>? groundLabels = null,
+        int windowX = 0,
+        int windowY = 0,
+        int windowWidth = 1920,
+        int windowHeight = 1080,
+        IReadOnlyList<string>? preferredWeaponTypes = null)
     {
         var safeArea = areaCode ?? "";
         var ui = ProjectTownUi(safeArea, inventoryUi, npcDialog, progressionUi, modalOverlay);
@@ -221,7 +241,49 @@ public static class PerceptionProjection
         var bosses = new List<ProjectedActor>(2);
         var deadBosses = new List<ProjectedActor>(2);
         var interactables = new List<ProjectedInteractable>(16);
+        var lootItems = new List<ProjectedLoot>(16);
         var rawHazards = new List<GroundHazard>(16);
+        var seenLootKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (groundLabels is { Count: > 0 } && !ui.IsTownArea)
+        {
+            var winW = Math.Max(800, windowWidth);
+            var winH = Math.Max(600, windowHeight);
+            for (int i = 0; i < groundLabels.Count; i++)
+            {
+                var lb = groundLabels[i];
+                var cls = LootClassifier.Classify(
+                    lb.Metadata,
+                    lb.Text,
+                    preferredWeaponTypes: preferredWeaponTypes);
+                if (!cls.ShouldPickup)
+                    continue;
+
+                var scale = winH / Math.Max(1.0, lb.CanvasHeight > 0f ? lb.CanvasHeight : 1600.0);
+                var cx = (int)Math.Round((lb.X + lb.Width * 0.5) * scale);
+                var cy = (int)Math.Round((lb.Y + lb.Height * 0.5) * scale);
+                if (cx < winW * 0.04 || cx > winW * 0.96 || cy < winH * 0.05 || cy > winH * 0.84)
+                    continue;
+
+                var key = $"lbl:{lb.Address:X}";
+                if (!seenLootKeys.Add(key))
+                    continue;
+                var display = !string.IsNullOrWhiteSpace(lb.Text) ? lb.Text : ExtractShortName(lb.Metadata);
+                var screenDist = MathF.Sqrt((cx - winW * 0.5f) * (cx - winW * 0.5f) + (cy - winH * 0.45f) * (cy - winH * 0.45f)) / 40f;
+                lootItems.Add(new ProjectedLoot(
+                    Key: key,
+                    EntityId: 0,
+                    Grid: playerGrid,
+                    Distance: screenDist,
+                    Priority: cls.Priority,
+                    Kind: cls.Kind,
+                    Label: string.IsNullOrWhiteSpace(display) ? cls.CategoryZh : display,
+                    Metadata: lb.Metadata ?? "",
+                    HasScreenPoint: true,
+                    ScreenX: windowX + cx,
+                    ScreenY: windowY + cy));
+            }
+        }
 
         for (int i = 0; i < entities.Count; i++)
         {
@@ -260,7 +322,41 @@ public static class PerceptionProjection
                 interactables.Add(new ProjectedInteractable(
                     e.Id, e.Grid, dist, kind, ExtractShortName(e.Metadata), e.Metadata ?? "", true, e));
             }
+
+            if (!ui.IsTownArea
+                && dist <= 52f
+                && (e.Category == Poe2Live.EntityCategory.Loot
+                    || (e.Metadata ?? "").Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
+                    || (e.Metadata ?? "").Contains("/Items/", StringComparison.OrdinalIgnoreCase)))
+            {
+                var cls = LootClassifier.Classify(e.Metadata ?? "", "", preferredWeaponTypes: preferredWeaponTypes);
+                var key = $"ent:{e.Id}";
+                if (cls.ShouldPickup && seenLootKeys.Add(key))
+                {
+                    var shortName = ExtractShortName(e.Metadata);
+                    lootItems.Add(new ProjectedLoot(
+                        Key: key,
+                        EntityId: e.Id,
+                        Grid: e.Grid,
+                        Distance: dist,
+                        Priority: cls.Priority,
+                        Kind: cls.Kind,
+                        Label: string.IsNullOrWhiteSpace(shortName) ? cls.CategoryZh : shortName,
+                        Metadata: e.Metadata ?? "",
+                        HasScreenPoint: false,
+                        ScreenX: 0,
+                        ScreenY: 0));
+                }
+            }
         }
+
+        lootItems.Sort(static (a, b) =>
+        {
+            var prio = b.Priority.CompareTo(a.Priority);
+            if (prio != 0) return prio;
+            if (a.HasScreenPoint != b.HasScreenPoint) return a.HasScreenPoint ? -1 : 1;
+            return a.Distance.CompareTo(b.Distance);
+        });
 
         var synthesized = WorldModel.SynthesizeActionAndVelocityHazards(
             rawHazards, entities, playerGrid, velocityTracker, latencyMs);
@@ -289,6 +385,7 @@ public static class PerceptionProjection
             DeadBosses: deadBosses,
             Hazards: hazards,
             Interactables: interactables,
+            LootItems: lootItems,
             Terrain: terrain);
     }
 

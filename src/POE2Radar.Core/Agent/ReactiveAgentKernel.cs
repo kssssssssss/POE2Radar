@@ -21,6 +21,7 @@ public sealed class ReactiveAgentKernel
     public float PreferredMinRange { get; set; } = 26f;
     public float PreferredMaxRange { get; set; } = 46f;
     public float EngageRadius { get; set; } = 56f;
+    public float LootPickupRadius { get; set; } = 42f;
     public float SteeringStepCells { get; set; } = 14f;
 
     public ReactiveAgentKernel(
@@ -116,6 +117,19 @@ public sealed class ReactiveAgentKernel
             new ActionNode("EvaluateCombatUtility", EvaluateCombatUtility, onHalt: bb => bb.UtilityMemory.ClearActiveAction()),
         ]);
 
+        var lootBand = new ReactiveSequence("Band.Loot",
+        [
+            new ConditionNode("HasSafeNearbyLoot", ctx =>
+                !ctx.Frame.Ui.IsTownArea
+                && ctx.Frame.BagFillRatio < 0.96f
+                && FindNextLoot(ctx.Frame, ctx.Blackboard.BlacklistedLootKeys, LootPickupRadius).HasValue),
+            new ActionNode("RunLootPickup", RunLootPickup, onHalt: bb =>
+            {
+                bb.PendingLootKey = "";
+                bb.ActionSupervisor.Cancel("preempted_by_higher_band");
+            }),
+        ]);
+
         var objectiveBand = new ReactiveSequence("Band.Objective",
         [
             new ConditionNode("HasMissionSteps", ctx =>
@@ -128,6 +142,7 @@ public sealed class ReactiveAgentKernel
             survivalBand,
             interruptBand,
             combatAndEvadeBand,
+            lootBand,
             objectiveBand,
         ]);
     }
@@ -199,6 +214,75 @@ public sealed class ReactiveAgentKernel
             default:
                 return BtStatus.Failure;
         }
+    }
+
+    private BtStatus RunLootPickup(BtTickContext ctx)
+    {
+        var frame = ctx.Frame;
+        var bb = ctx.Blackboard;
+
+        if (!string.IsNullOrEmpty(bb.PendingLootKey))
+        {
+            var stillThere = false;
+            for (int i = 0; i < frame.LootItems.Count; i++)
+            {
+                if (string.Equals(frame.LootItems[i].Key, bb.PendingLootKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    stillThere = true;
+                    break;
+                }
+            }
+            if (!stillThere)
+            {
+                bb.ActionSupervisor.Tick($"loot:{bb.PendingLootKey}", frame.VirtualMs, postconditionMet: true);
+                bb.PendingLootKey = "";
+            }
+        }
+
+        var candidate = FindNextLoot(frame, bb.BlacklistedLootKeys, LootPickupRadius);
+        if (candidate is not { } item)
+            return BtStatus.Failure;
+
+        var goalKey = $"loot:{item.Key}";
+        var fb = bb.ActionSupervisor.Tick(goalKey, frame.VirtualMs, postconditionMet: false, attemptTimeoutMs: 2600, maxRetries: 2);
+        if (fb.Directive == SupervisionDirective.EscalateCloseModal)
+        {
+            bb.ActiveIntent = new AgentIntent(SubsumptionBand.Interrupt, AgentIntentKind.DismissModal, Reason: fb.Detail);
+            return BtStatus.Running;
+        }
+        if (fb.Directive == SupervisionDirective.AbortAndReplan)
+        {
+            bb.BlacklistedLootKeys.Add(item.Key);
+            bb.PendingLootKey = "";
+            return BtStatus.Failure;
+        }
+
+        bb.PendingLootKey = item.Key;
+        bb.ActiveIntent = new AgentIntent(
+            SubsumptionBand.Loot,
+            AgentIntentKind.PickupLoot,
+            TargetGrid: item.Grid,
+            TargetEntityId: item.EntityId,
+            Label: item.Label,
+            Reason: $"{item.Kind}:p{item.Priority}:{item.Label}",
+            HasScreenPoint: item.HasScreenPoint,
+            ScreenX: item.ScreenX,
+            ScreenY: item.ScreenY);
+        return BtStatus.Running;
+    }
+
+    private static ProjectedLoot? FindNextLoot(AgentFrame frame, HashSet<string> blacklisted, float maxDist)
+    {
+        for (int i = 0; i < frame.LootItems.Count; i++)
+        {
+            var item = frame.LootItems[i];
+            if (blacklisted.Contains(item.Key))
+                continue;
+            if (!item.HasScreenPoint && item.Distance > maxDist)
+                continue;
+            return item;
+        }
+        return null;
     }
 
     private BtStatus RunHtnObjective(BtTickContext ctx)
