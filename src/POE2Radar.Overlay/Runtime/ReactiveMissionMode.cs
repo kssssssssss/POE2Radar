@@ -3,6 +3,7 @@ using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
+using POE2Radar.Overlay.Combat;
 using POE2Radar.Overlay.Input;
 using POE2Radar.Overlay.Modules;
 using POE2Radar.Overlay.Scripting;
@@ -20,12 +21,15 @@ public sealed class ReactiveMissionMode : IBotMode
 
     private readonly IReadOnlyList<MissionStepSpec> _missionSteps;
     private readonly ReactiveAgentKernel _kernel;
+    private readonly CombatConfigHub? _combatHub;
     private readonly HtnMissionPlanner _dialogPlanner = new();
     private readonly AgentBlackboard _blackboard = new();
     private readonly TargetVelocityTracker _velocityTracker = new();
+    private readonly Dictionary<string, long> _skillLastCastMs = new(StringComparer.OrdinalIgnoreCase);
     private readonly IClock _clock;
     private readonly DateTime _startedAtUtc;
     private uint _lastAreaHash;
+    private long _lastRollMs = long.MinValue;
 
     public string Name { get; }
     public AgentBlackboard Blackboard => _blackboard;
@@ -35,12 +39,14 @@ public sealed class ReactiveMissionMode : IBotMode
         string name,
         IReadOnlyList<MissionStepSpec> missionSteps,
         ReactiveAgentKernel? kernel = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        CombatConfigHub? combatHub = null)
     {
         Name = string.IsNullOrWhiteSpace(name) ? "ReactiveMissionMode" : name;
         _missionSteps = missionSteps;
         _kernel = kernel ?? new ReactiveAgentKernel();
         _clock = clock ?? SystemClock.Instance;
+        _combatHub = combatHub;
         _startedAtUtc = _clock.UtcNow;
     }
 
@@ -106,11 +112,18 @@ public sealed class ReactiveMissionMode : IBotMode
             progressionUi: snap.ProgressionUi,
             modalOverlay: snap.ModalOverlay);
 
+        var activeProfile = _combatHub?.ResolveActiveProfile(out _, out _);
+        if (activeProfile is not null)
+        {
+            _kernel.PreferredMinRange = activeProfile.Range.PreferredMinRange;
+            _kernel.PreferredMaxRange = activeProfile.Range.PreferredMaxRange;
+        }
+
         var costmap = LayeredCostmap.Build(frame);
         var tickResult = _kernel.Step(frame, costmap, _blackboard, _missionSteps);
         LastTickResult = tickResult;
 
-        var handled = DispatchIntent(tickResult.Intent, snap, world, arbiter, navigator, storage, ct);
+        var handled = DispatchIntent(tickResult.Intent, virtualMs, activeProfile, snap, world, arbiter, navigator, storage, ct);
         PersistCompletedMilestones(storage);
 
         return new ModeActionResult(
@@ -144,6 +157,8 @@ public sealed class ReactiveMissionMode : IBotMode
 
     private bool DispatchIntent(
         AgentIntent intent,
+        long virtualMs,
+        CombatStrategyProfile? profile,
         ScriptGameSnapshot snap,
         WorldModel world,
         InputArbiter arbiter,
@@ -168,7 +183,14 @@ public sealed class ReactiveMissionMode : IBotMode
             case AgentIntentKind.DodgeRoll:
             {
                 var step = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 2f, label: "dodge_roll", ct: ct);
-                var rolled = arbiter.TapWithPriority(SpaceVk, 45, InputPriority.HazardDodge, ct);
+                var rollCd = profile?.Evasion.DodgeRollCooldownMs ?? 550;
+                var rolled = false;
+                if (_lastRollMs == long.MinValue || (virtualMs - _lastRollMs) >= rollCd)
+                {
+                    rolled = arbiter.TapWithPriority(SpaceVk, 45, InputPriority.HazardDodge, ct);
+                    if (rolled)
+                        _lastRollMs = virtualMs;
+                }
                 return step.Status is NavStepStatus.Moving or NavStepStatus.Arrived || rolled;
             }
 
@@ -184,11 +206,12 @@ public sealed class ReactiveMissionMode : IBotMode
                 if (target is { } enemy)
                 {
                     var dist = System.Numerics.Vector2.Distance(enemy.Grid, snap.PlayerGrid);
-                    if (dist <= CastSkillRange)
+                    var maxRange = profile?.Range.PreferredMaxRange ?? CastSkillRange;
+                    if (dist <= maxRange)
                     {
                         var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, enemy);
                         if (onScreen)
-                            return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Right, 85, InputPriority.Combat, ct);
+                            return CastConfiguredSkill(ex, ey, dist, virtualMs, profile, snap, arbiter, ct);
                     }
                 }
                 var approach = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 28f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
@@ -262,6 +285,62 @@ public sealed class ReactiveMissionMode : IBotMode
             default:
                 return false;
         }
+    }
+
+    private bool CastConfiguredSkill(
+        int screenX,
+        int screenY,
+        float targetDist,
+        long virtualMs,
+        CombatStrategyProfile? profile,
+        ScriptGameSnapshot snap,
+        InputArbiter arbiter,
+        CancellationToken ct)
+    {
+        var manaPct = snap.Vitals?.ManaPct ?? 100f;
+        var chosenKey = "RMB";
+        var chosenHoldMs = 85;
+        var chosenCooldownMs = 0;
+
+        if (profile?.Rotation is { Count: > 0 } rotation)
+        {
+            var bestPriority = int.MinValue;
+            for (int i = 0; i < rotation.Count; i++)
+            {
+                var skill = rotation[i];
+                if (!skill.Enabled || string.IsNullOrWhiteSpace(skill.Key))
+                    continue;
+                if (skill.MaxRange > 0f && targetDist > skill.MaxRange)
+                    continue;
+                if (manaPct < skill.MinManaPct)
+                    continue;
+                if (skill.CooldownMs > 0
+                    && _skillLastCastMs.TryGetValue(skill.Key, out var lastMs)
+                    && (virtualMs - lastMs) < skill.CooldownMs)
+                {
+                    continue;
+                }
+                if (skill.Priority > bestPriority)
+                {
+                    bestPriority = skill.Priority;
+                    chosenKey = skill.Key;
+                    chosenHoldMs = Math.Clamp(skill.HoldMs > 0 ? skill.HoldMs : 75, 35, 160);
+                    chosenCooldownMs = skill.CooldownMs;
+                }
+            }
+        }
+
+        if (SendInputNative.TryParseKey(chosenKey, out var vk, out var mouseButton))
+        {
+            var sent = mouseButton.HasValue
+                ? arbiter.MouseClickWithPriority(screenX, screenY, mouseButton.Value, chosenHoldMs, InputPriority.Combat, ct)
+                : arbiter.Execute(InputPriority.Combat, b => { b.MouseMove(screenX, screenY); b.Tap(vk, chosenHoldMs, ct); }, ct, requiresMouse: true);
+            if (sent && chosenCooldownMs > 0)
+                _skillLastCastMs[chosenKey] = virtualMs;
+            return sent;
+        }
+
+        return arbiter.MouseClickWithPriority(screenX, screenY, MouseButton.Right, 85, InputPriority.Combat, ct);
     }
 
     private static Poe2Live.EntityDot? FindEntityById(ScriptGameSnapshot snap, uint id)

@@ -27,7 +27,8 @@ public sealed record HtnPrimitiveTask(
     string LandmarkPattern,
     string Milestone,
     bool IsTownMaintenance = false,
-    string DialogOption = "");
+    string DialogOption = "",
+    bool InteractAll = false);
 
 public sealed record HtnPlan(
     IReadOnlyList<HtnPrimitiveTask> Tasks,
@@ -87,7 +88,8 @@ public sealed class HtnMissionPlanner
                 step.TargetPattern,
                 step.LandmarkPattern,
                 step.Milestone,
-                DialogOption: step.DialogOption));
+                DialogOption: step.DialogOption,
+                InteractAll: step.InteractAll));
 
             if (!string.IsNullOrWhiteSpace(step.Milestone))
                 simulatedMilestones.Add(step.Milestone);

@@ -213,11 +213,15 @@ public sealed class ReactiveAgentKernel
             if (!stillActionable)
             {
                 bb.ActionSupervisor.Tick(bb.PendingGoalKey, frame.VirtualMs, postconditionMet: true);
-                if (!string.IsNullOrWhiteSpace(bb.PendingMilestone))
+                var moreLeft = bb.PendingInteractAll
+                    && FindMatchingInteractable(frame, bb.BlacklistedInteractableIds, "Interact", bb.PendingTargetPattern).HasValue;
+                if (!moreLeft && !string.IsNullOrWhiteSpace(bb.PendingMilestone))
                     bb.CompletedMilestones.Add(bb.PendingMilestone);
                 bb.PendingGoalKey = "";
                 bb.PendingTargetEntityId = 0;
                 bb.PendingMilestone = "";
+                bb.PendingInteractAll = false;
+                bb.PendingTargetPattern = "";
             }
         }
 
@@ -318,6 +322,8 @@ public sealed class ReactiveAgentKernel
                     bb.PendingGoalKey = goalKey;
                     bb.PendingTargetEntityId = target.Id;
                     bb.PendingMilestone = task.Milestone;
+                    bb.PendingInteractAll = task.InteractAll;
+                    bb.PendingTargetPattern = task.TargetPattern;
                 }
 
                 var intentKind = effectiveOp switch

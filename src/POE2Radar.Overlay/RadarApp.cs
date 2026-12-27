@@ -287,9 +287,9 @@ public sealed class RadarApp : IDisposable
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
-            new CampaignProfileMode(CampaignProfile.CreateDefaultClearfell()),
-            new ModularCombatRoutine(_combatHub, scriptRuntime),
-            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _hazardDodge, _autoProgression, new SessionRecorderPlugin(), _flightRecorderPlugin },
+            new ReactiveMissionMode("ReactiveAct1", POE2Radar.Core.Agent.Act1MissionCatalog.DefaultSteps, combatHub: _combatHub),
+            ReactiveDelegatedCombatRoutine.Instance,
+            new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _autoProgression, new SessionRecorderPlugin(), _flightRecorderPlugin },
             _inputArbiter,
             combatHub: _combatHub);
         _postmortemRepair = new AgentDebugRepairService(_flightRecorder, _scripts, _combatHub, incidentsDir);
@@ -789,6 +789,7 @@ public sealed class RadarApp : IDisposable
                 _deathRecovery.OnTick(snap, _safetyWorld, _inputArbiter, CancellationToken.None);
             }
             else if (_radarSettings.EnableHazardDodge
+                && !_strategy.IsRunning
                 && _safetyWorld.IsStandingInHazard(3.5f, out var safetyHazard)
                 && !_combatHub.WasHazardHandledRecently(snap.AreaHash, safetyHazard.EntityId, now))
             {

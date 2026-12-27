@@ -68,6 +68,8 @@ public sealed class AgentBlackboard
     public string PendingGoalKey { get; set; } = "";
     public uint PendingTargetEntityId { get; set; }
     public string PendingMilestone { get; set; } = "";
+    public bool PendingInteractAll { get; set; }
+    public string PendingTargetPattern { get; set; } = "";
     public int HaltCount { get; private set; }
 
     public void RecordHalt() => HaltCount++;
@@ -93,6 +95,8 @@ public sealed class AgentBlackboard
         PendingGoalKey = "";
         PendingTargetEntityId = 0;
         PendingMilestone = "";
+        PendingInteractAll = false;
+        PendingTargetPattern = "";
     }
 }
 
