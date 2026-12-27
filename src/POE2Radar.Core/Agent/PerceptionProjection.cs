@@ -38,7 +38,10 @@ public readonly record struct ProjectedInteractable(
     string ShortName,
     string Metadata,
     bool IsInteractableNow,
-    Poe2Live.EntityDot Raw);
+    Poe2Live.EntityDot Raw,
+    bool HasLabelPoint = false,
+    int LabelScreenX = 0,
+    int LabelScreenY = 0);
 
 public readonly record struct ProjectedActor(
     uint Id,
@@ -94,7 +97,8 @@ public readonly record struct TownUiState(
     bool IsDialogOpen,
     bool IsProgressionPanelOpen,
     bool IsStashOrRewardOpen,
-    bool HasBlockingModal)
+    bool HasBlockingModal,
+    bool HasQuestRewardModal = false)
 {
     public bool IsStationaryTownUi =>
         IsTownArea && (IsVendorOpen || IsInventoryOpen || IsDialogOpen || IsProgressionPanelOpen || IsStashOrRewardOpen);
@@ -123,7 +127,10 @@ public sealed record AgentFrame(
     IReadOnlyList<string> CompletedInteractableMetadatas,
     IReadOnlyList<ProjectedLoot> LootItems,
     Poe2Live.TerrainData? Terrain,
-    bool HasUnspentPassivePoints = false)
+    bool HasUnspentPassivePoints = false,
+    bool HasPersistentInventory = false,
+    bool HasConsumableQuestReward = false,
+    bool HasCursorItem = false)
 {
     public bool HasActiveBoss => Bosses.Count > 0;
     public float BagFillRatio => TotalBagCells > 0 ? Math.Clamp((float)OccupiedBagCells / TotalBagCells, 0f, 1f) : 0f;
@@ -173,9 +180,10 @@ public static class PerceptionProjection
         var invOpen = inventoryUi is { IsInventoryOpen: true };
         var dialogOpen = npcDialog is { IsOpen: true };
         var progOpen = progressionUi is { IsPassiveTreeOpen: true } or { IsSkillsPanelOpen: true } or { IsGemCutPanelOpen: true };
+        var questRewardOpen = modalOverlay is { IsOpen: true, Kind: "QuestReward" };
         var stashOrReward = modalOverlay is { IsOpen: true, Kind: "Stash" or "QuestReward" };
         var blockingModal = modalOverlay is { IsOpen: true } && !stashOrReward;
-        return new TownUiState(inTown, vendorOpen, invOpen, dialogOpen, progOpen, stashOrReward, blockingModal);
+        return new TownUiState(inTown, vendorOpen, invOpen, dialogOpen, progOpen, stashOrReward, blockingModal, questRewardOpen);
     }
 
     public static InteractableKind ClassifyInteractable(Poe2Live.EntityDot e, string? areaCode, out bool isInteractableNow)
@@ -255,7 +263,8 @@ public static class PerceptionProjection
         int windowWidth = 1920,
         int windowHeight = 1080,
         IReadOnlyList<string>? preferredWeaponTypes = null,
-        AgentLootFilter? lootFilter = null)
+        AgentLootFilter? lootFilter = null,
+        PersistentInventorySnapshot? persistentInventory = null)
     {
         var safeArea = areaCode ?? "";
         var ui = ProjectTownUi(safeArea, inventoryUi, npcDialog, progressionUi, modalOverlay);
@@ -340,8 +349,11 @@ public static class PerceptionProjection
             var kind = ClassifyInteractable(e, safeArea, out var interactableNow);
             if (interactableNow && kind != InteractableKind.None)
             {
+                var shortName = ExtractShortName(e.Metadata);
+                var hasLbl = TryFindInteractableLabelPoint(
+                    groundLabels, e.Metadata, shortName, windowX, windowY, windowWidth, windowHeight, out var lx, out var ly);
                 interactables.Add(new ProjectedInteractable(
-                    e.Id, e.Grid, dist, kind, ExtractShortName(e.Metadata), e.Metadata ?? "", true, e));
+                    e.Id, e.Grid, dist, kind, shortName, e.Metadata ?? "", true, e, hasLbl, lx, ly));
             }
             else if (dist <= 42f
                 && e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest
@@ -396,6 +408,21 @@ public static class PerceptionProjection
             hazards.Add(new ProjectedHazard(h.EntityId, ClassifyHazardKind(h), h));
         }
 
+        var hasPersistentInv = persistentInventory is { HasData: true };
+        var occupiedBagCells = hasPersistentInv
+            ? persistentInventory!.OccupiedBagCells
+            : (inventoryUi?.OccupiedCells ?? 0);
+        var totalBagCells = hasPersistentInv
+            ? persistentInventory!.TotalBagCells
+            : (inventoryUi?.TotalCells ?? 60);
+        var hasBagScan = hasPersistentInv || inventoryUi is { HasItemScan: true };
+        var canFit2x2 = hasPersistentInv
+            ? persistentInventory!.CanFitRect(2, 2)
+            : (inventoryUi is not { HasItemScan: true } || inventoryUi.CanFitRect(2, 2));
+        var hasConsumableReward = hasPersistentInv && persistentInventory!.GetConsumableQuestRewards().Count > 0;
+        var hasCursorItem = (hasPersistentInv && persistentInventory!.HasCursorItem)
+            || inventoryUi is { HasCursorItem: true };
+
         return new AgentFrame(
             VirtualMs: virtualMs,
             InGame: inGame,
@@ -406,10 +433,10 @@ public static class PerceptionProjection
             ManaPct: vitals?.ManaPct ?? 100f,
             EsPct: vitals?.EsPct ?? 0f,
             IsDead: vitals?.IsDead ?? false,
-            OccupiedBagCells: inventoryUi?.OccupiedCells ?? 0,
-            TotalBagCells: inventoryUi?.TotalCells ?? 60,
-            HasOpenInventoryScan: inventoryUi is { HasItemScan: true },
-            CanFit2x2: inventoryUi is not { HasItemScan: true } || inventoryUi.CanFitRect(2, 2),
+            OccupiedBagCells: occupiedBagCells,
+            TotalBagCells: totalBagCells,
+            HasOpenInventoryScan: hasBagScan,
+            CanFit2x2: canFit2x2,
             Ui: ui,
             Hostiles: hostiles,
             Bosses: bosses,
@@ -419,7 +446,59 @@ public static class PerceptionProjection
             CompletedInteractableMetadatas: completedInteractables,
             LootItems: lootItems,
             Terrain: terrain,
-            HasUnspentPassivePoints: progressionUi is { UnspentPassivePoints: > 0 } or { HasUnspentPassiveIndicator: true });
+            HasUnspentPassivePoints: progressionUi is { UnspentPassivePoints: > 0 } or { HasUnspentPassiveIndicator: true },
+            HasPersistentInventory: hasPersistentInv,
+            HasConsumableQuestReward: hasConsumableReward,
+            HasCursorItem: hasCursorItem);
+    }
+
+    private static bool TryFindInteractableLabelPoint(
+        IReadOnlyList<Poe2Live.GroundLabelInfo>? groundLabels,
+        string? entityMetadata,
+        string shortName,
+        int windowX,
+        int windowY,
+        int windowWidth,
+        int windowHeight,
+        out int screenX,
+        out int screenY)
+    {
+        screenX = 0;
+        screenY = 0;
+        if (groundLabels is null || groundLabels.Count == 0)
+            return false;
+
+        var meta = entityMetadata ?? "";
+        if (string.IsNullOrEmpty(meta) && string.IsNullOrEmpty(shortName))
+            return false;
+
+        var winW = Math.Max(800, windowWidth);
+        var winH = Math.Max(600, windowHeight);
+        for (int i = 0; i < groundLabels.Count; i++)
+        {
+            var lb = groundLabels[i];
+            var metaMatch = !string.IsNullOrEmpty(lb.Metadata)
+                && !string.IsNullOrEmpty(meta)
+                && (string.Equals(lb.Metadata, meta, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(shortName) && lb.Metadata.Contains(shortName, StringComparison.OrdinalIgnoreCase)));
+            var textMatch = !string.IsNullOrEmpty(shortName)
+                && shortName.Length >= 4
+                && !string.IsNullOrEmpty(lb.Text)
+                && lb.Text.Contains(shortName, StringComparison.OrdinalIgnoreCase);
+            if (!metaMatch && !textMatch)
+                continue;
+
+            var scale = winH / Math.Max(1.0, lb.CanvasHeight > 0f ? lb.CanvasHeight : 1600.0);
+            var cx = (int)Math.Round((lb.X + lb.Width * 0.5) * scale);
+            var cy = (int)Math.Round((lb.Y + lb.Height * 0.5) * scale);
+            if (cx < 40 || cx > winW - 40 || cy < 40 || cy > winH - 120)
+                continue;
+
+            screenX = windowX + cx;
+            screenY = windowY + cy;
+            return true;
+        }
+        return false;
     }
 
     private static bool TryClassifyFilteredLoot(

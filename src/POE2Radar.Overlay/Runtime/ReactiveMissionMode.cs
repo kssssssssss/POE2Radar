@@ -39,6 +39,11 @@ public sealed class ReactiveMissionMode : IBotMode
     private uint _lastAreaHash;
     private long _lastRollMs = long.MinValue;
     private long _lastPortalClickMs = long.MinValue;
+    private long _lastLootClickMs = long.MinValue;
+    private long _lastInteractClickMs = long.MinValue;
+    private long _lastRewardClaimMs = long.MinValue;
+    private long _pendingDialogClickMs = long.MinValue;
+    private string _pendingDialogMilestone = "";
     private int _consumableOpenAttempts;
 
     public string Name { get; }
@@ -71,6 +76,11 @@ public sealed class ReactiveMissionMode : IBotMode
         _inspectedSellSlots.Clear();
         _inspectedConsumableSlots.Clear();
         _consumableOpenAttempts = 0;
+        _pendingDialogMilestone = "";
+        _pendingDialogClickMs = long.MinValue;
+        _lastLootClickMs = long.MinValue;
+        _lastInteractClickMs = long.MinValue;
+        _lastRewardClaimMs = long.MinValue;
         _blackboard.OnZoneChanged();
     }
 
@@ -79,7 +89,9 @@ public sealed class ReactiveMissionMode : IBotMode
         var area = snap.AreaCode ?? "";
         var fill = _blackboard.InventoryFullLatched
             ? 1.0f
-            : (snap.InventoryUi is { TotalCells: > 0 } inv ? (float)inv.OccupiedCells / inv.TotalCells : 0f);
+            : (snap.PersistentInventory is { HasData: true } pinv
+                ? pinv.BagFillRatio
+                : (snap.InventoryUi is { TotalCells: > 0 } inv ? (float)inv.OccupiedCells / inv.TotalCells : 0f));
         var ws = new HtnWorldState(
             AreaCode: area,
             InTown: PerceptionProjection.IsTownArea(area),
@@ -151,6 +163,16 @@ public sealed class ReactiveMissionMode : IBotMode
                 Blacklist: auto.LootBlacklist);
         }
 
+        if (!string.IsNullOrWhiteSpace(_pendingDialogMilestone)
+            && snap.NpcDialog is not { IsOpen: true }
+            && snap.ModalOverlay is not { IsOpen: true, Kind: "QuestReward" })
+        {
+            _blackboard.CompletedMilestones.Add(_pendingDialogMilestone);
+            storage.SetState($"mission:{_pendingDialogMilestone}", true);
+            _pendingDialogMilestone = "";
+            _pendingDialogClickMs = long.MinValue;
+        }
+
         var frame = PerceptionProjection.Project(
             virtualMs: virtualMs,
             inGame: snap.InGame,
@@ -170,7 +192,8 @@ public sealed class ReactiveMissionMode : IBotMode
             windowY: snap.WindowY,
             windowWidth: snap.WindowWidth,
             windowHeight: snap.WindowHeight,
-            lootFilter: lootFilter);
+            lootFilter: lootFilter,
+            persistentInventory: snap.PersistentInventory);
 
         var costmap = LayeredCostmap.Build(frame);
         var tickResult = _kernel.Step(frame, costmap, _blackboard, _missionSteps);
@@ -232,6 +255,22 @@ public sealed class ReactiveMissionMode : IBotMode
 
             case AgentIntentKind.DismissModal:
                 return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+
+            case AgentIntentKind.ClaimQuestReward:
+            {
+                if (_lastRewardClaimMs != long.MinValue && (virtualMs - _lastRewardClaimMs) < 450)
+                    return true;
+                _lastRewardClaimMs = virtualMs;
+                if (snap.ModalOverlay is { IsOpen: true, ActionButton: { } btn } modal
+                    && snap.WindowWidth > 0 && snap.WindowHeight > 0)
+                {
+                    var scale = snap.WindowHeight / Math.Max(1.0, modal.CanvasHeight > 100f ? modal.CanvasHeight : 1600.0);
+                    var px = (int)Math.Round((btn.AbsX + btn.Width * 0.5) * scale);
+                    var py = (int)Math.Round((btn.AbsY + btn.Height * 0.5) * scale);
+                    return arbiter.MouseClickWithPriority(snap.WindowX + px, snap.WindowY + py, MouseButton.Left, 50, InputPriority.Dialog, ct);
+                }
+                return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+            }
 
             case AgentIntentKind.OpenTownPortal:
             {
@@ -309,17 +348,27 @@ public sealed class ReactiveMissionMode : IBotMode
             case AgentIntentKind.PickupLoot:
             {
                 if (intent.HasScreenPoint)
+                {
+                    if (_lastLootClickMs != long.MinValue && (virtualMs - _lastLootClickMs) < 280)
+                        return true;
+                    _lastLootClickMs = virtualMs;
                     return arbiter.MouseClickWithPriority(intent.ScreenX, intent.ScreenY, MouseButton.Left, 45, InputPriority.Objective, ct);
+                }
 
                 var lootEntity = FindEntityById(snap, intent.TargetEntityId);
                 if (lootEntity is { } drop)
                 {
                     var dist = System.Numerics.Vector2.Distance(drop.Grid, snap.PlayerGrid);
-                    if (dist <= InteractClickRange)
+                    if (dist <= InteractClickRange && HasTerrainLineOfSight(snap.Terrain, snap.PlayerGrid, drop.Grid))
                     {
                         var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, drop);
                         if (onScreen)
+                        {
+                            if (_lastLootClickMs != long.MinValue && (virtualMs - _lastLootClickMs) < 280)
+                                return true;
+                            _lastLootClickMs = virtualMs;
                             return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Left, 45, InputPriority.Objective, ct);
+                        }
                     }
                 }
                 var lootNav = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: 8f, targetEntityId: intent.TargetEntityId, label: $"loot:{intent.Label}", ct: ct);
@@ -334,14 +383,26 @@ public sealed class ReactiveMissionMode : IBotMode
                 if (target is { } entity)
                 {
                     var dist = System.Numerics.Vector2.Distance(entity.Grid, snap.PlayerGrid);
-                    if (dist <= InteractClickRange)
+                    if (dist <= InteractClickRange && HasTerrainLineOfSight(snap.Terrain, snap.PlayerGrid, entity.Grid))
                     {
+                        if (_lastInteractClickMs != long.MinValue && (virtualMs - _lastInteractClickMs) < 320)
+                            return true;
+                        if (intent.HasScreenPoint)
+                        {
+                            _lastInteractClickMs = virtualMs;
+                            return arbiter.MouseClickWithPriority(intent.ScreenX, intent.ScreenY, MouseButton.Left, 45, InputPriority.Objective, ct);
+                        }
                         var (ex, ey, onScreen) = DefaultArpgCombatRoutine.ProjectEntity(snap, entity);
                         if (onScreen)
+                        {
+                            _lastInteractClickMs = virtualMs;
                             return arbiter.MouseClickWithPriority(ex, ey, MouseButton.Left, 45, InputPriority.Objective, ct);
+                        }
                     }
                 }
                 var approach = navigator.StepToward(snap, world, arbiter, intent.TargetGrid.X, intent.TargetGrid.Y, arriveDist: InteractClickRange - 4f, targetEntityId: intent.TargetEntityId, label: intent.Label, ct: ct);
+                if (approach.Status == NavStepStatus.Unreachable && intent.TargetEntityId != 0)
+                    _blackboard.BlacklistedInteractableIds.Add(intent.TargetEntityId);
                 return approach.Status is NavStepStatus.Moving or NavStepStatus.Arrived;
             }
 
@@ -350,29 +411,48 @@ public sealed class ReactiveMissionMode : IBotMode
                 if (snap.NpcDialog is not { IsOpen: true } dlg)
                     return false;
 
+                var keepDialogWindow = string.Equals(intent.Reason, "open_vendor_window", StringComparison.Ordinal)
+                    || string.Equals(intent.Reason, "open_disenchant_window", StringComparison.Ordinal);
+
+                if (!keepDialogWindow
+                    && !string.IsNullOrWhiteSpace(intent.Reason)
+                    && string.Equals(_pendingDialogMilestone, intent.Reason, StringComparison.Ordinal))
+                {
+                    if (_pendingDialogClickMs != long.MinValue && (virtualMs - _pendingDialogClickMs) < 350)
+                        return true;
+                    _blackboard.CompletedMilestones.Add(intent.Reason);
+                    storage.SetState($"mission:{intent.Reason}", true);
+                    _pendingDialogMilestone = "";
+                    _pendingDialogClickMs = long.MinValue;
+                    return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+                }
+
+                var clickedOption = false;
                 if (!string.IsNullOrWhiteSpace(intent.Label) && dlg.Options.Count > 0)
                 {
                     var opt = FindDialogOption(dlg, intent.Label);
                     if (opt is { } matched)
                     {
                         var (sx, sy) = ComputeDialogOptionScreenCenter(snap, dlg, matched);
-                        arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 45, InputPriority.Dialog, ct);
+                        clickedOption = arbiter.MouseClickWithPriority(sx, sy, MouseButton.Left, 45, InputPriority.Dialog, ct);
                     }
                 }
 
-                var keepDialogWindow = string.Equals(intent.Reason, "open_vendor_window", StringComparison.Ordinal)
-                    || string.Equals(intent.Reason, "open_disenchant_window", StringComparison.Ordinal);
-                if (!string.IsNullOrWhiteSpace(intent.Reason) && !keepDialogWindow)
+                if (!keepDialogWindow && !string.IsNullOrWhiteSpace(intent.Reason))
                 {
+                    if (clickedOption)
+                    {
+                        _pendingDialogMilestone = intent.Reason;
+                        _pendingDialogClickMs = virtualMs;
+                        return true;
+                    }
                     _blackboard.CompletedMilestones.Add(intent.Reason);
                     storage.SetState($"mission:{intent.Reason}", true);
-                    arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+                    return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
                 }
-                else if (string.IsNullOrWhiteSpace(intent.Reason))
-                {
-                    arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
-                }
-                return true;
+                if (string.IsNullOrWhiteSpace(intent.Reason))
+                    return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+                return clickedOption;
             }
 
             case AgentIntentKind.ExploreFrontier:
@@ -405,6 +485,35 @@ public sealed class ReactiveMissionMode : IBotMode
         var inv = snap.InventoryUi;
         if (inv is null || !inv.IsVendorWindowOpen)
             return false;
+
+        var pinv = snap.PersistentInventory;
+        if (pinv is { HasData: true })
+        {
+            if (pinv.OccupiedBagCells < 36 && pinv.CanFitRect(2, 2))
+            {
+                _blackboard.InventoryFullLatched = false;
+                _blackboard.ConsecutiveFullBagRejects = 0;
+                _inspectedSellSlots.Clear();
+                return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+            }
+
+            var sellables = pinv.GetSellableGear();
+            for (int i = 0; i < sellables.Count; i++)
+            {
+                var memItem = sellables[i];
+                var slotKey = $"{memItem.Col},{memItem.Row},{memItem.CellsW}x{memItem.CellsH}";
+                if (_inspectedSellSlots.Contains(slotKey))
+                    continue;
+                _inspectedSellSlots.Add(slotKey);
+                if (TryComputeBagItemScreenCenter(snap, inv, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var msx, out var msy))
+                    return CtrlLeftClick(arbiter, msx, msy, ct);
+            }
+
+            _blackboard.InventoryFullLatched = false;
+            _blackboard.ConsecutiveFullBagRejects = 0;
+            _inspectedSellSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
 
         if (inv.HasItemScan && inv.OccupiedCells < 36 && inv.CanFitRect(2, 2))
         {
@@ -462,19 +571,7 @@ public sealed class ReactiveMissionMode : IBotMode
         if (parsed is not { IsSellableGear: true })
             return true;
 
-        return arbiter.Execute(InputPriority.Dialog, b =>
-        {
-            b.KeyDown(LeftControlVk);
-            try
-            {
-                _clock.Sleep(25, ct);
-                b.MouseClick(sx, sy, MouseButton.Left, 35, ct);
-            }
-            finally
-            {
-                b.KeyUp(LeftControlVk);
-            }
-        }, ct, requiresMouse: true);
+        return CtrlLeftClick(arbiter, sx, sy, ct);
     }
 
     private bool ExecuteVendorDisenchantTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
@@ -482,6 +579,26 @@ public sealed class ReactiveMissionMode : IBotMode
         var inv = snap.InventoryUi;
         if (inv is null || !inv.IsVendorWindowOpen)
             return false;
+
+        var pinv = snap.PersistentInventory;
+        if (pinv is { HasData: true })
+        {
+            var targets = pinv.GetDisenchantableGear();
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var memItem = targets[i];
+                var slotKey = $"{memItem.Col},{memItem.Row},{memItem.CellsW}x{memItem.CellsH}";
+                if (_inspectedSellSlots.Contains(slotKey))
+                    continue;
+                _inspectedSellSlots.Add(slotKey);
+                if (TryComputeBagItemScreenCenter(snap, inv, memItem.Col, memItem.Row, memItem.CellsW, memItem.CellsH, out var msx, out var msy))
+                    return CtrlLeftClick(arbiter, msx, msy, ct);
+            }
+
+            _blackboard.DisenchantDoneThisTrip = true;
+            _inspectedSellSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
 
         Poe2Live.InventorySlotItem? candidate = null;
         for (int i = 0; i < inv.Items.Count; i++)
@@ -530,24 +647,59 @@ public sealed class ReactiveMissionMode : IBotMode
         if (parsed is not { IsSellableGear: true } || parsed.Rarity is not ("Magic" or "Rare"))
             return true;
 
-        return arbiter.Execute(InputPriority.Dialog, b =>
-        {
-            b.KeyDown(LeftControlVk);
-            try
-            {
-                _clock.Sleep(25, ct);
-                b.MouseClick(sx, sy, MouseButton.Left, 35, ct);
-            }
-            finally
-            {
-                b.KeyUp(LeftControlVk);
-            }
-        }, ct, requiresMouse: true);
+        return CtrlLeftClick(arbiter, sx, sy, ct);
     }
 
     private bool ExecuteUseConsumableRewardTick(ScriptGameSnapshot snap, InputArbiter arbiter, CancellationToken ct)
     {
         var inv = snap.InventoryUi;
+        var pinv = snap.PersistentInventory;
+        if (pinv is { HasData: true })
+        {
+            var rewards = pinv.GetConsumableQuestRewards();
+            if (rewards.Count == 0)
+            {
+                _blackboard.HasPendingConsumableCheck = false;
+                _inspectedConsumableSlots.Clear();
+                _consumableOpenAttempts = 0;
+                return inv is { IsInventoryOpen: true } && arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+            }
+
+            if (inv is null || !inv.IsInventoryOpen)
+            {
+                _consumableOpenAttempts++;
+                if (_consumableOpenAttempts > 3)
+                {
+                    _blackboard.HasPendingConsumableCheck = false;
+                    _blackboard.ConsumableMemoryRetries++;
+                    _inspectedConsumableSlots.Clear();
+                    _consumableOpenAttempts = 0;
+                    return false;
+                }
+                return arbiter.TapWithPriority(InventoryVk, 45, InputPriority.Dialog, ct);
+            }
+
+            _consumableOpenAttempts = 0;
+            for (int i = 0; i < rewards.Count; i++)
+            {
+                var reward = rewards[i];
+                var slotKey = $"{reward.Col},{reward.Row},{reward.CellsW}x{reward.CellsH}";
+                if (_inspectedConsumableSlots.Contains(slotKey))
+                    continue;
+                _inspectedConsumableSlots.Add(slotKey);
+                if (TryComputeBagItemScreenCenter(snap, inv, reward.Col, reward.Row, reward.CellsW, reward.CellsH, out var rsx, out var rsy))
+                {
+                    _blackboard.TownPassiveCheckedAreaHash = 0;
+                    _blackboard.ConsumableMemoryRetries++;
+                    return arbiter.MouseClickWithPriority(rsx, rsy, MouseButton.Right, 45, InputPriority.Dialog, ct);
+                }
+            }
+
+            _blackboard.HasPendingConsumableCheck = false;
+            _inspectedConsumableSlots.Clear();
+            return arbiter.TapWithPriority(EscapeVk, 35, InputPriority.Dialog, ct);
+        }
+
         if (inv is null)
         {
             _blackboard.HasPendingConsumableCheck = false;
@@ -617,6 +769,71 @@ public sealed class ReactiveMissionMode : IBotMode
 
         _blackboard.TownPassiveCheckedAreaHash = 0;
         return arbiter.MouseClickWithPriority(sx, sy, MouseButton.Right, 45, InputPriority.Dialog, ct);
+    }
+
+    private bool CtrlLeftClick(InputArbiter arbiter, int sx, int sy, CancellationToken ct)
+        => arbiter.Execute(InputPriority.Dialog, b =>
+        {
+            b.KeyDown(LeftControlVk);
+            try
+            {
+                _clock.Sleep(25, ct);
+                b.MouseClick(sx, sy, MouseButton.Left, 35, ct);
+            }
+            finally
+            {
+                b.KeyUp(LeftControlVk);
+            }
+        }, ct, requiresMouse: true);
+
+    private static bool TryComputeBagItemScreenCenter(
+        ScriptGameSnapshot snap,
+        Poe2Live.InventoryUiInfo inv,
+        int col,
+        int row,
+        int cellsW,
+        int cellsH,
+        out int screenX,
+        out int screenY)
+    {
+        screenX = 0;
+        screenY = 0;
+        var scale = snap.WindowHeight / Math.Max(1.0, inv.CanvasHeight > 100f ? inv.CanvasHeight : 1600.0);
+        for (int i = 0; i < inv.Items.Count; i++)
+        {
+            var ui = inv.Items[i];
+            if (ui.Col == col && ui.Row == row)
+            {
+                screenX = snap.WindowX + (int)Math.Round((ui.AbsX + ui.Width * 0.5) * scale);
+                screenY = snap.WindowY + (int)Math.Round((ui.AbsY + ui.Height * 0.5) * scale);
+                return true;
+            }
+        }
+        if (inv.GridWidth >= 400f && inv.GridHeight >= 150f)
+        {
+            var cellW = inv.GridWidth / 12f;
+            var cellH = inv.GridHeight / 5f;
+            var absX = inv.GridAbsX + (col + Math.Max(1, cellsW) * 0.5f) * cellW;
+            var absY = inv.GridAbsY + (row + Math.Max(1, cellsH) * 0.5f) * cellH;
+            screenX = snap.WindowX + (int)Math.Round(absX * scale);
+            screenY = snap.WindowY + (int)Math.Round(absY * scale);
+            return true;
+        }
+        return false;
+    }
+
+    private static bool HasTerrainLineOfSight(
+        Poe2Live.TerrainData? terrain,
+        System.Numerics.Vector2 fromGrid,
+        System.Numerics.Vector2 toGrid)
+    {
+        if (terrain is null || terrain.Walkable is null || terrain.Walkable.Length == 0 || terrain.Width <= 0 || terrain.Height <= 0)
+            return true;
+        int x0 = Math.Clamp((int)MathF.Round(fromGrid.X), 0, terrain.Width - 1);
+        int y0 = Math.Clamp((int)MathF.Round(fromGrid.Y), 0, terrain.Height - 1);
+        int x1 = Math.Clamp((int)MathF.Round(toGrid.X), 0, terrain.Width - 1);
+        int y1 = Math.Clamp((int)MathF.Round(toGrid.Y), 0, terrain.Height - 1);
+        return POE2Radar.Core.Pathfinding.AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, x0, y0, x1, y1);
     }
 
     private bool CastConfiguredSkill(

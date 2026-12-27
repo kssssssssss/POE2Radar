@@ -28,6 +28,7 @@ public enum AgentIntentKind
     None,
     UseLifeFlask,
     DismissModal,
+    ClaimQuestReward,
     DodgeRoll,
     MoveTo,
     CastPrimarySkill,
@@ -74,10 +75,12 @@ public sealed class AgentBlackboard
     public string PendingLootKey { get; set; } = "";
     public POE2Radar.Core.Domain.LootKind PendingLootKind { get; set; } = POE2Radar.Core.Domain.LootKind.Other;
     public int PendingLootClickCount { get; set; }
+    public Vector2 LastLootPlayerGrid { get; set; }
     public uint PendingChestEntityId { get; set; }
     public bool InventoryFullLatched { get; set; }
     public bool DisenchantDoneThisTrip { get; set; }
     public bool HasPendingConsumableCheck { get; set; }
+    public int ConsumableMemoryRetries { get; set; }
     public uint TownProgressionDoneAreaHash { get; set; }
     public uint TownConsumableCheckedAreaHash { get; set; }
     public uint TownPassiveCheckedAreaHash { get; set; }
@@ -122,6 +125,7 @@ public sealed class AgentBlackboard
         PendingLootKey = "";
         PendingLootKind = POE2Radar.Core.Domain.LootKind.Other;
         PendingLootClickCount = 0;
+        LastLootPlayerGrid = Vector2.Zero;
         PendingChestEntityId = 0;
         WasInCombatLastTick = false;
         LootSettleUntilMs = 0;
@@ -142,8 +146,10 @@ public sealed class AgentBlackboard
         PendingLootKey = "";
         PendingLootKind = POE2Radar.Core.Domain.LootKind.Other;
         PendingLootClickCount = 0;
+        LastLootPlayerGrid = Vector2.Zero;
         PendingChestEntityId = 0;
         DisenchantDoneThisTrip = false;
+        ConsumableMemoryRetries = 0;
         TownProgressionDoneAreaHash = 0;
         TownConsumableCheckedAreaHash = 0;
         TownPassiveCheckedAreaHash = 0;

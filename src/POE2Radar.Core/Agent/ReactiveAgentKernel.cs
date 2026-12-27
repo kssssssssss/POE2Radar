@@ -86,14 +86,26 @@ public sealed class ReactiveAgentKernel
         {
             if (frame.BagFillRatio >= _htnPlanner.BagFullThreshold || !frame.CanFit2x2)
                 bb.InventoryFullLatched = true;
-            else if (frame.BagFillRatio < 0.70f && frame.CanFit2x2)
+            else if ((frame.HasPersistentInventory || frame.BagFillRatio < 0.70f) && frame.CanFit2x2)
             {
                 bb.InventoryFullLatched = false;
                 bb.ConsecutiveFullBagRejects = 0;
             }
         }
 
-        if (frame.Ui.IsTownArea && Options.AutoUseConsumableRewards && bb.TownConsumableCheckedAreaHash != frame.AreaHash)
+        if (frame.HasPersistentInventory)
+        {
+            if (frame.HasConsumableQuestReward && Options.AutoUseConsumableRewards && bb.ConsumableMemoryRetries < 4)
+            {
+                bb.HasPendingConsumableCheck = true;
+            }
+            else if (!frame.HasConsumableQuestReward)
+            {
+                bb.HasPendingConsumableCheck = false;
+                bb.ConsumableMemoryRetries = 0;
+            }
+        }
+        else if (frame.Ui.IsTownArea && Options.AutoUseConsumableRewards && bb.TownConsumableCheckedAreaHash != frame.AreaHash)
         {
             bb.TownConsumableCheckedAreaHash = frame.AreaHash;
             bb.HasPendingConsumableCheck = true;
@@ -153,9 +165,17 @@ public sealed class ReactiveAgentKernel
 
         var interruptBand = new ReactiveSequence("Band.Interrupt",
         [
-            new ConditionNode("HasBlockingModal", ctx => ctx.Frame.Ui.HasBlockingModal),
-            new ActionNode("DismissBlockingModal", ctx =>
+            new ConditionNode("HasModalOrReward", ctx => ctx.Frame.Ui.HasQuestRewardModal || ctx.Frame.Ui.HasBlockingModal),
+            new ActionNode("HandleModalOrReward", ctx =>
             {
+                if (ctx.Frame.Ui.HasQuestRewardModal)
+                {
+                    ctx.Blackboard.ActiveIntent = new AgentIntent(
+                        SubsumptionBand.Interrupt,
+                        AgentIntentKind.ClaimQuestReward,
+                        Reason: "claim_quest_reward");
+                    return BtStatus.Running;
+                }
                 ctx.Blackboard.ActiveIntent = new AgentIntent(
                     SubsumptionBand.Interrupt,
                     AgentIntentKind.DismissModal,
@@ -383,7 +403,12 @@ public sealed class ReactiveAgentKernel
         {
             var isGold = item.Kind == LootKind.Gold;
             var samePending = string.Equals(bb.PendingLootKey, item.Key, StringComparison.OrdinalIgnoreCase);
-            if (samePending && !isGold && (item.HasScreenPoint || item.Distance <= 14f))
+            var playerMovedSinceLast = samePending && Vector2.Distance(frame.PlayerGrid, bb.LastLootPlayerGrid) >= 1.0f;
+            if (samePending && playerMovedSinceLast)
+            {
+                bb.LastLootPlayerGrid = frame.PlayerGrid;
+            }
+            else if (samePending && !isGold && (item.HasScreenPoint || item.Distance <= 14f))
             {
                 bb.PendingLootClickCount++;
                 if (bb.PendingLootClickCount >= 4)
@@ -392,15 +417,24 @@ public sealed class ReactiveAgentKernel
                     bb.PendingLootKey = "";
                     bb.PendingLootKind = LootKind.Other;
                     bb.PendingLootClickCount = 0;
-                    bb.ConsecutiveFullBagRejects++;
-                    bb.InventoryFullLatched = true;
-                    bb.ActionSupervisor.Cancel("inventory_full_detected");
+                    var bagConfirmedOpen = frame.HasPersistentInventory && frame.CanFit2x2 && frame.BagFillRatio < _htnPlanner.BagFullThreshold;
+                    if (!bagConfirmedOpen)
+                    {
+                        bb.ConsecutiveFullBagRejects++;
+                        bb.InventoryFullLatched = true;
+                        bb.ActionSupervisor.Cancel("inventory_full_detected");
+                    }
+                    else
+                    {
+                        bb.ActionSupervisor.Cancel("loot_unreachable_blacklisted");
+                    }
                     return BtStatus.Failure;
                 }
             }
             else if (!samePending)
             {
                 bb.PendingLootClickCount = 1;
+                bb.LastLootPlayerGrid = frame.PlayerGrid;
             }
 
             var goalKey = $"loot:{item.Key}";
@@ -416,7 +450,8 @@ public sealed class ReactiveAgentKernel
                 bb.PendingLootKey = "";
                 bb.PendingLootKind = LootKind.Other;
                 bb.PendingLootClickCount = 0;
-                if (!isGold)
+                var bagConfirmedOpen = frame.HasPersistentInventory && frame.CanFit2x2 && frame.BagFillRatio < _htnPlanner.BagFullThreshold;
+                if (!isGold && !bagConfirmedOpen)
                 {
                     bb.ConsecutiveFullBagRejects++;
                     bb.InventoryFullLatched = true;
@@ -467,7 +502,10 @@ public sealed class ReactiveAgentKernel
                         TargetGrid: box.Grid,
                         TargetEntityId: box.Id,
                         Label: box.ShortName,
-                        Reason: $"chest:{box.Kind}:{box.ShortName}");
+                        Reason: $"chest:{box.Kind}:{box.ShortName}",
+                        HasScreenPoint: box.HasLabelPoint,
+                        ScreenX: box.LabelScreenX,
+                        ScreenY: box.LabelScreenY);
                     return BtStatus.Running;
                 }
             }
@@ -768,7 +806,10 @@ public sealed class ReactiveAgentKernel
                     TargetGrid: target.Grid,
                     TargetEntityId: target.Id,
                     Label: target.ShortName,
-                    Reason: $"{task.TaskId}({fb.Detail})");
+                    Reason: $"{task.TaskId}({fb.Detail})",
+                    HasScreenPoint: target.HasLabelPoint,
+                    ScreenX: target.LabelScreenX,
+                    ScreenY: target.LabelScreenY);
                 return BtStatus.Running;
             }
         }

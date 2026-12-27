@@ -33,6 +33,7 @@ internal static class ReactiveFrameworkTests
         TestDeterministicReplaySyntheticAndRealBlackbox();
         TestAutomationOptionTogglesAndLootFilters();
         TestCombatAutomationHttpApiAndLiveModeSync();
+        TestPersistentMemoryAndExecutionReliability();
     }
 
     private static void Assert(bool condition, string message)
@@ -1184,6 +1185,225 @@ internal static class ReactiveFrameworkTests
             mode.EvaluateTick(townClosedInvSnap, world, arbiter, nav, storage, CancellationToken.None);
             Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.RunTownProgression && townProgCalls == 1 && lastTownOpts.AutoCutAndEquipGems,
                 $"ReactiveMissionMode must invoke onRunTownProgression in town, calls={townProgCalls}, intent={mode.LastTickResult?.Intent.Kind}");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestPersistentMemoryAndExecutionReliability()
+    {
+        var occ = new bool[60];
+        void MarkRect(int c0, int r0, int w, int h)
+        {
+            for (int r = r0; r < r0 + h; r++)
+                for (int c = c0; c < c0 + w; c++)
+                    occ[r * 12 + c] = true;
+        }
+
+        MarkRect(0, 0, 1, 1);
+        MarkRect(1, 0, 2, 2);
+        MarkRect(3, 0, 2, 2);
+        MarkRect(5, 0, 2, 2);
+        MarkRect(7, 0, 2, 2);
+
+        var scrollItem = new MemoryItemSnapshot(0x101, 1, 0, 0, 1, 1, "Metadata/Items/Currency/CurrencyIdentification", "知識卷軸", "CurrencyIdentification", 5, MemoryItemRarity.Normal, true, 0, 0, 0, MemoryItemFlags.Currency | MemoryItemFlags.Usable, [], []);
+        var magicHelm = new MemoryItemSnapshot(0x102, 2, 1, 0, 2, 2, "Metadata/Items/Armours/Helmets/FourHelmetDex2", "毛氈便帽", "FourHelmetDex2", 1, MemoryItemRarity.Magic, true, 11, 10, 0, MemoryItemFlags.Armour | MemoryItemFlags.HasMods, [], []);
+        var normalHelm = new MemoryItemSnapshot(0x103, 3, 3, 0, 2, 2, "Metadata/Items/Armours/Helmets/FourHelmetStrDex1", "邊緣之盔", "FourHelmetStrDex1", 1, MemoryItemRarity.Normal, true, 11, 5, 0, MemoryItemFlags.Armour | MemoryItemFlags.HasMods, [], []);
+        var uniqueBoots = new MemoryItemSnapshot(0x104, 4, 5, 0, 2, 2, "Metadata/Items/Armours/Boots/FourBootsStr1", "粗糙脛甲", "FourBootsStr1", 1, MemoryItemRarity.Unique, true, 4, 0, 0, MemoryItemFlags.Armour | MemoryItemFlags.HasMods, [], []);
+        var skullReward = new MemoryItemSnapshot(0x105, 5, 7, 0, 2, 2, "Metadata/Items/QuestItems/Gallows/Act1/SpiritDraught1", "寶石花顱骨", "QuestSpiritDraught1", 1, MemoryItemRarity.Normal, true, 0, 0, 0, MemoryItemFlags.Quest | MemoryItemFlags.Usable, [], []);
+
+        var pinv = new PersistentInventorySnapshot(
+            HasData: true,
+            BagWidth: 12,
+            BagHeight: 5,
+            OccupiedBagCells: 17,
+            TotalBagCells: 60,
+            BagOccupancy: occ,
+            BackpackItems: [scrollItem, magicHelm, normalHelm, uniqueBoots, skullReward],
+            EquippedItems: new Dictionary<string, MemoryItemSnapshot>(StringComparer.OrdinalIgnoreCase),
+            FlaskItems: Array.Empty<MemoryItemSnapshot>(),
+            CursorItem: null,
+            EquippedSkillGems: Array.Empty<MemoryItemSnapshot>());
+
+        Assert(pinv.CanFitRect(2, 2), "PersistentInventory with 17/60 cells must fit 2x2");
+        Assert(pinv.CountScrollsOfWisdom() == 5, $"Expected 5 scrolls, got {pinv.CountScrollsOfWisdom()}");
+        Assert(pinv.GetConsumableQuestRewards().Count == 1 && pinv.GetConsumableQuestRewards()[0].DisplayName == "寶石花顱骨",
+            "PersistentInventory must identify Quest+Usable permanent consumable");
+        Assert(pinv.GetDisenchantableGear().Count == 1 && pinv.GetDisenchantableGear()[0].DisplayName == "毛氈便帽",
+            "GetDisenchantableGear must match only Magic/Rare gear");
+        Assert(pinv.GetSellableGear().Count == 2 && pinv.GetSellableGear().All(x => x.Rarity != MemoryItemRarity.Unique),
+            "GetSellableGear must exclude Uniques, Currency, and Quest items");
+
+        var steps = new List<MissionStepSpec>
+        {
+            new("G1_12", "Interact", TargetPattern: "CanopyRitualAltar", Milestone: "ritual_done"),
+            new("G1_town", "TalkTo", TargetPattern: "Finn", Milestone: "claim_finn", DialogOption: "Reward|獎勵"),
+        };
+        var altar = MakeEntity(4, new Vector2(68f, 60f), Poe2Live.EntityCategory.Object, "Metadata/Terrain/Gallows/Act1/1_12/Objects/CanopyRitualAltar");
+        var lbl = new Poe2Live.GroundLabelInfo(0x9100, "Metadata/Items/Currency/CurrencyAddModToRare", "Exalted Orb", 900f, 600f, 120f, 24f, 1600f);
+
+        var kernel = new ReactiveAgentKernel { Options = AgentAutomationOptions.Default with { AutoUseConsumableRewards = false } };
+        var walkBb = new AgentBlackboard();
+        for (int stepIdx = 0; stepIdx < 6; stepIdx++)
+        {
+            var f = PerceptionProjection.Project(
+                virtualMs: 1000 + stepIdx * 100,
+                inGame: true,
+                areaCode: "G1_12",
+                areaHash: 0x8100u,
+                playerGrid: new Vector2(40f + stepIdx * 2.5f, 60f),
+                vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                entities: [altar],
+                groundLabels: [lbl],
+                persistentInventory: pinv);
+            kernel.Step(f, LayeredCostmap.Build(f, 32), walkBb, steps);
+        }
+        Assert(!walkBb.InventoryFullLatched && !walkBb.BlacklistedLootKeys.Any(),
+            $"Moving toward loot with open PersistentInventory must NOT blacklist or falsely latch full bag, latched={walkBb.InventoryFullLatched}, bl={walkBb.BlacklistedLootKeys.Count}");
+
+        var vClock = new VirtualClock(new DateTime(2026, 12, 27, 10, 0, 0, DateTimeKind.Utc));
+        var recInput = new TestRecordingInput();
+        var mockRt = new MockClipboardRuntime(recInput, vClock);
+        var dir = Path.Combine(Path.GetTempPath(), "poe2radar_mem_rel_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            var world = new WorldModel(vClock);
+            var arbiter = new InputArbiter(recInput, vClock);
+            var nav = new NavigatorService(vClock);
+
+            var mode = new ReactiveMissionMode(
+                "MemReliabilityTest",
+                steps,
+                kernel: new ReactiveAgentKernel
+                {
+                    Options = AgentAutomationOptions.Default with
+                    {
+                        AutoUseConsumableRewards = true,
+                        AutoDisenchantInTown = true,
+                        AutoSellInTown = true,
+                        AutoAllocatePassives = false,
+                        AutoEquipUpgrades = false,
+                        AutoCutAndEquipGems = false,
+                    }
+                },
+                clock: vClock,
+                runtime: mockRt);
+
+            var openInvUi = new Poe2Live.InventoryUiInfo(
+                IsInventoryOpen: true,
+                IsVendorWindowOpen: true,
+                Gold: 1827,
+                GridAbsX: 1884f,
+                GridAbsY: 875f,
+                GridWidth: 936f,
+                GridHeight: 390f,
+                Items: Array.Empty<Poe2Live.InventorySlotItem>(),
+                OccupiedCells: 56,
+                TotalCells: 60,
+                CanvasHeight: 1600f);
+            var finnNpc = MakeEntity(13, new Vector2(64f, 60f), Poe2Live.EntityCategory.Npc, "Metadata/NPC/Four_Act1/Finn");
+
+            var fullOcc = new bool[60];
+            Array.Fill(fullOcc, true);
+            var fullPinv = pinv with { OccupiedBagCells = 60, BagOccupancy = fullOcc };
+            var townVendorSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "G1_town", AreaLevel: 1, AreaHash: 0x8200u,
+                MapVisible: false, PlayerGrid: new Vector2(60f, 60f), PlayerWorld: default,
+                PlayerName: "Test", PlayerLevel: 10, Vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                Entities: [finnNpc], Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: null,
+                ExploredCount: 0, IsCellExplored: static (_, _) => false, CameraMatrix: null,
+                WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080,
+                InventoryUi: openInvUi,
+                PersistentInventory: fullPinv);
+
+            recInput.Clear();
+            mode.EvaluateTick(townVendorSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.DisenchantBagItems,
+                $"Expected memory-backed DisenchantBagItems, got {mode.LastTickResult?.Intent.Kind}");
+            Assert(!recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x43),
+                "Memory-backed DisenchantBagItems must NOT press Ctrl+C");
+            Assert(recInput.Actions.Count(a => a.Kind == "click" && a.Button == MouseButton.Left) == 1,
+                "Memory-backed DisenchantBagItems must Ctrl+Click the Magic helm directly");
+
+            var openBagNoVendor = openInvUi with { IsVendorWindowOpen = false };
+            var consumeSnap = townVendorSnap with { InventoryUi = openBagNoVendor, PersistentInventory = pinv };
+            recInput.Clear();
+            mode.EvaluateTick(consumeSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.UseConsumableReward,
+                $"Memory-detected Gembloom Skull must trigger UseConsumableReward, got {mode.LastTickResult?.Intent.Kind}");
+            Assert(!recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x43),
+                "Memory-backed UseConsumableReward must NOT press Ctrl+C");
+            Assert(recInput.Actions.Any(a => a.Kind == "click" && a.Button == MouseButton.Right),
+                "Memory-backed UseConsumableReward must Right-Click Gembloom Skull directly");
+
+            var noRewardPinv = pinv with { BackpackItems = [scrollItem, magicHelm] };
+            var dialogSnap = consumeSnap with
+            {
+                InventoryUi = openBagNoVendor with { IsInventoryOpen = false },
+                PersistentInventory = noRewardPinv,
+                NpcDialog = new Poe2Live.NpcDialogInfo(
+                    IsOpen: true,
+                    Title: "Finn",
+                    Options: [new Poe2Live.UiNode(0x555, "領取獎勵", 400f, 300f, 200f, 40f, true, 1)],
+                    CanvasWidth: 2560f,
+                    CanvasHeight: 1600f),
+            };
+            recInput.Clear();
+            mode.EvaluateTick(dialogSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(!recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x1B),
+                "SelectDialogOption must NOT press Escape on the exact same tick as clicking a dialog option");
+            Assert(!mode.Blackboard.CompletedMilestones.Contains("claim_finn"),
+                "SelectDialogOption must wait for dialog transition or reward window before completing milestone");
+
+            var rewardBtn = new Poe2Live.UiRect(600f, 500f, 120f, 120f);
+            var rewardModalSnap = dialogSnap with
+            {
+                NpcDialog = Poe2Live.NpcDialogInfo.Closed,
+                ModalOverlay = new Poe2Live.ModalOverlayInfo(
+                    IsOpen: true,
+                    PanelName: "獎勵",
+                    Kind: "QuestReward",
+                    RootChildIndex: 67,
+                    CanvasHeight: 1600f,
+                    ActionButton: rewardBtn,
+                    ActionButtonText: "QuestRewardItem"),
+            };
+            recInput.Clear();
+            mode.EvaluateTick(rewardModalSnap, world, arbiter, nav, storage, CancellationToken.None);
+            Assert(mode.LastTickResult?.Intent.Kind == AgentIntentKind.ClaimQuestReward,
+                $"Open QuestReward panel must emit ClaimQuestReward, got {mode.LastTickResult?.Intent.Kind}");
+            Assert(recInput.Actions.Any(a => a.Kind == "click" && a.Button == MouseButton.Left)
+                && !recInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x1B),
+                "ClaimQuestReward must click the reward button instead of pressing Escape");
+
+            var hub = CombatConfigHub.CreateIsolated(dir);
+            int port;
+            using (var probe = new TcpListener(IPAddress.Loopback, 0))
+            {
+                probe.Start();
+                port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            }
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var autoRules = new AutoRuleEngine(Path.Combine(dir, "auto_rules.json"));
+            var stateWithInv = RadarState.Empty with { InGame = true, AreaCode = "G1_town", PersistentInventory = pinv };
+            using var api = new ApiServer(() => stateWithInv, watched, settings, pathing, autoRules, port: port, combatHub: hub);
+            api.Start();
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+            var memJson = http.GetStringAsync("/api/memory/inventory").GetAwaiter().GetResult();
+            using var memDoc = JsonDocument.Parse(memJson);
+            var root = memDoc.RootElement;
+            Assert(root.GetProperty("ok").GetBoolean()
+                && root.GetProperty("hasData").GetBoolean()
+                && root.GetProperty("occupiedBagCells").GetInt32() == 17
+                && root.GetProperty("scrollsOfWisdom").GetInt32() == 5
+                && root.GetProperty("consumableQuestRewards").GetArrayLength() == 1,
+                $"GET /api/memory/inventory must expose live memory inventory summary, got {memJson}");
         }
         finally
         {

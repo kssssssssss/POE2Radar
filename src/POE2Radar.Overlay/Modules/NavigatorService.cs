@@ -547,7 +547,7 @@ public sealed class NavigatorService
         var goalX = Math.Clamp((int)MathF.Round(destVec.X), 0, terrain.Width - 1);
         var goalY = Math.Clamp((int)MathF.Round(destVec.Y), 0, terrain.Height - 1);
 
-        var walkable = BuildEffectiveWalkable(terrain, blockedSnapshot, startX, startY, goalX, goalY);
+        var walkable = BuildEffectiveWalkable(terrain, blockedSnapshot, snap.Entities, startX, startY, goalX, goalY);
         var clearance = GetOrBuildWallClearance(terrain);
         var pathResult = AStarPathfinder.FindGlobalPath(
             walkable, terrain.Width, terrain.Height, startX, startY, goalX, goalY,
@@ -585,27 +585,85 @@ public sealed class NavigatorService
     private static byte[] BuildEffectiveWalkable(
         Poe2Live.TerrainData terrain,
         HashSet<(int X, int Y)>? blocked,
+        IReadOnlyList<Poe2Live.EntityDot>? entities,
         int startX,
         int startY,
         int goalX,
         int goalY)
     {
-        if (blocked is null || blocked.Count == 0)
+        var hasDynamicBarriers = false;
+        if (entities is { Count: > 0 })
+        {
+            for (int i = 0; i < entities.Count; i++)
+            {
+                if (IsDynamicNavigationBarrier(entities[i]))
+                {
+                    hasDynamicBarriers = true;
+                    break;
+                }
+            }
+        }
+
+        if ((blocked is null || blocked.Count == 0) && !hasDynamicBarriers)
             return terrain.Walkable;
 
         var copy = new byte[terrain.Walkable.Length];
         Buffer.BlockCopy(terrain.Walkable, 0, copy, 0, copy.Length);
 
-        foreach (var (bx, by) in blocked)
+        if (blocked is { Count: > 0 })
         {
-            if ((uint)bx >= (uint)terrain.Width || (uint)by >= (uint)terrain.Height)
-                continue;
-            if ((bx == startX && by == startY) || (bx == goalX && by == goalY))
-                continue;
-            copy[by * terrain.Width + bx] = 0;
+            foreach (var (bx, by) in blocked)
+            {
+                if ((uint)bx >= (uint)terrain.Width || (uint)by >= (uint)terrain.Height)
+                    continue;
+                if ((bx == startX && by == startY) || (bx == goalX && by == goalY))
+                    continue;
+                copy[by * terrain.Width + bx] = 0;
+            }
+        }
+
+        if (hasDynamicBarriers && entities is not null)
+        {
+            for (int i = 0; i < entities.Count; i++)
+            {
+                var e = entities[i];
+                if (!IsDynamicNavigationBarrier(e))
+                    continue;
+                int ex = (int)MathF.Round(e.Grid.X);
+                int ey = (int)MathF.Round(e.Grid.Y);
+                const int r = 2;
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    for (int dx = -r; dx <= r; dx++)
+                    {
+                        int gx = ex + dx;
+                        int gy = ey + dy;
+                        if ((uint)gx >= (uint)terrain.Width || (uint)gy >= (uint)terrain.Height)
+                            continue;
+                        if (Math.Abs(gx - startX) <= 1 && Math.Abs(gy - startY) <= 1)
+                            continue;
+                        if (Math.Abs(gx - goalX) <= 1 && Math.Abs(gy - goalY) <= 1)
+                            continue;
+                        copy[gy * terrain.Width + gx] = 0;
+                    }
+                }
+            }
         }
 
         return copy;
+    }
+
+    private static bool IsDynamicNavigationBarrier(Poe2Live.EntityDot e)
+    {
+        var meta = e.Metadata ?? "";
+        if (meta.Contains("ForceField", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BossForceFieldDoor", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return e.Category == Poe2Live.EntityCategory.Transition
+            && e.HasTargetableComponent
+            && !e.IsTargetable;
     }
 
     private byte[]? GetOrBuildWallClearance(Poe2Live.TerrainData terrain)
