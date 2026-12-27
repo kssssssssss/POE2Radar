@@ -392,7 +392,7 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function lerp(a, b, t) { return a + (b - a) * t; }
 function fmtSec(ms) { return (Math.max(0, ms) / 1000).toFixed(2) + 's'; }
 function escHtml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function showError(msg) {
@@ -819,6 +819,7 @@ const EV_LABELS = { hit: '受击', death: '阵亡', dodge: '闪避', skill: '技
 
 function renderEventLog() {
   const log = $('eventLog');
+  state.activeEventIdx = -1;
   const filtered = state.timelineEvents.filter(matchesEventFilter);
   $('eventCount').textContent = `${filtered.length} / ${state.timelineEvents.length}`;
   if (!filtered.length) {
@@ -833,6 +834,7 @@ function renderEventLog() {
       `<span class="ev-txt" title="${escHtml(ev.text)}">${escHtml(ev.text)}</span>` +
       `</div>`;
   }).join('');
+  highlightActiveEventRow(state.playMs);
 }
 
 function jumpToMs(tMs) {

@@ -4068,7 +4068,8 @@ public sealed class ApiServer : IDisposable
                     return true;
                 try
                 {
-                    var replay = BossArenaTrainingLab.RunVisualReplay(req ?? new BossVisualReplayRequest());
+                    var safeReq = (req ?? new BossVisualReplayRequest()) with { CustomModulesPath = null };
+                    var replay = BossArenaTrainingLab.RunVisualReplay(safeReq);
                     TryWrite(ctx, 200, "application/json", BossArenaTrainingLab.SerializeReplayJson(replay));
                 }
                 catch (ArgumentException ex)
