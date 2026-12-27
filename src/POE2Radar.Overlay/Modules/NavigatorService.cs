@@ -1043,6 +1043,11 @@ public sealed class NavigatorService
         if (!e.IsTargetable)
             return false;
 
+        if (m.Contains("BossRootDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("BossForceFieldDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("BossDoor", StringComparison.OrdinalIgnoreCase))
+            return false;
+
         return m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
             || m.Contains("HealingWell", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Altar", StringComparison.OrdinalIgnoreCase)

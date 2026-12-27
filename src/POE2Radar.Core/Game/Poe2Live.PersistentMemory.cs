@@ -59,6 +59,10 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
     private byte[] _cachedDeployedRaw = Array.Empty<byte>();
     private IReadOnlyList<MemoryDeployedObjectSnapshot> _cachedDeployedObjects = Array.Empty<MemoryDeployedObjectSnapshot>();
     private ulong _lastQuestFlagHash;
+    private nint _cachedWorldScreen;
+    private ulong _cachedWorldMapQuestHash;
+    private DateTime _cachedWorldMapAt = DateTime.MinValue;
+    private WorldMapSnapshot _cachedWorldMap = WorldMapSnapshot.Empty;
 
     public PersistentInventorySnapshot ReadPersistentInventory(nint areaInstance)
     {
@@ -1091,5 +1095,258 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             hash *= 1099511628211UL;
         }
         return hash;
+    }
+
+    public WorldMapSnapshot ReadWorldMap(nint inGameState)
+    {
+        if (!IsValidMemoryPtr(inGameState))
+            return WorldMapSnapshot.Empty;
+
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (!IsValidMemoryPtr(uiRoot))
+            return WorldMapSnapshot.Empty;
+
+        var ws = GetUiChild(uiRoot, Poe2.UiElementTextAndRect.WorldScreenPanelIndex);
+        if (!IsValidMemoryPtr(ws))
+            return WorldMapSnapshot.Empty;
+
+        var isOpen = IsVisible(ws);
+        var nowUtc = DateTime.UtcNow;
+        if (!isOpen
+            && ws == _cachedWorldScreen
+            && _cachedWorldMap.HasData
+            && _cachedWorldMapQuestHash == _lastQuestFlagHash
+            && (nowUtc - _cachedWorldMapAt).TotalMilliseconds < 1000.0)
+        {
+            return _cachedWorldMap with { IsWorldScreenOpen = false };
+        }
+
+        var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
+        var quests = ReadWorldScreenQuests(ws);
+        var (pins, activeActIdx) = ReadWorldScreenPins(ws);
+
+        var snapshot = new WorldMapSnapshot(
+            HasData: quests.Count > 0 || pins.Count > 0,
+            IsWorldScreenOpen: isOpen,
+            ActiveActIndex: activeActIdx,
+            CanvasWidth: canvasW,
+            CanvasHeight: canvasH,
+            Quests: quests,
+            Pins: pins);
+
+        _cachedWorldScreen = ws;
+        _cachedWorldMapQuestHash = _lastQuestFlagHash;
+        _cachedWorldMapAt = nowUtc;
+        _cachedWorldMap = snapshot;
+        return snapshot;
+    }
+
+    private IReadOnlyList<WorldMapQuestEntry> ReadWorldScreenQuests(nint worldScreen)
+    {
+        var qPanel = GetUiChild(worldScreen, Poe2.WorldScreen.QuestPanelChildIdx);
+        var qList = GetUiChild(qPanel, Poe2.WorldScreen.QuestListChildIdx);
+        var selector = GetUiChild(qList, Poe2.WorldScreen.QuestSelectorChildIdx);
+        if (!IsValidMemoryPtr(selector) || GetUiChildCount(selector) <= 0)
+            selector = FindDescendantUiByName(worldScreen, "quest_selector", maxDepth: 5);
+        if (!IsValidMemoryPtr(selector))
+            return Array.Empty<WorldMapQuestEntry>();
+
+        int count = Math.Min(GetUiChildCount(selector), 96);
+        if (count <= 0)
+            return Array.Empty<WorldMapQuestEntry>();
+
+        var result = new List<WorldMapQuestEntry>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var qItem = GetUiChild(selector, i);
+            if (!IsValidMemoryPtr(qItem))
+                continue;
+            var row = GetUiChild(qItem, 0);
+            if (!IsValidMemoryPtr(row))
+                continue;
+            var titleEl = GetUiChild(row, 0);
+            var statusEl = GetUiChild(row, 1);
+            var title = IsValidMemoryPtr(titleEl) ? ReadStdWStringMemory(titleEl + Poe2.UiElementTextAndRect.TextStdWString).Trim() : "";
+            var status = IsValidMemoryPtr(statusEl) ? ReadStdWStringMemory(statusEl + Poe2.UiElementTextAndRect.TextStdWString).Trim() : "";
+            if (string.IsNullOrEmpty(title))
+                continue;
+            result.Add(new WorldMapQuestEntry(title, status, IsCompletedQuestStatus(status)));
+        }
+        return result;
+    }
+
+    private (IReadOnlyList<WorldMapPinSnapshot> Pins, int ActiveActIndex) ReadWorldScreenPins(nint worldScreen)
+    {
+        var mapControl = GetUiChild(worldScreen, Poe2.WorldScreen.MapControlChildIdx);
+        if (!IsValidMemoryPtr(mapControl))
+            return (Array.Empty<WorldMapPinSnapshot>(), 0);
+
+        float wsX = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosX);
+        float wsY = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosY);
+        float mcX = ReadSafeUiCoord(mapControl + Poe2.UiElementTextAndRect.PosX);
+        float mcY = ReadSafeUiCoord(mapControl + Poe2.UiElementTextAndRect.PosY);
+
+        int actCount = Math.Min(GetUiChildCount(mapControl), 8);
+        int activeActIdx = 0;
+        var byCode = new Dictionary<string, WorldMapPinSnapshot>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>(32);
+        Span<byte> rowBuf = stackalloc byte[0x20];
+
+        for (int actIdx = 0; actIdx < actCount; actIdx++)
+        {
+            var actMap = GetUiChild(mapControl, actIdx);
+            if (!IsValidMemoryPtr(actMap))
+                continue;
+            if (IsVisible(actMap))
+                activeActIdx = actIdx;
+
+            var pinContainer = GetUiChild(actMap, Poe2.WorldScreen.MapPinsContainerChildIdx);
+            if (!IsValidMemoryPtr(pinContainer))
+                continue;
+
+            int pinCount = Math.Min(GetUiChildCount(pinContainer), 512);
+            if (pinCount <= 0)
+                continue;
+
+            float baseX = wsX + mcX
+                + ReadSafeUiCoord(actMap + Poe2.UiElementTextAndRect.PosX)
+                + ReadSafeUiCoord(pinContainer + Poe2.UiElementTextAndRect.PosX);
+            float baseY = wsY + mcY
+                + ReadSafeUiCoord(actMap + Poe2.UiElementTextAndRect.PosY)
+                + ReadSafeUiCoord(pinContainer + Poe2.UiElementTextAndRect.PosY);
+
+            for (int p = 0; p < pinCount; p++)
+            {
+                var pin = GetUiChild(pinContainer, p);
+                if (!IsValidMemoryPtr(pin))
+                    continue;
+
+                var areaRow = Ptr(pin + Poe2.WorldScreen.PinAreaRowPtr);
+                if (!IsValidMemoryPtr(areaRow))
+                    continue;
+                if (_reader.TryReadStruct<uint>(pin + Poe2.WorldScreen.PinKind, out var pinKind) && pinKind == Poe2.WorldScreen.PinKindSubIcon)
+                    continue;
+
+                float px = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.PosX);
+                float py = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.PosY);
+                float pw = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.Width);
+                float ph = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.Height);
+                if (py < 0f || pw <= 1f || ph <= 1f)
+                    continue;
+
+                if (_reader.TryReadBytes(areaRow, rowBuf) != rowBuf.Length)
+                    continue;
+                var codePtr = (nint)BitConverter.ToInt64(rowBuf.Slice(Poe2.WorldAreaRow.CodePtr, 8));
+                var namePtr = (nint)BitConverter.ToInt64(rowBuf.Slice(Poe2.WorldAreaRow.NamePtr, 8));
+                if (!IsValidMemoryPtr(codePtr))
+                    continue;
+                var code = ReadNullTerminatedUtf16(codePtr, 48);
+                if (string.IsNullOrEmpty(code))
+                    continue;
+                var name = IsValidMemoryPtr(namePtr) ? ReadNullTerminatedUtf16(namePtr, 64) : "";
+                int act = BitConverter.ToInt32(rowBuf.Slice(Poe2.WorldAreaRow.Act, 4));
+                bool isTown = rowBuf[Poe2.WorldAreaRow.IsTown] != 0;
+                bool hasWp = rowBuf[Poe2.WorldAreaRow.HasWaypoint] != 0;
+
+                _reader.TryReadStruct<uint>(pin + Poe2.UiElement.Flags, out var flags);
+                bool pinVis = (flags & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+                bool wpUnlocked = hasWp && (flags & Poe2.WorldScreen.PinWaypointUnlockedFlag) != 0;
+
+                var entry = new WorldMapPinSnapshot(
+                    AreaCode: code,
+                    AreaName: name,
+                    Act: act,
+                    IsTown: isTown,
+                    HasWaypoint: hasWp,
+                    IsWaypointUnlocked: wpUnlocked,
+                    IsVisible: pinVis,
+                    AbsX: baseX + px,
+                    AbsY: baseY + py,
+                    Width: pw,
+                    Height: ph);
+
+                if (!byCode.TryGetValue(code, out var existing))
+                {
+                    byCode[code] = entry;
+                    order.Add(code);
+                }
+                else if ((!existing.IsWaypointUnlocked && entry.IsWaypointUnlocked)
+                    || (existing.IsWaypointUnlocked == entry.IsWaypointUnlocked && !existing.IsVisible && entry.IsVisible))
+                {
+                    byCode[code] = entry;
+                }
+            }
+        }
+
+        var pins = new List<WorldMapPinSnapshot>(order.Count);
+        for (int i = 0; i < order.Count; i++)
+            pins.Add(byCode[order[i]]);
+        return (pins, activeActIdx);
+    }
+
+    private int GetUiChildCount(nint parent)
+    {
+        if (!IsValidMemoryPtr(parent)) return 0;
+        var first = Ptr(parent + Poe2.UiElement.Children);
+        if (!IsValidMemoryPtr(first) || !_reader.TryReadStruct<nint>(parent + Poe2.UiElement.Children + 8, out var last))
+            return 0;
+        long count = ((long)last - (long)first) / 8;
+        return count is > 0 and <= 8192 ? (int)count : 0;
+    }
+
+    private nint FindDescendantUiByName(nint root, string targetName, int maxDepth)
+    {
+        var q = new Queue<(nint Addr, int Depth)>();
+        var seen = new HashSet<nint>();
+        q.Enqueue((root, 0));
+        while (q.Count > 0 && seen.Count < 256)
+        {
+            var (cur, depth) = q.Dequeue();
+            if (!IsValidMemoryPtr(cur) || !seen.Add(cur))
+                continue;
+            var nm = GetCachedUiElementName(cur);
+            if (string.Equals(nm, targetName, StringComparison.OrdinalIgnoreCase))
+                return cur;
+            if (depth >= maxDepth)
+                continue;
+            int cnt = Math.Min(GetUiChildCount(cur), 64);
+            for (int i = 0; i < cnt; i++)
+                q.Enqueue((GetUiChild(cur, i), depth + 1));
+        }
+        return 0;
+    }
+
+    private float ReadSafeUiCoord(nint addr)
+        => _reader.TryReadStruct<float>(addr, out var v) && float.IsFinite(v) && MathF.Abs(v) < 100_000f ? v : 0f;
+
+    private string ReadNullTerminatedUtf16(nint addr, int maxChars)
+    {
+        if (!IsValidMemoryPtr(addr) || maxChars <= 0)
+            return "";
+        var buf = new byte[maxChars * 2];
+        int n = _reader.TryReadBytes(addr, buf);
+        if (n < 2)
+            return "";
+        int chars = n / 2;
+        int end = 0;
+        for (; end < chars; end++)
+        {
+            ushort ch = BitConverter.ToUInt16(buf, end * 2);
+            if (ch == 0) break;
+            if (ch < 0x20 || ch == 0xFFFF || (ch >= 0xD800 && ch <= 0xDFFF))
+                return "";
+        }
+        return end > 0 ? System.Text.Encoding.Unicode.GetString(buf, 0, end * 2) : "";
+    }
+
+    private static bool IsCompletedQuestStatus(string status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+            return false;
+        return status.Contains("任務完成", StringComparison.Ordinal)
+            || status.Contains("任务完成", StringComparison.Ordinal)
+            || status.Contains("Quest Complete", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, "Complete", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase);
     }
 }

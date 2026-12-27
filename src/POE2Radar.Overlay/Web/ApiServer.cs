@@ -424,10 +424,18 @@ public sealed class ApiServer : IDisposable
                 break;
             }
 
+            case "/api/memory/worldmap":
+            {
+                var wm = s.WorldMap ?? WorldMapSnapshot.Empty;
+                WriteBuildJson(ctx, FormatWorldMapJson(wm, includeOk: true));
+                break;
+            }
+
             case "/api/memory/snapshot":
             {
                 var pinv = s.PersistentInventory ?? PersistentInventorySnapshot.Empty;
                 var cm = s.CharacterMemory ?? CharacterMemorySnapshot.Empty;
+                var wm = s.WorldMap ?? WorldMapSnapshot.Empty;
                 var groundItems = s.Entities
                     .Where(e => e.GroundItem is not null)
                     .Select(e => new
@@ -449,6 +457,7 @@ public sealed class ApiServer : IDisposable
                     player = new { x = s.Player.X, y = s.Player.Y, hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct },
                     character = FormatCharacterMemoryJson(cm, includeOk: false),
                     inventory = FormatPersistentInventoryJson(pinv, includeOk: false),
+                    worldMap = FormatWorldMapJson(wm, includeOk: false),
                     quests = s.Quests ?? Array.Empty<Poe2Live.QuestEntry>(),
                     groundItems,
                 });
@@ -4208,6 +4217,38 @@ public sealed class ApiServer : IDisposable
         equippedSkillGems = pinv.EquippedSkillGems.Select(FormatMemoryItemJson).ToArray(),
     };
 
+    private static object FormatWorldMapJson(WorldMapSnapshot wm, bool includeOk) => new
+    {
+        ok = includeOk ? (bool?)true : null,
+        hasData = wm.HasData,
+        isWorldScreenOpen = wm.IsWorldScreenOpen,
+        activeActIndex = wm.ActiveActIndex,
+        canvasWidth = wm.CanvasWidth,
+        canvasHeight = wm.CanvasHeight,
+        completedQuestCount = wm.CompletedQuestCount,
+        unlockedWaypointCount = wm.UnlockedWaypointCount,
+        quests = wm.Quests.Select(q => new
+        {
+            title = q.Title,
+            status = q.Status,
+            isCompleted = q.IsCompleted,
+        }).ToArray(),
+        pins = wm.Pins.Select(p => new
+        {
+            areaCode = p.AreaCode,
+            areaName = p.AreaName,
+            act = p.Act,
+            isTown = p.IsTown,
+            hasWaypoint = p.HasWaypoint,
+            isWaypointUnlocked = p.IsWaypointUnlocked,
+            isVisible = p.IsVisible,
+            absX = p.AbsX,
+            absY = p.AbsY,
+            width = p.Width,
+            height = p.Height,
+        }).ToArray(),
+    };
+
     private static object FormatCharacterMemoryJson(CharacterMemorySnapshot cm, bool includeOk) => new
     {
         ok = includeOk ? (bool?)true : null,
@@ -5108,7 +5149,8 @@ public sealed record RadarState(
     Poe2Live.NpcDialogInfo? NpcDialog = null,
     IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
     PersistentInventorySnapshot? PersistentInventory = null,
-    CharacterMemorySnapshot? CharacterMemory = null)
+    CharacterMemorySnapshot? CharacterMemory = null,
+    WorldMapSnapshot? WorldMap = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

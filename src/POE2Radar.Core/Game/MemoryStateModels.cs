@@ -518,6 +518,96 @@ public sealed record CharacterMemorySnapshot(
     }
 }
 
+public sealed record WorldMapQuestEntry(
+    string Title,
+    string Status,
+    bool IsCompleted);
+
+public sealed record WorldMapPinSnapshot(
+    string AreaCode,
+    string AreaName,
+    int Act,
+    bool IsTown,
+    bool HasWaypoint,
+    bool IsWaypointUnlocked,
+    bool IsVisible,
+    float AbsX,
+    float AbsY,
+    float Width,
+    float Height)
+{
+    public float CenterX => AbsX + Width * 0.5f;
+    public float CenterY => AbsY + Height * 0.5f;
+}
+
+public sealed record WorldMapSnapshot(
+    bool HasData,
+    bool IsWorldScreenOpen,
+    int ActiveActIndex,
+    float CanvasWidth,
+    float CanvasHeight,
+    IReadOnlyList<WorldMapQuestEntry> Quests,
+    IReadOnlyList<WorldMapPinSnapshot> Pins)
+{
+    public static readonly WorldMapSnapshot Empty = new(
+        HasData: false,
+        IsWorldScreenOpen: false,
+        ActiveActIndex: 0,
+        CanvasWidth: 2560f,
+        CanvasHeight: 1600f,
+        Quests: Array.Empty<WorldMapQuestEntry>(),
+        Pins: Array.Empty<WorldMapPinSnapshot>());
+
+    public int CompletedQuestCount
+    {
+        get
+        {
+            int c = 0;
+            for (int i = 0; i < Quests.Count; i++)
+                if (Quests[i].IsCompleted) c++;
+            return c;
+        }
+    }
+
+    public int UnlockedWaypointCount
+    {
+        get
+        {
+            int c = 0;
+            for (int i = 0; i < Pins.Count; i++)
+                if (Pins[i].IsWaypointUnlocked) c++;
+            return c;
+        }
+    }
+
+    public WorldMapPinSnapshot? FindPin(string? areaCode)
+    {
+        if (string.IsNullOrWhiteSpace(areaCode))
+            return null;
+        for (int i = 0; i < Pins.Count; i++)
+        {
+            if (string.Equals(Pins[i].AreaCode, areaCode, StringComparison.OrdinalIgnoreCase))
+                return Pins[i];
+        }
+        return null;
+    }
+
+    public bool IsWaypointUnlocked(string? areaCode)
+        => FindPin(areaCode) is { IsWaypointUnlocked: true };
+
+    public bool IsQuestCompleted(string titleFragment)
+    {
+        if (string.IsNullOrWhiteSpace(titleFragment))
+            return false;
+        for (int i = 0; i < Quests.Count; i++)
+        {
+            if (Quests[i].IsCompleted && Quests[i].Title.Contains(titleFragment, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+}
+
 public interface IGameMemoryInventoryReader
 {
     PersistentInventorySnapshot ReadPersistentInventory(nint areaInstance);

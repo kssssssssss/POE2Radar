@@ -121,7 +121,7 @@ public sealed class ReactiveMissionMode : IBotMode
         else if (snap.AreaHash != 0)
             _lastAreaHash = snap.AreaHash;
 
-        SyncCompletedMilestones(storage);
+        SyncCompletedMilestones(storage, snap);
 
         var virtualMs = Math.Max(0L, (long)(_clock.UtcNow - _startedAtUtc).TotalMilliseconds);
         for (int i = 0; i < snap.Entities.Count; i++)
@@ -210,7 +210,7 @@ public sealed class ReactiveMissionMode : IBotMode
             Completed: tickResult.Intent.Kind == AgentIntentKind.None && string.IsNullOrEmpty(tickResult.ActiveHtnTask));
     }
 
-    private void SyncCompletedMilestones(ScriptStorage storage)
+    private void SyncCompletedMilestones(ScriptStorage storage, ScriptGameSnapshot snap)
     {
         for (int i = 0; i < _missionSteps.Count; i++)
         {
@@ -220,6 +220,14 @@ public sealed class ReactiveMissionMode : IBotMode
             var val = storage.GetState($"mission:{step.Milestone}");
             if (val is bool b && b)
                 _blackboard.CompletedMilestones.Add(step.Milestone);
+        }
+
+        var synced = CampaignProgressReconciler.ReconcileCompletedMilestones(
+            snap.WorldMap, snap.AreaCode, _blackboard.CompletedMilestones);
+        for (int i = 0; i < synced.Count; i++)
+        {
+            if (storage.GetState($"mission:{synced[i]}") is not true)
+                storage.SetState($"mission:{synced[i]}", true);
         }
     }
 

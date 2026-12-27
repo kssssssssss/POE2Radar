@@ -85,6 +85,7 @@ public sealed class RadarApp : IDisposable
     private Poe2Live.InventoryUiInfo _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
     private PersistentInventorySnapshot _persistentInventory = PersistentInventorySnapshot.Empty;
     private CharacterMemorySnapshot _characterMemory = CharacterMemorySnapshot.Empty;
+    private WorldMapSnapshot _worldMap = WorldMapSnapshot.Empty;
     private MinionSnapshotInfo? _liveMinions;
     private IReadOnlyList<Poe2Live.GroundLabelInfo> _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
     private IReadOnlyList<Poe2Live.QuestEntry> _quests = Array.Empty<Poe2Live.QuestEntry>();
@@ -482,6 +483,7 @@ public sealed class RadarApp : IDisposable
                 _inventoryUi = _live.ReadInventoryUi(inGameState);
                 _persistentInventory = _live.ReadPersistentInventory(areaInstance);
                 _characterMemory = _live.ReadCharacterMemory(localPlayer);
+                _worldMap = _live.ReadWorldMap(inGameState);
                 _liveMinions = BuildLiveMinionSnapshot(_characterMemory, _entities, player, _charName);
                 _groundLabels = _live.ReadGroundLabels(inGameState);
                 _quests = _live.ReadQuests(inGameState, areaInstance);
@@ -500,6 +502,7 @@ public sealed class RadarApp : IDisposable
             _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
             _persistentInventory = PersistentInventorySnapshot.Empty;
             _characterMemory = CharacterMemorySnapshot.Empty;
+            _worldMap = WorldMapSnapshot.Empty;
             _liveMinions = null;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
@@ -543,7 +546,8 @@ public sealed class RadarApp : IDisposable
             TilePaths: _tilePaths,
             InventoryUi: _inventoryUi,
             PersistentInventory: _persistentInventory,
-            CharacterMemory: _characterMemory);
+            CharacterMemory: _characterMemory,
+            WorldMap: _worldMap);
 
         if (!_strategy.IsRunning)
         {
@@ -568,7 +572,7 @@ public sealed class RadarApp : IDisposable
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
             _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
             EsPct: _esPct, ExploredCount: expRef.ExploredCount, NpcDialog: _npcDialog, Quests: _quests,
-            PersistentInventory: _persistentInventory, CharacterMemory: _characterMemory);
+            PersistentInventory: _persistentInventory, CharacterMemory: _characterMemory, WorldMap: _worldMap);
 
         var scriptRunning = _scripts.IsRunning;
         var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;

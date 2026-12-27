@@ -154,9 +154,10 @@ public static class PerceptionProjection
     [
         "Checkpoint", "Waypoint", "HealingWell",
         "Blocker", "Bench", "ZombieCorpse", "Decoration",
-        "Posting", "Noticeboard", "Lore", "OldForestGlyph",
+        "Posting", "Noticeboard", "Lore", "Glyph", "Signpost", "Roadsign",
+        "Gravestone", "Headstone", "Tombstone", "Plaque", "Monument",
         "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
-        "BossMedallion", "NormalMedallion", "HusbandEntranceGlyph", "WifeEntranceGlyph",
+        "BossMedallion", "NormalMedallion",
         "SummonAllyVarek", "VarekCrafting",
         "RitualRuneObject", "RitualRuneLight", "BloodPool", "BossRitualForceField", "ForceField"
     ];
@@ -172,8 +173,9 @@ public static class PerceptionProjection
 
     private static readonly string[] ValuableChestKeywords =
     [
-        "Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash",
-        "Casket", "Coffer", "Armour", "Weapon", "Basket", "Urn", "Barrel",
+        "Suppl", "Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash",
+        "Casket", "Coffer", "Coffin", "Sack", "Box", "Lockbox", "Reliquary", "Cairn",
+        "Armour", "Weapon", "Basket", "Urn", "Barrel",
         "Corpse", "Stump", "Sarcophagus"
     ];
 

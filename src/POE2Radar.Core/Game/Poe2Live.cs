@@ -981,8 +981,6 @@ public sealed partial class Poe2Live
             {
                 opened = ReadChestOpened(entity);
                 isLocked = ReadIsLocked(entity);
-                if (opened && isLocked && isTargetable)
-                    opened = false;
             }
 
             var meta = _meta.GetValueOrDefault(entity, "");
@@ -4602,39 +4600,51 @@ public sealed partial class Poe2Live
             if (fromServer.Count > 0) return fromServer;
         }
 
+        if (inGameState == 0) return Array.Empty<QuestEntry>();
+
         int textOff = Poe2.UiElementTextAndRect.TextStdWString;
         int trackerIdx = Poe2.UiElementTextAndRect.QuestTrackerPanelIndex;
-        if (textOff > 0 && trackerIdx >= 0 && inGameState != 0)
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        var panel = (textOff > 0 && trackerIdx >= 0 && uiRoot != 0) ? GetUiChild(uiRoot, trackerIdx) : 0;
+        var panelVisible = panel != 0 && IsVisible(panel);
+
+        var nowUtc = DateTime.UtcNow;
+        if (areaInstance == _cachedQuestArea
+            && panel == _cachedQuestPanel
+            && _lastQuestFlagHash == _cachedQuestFlagHash
+            && (nowUtc - _cachedQuestAt).TotalMilliseconds < 750.0)
         {
-            var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
-            if (uiRoot == 0) return Array.Empty<QuestEntry>();
-            var panel = GetUiChild(uiRoot, trackerIdx);
-            if (panel == 0 || !IsVisible(panel)) return Array.Empty<QuestEntry>();
-
-            var nowUtc = DateTime.UtcNow;
-            if (areaInstance == _cachedQuestArea
-                && panel == _cachedQuestPanel
-                && _lastQuestFlagHash == _cachedQuestFlagHash
-                && (nowUtc - _cachedQuestAt).TotalMilliseconds < 750.0)
-            {
-                return _cachedQuests;
-            }
-
-            var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 256, maxDepth: 10);
-            if (nodes.Count == 0) return Array.Empty<QuestEntry>();
-
-            var list = new List<QuestEntry>(nodes.Count);
-            for (int i = 0; i < nodes.Count; i++)
-                list.Add(new QuestEntry($"ui_quest_{i}", nodes[i].Text, "", 1, false));
-            _cachedQuestArea = areaInstance;
-            _cachedQuestPanel = panel;
-            _cachedQuestFlagHash = _lastQuestFlagHash;
-            _cachedQuestAt = nowUtc;
-            _cachedQuests = list;
-            return list;
+            return _cachedQuests;
         }
 
-        return Array.Empty<QuestEntry>();
+        var nodes = panelVisible ? CollectVisibleUiTextNodes(panel, maxNodes: 256, maxDepth: 10) : new List<UiNode>();
+        var worldMap = ReadWorldMap(inGameState);
+        if (nodes.Count == 0 && (!worldMap.HasData || worldMap.Quests.Count == 0))
+            return Array.Empty<QuestEntry>();
+
+        var list = new List<QuestEntry>(nodes.Count + worldMap.Quests.Count);
+        var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (worldMap.HasData)
+        {
+            for (int i = 0; i < worldMap.Quests.Count; i++)
+            {
+                var q = worldMap.Quests[i];
+                if (string.IsNullOrWhiteSpace(q.Title) || !seenTitles.Add(q.Title))
+                    continue;
+                list.Add(new QuestEntry($"wm_quest_{i}", q.Title, q.Status, q.IsCompleted ? 0 : 1, q.IsCompleted));
+            }
+        }
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (seenTitles.Add(nodes[i].Text))
+                list.Add(new QuestEntry($"ui_quest_{i}", nodes[i].Text, "", 1, false));
+        }
+        _cachedQuestArea = areaInstance;
+        _cachedQuestPanel = panel;
+        _cachedQuestFlagHash = _lastQuestFlagHash;
+        _cachedQuestAt = nowUtc;
+        _cachedQuests = list;
+        return list;
     }
 
     private nint GetUiChild(nint parent, int index)
@@ -4779,12 +4789,19 @@ public sealed partial class Poe2Live
     private System.Numerics.Vector2? EntityGrid(nint entity)
         => EntityWorld(entity) is { } w ? new System.Numerics.Vector2(w.X / Poe2.WorldToGridRatio, w.Y / Poe2.WorldToGridRatio) : null;
 
-    /// <summary>Chest opened state: Chest component +0x168 is 1 while closed/openable, 0 once opened.</summary>
     private bool ReadChestOpened(nint entity)
     {
         if (!_chestAddr.TryGetValue(entity, out var c)) { c = ResolveComponent(entity, "Chest"); _chestAddr[entity] = c; }
         if (c == 0) return false;
-        return _reader.TryReadStruct<byte>(c + Poe2.ChestComponent.OpenState, out var b) && b == 0;
+        return _reader.TryReadStruct<byte>(c + Poe2.ChestComponent.OpenState, out var b) && b != 0;
+    }
+
+    private nint ReadChestInternal(nint entity)
+    {
+        if (!_chestAddr.TryGetValue(entity, out var c)) { c = ResolveComponent(entity, "Chest"); _chestAddr[entity] = c; }
+        if (c == 0) return 0;
+        var inner = Ptr(c + Poe2.ChestComponent.InternalStructPtr);
+        return IsValidMemoryPtr(inner) ? inner : 0;
     }
 
     private bool ReadIsBoss(nint entity)
@@ -4803,16 +4820,16 @@ public sealed partial class Poe2Live
 
     private bool ReadIsLocked(nint entity)
     {
-        if (!_chestAddr.TryGetValue(entity, out var c)) { c = ResolveComponent(entity, "Chest"); _chestAddr[entity] = c; }
-        if (c == 0) return false;
-        return _reader.TryReadStruct<byte>(c + Poe2.ChestComponent.Locked, out var b) && b != 0;
+        var inner = ReadChestInternal(entity);
+        if (inner == 0) return false;
+        return _reader.TryReadStruct<byte>(inner + Poe2.ChestComponent.InternalLocked, out var b) && b != 0;
     }
 
     private bool ReadIsLarge(nint entity)
     {
-        if (!_chestAddr.TryGetValue(entity, out var c)) { c = ResolveComponent(entity, "Chest"); _chestAddr[entity] = c; }
-        if (c == 0) return false;
-        return _reader.TryReadStruct<byte>(c + Poe2.ChestComponent.Large, out var b) && b != 0;
+        var inner = ReadChestInternal(entity);
+        if (inner == 0) return false;
+        return _reader.TryReadStruct<byte>(inner + Poe2.ChestComponent.InternalLarge, out var b) && b != 0;
     }
 
     private float ReadScale(nint entity)
@@ -4893,19 +4910,26 @@ public sealed partial class Poe2Live
         return c;
     }
 
-    /// <summary>True for "/Chests/" entities that are destructible scenery (urns, vases, pots…) not loot chests.</summary>
-    private static bool IsBreakableProp(string meta) =>
-        meta.Contains("Urn", StringComparison.Ordinal) ||
-        meta.Contains("Vase", StringComparison.Ordinal) ||
-        meta.Contains("Pot", StringComparison.Ordinal) ||
-        meta.Contains("Jar", StringComparison.Ordinal) ||
-        meta.Contains("Sack", StringComparison.Ordinal) ||
-        meta.Contains("Barrel", StringComparison.Ordinal) ||
-        meta.Contains("Crate", StringComparison.Ordinal) ||
-        meta.Contains("Debris", StringComparison.Ordinal) ||
-        meta.Contains("Rubble", StringComparison.Ordinal) ||
-        meta.Contains("Basket", StringComparison.Ordinal) ||
-        meta.Contains("Coffin", StringComparison.Ordinal);
+    public static bool IsBreakableProp(string meta)
+    {
+        if (meta.Contains("Suppl", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Cache", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Stash", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Strongbox", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Casket", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Coffer", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Lockbox", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return meta.Contains("Urn", StringComparison.Ordinal)
+            || meta.Contains("Vase", StringComparison.Ordinal)
+            || meta.Contains("Pot", StringComparison.Ordinal)
+            || meta.Contains("Jar", StringComparison.Ordinal)
+            || meta.Contains("Barrel", StringComparison.Ordinal)
+            || meta.Contains("Debris", StringComparison.Ordinal)
+            || meta.Contains("Rubble", StringComparison.Ordinal);
+    }
 
     private static readonly string[] VisualHazardBenignExclusions =
     [

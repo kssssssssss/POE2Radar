@@ -187,14 +187,13 @@ public static class Poe2
         public const int Rarity = 0x144;
     }
 
-    /// <summary>Chest component. ✓ validated live (opened chest = 0, closed = 1 at +0x168).
-    /// Byte setter: sub_141CDF2A0 (IDA). Additional fields from .ot file string search.</summary>
     public static class ChestComponent
     {
-        public const int OpeningDestroys = 0x20; // (IDA) byte — chest destroyed on open
-        public const int Large           = 0x21; // (IDA) byte — large chest flag
-        public const int Locked          = 0x25; // (IDA) byte — chest is locked
-        public const int OpenState       = 0x168; // ✓ 1 = closed/openable, 0 = opened/used
+        public const int InternalStructPtr       = 0x160;
+        public const int InternalOpeningDestroys = 0x20;
+        public const int InternalLarge           = 0x21;
+        public const int InternalLocked          = 0x25;
+        public const int OpenState               = 0x168;
     }
 
     /// <summary>Positioned component. Byte setter: sub_141CFE050, int setter: sub_141CFDAD0 (IDA).</summary>
@@ -296,11 +295,26 @@ public static class Poe2
         public const int WorldAreaPtr   = 0x48; // ✓ live validated -> destination WorldArea row (+0x00 Code UTF-16 ptr, +0x08 Name UTF-16 ptr)
     }
 
-    /// <summary>WorldArea DAT row layout (AreaInfo &amp; AreaTransition+0x48 target). ✓ live validated 2026-12-21.</summary>
     public static class WorldAreaRow
     {
-        public const int CodePtr = 0x00; // ✓ UTF-16 zone code (e.g. "G1_2", "G1_town")
-        public const int NamePtr = 0x08; // ✓ UTF-16 localized zone name (e.g. "皆伐", "皆伐營地")
+        public const int CodePtr     = 0x00;
+        public const int NamePtr     = 0x08;
+        public const int Act         = 0x10;
+        public const int IsTown      = 0x14;
+        public const int HasWaypoint = 0x15;
+    }
+
+    public static class WorldScreen
+    {
+        public const int MapControlChildIdx       = 0;
+        public const int MapPinsContainerChildIdx = 2;
+        public const int QuestPanelChildIdx       = 7;
+        public const int QuestListChildIdx        = 1;
+        public const int QuestSelectorChildIdx    = 2;
+        public const int PinAreaRowPtr            = 0x2E8;
+        public const int PinKind                  = 0x330;
+        public const uint PinKindSubIcon          = 1u;
+        public const uint PinWaypointUnlockedFlag = 0x08000000u;
     }
 
     /// <summary>InteractionAction component. Byte/Int/Float setters (IDA).</summary>

@@ -121,6 +121,13 @@ if (HasFlag(args, "--probe-combat-structs"))
     return POE2Radar.Research.MemoryStructProbe.RunCombatStructsProbe(reader, gs, igs, ai, lp);
 }
 
+if (HasFlag(args, "--probe-chest-world"))
+{
+    var (gs, igs, ai, lp) = ResolveChain(process, reader);
+    if (gs == 0 || igs == 0 || ai == 0 || lp == 0) { Console.Error.WriteLine("Not in-game."); return 1; }
+    return POE2Radar.Research.MemoryStructProbe.RunChestAndWorldMapProbe(reader, gs, igs, ai, lp);
+}
+
 if (HasFlag(args, "--probe-skills"))
     return RunProbeSkills(process, reader, TryGetIntArg(args, "--root"));
 

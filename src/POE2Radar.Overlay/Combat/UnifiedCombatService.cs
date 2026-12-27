@@ -5185,10 +5185,12 @@ public sealed class UnifiedCombatService
                 if (guideVec.LengthSquared() > 1f)
                     astarGuideDir = NumVec2.Normalize(guideVec);
 
-                if (!stalled)
+                if (!stalled || !hasFullTargetLos)
                 {
                     NumVec2? bestOpenWp = null;
+                    float bestOpenDist = 0f;
                     NumVec2? bestWp = null;
+                    float bestWpDist = 0f;
                     NumVec2? fallbackWp = null;
                     for (int i = 1; i < pts.Count; i++)
                     {
@@ -5207,24 +5209,26 @@ public sealed class UnifiedCombatService
                         if (!IsNearAnyKeepout(wp, keepoutPoints, 8.5f))
                         {
                             bestWp = wp;
+                            bestWpDist = dFromPlayer;
                             if (TacticalPositioningEngine.ComputeOpenSpaceScore(terrain, wp) >= 0.45f)
+                            {
                                 bestOpenWp = wp;
+                                bestOpenDist = dFromPlayer;
+                            }
                         }
                         if (dFromPlayer >= MathF.Min(step, 14f) && (bestOpenWp.HasValue || bestWp.HasValue))
                             break;
                     }
+                    if (bestWp.HasValue && (!bestOpenWp.HasValue || bestWpDist > bestOpenDist + 3.0f))
+                        return bestWp.Value;
                     if (bestOpenWp.HasValue)
                         return bestOpenWp.Value;
-                    if (bestWp.HasValue)
-                        return bestWp.Value;
-                    if (fallbackWp.HasValue && !directNearKeepout)
+                    if (fallbackWp.HasValue)
                         return fallbackWp.Value;
                 }
             }
         }
 
-        // Scored open-space angled detour when stalled on a dynamic prop/tree corner or steering around a Checkpoint keepout:
-        // prefer forward/lateral open cells that actually REDUCE distance to target instead of retreating outward or flipping sign!
         var guideDir = astarGuideDir ?? dir;
         var baseAng = MathF.Atan2(guideDir.Y, guideDir.X);
         ReadOnlySpan<float> forwardOffsets = [0.42f, -0.42f, 0.78f, -0.78f, 1.15f, -1.15f];
@@ -5253,9 +5257,12 @@ public sealed class UnifiedCombatService
             var candDist = NumVec2.Distance(cand, targetGrid);
             var progress = dist - candDist;
             var openness = TacticalPositioningEngine.ComputeOpenSpaceScore(terrain, cand);
-            var score = openness * 220f + progress * 18f + NumVec2.Dot(candDir, guideDir) * 80f;
+            var opennessWeight = hasFullTargetLos ? 220f : 55f;
+            var progressWeight = hasFullTargetLos ? 18f : 45f;
+            var alignWeight = hasFullTargetLos ? 80f : 140f;
+            var score = openness * opennessWeight + progress * progressWeight + NumVec2.Dot(candDir, guideDir) * alignWeight;
             if (candDist > dist + 1.0f)
-                score -= (candDist - dist) * 75f; // strongly penalize retreating outward away from target!
+                score -= (candDist - dist) * 75f;
             if (score > bestDetourScore)
             {
                 bestDetourScore = score;

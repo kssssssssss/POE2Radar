@@ -1,0 +1,307 @@
+using POE2Radar.Core.Game;
+
+namespace POE2Radar.Core.Agent;
+
+public sealed record WaypointTeleportPlan(
+    bool ShouldTeleport,
+    string TargetObjectiveZone,
+    string TargetMilestone,
+    string DestinationAreaCode,
+    string DestinationAreaName,
+    int CurrentHops,
+    int DestinationHops)
+{
+    public static readonly WaypointTeleportPlan None = new(false, "", "", "", "", -1, -1);
+}
+
+public static class CampaignProgressReconciler
+{
+    private static readonly (string TitlePattern, string[] Milestones)[] CompletedQuestMilestones =
+    [
+        ("抵達皆伐|抵达皆伐|Reaching Clearfell",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly"]),
+        ("黑暗中的秘密|Secrets in the Dark",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("神祕的影魅|神秘的影魅|The Mysterious Shade",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("石頭上的悲傷|石头上的悲伤|Sorrow Among Stones",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("不祥祭壇|不祥祭坛|Ominous Altars",
+            ["a1_freythorn_rituals", "a1_king_in_mists"]),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
+        ("瘋狂之狼|疯狂之狼|The Mad Wolf of Ogham",
+            ["a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
+    ];
+
+    private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =
+    [
+        ("不祥祭壇|不祥祭坛|Ominous Altars", "費恩|费恩|Finn|獎勵|奖励|Reward",
+            ["a1_freythorn_rituals", "a1_king_in_mists"]),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption", "村莊|村庄|奧格姆|奥格姆|Ogham|Village|Manor|莊園|庄园",
+            ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("尋找熔爐|寻找熔炉|Finding the Forge", "奧格姆村|奥格姆村|Ogham Village",
+            ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+    ];
+
+    private static readonly (string AreaCode, string[] ImpliedMilestones)[] AreaProgressMilestones =
+    [
+        ("G1_town", ["a1_miller"]),
+        ("G1_6", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("G1_7", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("G1_8", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("G1_9", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk"]),
+        ("G1_11", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("G1_12", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("G1_13_1", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("G1_13_2", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("G1_14", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
+        ("G1_15", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
+    ];
+
+    private static readonly Dictionary<string, string[]> Act1ZoneAdjacency = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["G1_1"]    = ["G1_town"],
+        ["G1_town"] = ["G1_2"],
+        ["G1_2"]    = ["G1_town", "G1_3", "G1_4"],
+        ["G1_3"]    = ["G1_2"],
+        ["G1_4"]    = ["G1_2", "G1_5", "G1_6"],
+        ["G1_5"]    = ["G1_4"],
+        ["G1_6"]    = ["G1_4", "G1_7"],
+        ["G1_7"]    = ["G1_6", "G1_8", "G1_9", "G1_10", "G1_11"],
+        ["G1_8"]    = ["G1_7"],
+        ["G1_9"]    = ["G1_7"],
+        ["G1_10"]   = ["G1_7", "G1_11"],
+        ["G1_11"]   = ["G1_7", "G1_12", "G1_13_1"],
+        ["G1_12"]   = ["G1_11"],
+        ["G1_13_1"] = ["G1_11", "G1_13_2"],
+        ["G1_13_2"] = ["G1_13_1", "G1_14"],
+        ["G1_14"]   = ["G1_13_2", "G1_15"],
+        ["G1_15"]   = ["G1_14"],
+    };
+
+    public static IReadOnlyList<string> ReconcileCompletedMilestones(
+        WorldMapSnapshot? worldMap,
+        string? currentAreaCode,
+        ISet<string> completedMilestones)
+    {
+        var added = new List<string>();
+        void Mark(string[] ms)
+        {
+            for (int i = 0; i < ms.Length; i++)
+            {
+                if (completedMilestones.Add(ms[i]))
+                    added.Add(ms[i]);
+            }
+        }
+
+        if (worldMap is { HasData: true })
+        {
+            for (int q = 0; q < worldMap.Quests.Count; q++)
+            {
+                var quest = worldMap.Quests[q];
+                if (quest.IsCompleted)
+                {
+                    for (int r = 0; r < CompletedQuestMilestones.Length; r++)
+                    {
+                        if (HtnMissionPlanner.PatternMatches(quest.Title, CompletedQuestMilestones[r].TitlePattern))
+                            Mark(CompletedQuestMilestones[r].Milestones);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(quest.Status))
+                {
+                    for (int r = 0; r < ActiveQuestStatusMilestones.Length; r++)
+                    {
+                        if (HtnMissionPlanner.PatternMatches(quest.Title, ActiveQuestStatusMilestones[r].TitlePattern)
+                            && HtnMissionPlanner.PatternMatches(quest.Status, ActiveQuestStatusMilestones[r].StatusPattern))
+                        {
+                            Mark(ActiveQuestStatusMilestones[r].Milestones);
+                        }
+                    }
+                }
+            }
+
+            for (int p = 0; p < worldMap.Pins.Count; p++)
+            {
+                var pin = worldMap.Pins[p];
+                if (!pin.IsWaypointUnlocked)
+                    continue;
+                MarkImpliedByArea(pin.AreaCode, Mark);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentAreaCode))
+            MarkImpliedByArea(currentAreaCode, Mark);
+
+        return added;
+    }
+
+    public static int ShortestHopDistance(string? fromAreaCode, string? toAreaCode)
+    {
+        var from = NormalizeAreaCode(fromAreaCode);
+        var to = NormalizeAreaCode(toAreaCode);
+        if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to))
+            return -1;
+        if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
+            return 0;
+        if (!Act1ZoneAdjacency.ContainsKey(from) || !Act1ZoneAdjacency.ContainsKey(to))
+            return -1;
+
+        var queue = new Queue<(string Code, int Dist)>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { from };
+        queue.Enqueue((from, 0));
+        while (queue.Count > 0)
+        {
+            var (cur, dist) = queue.Dequeue();
+            if (!Act1ZoneAdjacency.TryGetValue(cur, out var neighbors))
+                continue;
+            for (int i = 0; i < neighbors.Length; i++)
+            {
+                var next = neighbors[i];
+                if (string.Equals(next, to, StringComparison.OrdinalIgnoreCase))
+                    return dist + 1;
+                if (visited.Add(next))
+                    queue.Enqueue((next, dist + 1));
+            }
+        }
+        return -1;
+    }
+
+    public static WaypointTeleportPlan PlanWaypointTeleport(
+        string? currentAreaCode,
+        IReadOnlySet<string> completedMilestones,
+        IReadOnlyList<MissionStepSpec> missionSteps,
+        WorldMapSnapshot? worldMap)
+    {
+        if (string.IsNullOrWhiteSpace(currentAreaCode)
+            || worldMap is not { HasData: true, Pins.Count: > 0 }
+            || missionSteps.Count == 0)
+        {
+            return WaypointTeleportPlan.None;
+        }
+
+        var currentNorm = NormalizeAreaCode(currentAreaCode);
+        string targetZone = "";
+        string targetMilestone = "";
+
+        for (int i = 0; i < missionSteps.Count; i++)
+        {
+            var step = missionSteps[i];
+            if (step.Optional)
+                continue;
+            if (string.IsNullOrWhiteSpace(step.ZonePattern) || string.IsNullOrWhiteSpace(step.Milestone))
+                continue;
+            if (completedMilestones.Contains(step.Milestone))
+                continue;
+            if (!string.IsNullOrWhiteSpace(step.SkipIfCsv) && AnyDone(completedMilestones, step.SkipIfCsv))
+                continue;
+            if (!string.IsNullOrWhiteSpace(step.RequireCsv) && !AllDone(completedMilestones, step.RequireCsv))
+                continue;
+            if (HtnMissionPlanner.ZoneMatches("G1_1", step.ZonePattern)
+                && !string.Equals(currentNorm, "G1_1", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (step.Action.Equals("EnterZone", StringComparison.OrdinalIgnoreCase)
+                || step.Action.Equals("Passives", StringComparison.OrdinalIgnoreCase)
+                || step.Action.Equals("SellInTown", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            targetZone = ExtractPrimaryAreaCode(step.ZonePattern);
+            targetMilestone = step.Milestone;
+            break;
+        }
+
+        if (string.IsNullOrEmpty(targetZone))
+            return WaypointTeleportPlan.None;
+
+        if (string.Equals(currentNorm, targetZone, StringComparison.OrdinalIgnoreCase))
+            return WaypointTeleportPlan.None;
+
+        int currentHops = ShortestHopDistance(currentNorm, targetZone);
+        if (currentHops <= 0)
+            return WaypointTeleportPlan.None;
+
+        WorldMapPinSnapshot? bestPin = null;
+        int bestHops = currentHops;
+        for (int i = 0; i < worldMap.Pins.Count; i++)
+        {
+            var pin = worldMap.Pins[i];
+            if (!pin.IsWaypointUnlocked)
+                continue;
+            if (string.Equals(pin.AreaCode, currentNorm, StringComparison.OrdinalIgnoreCase))
+                continue;
+            int hops = ShortestHopDistance(pin.AreaCode, targetZone);
+            if (hops >= 0 && hops < bestHops)
+            {
+                bestHops = hops;
+                bestPin = pin;
+            }
+        }
+
+        if (bestPin is null)
+            return WaypointTeleportPlan.None;
+
+        return new WaypointTeleportPlan(
+            ShouldTeleport: true,
+            TargetObjectiveZone: targetZone,
+            TargetMilestone: targetMilestone,
+            DestinationAreaCode: bestPin.AreaCode,
+            DestinationAreaName: bestPin.AreaName,
+            CurrentHops: currentHops,
+            DestinationHops: bestHops);
+    }
+
+    private static void MarkImpliedByArea(string areaCode, Action<string[]> mark)
+    {
+        var norm = NormalizeAreaCode(areaCode);
+        for (int i = 0; i < AreaProgressMilestones.Length; i++)
+        {
+            if (string.Equals(norm, AreaProgressMilestones[i].AreaCode, StringComparison.OrdinalIgnoreCase))
+            {
+                mark(AreaProgressMilestones[i].ImpliedMilestones);
+                return;
+            }
+        }
+    }
+
+    private static string ExtractPrimaryAreaCode(string zonePattern)
+    {
+        var first = zonePattern.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+        return NormalizeAreaCode(first);
+    }
+
+    private static string NormalizeAreaCode(string? areaCode)
+    {
+        if (string.IsNullOrWhiteSpace(areaCode))
+            return "";
+        var trimmed = areaCode.Trim();
+        if (string.Equals(trimmed, "G1_13", StringComparison.OrdinalIgnoreCase))
+            return "G1_13_1";
+        return trimmed;
+    }
+
+    private static bool AnyDone(IReadOnlySet<string> done, string csv)
+    {
+        var parts = csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (done.Contains(parts[i]))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool AllDone(IReadOnlySet<string> done, string csv)
+    {
+        var parts = csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!done.Contains(parts[i]))
+                return false;
+        }
+        return true;
+    }
+}

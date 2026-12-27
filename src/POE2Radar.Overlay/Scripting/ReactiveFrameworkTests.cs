@@ -35,6 +35,7 @@ internal static class ReactiveFrameworkTests
         TestAutomationOptionTogglesAndLootFilters();
         TestCombatAutomationHttpApiAndLiveModeSync();
         TestPersistentMemoryAndExecutionReliability();
+        TestChestsSuppliesAndWorldMapTeleport();
     }
 
     private static void Assert(bool condition, string message)
@@ -1996,6 +1997,155 @@ internal static class ReactiveFrameworkTests
             $"EngraveGemByName must engrave uncut gem and verify mutation in PersistentInventory with 0 Ctrl+C, got {cutRes.Code}: {cutRes.Detail}");
         Assert(!simInput.Actions.Any(a => a.Kind == "tap" && a.Vk == 0x43),
             "All 4 MemoryVerifiedUiOps workflows must complete with ZERO Ctrl+C clipboard sweeps");
+    }
+
+    private static void TestChestsSuppliesAndWorldMapTeleport()
+    {
+        Assert(!Poe2Live.IsBreakableProp("Metadata/Chests/OghamSuppliesCrate"),
+            "Supplies crates under /Chests/ must remain EntityCategory.Chest");
+        Assert(!Poe2Live.IsBreakableProp("Metadata/Chests/GraveyardCoffin1"),
+            "Coffins under /Chests/ must remain EntityCategory.Chest");
+        Assert(!Poe2Live.IsBreakableProp("Metadata/Chests/MilitarySuppliesBarrel"),
+            "Supply-named barrels must remain EntityCategory.Chest");
+        Assert(Poe2Live.IsBreakableProp("Metadata/Chests/BreakablePot1"),
+            "Plain breakable pots must remain excluded as scenery");
+
+        var supplyCrate = MakeEntity(
+            id: 501, grid: new Vector2(18f, 10f), category: Poe2Live.EntityCategory.Chest,
+            metadata: "Metadata/Chests/OghamSuppliesCrate");
+        var openedChest = supplyCrate with { Id = 502, Opened = true };
+        var lockedChest = supplyCrate with { Id = 503, IsLocked = true };
+
+        var kindOpenable = PerceptionProjection.ClassifyInteractable(supplyCrate, "G1_11", out var canOpen);
+        Assert(canOpen && kindOpenable == InteractableKind.ValuableChest,
+            $"Unopened unlocked supply crate must classify as ValuableChest, got {kindOpenable} (canOpen={canOpen})");
+        Assert(PerceptionProjection.ClassifyInteractable(openedChest, "G1_11", out _) == InteractableKind.None,
+            "Opened chest must classify as None");
+        Assert(PerceptionProjection.ClassifyInteractable(lockedChest, "G1_11", out _) == InteractableKind.None,
+            "Locked chest must classify as None");
+
+        var snapWithSupply = new ScriptGameSnapshot(
+            true, true, "G1_11", 12, 0x9100u, false, new Vector2(0f, 0f), default,
+            "Tester", 14, new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            [supplyCrate, openedChest, lockedChest], Array.Empty<Poe2Live.Landmark>(),
+            null, 0, static (_, _) => false, null, 0, 0, 1920, 1080);
+        var pickedSupply = MissionApi.FindNearbyQuestInteractable(snapWithSupply, new HashSet<uint>(), 48.0, includeCommonChests: true);
+        Assert(pickedSupply is { Id: 501 }, $"FindNearbyQuestInteractable must pick supply crate #501 when AutoOpenChests=true, got {pickedSupply?.Id}");
+        var skippedSupply = MissionApi.FindNearbyQuestInteractable(snapWithSupply, new HashSet<uint>(), 48.0, includeCommonChests: false);
+        Assert(skippedSupply is null, $"FindNearbyQuestInteractable must skip non-quest supply chest when AutoOpenChests=false, got {skippedSupply?.Id}");
+
+        var signpostNpc = MakeEntity(
+            id: 504, grid: new Vector2(12f, 8f), category: Poe2Live.EntityCategory.Npc,
+            metadata: "Metadata/NPC/Act1/HuntingGroundsSignpostGlyph");
+        Assert(PerceptionProjection.ClassifyInteractable(signpostNpc, "G1_11", out var signpostCanInteract) == InteractableKind.None && !signpostCanInteract,
+            "Signpost and Glyph NPC props must classify as non-interactable None");
+
+        var worldMap = new WorldMapSnapshot(
+            HasData: true,
+            IsWorldScreenOpen: false,
+            ActiveActIndex: 0,
+            CanvasWidth: 2844f,
+            CanvasHeight: 1600f,
+            Quests:
+            [
+                new WorldMapQuestEntry("抵達皆伐", "任務完成", true),
+                new WorldMapQuestEntry("黑暗中的秘密", "任務完成", true),
+                new WorldMapQuestEntry("神祕的影魅", "任務完成", true),
+                new WorldMapQuestEntry("石頭上的悲傷", "任務完成", true),
+                new WorldMapQuestEntry("不祥祭壇", "和費恩交談以獲取獎勵", false),
+                new WorldMapQuestEntry("腐化痕跡", "尋找村莊入口", false),
+            ],
+            Pins:
+            [
+                new WorldMapPinSnapshot("G1_town", "皆伐營地", 1, true, true, true, true, 500f, 500f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_2", "皆伐", 1, false, true, true, true, 700f, 500f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_4", "葛瑞爾林", 1, false, true, true, true, 900f, 500f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_5", "赤谷", 1, false, true, true, true, 950f, 700f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_6", "纏縛陰林", 1, false, true, true, true, 1100f, 500f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_7", "不朽帝國之墓", 1, false, true, true, true, 1300f, 600f, 120f, 120f),
+                new WorldMapPinSnapshot("G1_11", "獵場", 1, false, true, true, true, 1929f, 1175f, 122f, 122f),
+                new WorldMapPinSnapshot("G1_12", "弗雷索恩", 1, false, true, true, true, 2100f, 1300f, 122f, 122f),
+                new WorldMapPinSnapshot("G1_13_1", "奧格姆農地", 1, false, true, false, false, 2200f, 1000f, 122f, 122f),
+                new WorldMapPinSnapshot("G1_13_2", "奧格姆村", 1, false, true, false, false, 2400f, 900f, 122f, 122f),
+            ]);
+
+        var synced = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "a1_beira" };
+        CampaignProgressReconciler.ReconcileCompletedMilestones(worldMap, "G1_7", synced);
+        foreach (var expectedMs in new[] { "a1_miller", "a1_talk_una", "a1_talk_renly", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_draven", "a1_asinia", "a1_memorial_gate", "a1_lachlann", "a1_king_in_mists" })
+            Assert(synced.Contains(expectedMs), $"ReconcileCompletedMilestones must mark {expectedMs} from live WorldMap");
+
+        var planFromG17 = CampaignProgressReconciler.PlanWaypointTeleport("G1_7", synced, Act1MissionCatalog.DefaultSteps, worldMap);
+        Assert(planFromG17.ShouldTeleport
+            && planFromG17.TargetObjectiveZone == "G1_13_2"
+            && planFromG17.DestinationAreaCode == "G1_11"
+            && planFromG17.DestinationHops == 2
+            && planFromG17.CurrentHops == 3,
+            $"From G1_7 with G1_11 & side-zone G1_12 unlocked, must teleport to G1_11 (2 hops), not G1_12 (3 hops), got {planFromG17}");
+
+        var planFromTown = CampaignProgressReconciler.PlanWaypointTeleport("G1_town", synced, Act1MissionCatalog.DefaultSteps, worldMap);
+        Assert(planFromTown.ShouldTeleport && planFromTown.DestinationAreaCode == "G1_11" && planFromTown.CurrentHops == 7,
+            $"From G1_town must teleport directly to G1_11, got {planFromTown}");
+
+        var planFromG111 = CampaignProgressReconciler.PlanWaypointTeleport("G1_11", synced, Act1MissionCatalog.DefaultSteps, worldMap);
+        Assert(!planFromG111.ShouldTeleport,
+            $"Already in G1_11 with G1_13_1 locked must NOT teleport, got {planFromG111}");
+
+        var midActDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "a1_miller", "a1_talk_una", "a1_talk_renly", "a1_beira", "a1_corpse_tree", "a1_rust_king",
+        };
+        var planBackTown = CampaignProgressReconciler.PlanWaypointTeleport("G1_5", midActDone, Act1MissionCatalog.DefaultSteps, worldMap);
+        Assert(planBackTown.ShouldTeleport && planBackTown.DestinationAreaCode == "G1_town" && planBackTown.TargetMilestone == "a1_renly_spikes",
+            $"In G1_5 needing a1_renly_spikes must teleport straight to G1_town, got {planBackTown}");
+
+        Assert(!HtnMissionPlanner.ZoneMatches("G1_11", "G1_1")
+            && !HtnMissionPlanner.ZoneMatches("G1_13_1", "G1_1")
+            && HtnMissionPlanner.ZoneMatches("G1_11", "G1_11")
+            && HtnMissionPlanner.ZoneMatches("G1_13_1", "G1_13_1|G1_13"),
+            "ZoneMatches must use exact token matching so G1_11..G1_15 never collide with G1_1");
+
+        var witchProfile = new BuildProfile { Id = "test_witch", Name = "Test Witch", ClassName = "Witch" };
+        var bowShopItem = new MemoryItemSnapshot(
+            0x7001, 1, 0, 0, 2, 3, "Metadata/Items/Weapons/TwoHandWeapons/Bows/Bow1", "短弓", "Bow1", 1,
+            MemoryItemRarity.Rare, true, 12, 8, 0, MemoryItemFlags.Weapon | MemoryItemFlags.HasMods,
+            Array.Empty<MemoryItemMod>(), [new MemoryItemMod("LocalPhysicalDamage", [10])]);
+        var wandShopItem = new MemoryItemSnapshot(
+            0x7002, 2, 2, 0, 1, 3, "Metadata/Items/Weapons/OneHandWeapons/Wands/Wand1", "法杖", "Wand1", 1,
+            MemoryItemRarity.Magic, true, 12, 8, 0, MemoryItemFlags.Weapon | MemoryItemFlags.HasMods,
+            Array.Empty<MemoryItemMod>(), [new MemoryItemMod("SpellDamage", [22])]);
+        var overLevelWand = wandShopItem with { EntityAddress = 0x7003, RequiredLevel = 20 };
+        Assert(!MissionApi.IsPromisingVendorShopItem(bowShopItem, witchProfile, null, 14),
+            "Memory shop pre-filter must skip off-class Bow for Witch without Ctrl+C");
+        Assert(MissionApi.IsPromisingVendorShopItem(wandShopItem, witchProfile, null, 14),
+            "Memory shop pre-filter must keep identified Magic Wand with mods for Witch");
+        Assert(!MissionApi.IsPromisingVendorShopItem(overLevelWand, witchProfile, null, 14),
+            "Memory shop pre-filter must skip items exceeding current player level");
+
+        var townGate = MakeEntity(
+            id: 601, grid: new Vector2(18f, 12f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_town|皆伐營地");
+        var multiplexPortal = MakeEntity(
+            id: 602, grid: new Vector2(8f, 6f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/MiscellaneousObjects/MultiplexPortal@G1_town");
+        var snapNearTownExit = new ScriptGameSnapshot(
+            true, true, "G1_2", 2, 0x9200u, false, new Vector2(0f, 0f), default,
+            "Tester", 14, new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            [townGate, multiplexPortal], Array.Empty<Poe2Live.Landmark>(),
+            null, 0, static (_, _) => false, null, 0, 0, 1920, 1080);
+        var pickedTownEntry = MissionApi.FindNearbyTownTransitionEntity(snapNearTownExit, 120.0);
+        Assert(pickedTownEntry is { Id: 601 },
+            $"FindNearbyTownTransitionEntity must pick direct AreaTransition #601 over MultiplexPortal #602 to preserve existing Town Portal, got {pickedTownEntry?.Id}");
+
+        var bossRootDoor = MakeEntity(
+            id: 603, grid: new Vector2(655.5f, 409.5f), category: Poe2Live.EntityCategory.Object,
+            metadata: "Metadata/Terrain/Gallows/Act1/1_11/Objects/BossRootDoor");
+        var caravanDoor = MakeEntity(
+            id: 604, grid: new Vector2(100f, 100f), category: Poe2Live.EntityCategory.Object,
+            metadata: "Metadata/Terrain/Act1/PrisonerCartDoor");
+        Assert(!NavigatorService.IsAccidentalInteractRisk(bossRootDoor),
+            "BossRootDoor must NOT be flagged as an accidental-interact screen deflection hazard");
+        Assert(NavigatorService.IsAccidentalInteractRisk(caravanDoor),
+            "Clickable PrisonerCartDoor must remain protected from accidental clicks");
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);
