@@ -95,6 +95,8 @@ public sealed record AgentFrame(
     bool IsDead,
     int OccupiedBagCells,
     int TotalBagCells,
+    bool HasOpenInventoryScan,
+    bool CanFit2x2,
     TownUiState Ui,
     IReadOnlyList<ProjectedActor> Hostiles,
     IReadOnlyList<ProjectedActor> Bosses,
@@ -195,19 +197,20 @@ public static class PerceptionProjection
             return isFieldQuestNpc ? InteractableKind.FieldQuestNpc : InteractableKind.TownNpc;
         }
 
-        var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other && e.Poi;
-        var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Other
-            && ContainsAny(meta, QuestObjectKeywords);
-        if (isPoiObject || isNamedQuestObj)
-            return InteractableKind.QuestOrPoiObject;
-
         if (e.Category == Poe2Live.EntityCategory.Chest)
         {
             var isValuable = e.Poi || e.IsLarge
                 || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
-                || ContainsAny(meta, ValuableChestKeywords);
+                || ContainsAny(meta, ValuableChestKeywords)
+                || ContainsAny(meta, QuestObjectKeywords);
             return isValuable ? InteractableKind.ValuableChest : InteractableKind.CommonChest;
         }
+
+        var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other && e.Poi;
+        var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other
+            && ContainsAny(meta, QuestObjectKeywords);
+        if (isPoiObject || isNamedQuestObj)
+            return InteractableKind.QuestOrPoiObject;
 
         return InteractableKind.None;
     }
@@ -265,10 +268,10 @@ public static class PerceptionProjection
                 if (cx < winW * 0.04 || cx > winW * 0.96 || cy < winH * 0.05 || cy > winH * 0.84)
                     continue;
 
-                var key = $"lbl:{lb.Address:X}";
+                var display = !string.IsNullOrWhiteSpace(lb.Text) ? lb.Text : ExtractShortName(lb.Metadata);
+                var key = $"lblgrid:{display.Trim()}@{(int)MathF.Round(playerGrid.X / 24f)}:{(int)MathF.Round(playerGrid.Y / 24f)}";
                 if (!seenLootKeys.Add(key))
                     continue;
-                var display = !string.IsNullOrWhiteSpace(lb.Text) ? lb.Text : ExtractShortName(lb.Metadata);
                 var screenDist = MathF.Sqrt((cx - winW * 0.5f) * (cx - winW * 0.5f) + (cy - winH * 0.45f) * (cy - winH * 0.45f)) / 40f;
                 lootItems.Add(new ProjectedLoot(
                     Key: key,
@@ -379,6 +382,8 @@ public static class PerceptionProjection
             IsDead: vitals?.IsDead ?? false,
             OccupiedBagCells: inventoryUi?.OccupiedCells ?? 0,
             TotalBagCells: inventoryUi?.TotalCells ?? 60,
+            HasOpenInventoryScan: inventoryUi is { HasItemScan: true },
+            CanFit2x2: inventoryUi is not { HasItemScan: true } || inventoryUi.CanFitRect(2, 2),
             Ui: ui,
             Hostiles: hostiles,
             Bosses: bosses,

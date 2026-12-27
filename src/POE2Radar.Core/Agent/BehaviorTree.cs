@@ -32,12 +32,14 @@ public enum AgentIntentKind
     MoveTo,
     CastPrimarySkill,
     PickupLoot,
+    WaitForLootSettle,
     InteractEntity,
     EnterTransition,
     TalkNpc,
     SelectDialogOption,
     ExploreFrontier,
     OpenTownPortal,
+    SellBagItems,
 }
 
 public sealed record AgentIntent(
@@ -67,6 +69,12 @@ public sealed class AgentBlackboard
     public HashSet<uint> BlacklistedInteractableIds { get; } = new();
     public HashSet<string> BlacklistedLootKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string PendingLootKey { get; set; } = "";
+    public int PendingLootClickCount { get; set; }
+    public uint PendingChestEntityId { get; set; }
+    public bool InventoryFullLatched { get; set; }
+    public int ConsecutiveFullBagRejects { get; set; }
+    public bool WasInCombatLastTick { get; set; }
+    public long LootSettleUntilMs { get; set; }
     public Vector2 LastHeading { get; set; }
     public int OrbitSign { get; set; } = 1;
     public AgentIntent ActiveIntent { get; set; } = new(SubsumptionBand.Idle, AgentIntentKind.None);
@@ -103,6 +111,10 @@ public sealed class AgentBlackboard
         BlacklistedInteractableIds.Clear();
         BlacklistedLootKeys.Clear();
         PendingLootKey = "";
+        PendingLootClickCount = 0;
+        PendingChestEntityId = 0;
+        WasInCombatLastTick = false;
+        LootSettleUntilMs = 0;
         ActionSupervisor.Cancel("player_died");
         UtilityMemory.Reset();
         LastHeading = Vector2.Zero;
@@ -118,6 +130,10 @@ public sealed class AgentBlackboard
         BlacklistedInteractableIds.Clear();
         BlacklistedLootKeys.Clear();
         PendingLootKey = "";
+        PendingLootClickCount = 0;
+        PendingChestEntityId = 0;
+        WasInCombatLastTick = false;
+        LootSettleUntilMs = 0;
         ActionSupervisor.Cancel("zone_changed");
         LastHeading = Vector2.Zero;
         PendingGoalKey = "";

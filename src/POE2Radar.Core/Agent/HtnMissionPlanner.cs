@@ -45,6 +45,18 @@ public sealed class HtnMissionPlanner
     {
         var tasks = new List<HtnPrimitiveTask>(8);
 
+        if (state.InTown && state.BagFillRatio >= BagFullThreshold)
+        {
+            tasks.Add(new HtnPrimitiveTask(
+                "town_maint:sell_in_town",
+                "SellInTown",
+                "Renly|Una|Finn",
+                "",
+                "",
+                IsTownMaintenance: true));
+            return new HtnPlan(tasks, "town_bag_full_sell");
+        }
+
         if (!state.InTown && !state.HasVisibleBoss && state.BagFillRatio >= BagFullThreshold)
         {
             tasks.Add(new HtnPrimitiveTask(
@@ -57,7 +69,7 @@ public sealed class HtnMissionPlanner
             tasks.Add(new HtnPrimitiveTask(
                 "town_maint:sell_in_town",
                 "SellInTown",
-                "",
+                "Renly|Una|Finn",
                 "",
                 "",
                 IsTownMaintenance: true));

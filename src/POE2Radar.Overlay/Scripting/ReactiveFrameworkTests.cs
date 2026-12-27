@@ -378,10 +378,58 @@ internal static class ReactiveFrameworkTests
         kernel.Step(postCombatLootFrame with { VirtualMs = 9000 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
         kernel.Step(postCombatLootFrame with { VirtualMs = 11800 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
         var afterTimeout = kernel.Step(postCombatLootFrame with { VirtualMs = 14600 }, LayeredCostmap.Build(postCombatLootFrame, 32), lootBb, steps);
-        Assert(lootBb.BlacklistedLootKeys.Contains("lbl:5555"),
-            "Unpickable loot must be blacklisted after supervisor retries exhaust");
-        Assert(afterTimeout.Band == SubsumptionBand.Objective,
-            $"After blacklisting unpickable loot, Objective band must resume, got {afterTimeout.Band}");
+        Assert(lootBb.InventoryFullLatched,
+            "Repeated failed non-Gold loot clicks (even with UI closed) must latch InventoryFullLatched=true");
+        Assert(afterTimeout.Band == SubsumptionBand.Objective && afterTimeout.Intent.Kind == AgentIntentKind.OpenTownPortal,
+            $"Latched full bag must immediately trigger OpenTownPortal maintenance, got {afterTimeout.Band}/{afterTimeout.Intent.Kind}");
+
+        var reallocBb = new AgentBlackboard();
+        for (int click = 0; click < 4; click++)
+        {
+            var reallocatedLabel = new Poe2Live.GroundLabelInfo((nint)(0x7000 + click * 0x10), "Metadata/Items/QuestItems/GembloomSkull", "寶石花顱骨", 900f, 600f, 140f, 28f, 1600f);
+            var f = PerceptionProjection.Project(
+                virtualMs: 20000 + click * 150,
+                inGame: true,
+                areaCode: "G1_12",
+                areaHash: 0x2001u,
+                playerGrid: new Vector2(60f, 60f),
+                vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+                entities: [altar],
+                groundLabels: [reallocatedLabel],
+                windowWidth: 1920,
+                windowHeight: 1080);
+            kernel.Step(f, LayeredCostmap.Build(f, 32), reallocBb, steps);
+        }
+        Assert(reallocBb.InventoryFullLatched,
+            "Stable loot key must detect full bag even when PoE2 reallocates ground label addresses on every failed click");
+
+        var chestBb = new AgentBlackboard();
+        var safeChest = MakeEntity(88, new Vector2(72f, 60f), Poe2Live.EntityCategory.Chest, "Metadata/Chests/Strongbox", rarity: Poe2Live.Rarity.Magic);
+        var chestFrame = PerceptionProjection.Project(
+            virtualMs: 30000,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar, safeChest],
+            terrain: null);
+        var openChestTick = kernel.Step(chestFrame, LayeredCostmap.Build(chestFrame, 32), chestBb, steps);
+        Assert(openChestTick.Band == SubsumptionBand.Loot && openChestTick.Intent.Kind == AgentIntentKind.InteractEntity && openChestTick.Intent.TargetEntityId == 88,
+            $"Opportunistic band must open safe nearby ValuableChest #88 before Objective, got {openChestTick.Band}/{openChestTick.Intent.Kind}#{openChestTick.Intent.TargetEntityId}");
+
+        var openedChestFrame = PerceptionProjection.Project(
+            virtualMs: 30200,
+            inGame: true,
+            areaCode: "G1_12",
+            areaHash: 0x2001u,
+            playerGrid: new Vector2(60f, 60f),
+            vitals: new Poe2Live.Vitals(200, 200, 100, 100, 0, 0),
+            entities: [altar],
+            terrain: null);
+        var settleTick = kernel.Step(openedChestFrame, LayeredCostmap.Build(openedChestFrame, 32), chestBb, steps);
+        Assert(settleTick.Band == SubsumptionBand.Loot && settleTick.Intent.Kind == AgentIntentKind.WaitForLootSettle,
+            $"Opening a chest must hold for loot settling window before sprinting away, got {settleTick.Band}/{settleTick.Intent.Kind}");
     }
 
     private static void TestStrategyRunnerReactiveModeIntegration()

@@ -287,7 +287,7 @@ public sealed class RadarApp : IDisposable
         _strategy = new StrategyRunner(
             scriptRuntime,
             scriptStorage,
-            new ReactiveMissionMode("ReactiveAct1", POE2Radar.Core.Agent.Act1MissionCatalog.DefaultSteps, combatHub: _combatHub),
+            new ReactiveMissionMode("ReactiveAct1", POE2Radar.Core.Agent.Act1MissionCatalog.DefaultSteps, combatHub: _combatHub, runtime: scriptRuntime),
             ReactiveDelegatedCombatRoutine.Instance,
             new IPlugin[] { _deathRecovery, new AutoFlaskPlugin(_autoRules), _autoProgression, new SessionRecorderPlugin(), _flightRecorderPlugin },
             _inputArbiter,
