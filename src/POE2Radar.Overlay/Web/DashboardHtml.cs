@@ -564,6 +564,38 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
       </div>
 
       <div class="dbg-card" style="margin-top:8px">
+        <h4><span data-i18n="ops_title">⚡ 底层内存直读与原子操作（零 Ctrl+C 闭环）</span><button class="btn" style="background:#2c3e55;color:#cfe7ff;padding:1px 8px;font-size:11px" data-i18n="ops_refresh" onclick="loadMemOpsState()">刷新内存状态</button></h4>
+        <div id="opsSummary" style="font-size:11px;color:#9fc5e8;margin-bottom:6px;line-height:1.5">-</div>
+        <div style="display:flex;flex-direction:column;gap:5px;font-size:11px">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span style="min-width:68px;color:#ffd08a" data-i18n="ops_lbl_skill">更换技能:</span>
+            <select id="ops_skillKey" style="width:68px;font-size:11px"><option>Q</option><option>W</option><option>E</option><option>R</option><option>T</option><option>RMB</option><option>MMB</option></select>
+            <input type="text" id="ops_skillQuery" data-i18n-ph="ops_skill_ph" placeholder="技能名/别名 (如 Essence Drain, 瘟疫)" style="flex:1;min-width:160px;font-size:11px">
+            <button class="btn btn-save" style="padding:2px 10px;font-size:11px" data-i18n="ops_btn_run" onclick="runMemOp('swap-skill')">执行</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span style="min-width:68px;color:#8ff5b0" data-i18n="ops_lbl_equip">更换装备:</span>
+            <input type="text" id="ops_equipItem" data-i18n-ph="ops_equip_ph" placeholder="背包物品名 (如 邊緣之盔, 中型生命藥劑)" style="flex:1;min-width:150px;font-size:11px">
+            <select id="ops_equipSlot" style="width:110px;font-size:11px"><option value="">Auto</option><option>MainHand</option><option>OffHand</option><option>Helm</option><option>BodyArmour</option><option>Gloves</option><option>Boots</option><option>Belt</option><option>Amulet</option><option>Ring1</option><option>Ring2</option><option>LifeFlask</option><option>ManaFlask</option><option>Charm1</option></select>
+            <button class="btn btn-save" style="padding:2px 10px;font-size:11px" data-i18n="ops_btn_run" onclick="runMemOp('equip-item')">执行</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span style="min-width:68px;color:#78b4ff" data-i18n="ops_lbl_gem">装备/镶嵌:</span>
+            <input type="text" id="ops_gemName" data-i18n-ph="ops_gem_ph" placeholder="背包宝石名 (如 瘟疫, 極速苦痛)" style="flex:1;min-width:130px;font-size:11px">
+            <input type="text" id="ops_gemTarget" data-i18n-ph="ops_gem_target_ph" placeholder="辅助目标技能 (留空则装主动技能)" style="flex:1;min-width:130px;font-size:11px">
+            <button class="btn btn-save" style="padding:2px 10px;font-size:11px" data-i18n="ops_btn_run" onclick="runMemOp('gem')">执行</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span style="min-width:68px;color:#d8a6ff" data-i18n="ops_lbl_engrave">铭刻宝石:</span>
+            <input type="text" id="ops_engraveTarget" data-i18n-ph="ops_engrave_ph" placeholder="目标技能/辅助名 (如 精華吸取, Contagion)" style="flex:1;min-width:150px;font-size:11px">
+            <select id="ops_engraveKind" style="width:92px;font-size:11px"><option value="">Auto</option><option value="Skill">Skill</option><option value="Support">Support</option><option value="Spirit">Spirit</option></select>
+            <button class="btn btn-save" style="padding:2px 10px;font-size:11px" data-i18n="ops_btn_run" onclick="runMemOp('engrave-gem')">执行</button>
+          </div>
+          <div id="opsResult" style="font-family:Consolas,monospace;font-size:11px;color:#cfd8e3;background:#161722;padding:4px 6px;border-radius:4px;min-height:18px"></div>
+        </div>
+      </div>
+
+      <div class="dbg-card" style="margin-top:8px">
         <h4><span data-i18n="script_logs_title">运行日志</span><button class="btn" style="background:#333;color:#ccc;padding:1px 8px;font-size:11px" data-i18n="btn_clear_logs" onclick="clearScriptLogs()">清空</button></h4>
         <div id="scriptLogs" class="script-logs"></div>
       </div>
@@ -574,6 +606,7 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
 game:     inGame() | isFocused() | areaCode() | areaLevel() | areaHash() | isMapOpen() | windowRect()
           waitInGame(ms) | waitForZoneChange(fromHash, ms) | waitForArea(pattern, ms)
 player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | distanceTo(x, y)
+          stats() | buffs() | hasBuff(f) | isLifeFlaskActive() | isManaFlaskActive() | hasDangerousAilment() | deployedObjects() | flasks() | skills() | deployedMinions()
 world:    entities(filter?) | findNearest(patOrFilter) | findMonsters(maxDist) | findTransitions(pat?)
           findNpcs(pat?) | findQuestNpcs(pat?) | findBosses(maxDist) | findChests(onlyClosed) | landmarks(pat?) | nearestLandmark(pat?) | terrainInfo()
           worldToScreen(wx, wy, wz) | gridToScreen(gx, gy) | entityToScreen(ent)
@@ -584,6 +617,8 @@ combat:   aimAt(ent) | attack(ent, skillKey, holdMs) | clearNearby({ radius, ski
           setAutoRules(bool) | isAutoRulesEnabled()
 input:    tap(key, holdMs) | keyDown(key) | keyUp(key) | moveMouse(sx, sy) | click(sx, sy, btn) | releaseAll()
 ui:       isDialogOpen() | dialogTitle() | dialogOptions() | selectDialog(patOrIdx, waitMs?) | closeDialog(force?, waitMs?)
+          opsState() | equipItem(c, r, slot?) | equipItemByName(q, slot?) | swapSkill(key, skill, replace?)
+          equipSkillGem(c, r) | equipSkillGemByName(q) | socketSupportGem(c, r, target) | socketSupportGemByName(q, target) | engraveGem(c, r, target) | engraveGemByName(target, kind?)
 quest:    isAvailable() | list() | active() | find(pat) | has(pat) | isCompleted(pat)
 script:   setStep(text) | get(key, def) | set(key, val) | clearState() | isDryRun()</pre>
       </details>
@@ -1239,6 +1274,11 @@ const I18N={
     ca_loot_gems:'宝石',ca_loot_gold:'金币',ca_loot_equip:'装备',ca_loot_flasks:'药剂/护符',
     ca_wl_lbl:'白名单:',ca_wl_ph:'逗号分隔，命中强制拾取 (如 崇高石, Divine)',
     ca_bl_lbl:'黑名单:',ca_bl_ph:'逗号分隔，命中跳过 (如 知識卷軸, Iron Ring)',ca_save_lists:'保存名单',
+    ops_title:'⚡ 底层内存直读与原子操作（零 Ctrl+C 闭环）',ops_refresh:'刷新内存状态',
+    ops_lbl_skill:'更换技能:',ops_skill_ph:'技能名/别名 (如 Essence Drain, 瘟疫)',
+    ops_lbl_equip:'更换装备:',ops_equip_ph:'背包物品名 (如 邊緣之盔, 中型生命藥劑)',
+    ops_lbl_gem:'装备/镶嵌:',ops_gem_ph:'背包宝石名 (如 瘟疫, 極速苦痛)',ops_gem_target_ph:'辅助目标技能 (留空则装主动技能)',
+    ops_lbl_engrave:'铭刻宝石:',ops_engrave_ph:'目标技能/辅助名 (如 精華吸取, Contagion)',ops_btn_run:'执行',
     tab_build:'构筑引擎',tab_passive_tree:'🌳 天赋树模拟器 ↗',tab_modes_runs:'🧭 模式与方案 ↗',tab_combat_module:'⚔ 战斗模块 ↗',build_title:'POE2 构筑引擎',build_local_badge:'仅作用于本地构筑方案 · 不修改游戏内存',
     build_lbl_profile:'构筑方案:',build_lbl_presets:'预设模拟角色:',
     build_demo_act1:'Act 1 开荒 Lv5',build_demo_act2:'Act 2 首领 Lv24',build_demo_act5:'Act 5 补抗 Lv56',build_demo_generic:'通用模拟角色',
@@ -1424,6 +1464,11 @@ const I18N={
     ca_loot_gems:'Gems',ca_loot_gold:'Gold',ca_loot_equip:'Equipment',ca_loot_flasks:'Flasks',
     ca_wl_lbl:'Whitelist:',ca_wl_ph:'Comma-separated always-pickup names',
     ca_bl_lbl:'Blacklist:',ca_bl_ph:'Comma-separated always-skip names',ca_save_lists:'Save Lists',
+    ops_title:'⚡ Memory-Verified Atomic UI Ops (Zero Ctrl+C)',ops_refresh:'Refresh Memory',
+    ops_lbl_skill:'Swap Skill:',ops_skill_ph:'Skill name/alias (e.g. Essence Drain)',
+    ops_lbl_equip:'Equip Gear:',ops_equip_ph:'Bag item name (e.g. Brimstone Helm)',
+    ops_lbl_gem:'Equip/Socket:',ops_gem_ph:'Bag gem name (e.g. Contagion, Swift Affliction)',ops_gem_target_ph:'Target skill for support (blank = equip active)',
+    ops_lbl_engrave:'Engrave Gem:',ops_engrave_ph:'Target skill/support (e.g. Essence Drain)',ops_btn_run:'Run',
     tab_build:'Build Engine',tab_passive_tree:'🌳 Passive Tree ↗',tab_modes_runs:'🧭 Modes & Runs ↗',tab_combat_module:'⚔ Combat Module ↗',build_title:'POE2 Build Engine',build_local_badge:'Local Build Plan Only · No Game Modification',
     build_lbl_profile:'Build Profile:',build_lbl_presets:'Demo Presets:',
     build_demo_act1:'Act 1 Starter Lv5',build_demo_act2:'Act 2 Boss Lv24',build_demo_act5:'Act 5 Res Prep Lv56',build_demo_generic:'Generic Demo',
@@ -2676,6 +2721,7 @@ async function loadScriptsTab(){
   loadInputExecutionStatus();
   loadProgressionPluginStatus();
   loadCombatAutomation();
+  loadMemOpsState();
 }
 function renderInputExecutionStatus(st){
   if(!st) return;
@@ -2859,6 +2905,53 @@ async function saveCombatAutomation(){
       }
     }
   }catch{}
+}
+async function loadMemOpsState(){
+  try{
+    const r=await fetch('/api/ops/state');
+    if(!r.ok) return;
+    const d=await r.json();
+    const el=$('opsSummary');
+    if(!el) return;
+    const eqCnt=d.equippedItems?Object.keys(d.equippedItems).length:0;
+    const bar=(d.skillBarSlots||[]).filter(s=>s.isBound&&s.key!=='LMB').map(s=>`${s.key}=${s.iconStem}`).join(', ');
+    const gems=(d.bagGems||[]).map(g=>`${g.displayName}(${g.col},${g.row})`).join(', ')||'-';
+    el.textContent=lang==='zh'
+      ? `背包 ${d.bagOccupiedCells}/${d.bagTotalCells} | 已装备 ${eqCnt} 件 | 技能宝石 ${(d.equippedSkillGems||[]).length} | 背包宝石: ${gems} | 技能栏: ${bar||'-'} | 光标: ${d.cursorItem?d.cursorItem.displayName:'空'}`
+      : `Bag ${d.bagOccupiedCells}/${d.bagTotalCells} | Equipped ${eqCnt} | SkillGems ${(d.equippedSkillGems||[]).length} | BagGems: ${gems} | Bar: ${bar||'-'} | Cursor: ${d.cursorItem?d.cursorItem.displayName:'Empty'}`;
+  }catch{}
+}
+async function runMemOp(kind){
+  const out=$('opsResult');
+  let url='', body={};
+  if(kind==='swap-skill'){
+    url='/api/ops/swap-skill';
+    body={key:$('ops_skillKey')?.value||'Q',skill:($('ops_skillQuery')?.value||'').trim(),allowReplace:true};
+  }else if(kind==='equip-item'){
+    url='/api/ops/equip-item';
+    body={item:($('ops_equipItem')?.value||'').trim(),slot:$('ops_equipSlot')?.value||''};
+  }else if(kind==='gem'){
+    const target=($('ops_gemTarget')?.value||'').trim();
+    if(target){
+      url='/api/ops/socket-support';
+      body={support:($('ops_gemName')?.value||'').trim(),targetSkill:target};
+    }else{
+      url='/api/ops/equip-gem';
+      body={gem:($('ops_gemName')?.value||'').trim()};
+    }
+  }else if(kind==='engrave-gem'){
+    url='/api/ops/engrave-gem';
+    body={targetGem:($('ops_engraveTarget')?.value||'').trim(),uncutKind:$('ops_engraveKind')?.value||''};
+  }
+  if(out) out.textContent=lang==='zh'?'执行中...':'Running...';
+  try{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(out) out.textContent=`[${d.ok?'OK':'FAIL'}] ${d.code} (${d.elapsedMs||0}ms) ${d.detail||''}`;
+    loadMemOpsState();
+  }catch(e){
+    if(out) out.textContent='ERR: '+e.message;
+  }
 }
 function renderScriptList(){
   $('scriptList').innerHTML=scriptFiles.map(s=>

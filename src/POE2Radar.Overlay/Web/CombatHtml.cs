@@ -179,6 +179,18 @@ h1{font-size:19px;color:#ff9e7d}
     </div>
 
     <div class="card">
+      <h2><span data-i18n="ops_hdr">⚡ 底层内存直读与原子操作（换装 / 切技能 / 宝石）</span><button class="btn" style="background:#26364d;color:#d6ebff" onclick="loadOpsState()" data-i18n="btn_ops_refresh">刷新内存</button></h2>
+      <div class="out" id="opsSummary" style="max-height:70px;margin-bottom:8px">-</div>
+      <div class="grid2" style="gap:8px">
+        <div class="row" style="margin:0"><select id="op_key" style="width:68px;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px;border-radius:5px"><option>Q</option><option>W</option><option>E</option><option>R</option><option>T</option><option>RMB</option><option>MMB</option></select><input id="op_skill" placeholder="技能名 / EssenceDrainPlayer" style="flex:1;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px"><button class="btn btn-ok" onclick="execMemOp('swap-skill')" data-i18n="btn_op_skill">换技能</button></div>
+        <div class="row" style="margin:0"><input id="op_item" placeholder="背包装备名 / 邊緣之盔" style="flex:1;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px"><select id="op_slot" style="width:96px;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px;border-radius:5px"><option value="">Auto</option><option>MainHand</option><option>OffHand</option><option>Helm</option><option>BodyArmour</option><option>Gloves</option><option>Boots</option><option>Belt</option><option>Amulet</option><option>Ring1</option><option>Ring2</option><option>LifeFlask</option><option>ManaFlask</option><option>Charm1</option></select><button class="btn btn-ok" onclick="execMemOp('equip-item')" data-i18n="btn_op_equip">换装备</button></div>
+        <div class="row" style="margin:0"><input id="op_gem" placeholder="背包宝石名" style="flex:1;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px"><input id="op_gemTarget" placeholder="辅助目标技能(空=装技能)" style="flex:1;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px"><button class="btn btn-primary" onclick="execMemOp('gem')" data-i18n="btn_op_gem">装宝石</button></div>
+        <div class="row" style="margin:0"><input id="op_engrave" placeholder="铭刻目标技能/辅助" style="flex:1;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px"><select id="op_engraveKind" style="width:88px;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px;border-radius:5px"><option value="">Auto</option><option value="Skill">Skill</option><option value="Support">Support</option><option value="Spirit">Spirit</option></select><button class="btn btn-warn" onclick="execMemOp('engrave-gem')" data-i18n="btn_op_engrave">铭刻</button></div>
+      </div>
+      <div class="out" id="opsOut" style="margin-top:6px;max-height:90px"></div>
+    </div>
+
+    <div class="card">
       <h2><span data-i18n="plugin_ed_hdr">自定义战斗插件编辑器 (JS 沙箱热重载)</span><span id="pluginFileLabel" style="font-size:12px;color:#ffd08a"></span></h2>
       <div class="row" style="margin-top:0;margin-bottom:6px">
         <input id="pl_fileName" placeholder="my_ranger.plugin.js" style="width:240px;background:#12131c;border:1px solid #39405a;color:#eef3ff;padding:5px 8px;border-radius:5px;font-size:12px">
@@ -222,7 +234,9 @@ const I18N = {
     chk_auto_loot: '启用自动拾取', chk_loot_quest: '任务物品', chk_loot_currency: '通货',
     chk_loot_gems: '宝石', chk_loot_gold: '金币', chk_loot_equip: '装备', chk_loot_flasks: '药剂/护符',
     lbl_loot_wl: '自定义拾取白名单（逗号或换行分隔，命中即强制拾取）',
-    lbl_loot_bl: '自定义拾取黑名单（逗号或换行分隔，命中即跳过不捡）'
+    lbl_loot_bl: '自定义拾取黑名单（逗号或换行分隔，命中即跳过不捡）',
+    ops_hdr: '⚡ 底层内存直读与原子操作（换装 / 切技能 / 宝石）',
+    btn_ops_refresh: '刷新内存', btn_op_skill: '换技能', btn_op_equip: '换装备', btn_op_gem: '装宝石', btn_op_engrave: '铭刻'
   },
   en: {
     title: '⚔ Combat Module · Class Strategies / Custom Plugins / Smart Flask / Auto-Progression',
@@ -244,7 +258,9 @@ const I18N = {
     chk_auto_loot: 'Enable Auto Loot', chk_loot_quest: 'Quest Items', chk_loot_currency: 'Currency',
     chk_loot_gems: 'Gems', chk_loot_gold: 'Gold', chk_loot_equip: 'Equipment', chk_loot_flasks: 'Flasks/Charms',
     lbl_loot_wl: 'Loot Whitelist (comma/newline separated, always pick up)',
-    lbl_loot_bl: 'Loot Blacklist (comma/newline separated, always skip)'
+    lbl_loot_bl: 'Loot Blacklist (comma/newline separated, always skip)',
+    ops_hdr: '⚡ Memory-Verified Atomic Ops (Gear / Skills / Gems)',
+    btn_ops_refresh: 'Refresh', btn_op_skill: 'Swap Skill', btn_op_equip: 'Equip Gear', btn_op_gem: 'Equip Gem', btn_op_engrave: 'Engrave'
   }
 };
 
@@ -297,6 +313,45 @@ async function loadAll() {
   const pick = profiles.find(p => p.id === (selectedProfile ? selectedProfile.id : activeId)) || profiles[0];
   if (pick) selectProfile(pick);
   if (!currentPluginFile && plugins.length > 0) loadPluginCode(plugins[0].fileName);
+  await loadOpsState();
+}
+
+async function loadOpsState() {
+  try {
+    const d = await api('/api/ops/state');
+    const el = document.getElementById('opsSummary');
+    if (!el || !d) return;
+    const eqCnt = d.equippedItems ? Object.keys(d.equippedItems).length : 0;
+    const bar = (d.skillBarSlots || []).filter(s => s.isBound && s.key !== 'LMB').map(s => s.key + '=' + s.iconStem).join(', ');
+    const gems = (d.bagGems || []).map(g => g.displayName + '(' + g.col + ',' + g.row + ')').join(', ') || '-';
+    el.textContent = lang === 'zh'
+      ? `背包 ${d.bagOccupiedCells}/${d.bagTotalCells} | 已装备 ${eqCnt} 件 | 技能宝石 ${(d.equippedSkillGems || []).length} | 背包宝石: ${gems}\n技能栏: ${bar || '-'} | 光标: ${d.cursorItem ? d.cursorItem.displayName : '空'}`
+      : `Bag ${d.bagOccupiedCells}/${d.bagTotalCells} | Equipped ${eqCnt} | SkillGems ${(d.equippedSkillGems || []).length} | BagGems: ${gems}\nSkillBar: ${bar || '-'} | Cursor: ${d.cursorItem ? d.cursorItem.displayName : 'Empty'}`;
+  } catch {}
+}
+
+async function execMemOp(kind) {
+  let url = '', body = {};
+  if (kind === 'swap-skill') {
+    url = '/api/ops/swap-skill';
+    body = { key: document.getElementById('op_key').value, skill: document.getElementById('op_skill').value.trim(), allowReplace: true };
+  } else if (kind === 'equip-item') {
+    url = '/api/ops/equip-item';
+    body = { item: document.getElementById('op_item').value.trim(), slot: document.getElementById('op_slot').value };
+  } else if (kind === 'gem') {
+    const target = document.getElementById('op_gemTarget').value.trim();
+    url = target ? '/api/ops/socket-support' : '/api/ops/equip-gem';
+    body = target
+      ? { support: document.getElementById('op_gem').value.trim(), targetSkill: target }
+      : { gem: document.getElementById('op_gem').value.trim() };
+  } else if (kind === 'engrave-gem') {
+    url = '/api/ops/engrave-gem';
+    body = { targetGem: document.getElementById('op_engrave').value.trim(), uncutKind: document.getElementById('op_engraveKind').value };
+  }
+  document.getElementById('opsOut').textContent = lang === 'zh' ? '执行中...' : 'Running...';
+  const r = await api(url, body);
+  document.getElementById('opsOut').textContent = JSON.stringify(r, null, 2);
+  await loadOpsState();
 }
 
 function renderEffectiveBanner() {
