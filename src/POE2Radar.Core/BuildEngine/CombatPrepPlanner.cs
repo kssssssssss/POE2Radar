@@ -417,6 +417,84 @@ public static class SkillAliasCatalog
         }
         return Array.Empty<string>();
     }
+
+    public static (string CanonicalName, IReadOnlyList<string> Aliases, IReadOnlyList<string> IconStems) ResolveQuery(string query)
+    {
+        var raw = (query ?? "").Trim();
+        if (raw.Length == 0)
+            return ("", Array.Empty<string>(), Array.Empty<string>());
+
+        var stripped = raw;
+        if (stripped.EndsWith("Player", StringComparison.OrdinalIgnoreCase) && stripped.Length > 6)
+            stripped = stripped[..^6];
+        if (stripped.StartsWith("WeaponGranted", StringComparison.OrdinalIgnoreCase) && stripped.Length > 13)
+            stripped = stripped[13..];
+        if (stripped.StartsWith("Summon", StringComparison.OrdinalIgnoreCase) && stripped.Length > 6)
+            stripped = stripped[6..];
+        if (stripped.StartsWith("Command", StringComparison.OrdinalIgnoreCase) && stripped.Length > 7)
+            stripped = stripped[7..];
+
+        var normRaw = Normalize(raw);
+        var normStripped = Normalize(stripped);
+        SkillAliasEntry? matched = FindBySkillId(raw);
+        if (matched is null)
+        {
+            for (int i = 0; i < Entries.Length && matched is null; i++)
+            {
+                var e = Entries[i];
+                if (Normalize(e.SkillId) == normRaw || Normalize(e.SkillId) == normStripped
+                    || Normalize(e.CanonicalName) == normRaw || Normalize(e.CanonicalName) == normStripped)
+                {
+                    matched = e;
+                    break;
+                }
+                for (int j = 0; j < e.Names.Length; j++)
+                {
+                    var n = Normalize(e.Names[j]);
+                    if (n == normRaw || n == normStripped
+                        || (normStripped.Length >= 4 && (n.Contains(normStripped, StringComparison.Ordinal) || normStripped.Contains(n, StringComparison.Ordinal))))
+                    {
+                        matched = e;
+                        break;
+                    }
+                }
+                if (matched is not null) break;
+                for (int j = 0; j < e.IconStems.Length; j++)
+                {
+                    var st = Normalize(e.IconStems[j]);
+                    if (st == normRaw || st == normStripped || st.Contains(normStripped, StringComparison.Ordinal))
+                    {
+                        matched = e;
+                        break;
+                    }
+                }
+            }
+        }
+
+        var aliases = new List<string>();
+        var stems = new List<string>();
+        void AddUnique(List<string> list, string v)
+        {
+            var t = v.Trim();
+            if (t.Length > 0 && !list.Contains(t, StringComparer.OrdinalIgnoreCase))
+                list.Add(t);
+        }
+
+        if (matched is not null)
+        {
+            AddUnique(aliases, matched.CanonicalName);
+            foreach (var n in matched.Names) AddUnique(aliases, n);
+            foreach (var st in matched.IconStems) AddUnique(stems, st);
+        }
+        AddUnique(aliases, raw);
+        if (!string.Equals(stripped, raw, StringComparison.OrdinalIgnoreCase))
+            AddUnique(aliases, stripped);
+        var compact = new string(stripped.Where(char.IsLetterOrDigit).ToArray());
+        if (compact.Length >= 3)
+            AddUnique(stems, compact);
+
+        return (matched?.CanonicalName ?? raw, aliases, stems);
+    }
 }
 
 /// <summary>

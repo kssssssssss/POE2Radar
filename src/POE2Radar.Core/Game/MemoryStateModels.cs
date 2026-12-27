@@ -63,7 +63,57 @@ public sealed record MemoryItemSnapshot(
 
     public bool IsSkillGem => Flags.HasFlag(MemoryItemFlags.SkillGem)
         || Metadata.Contains("/Gem/", StringComparison.OrdinalIgnoreCase)
-        || Metadata.Contains("/Gems/", StringComparison.OrdinalIgnoreCase);
+        || Metadata.Contains("/Gems/", StringComparison.OrdinalIgnoreCase)
+        || Metadata.Contains("SkillGem", StringComparison.OrdinalIgnoreCase)
+        || Metadata.Contains("SupportGem", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsUncutSkillGem => IsSkillGem
+        && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
+        && !Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase)
+        && !Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase)
+        && !Metadata.Contains("MetaGem", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsUncutSupportGem => IsSkillGem
+        && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
+        && Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsUncutSpiritGem => IsSkillGem
+        && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
+        && (Metadata.Contains("Spirit", StringComparison.OrdinalIgnoreCase)
+            || Metadata.Contains("MetaGem", StringComparison.OrdinalIgnoreCase));
+
+    public bool IsUncutGem => IsSkillGem && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSupportGem => IsSkillGem && Metadata.Contains("Support", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsCutGem => IsSkillGem && !IsUncutGem;
+
+    public bool IsCharm => Metadata.Contains("/Charms/", StringComparison.OrdinalIgnoreCase)
+        || Metadata.Contains("Charm", StringComparison.OrdinalIgnoreCase);
+
+    public string InferredEquipmentSlot
+    {
+        get
+        {
+            if (IsLifeFlask) return "LifeFlask";
+            if (IsManaFlask) return "ManaFlask";
+            if (IsCharm) return "Charm1";
+            if (!IsEquipment) return "";
+            if (Metadata.Contains("/BodyArmours/", StringComparison.OrdinalIgnoreCase)) return "BodyArmour";
+            if (Metadata.Contains("/Helmets/", StringComparison.OrdinalIgnoreCase)) return "Helm";
+            if (Metadata.Contains("/Gloves/", StringComparison.OrdinalIgnoreCase)) return "Gloves";
+            if (Metadata.Contains("/Boots/", StringComparison.OrdinalIgnoreCase)) return "Boots";
+            if (Metadata.Contains("/Belts/", StringComparison.OrdinalIgnoreCase)) return "Belt";
+            if (Metadata.Contains("/Amulets/", StringComparison.OrdinalIgnoreCase)) return "Amulet";
+            if (Metadata.Contains("/Rings/", StringComparison.OrdinalIgnoreCase)) return "Ring1";
+            if (Metadata.Contains("/Shields/", StringComparison.OrdinalIgnoreCase)
+                || Metadata.Contains("/Quivers/", StringComparison.OrdinalIgnoreCase)
+                || Metadata.Contains("/Focus/", StringComparison.OrdinalIgnoreCase)) return "OffHand";
+            if (Metadata.Contains("/Weapons/", StringComparison.OrdinalIgnoreCase)
+                || Flags.HasFlag(MemoryItemFlags.Weapon)) return "MainHand";
+            return "";
+        }
+    }
 
     public bool IsFlask => Flags.HasFlag(MemoryItemFlags.Flask)
         || Metadata.Contains("/Flasks/", StringComparison.OrdinalIgnoreCase);
@@ -230,6 +280,45 @@ public sealed record PersistentInventorySnapshot(
                 list.Add(BackpackItems[i]);
         }
         return list;
+    }
+
+    public bool HasBackpackGem
+    {
+        get
+        {
+            for (int i = 0; i < BackpackItems.Count; i++)
+            {
+                if (BackpackItems[i].IsSkillGem)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    public IReadOnlyList<MemoryItemSnapshot> GetBackpackGems()
+    {
+        var list = new List<MemoryItemSnapshot>();
+        for (int i = 0; i < BackpackItems.Count; i++)
+        {
+            if (BackpackItems[i].IsSkillGem)
+                list.Add(BackpackItems[i]);
+        }
+        return list;
+    }
+
+    public MemoryItemSnapshot? FindEquippedGemByName(string fragment)
+    {
+        if (string.IsNullOrEmpty(fragment))
+            return null;
+        for (int i = 0; i < EquippedSkillGems.Count; i++)
+        {
+            var g = EquippedSkillGems[i];
+            if (g.DisplayName.Contains(fragment, StringComparison.OrdinalIgnoreCase)
+                || g.BaseId.Contains(fragment, StringComparison.OrdinalIgnoreCase)
+                || g.Metadata.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                return g;
+        }
+        return null;
     }
 }
 
