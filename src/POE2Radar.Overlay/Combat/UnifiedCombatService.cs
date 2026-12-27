@@ -2426,6 +2426,55 @@ public sealed class UnifiedCombatService
             && s.Rule.MaxRange > maxUsableSkillRange
             && primaryDist <= MathF.Min(s.EffectiveRange, MathF.Min(s.Rule.MaxRange, effLongSkillCap)));
 
+        // When Flame Wall (R, 34f real range) + Sniper Gas Arrow (W) combo is ready on a Boss and we are safely
+        // perched at d=35..48 (too far for Flame Wall to land on the Boss!), gently step inside <=32f so R -> W
+        // lands dead-on the Boss instead of missing 18 cells short!
+        var needsFlameWallComboDriftIn = spec.IsBossEncounter
+            && primaryIsBossLike
+            && spec.AllowChase
+            && hasLos
+            && !inHazard
+            && hpPct >= effKiteHp
+            && primaryDist > 34f
+            && primaryDist <= MathF.Min(effMaxRange, 48f)
+            && nearestMobDist >= MathF.Max(effMinRange + 4f, 26f)
+            && evaluatedSkills.Any(s => IsFlameWallSkill(s) && s.State == SkillBindingState.OutOfRange)
+            && evaluatedSkills.Any(s => IsSniperGasCommandSkill(s)
+                && s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
+            && session.CountActiveComboAnchorsNear("witch_flame_gas", primary.Grid, 8.0f, vMs) == 0;
+
+        if (needsFlameWallComboDriftIn)
+        {
+            var comboStopDist = Math.Clamp(MathF.Max(effMinRange + 2f, 30f), 26f, 32f);
+            var comboStep = MathF.Min(12f, MathF.Max(4f, primaryDist - comboStopDist));
+            if (comboStep > 1.5f)
+            {
+                var safeComboGoal = TryComputeSafeApproachGoal(
+                    snap, primary.Grid, comboStopDist, comboStep, hazards, effHazardMargin, session, keepoutPoints,
+                    isMinionSummoner, effMinRange, hostileMonsters, nearestMobDist, primaryDist,
+                    allowSoftFallback: false);
+                if (safeComboGoal is { } cGoal)
+                {
+                    var (ax, ay) = NavigatorService.ComputeSafeScreenPoint(snap, cGoal.X, cGoal.Y);
+                    var actId = ++session.ActionSeq;
+                    var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ax, ay, 130,
+                        new StrictActionIntent(actId, primary.Id, "approach_flame_wall_range", null, "approach_flame_wall_range"),
+                        intentSink, ensureFocused, dryRun, "approach_flame_wall_range", ct, actId,
+                        runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedComboDrift);
+                    candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Approach, "LMB", primaryName,
+                        $"flame_wall_drift_in({primaryDist:F1}->{comboStopDist:F1})", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                    if (dRes.Accepted)
+                    {
+                        TrackApproachProgress(session, snap.PlayerGrid, primaryDist);
+                        TrackMoveCommandForWatchdog(session, snap, now, cGoal);
+                        return Finish(true, CombatDecisionKind.Approach, CombatEncounterOutcome.InProgress, "LMB",
+                            $"flame_wall_drift_in({primaryDist:F1}->{comboStopDist:F1})", "approach_flame_wall_range",
+                            primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedComboDrift ? 16 : 45, moved: true);
+                    }
+                }
+            }
+        }
+
         if ((primaryDist > effMaxRange
                 && !hasReadyInRangeOffensiveSkill
                 && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(effMaxRange + 10f, 54f)))
@@ -2487,6 +2536,9 @@ public sealed class UnifiedCombatService
         var minStutterStrafeMs = liveMinimalWeave
             ? (bossStrat is { OrbitStrafe: true } ? 1300 : 2400)
             : 1500;
+        var hasReadyFlameGasDetonation = session.CountActiveComboAnchorsNear("witch_flame_gas", primary.Grid, 8.0f, vMs) > 0
+            && evaluatedSkills.Any(s => IsSniperGasCommandSkill(s)
+                && s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified);
         if (bossInRecovery)
         {
             candidates.Add(new CombatCandidateRecord(
@@ -2499,9 +2551,10 @@ public sealed class UnifiedCombatService
                 "suppressed_for_whiff_punish"));
         }
         else if (bossStrat is { OrbitStrafe: true }
+            && !hasReadyFlameGasDetonation
             && session.TickSeq > 1
             && (!isRangedArchetype || primaryDist >= effMinRange + 2f)
-            && (!liveMinimalWeave || !isRangedArchetype || (session.AttacksSinceLastStrafe >= minAttacksBeforeLiveStrafe && primaryDist <= effRangePolicy.IdealBandMax))
+            && (!liveMinimalWeave || !isRangedArchetype || (session.AttacksSinceLastStrafe >= minAttacksBeforeLiveStrafe && primaryDist <= effRangePolicy.PreferredMaxRange))
             && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= minStutterStrafeMs
             && (now - session.LastOrbitUtc).TotalMilliseconds >= effOrbitIntervalMs)
         {
@@ -4138,6 +4191,13 @@ public sealed class UnifiedCombatService
         for (int i = 0; i < hazards.Count; i++)
         {
             var h = hazards[i];
+            // Mature low-threat static ground pools (e.g. >2.5s VSGE chilled ground with ThreatWeight < 0.8f)
+            // act as soft keepouts in TacticalPositioningEngine without triggering standalone panic HazardEscapes.
+            if (!h.IsFromActorAction
+                && h.Shape == HazardShapeKind.Circle
+                && h.Velocity.LengthSquared() < 9f
+                && h.ThreatWeight < 0.8f)
+                continue;
             var clearance = WorldModel.ComputeHazardClearance(playerGrid, h);
             var effMargin = ResolveEffectiveTriggerMargin(h, margin);
             if (clearance > effMargin)
@@ -4465,6 +4525,11 @@ public sealed class UnifiedCombatService
         {
             var h = synth[i];
             if (ignoreHazardId != 0 && h.EntityId == ignoreHazardId)
+                continue;
+            if (!h.IsFromActorAction
+                && h.Shape == HazardShapeKind.Circle
+                && h.Velocity.LengthSquared() < 9f
+                && h.ThreatWeight < 0.8f)
                 continue;
             var effMargin = ResolveEffectiveTriggerMargin(h, hazardMargin);
             if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= effMargin)

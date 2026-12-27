@@ -3899,6 +3899,24 @@ public sealed class MissionApi
                     if ((afterRow is not null && afterRow.MinionCount < beforeCount)
                         || (afterSp is not null && afterSp.SpiritAvailable > beforeSpirit))
                     {
+                        var freedSpirit = (afterSp?.SpiritAvailable ?? beforeSpirit) - beforeSpirit;
+                        if (freedSpirit <= 0 && afterRow is not null && afterRow.MinionCount < beforeCount)
+                        {
+                            // Decrementing yielded 0 Spirit -> hit 0-Spirit weapon-granted free minion floor!
+                            // Stop reclaiming this row immediately and restore the free minion via '+'.
+                            reclaimStoppedRows.Add(nextRec.RowIndex);
+                            if (afterRow.PlusButtonRect is { IsValid: true } plusRect && afterSp is not null)
+                            {
+                                var (rx, ry) = CanvasRectToScreenPixel(snap, plusRect, afterSp.CanvasHeight);
+                                _ctx.Log($"[MISSION][SPIRIT] 检测到 0 精魂免费召唤 \"{nextRec.SkillTitle}\" (释放精魂=0)，立即停止收回并点击 '+' 恢复！");
+                                _ctx.EffectiveInput.MouseMove(rx, ry);
+                                _ctx.Sleep(35);
+                                _ctx.EffectiveInput.MouseClick(rx, ry, MouseButton.Left, 45, _ctx.CancellationToken);
+                                _ctx.Sleep(120);
+                            }
+                            decreased = true;
+                            break;
+                        }
                         decreased = true;
                         _lastSpiritExhaustedKey = "";
                         _ctx.Log($"[MISSION][SPIRIT] 已收回近战召唤 \"{nextRec.SkillTitle}\" 数量 {beforeCount}->{afterRow?.MinionCount ?? beforeCount - 1} (释放精魂 {beforeSpirit}->{afterSp?.SpiritAvailable ?? beforeSpirit}/{afterSp?.SpiritMax ?? sp.SpiritMax})");

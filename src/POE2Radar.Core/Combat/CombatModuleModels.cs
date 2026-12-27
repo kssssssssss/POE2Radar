@@ -319,8 +319,8 @@ public sealed class CombatStrategyProfile
             {
                 EngageRadius = 56f,
                 PreferredMinRange = 26f,
-                IdealBandMin = 30f,
-                IdealBandMax = 50f,
+                IdealBandMin = 28f,
+                IdealBandMax = 36f,
                 PreferredMaxRange = 54f,
                 ForbidRollIntoMonsters = true,
                 MinLandingMonsterClearance = 15f,

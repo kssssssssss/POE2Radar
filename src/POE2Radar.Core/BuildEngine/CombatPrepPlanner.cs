@@ -854,15 +854,21 @@ public static class CombatPrepPlanner
         if (!hasRangedOrCoreMinion)
             return plan;
 
+        if (skillsPanel.SpiritAvailable >= skillsPanel.SpiritMax)
+            return plan;
+
         foreach (var row in skillsPanel.Rows)
         {
             if (!row.IsMinionRow || row.MinusButtonRect is not { IsValid: true })
                 continue;
             if (!SkillAliasCatalog.NameMatchesSpec(row.Title, warriorSpec, "skeletal_warrior"))
                 continue;
-            // Rattling Sceptre grants free melee warriors (typically 2); click '-' whenever count > 2
-            // to reclaim ALL wasted Spirit from melee skeletons and funnel it into ranged Arsonists/Snipers!
-            if (row.MinionCount > 2)
+            // NEVER reclaim 0-Spirit weapon/sceptre-granted free Skeletal Warriors (IsItemGranted == true):
+            // decrementing them saves 0 Spirit while deleting our 2 free melee meatshields!
+            if (row.IsItemGranted)
+                continue;
+            // For paid socketed Skeletal Warrior gems (!IsItemGranted), reclaim ALL wasted Spirit into ranged summons!
+            if (row.MinionCount > 0)
             {
                 plan.Add(new PlannedSpiritDecrease(
                     row.RowIndex,
@@ -881,7 +887,7 @@ public static class CombatPrepPlanner
         Poe2Live.SkillsPanelUiInfo? skillsPanel)
     {
         var plan = new List<PlannedSpiritIncrease>();
-        if (skillsPanel is null || skillsPanel.SpiritAvailable < 20 || skillsPanel.Rows.Count == 0)
+        if (skillsPanel is null || skillsPanel.Rows.Count == 0)
             return plan;
 
         var minionRows = skillsPanel.Rows
@@ -890,11 +896,29 @@ public static class CombatPrepPlanner
         if (minionRows.Count == 0) return plan;
 
         var warriorSpec = profile.FindGem("skeletal_warrior");
-        var hasRangedOrCoreMinion = minionRows.Any(r =>
-            !SkillAliasCatalog.NameMatchesSpec(r.Title, warriorSpec, "skeletal_warrior"));
-
         var added = new HashSet<int>();
         int prio = 0;
+
+        // Restore 0-Spirit weapon/sceptre-granted free Skeletal Warriors (typically 2) even when SpiritAvailable < 20,
+        // so we never fight a Boss with 0 free Sceptre meatshields!
+        foreach (var row in minionRows)
+        {
+            if (row.IsItemGranted
+                && row.MinionCount < 2
+                && SkillAliasCatalog.NameMatchesSpec(row.Title, warriorSpec, "skeletal_warrior"))
+            {
+                added.Add(row.RowIndex);
+                plan.Add(new PlannedSpiritIncrease(
+                    row.RowIndex, row.Title, row.MinionCount, row.PlusButtonRect!.Value, prio++,
+                    $"恢复武器自带的 0 精魂免费召唤 \"{row.Title}\" ({row.MinionCount}->2)"));
+            }
+        }
+
+        if (skillsPanel.SpiritAvailable < 20)
+            return plan;
+
+        var hasRangedOrCoreMinion = minionRows.Any(r =>
+            !SkillAliasCatalog.NameMatchesSpec(r.Title, warriorSpec, "skeletal_warrior"));
 
         // First follow stage SpiritOrderDefault priority (strictly NEVER dump paid Spirit into melee Skeletal Warriors
         // once any ranged/core persistent minion like Skeletal Arsonist / Sniper / Spectre is equipped!)
@@ -1297,7 +1321,9 @@ public static class CombatPrepPlanner
                     },
                 MinManaPct = role == "clear" ? 0f : (isUnearth ? 12f : 8f),
                 MinTargets = 1,
-                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 54f) : defaultRange,
+                // Live-verified on Lachlann V5: Flame Wall real cast range is <=34f (at d=38..48 it spawns
+                // 16-18 cells short of Boss with 0 gas detonations), while Sniper Gas Arrow reaches 54f!
+                MaxRange = isFlameWall ? 34f : (isCommand ? MathF.Max(defaultRange, 54f) : defaultRange),
                 HoldMs = 80,
                 // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles)
                 // > Command: Gas Arrow (88, Trigger: fires into Flame Wall & detonates across 2 Sniper charges!)

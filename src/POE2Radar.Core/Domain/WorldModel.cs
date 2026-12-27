@@ -896,18 +896,18 @@ public sealed class WorldModel
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
 
-                    // Live-verified on Lachlann (G1_7 probes 011104/011139/011227):
-                    // 41-45 static 30s chilled ground pools (VisibleServerGroundEffect, movedCells=0) only tick -1..-4 HP
-                    // degen after settling. Fresh <=2.5s pools keep moderate 5.6-5.8f / 2.2f keepout, while mature >2.5s
-                    // static pools decay to compact 3.4f / 0.9f so they never fill the entire Boss arena!
+                    // Live-verified on Lachlann V5 (inc_20261227_024357):
+                    // Fresh <=2.5s static VisibleServerGroundEffect bursts deal -39/-30 HP up to d=7.3 -> dodge cleanly
+                    // once with r=7.8f, threat=3.2f, ttc=220ms. Mature >2.5s static pools (movedCells < 1.0) decay to a
+                    // non-triggering soft keepout (r=2.8f, threat=0.6f) so 40+ chilled pools never eat 50% of ticks!
                     if (isVisibleServerGroundEffect && speed < 4f && movedCells < 1.0f)
                     {
                         if (trackedAgeMs > 2500)
                         {
                             result.Add(hazard with
                             {
-                                Radius = MathF.Min(hazard.Radius, 3.4f),
-                                ThreatWeight = 0.9f,
+                                Radius = MathF.Min(hazard.Radius, 2.8f),
+                                ThreatWeight = 0.6f,
                                 TimeToImpactMs = 600f,
                             });
                         }
@@ -915,9 +915,9 @@ public sealed class WorldModel
                         {
                             result.Add(hazard with
                             {
-                                Radius = MathF.Min(hazard.Radius, 5.8f),
-                                ThreatWeight = 2.2f,
-                                TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 260f,
+                                Radius = MathF.Max(hazard.Radius, 7.8f),
+                                ThreatWeight = 3.2f,
+                                TimeToImpactMs = hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f,
                             });
                         }
                         continue;
