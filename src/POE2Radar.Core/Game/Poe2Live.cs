@@ -70,10 +70,14 @@ public sealed partial class Poe2Live
     private DateTime _unknownVisualLastPruneUtc = DateTime.MinValue;
 
     private readonly Dictionary<nint, string> _uiElementNameCache = new();
+    private readonly HashSet<nint> _uiModalSkipElements = new();
     private nint _cachedHudRoot;
     private nint _cachedHudAvailPtsBtn;
+    private UiNode _cachedHudAvailPtsNode;
     private nint _cachedHudPassiveBtn;
+    private UiNode _cachedHudPassiveNode;
     private nint _cachedHudPortalBtn;
+    private UiNode _cachedHudPortalNode;
     private nint _cachedHudSpiritTextEl;
     private DateTime _cachedHudBtnScanAt = DateTime.MinValue;
     private DateTime _cachedHudPortalScanAt = DateTime.MinValue;
@@ -84,6 +88,15 @@ public sealed partial class Poe2Live
     private DateTime _cachedClosedTreeAt = DateTime.MinValue;
     private nint _cachedInvEl;
     private nint _cachedGoldTextEl;
+    private nint _cachedInvGeoEl;
+    private float _cachedInvGeoX;
+    private float _cachedInvGeoY;
+    private nint _cachedBagGridEl;
+    private float _cachedGridAbsX;
+    private float _cachedGridAbsY;
+    private float _cachedGridW;
+    private float _cachedGridH;
+    private Dictionary<string, EquipmentSlotRect> _cachedEquipSlots = new(StringComparer.OrdinalIgnoreCase);
     private nint _cachedModalUiRoot;
     private ulong _cachedModalVisSig;
     private DateTime _cachedModalFullAt = DateTime.MinValue;
@@ -2297,11 +2310,14 @@ public sealed partial class Poe2Live
                 continue;
 
             var child = rootKids[i];
-            if (child == 0 || !IsVisible(child)) continue;
+            if (child == 0 || _uiModalSkipElements.Contains(child) || !IsVisible(child)) continue;
 
             var elName = GetCachedUiElementName(child);
             if (ContainsAnyKeyword(elName, ModalSkipElementNames))
+            {
+                _uiModalSkipElements.Add(child);
                 continue;
+            }
 
             visSig ^= (ulong)child ^ ((ulong)i << 48);
             visSig *= 1099511628211UL;
@@ -2741,7 +2757,7 @@ public sealed partial class Poe2Live
                 if (_cachedHudAvailPtsBtn != 0 && IsVisible(_cachedHudAvailPtsBtn))
                 {
                     hasUnspentHud = true;
-                    passiveHudBtn = ReadUiElementAsNode(_cachedHudAvailPtsBtn, "available_points_button");
+                    passiveHudBtn = _cachedHudAvailPtsNode;
                     if (TryReadChildNumPoints(_cachedHudAvailPtsBtn, out var availPts))
                         hudUnspentPoints = Math.Max(hudUnspentPoints, availPts);
                     resolvedFromCache = true;
@@ -2750,7 +2766,7 @@ public sealed partial class Poe2Live
                     && TryReadChildNumPoints(_cachedHudPassiveBtn, out var menuPts) && menuPts > 0)
                 {
                     hasUnspentHud = true;
-                    passiveHudBtn = ReadUiElementAsNode(_cachedHudPassiveBtn, "passiveButton");
+                    passiveHudBtn = _cachedHudPassiveNode;
                     hudUnspentPoints = Math.Max(hudUnspentPoints, menuPts);
                     resolvedFromCache = true;
                 }
@@ -2761,6 +2777,7 @@ public sealed partial class Poe2Live
                     if (TryFindVisibleElementByName(hudEl, "available_points_button", maxDepth: 5, maxVisit: 600, out var availBtn))
                     {
                         _cachedHudAvailPtsBtn = availBtn.Address;
+                        _cachedHudAvailPtsNode = availBtn;
                         hasUnspentHud = true;
                         passiveHudBtn = availBtn;
                         if (TryReadChildNumPoints(availBtn.Address, out var availPts))
@@ -2769,6 +2786,7 @@ public sealed partial class Poe2Live
                     else if (TryFindVisibleElementByName(hudEl, "passiveButton", maxDepth: 6, maxVisit: 600, out var menuBtn))
                     {
                         _cachedHudPassiveBtn = menuBtn.Address;
+                        _cachedHudPassiveNode = menuBtn;
                         if (TryReadChildNumPoints(menuBtn.Address, out var menuPts) && menuPts > 0)
                         {
                             hasUnspentHud = true;
@@ -3488,9 +3506,8 @@ public sealed partial class Poe2Live
 
                 if (_cachedHudPortalBtn != 0 && IsVisible(_cachedHudPortalBtn))
                 {
-                    var node = ReadUiElementAsNode(_cachedHudPortalBtn, "create_portal_button");
-                    if (node.Width > 10f && node.Height > 10f)
-                        portalHudBtn = node;
+                    if (_cachedHudPortalNode.Width > 10f && _cachedHudPortalNode.Height > 10f)
+                        portalHudBtn = _cachedHudPortalNode;
                 }
                 else if ((DateTime.UtcNow - _cachedHudPortalScanAt).TotalMilliseconds >= 1000.0)
                 {
@@ -3499,6 +3516,7 @@ public sealed partial class Poe2Live
                         && foundPortal.Width > 10f && foundPortal.Height > 10f)
                     {
                         _cachedHudPortalBtn = foundPortal.Address;
+                        _cachedHudPortalNode = foundPortal;
                         portalHudBtn = foundPortal;
                     }
                 }
@@ -3518,180 +3536,182 @@ public sealed partial class Poe2Live
         var invX = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosX);
         var invY = ReadFiniteFloat(invEl + Poe2.UiElementTextAndRect.PosY);
 
-        int gold = 0;
+        int gold = ReadCachedGold(invEl);
         float gridAbsX = 0f;
         float gridAbsY = 0f;
         float gridW = 0f;
         float gridH = 0f;
         nint bagGridEl = 0;
-        var equipSlots = new Dictionary<string, EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, EquipmentSlotRect> equipSlots;
 
-        var invKids = ReadUiChildPtrs(invEl, 64);
-        // [36.7] static paper-doll slot frames (live-verified on PoE2 1.0.0c: tracks invX dynamically across resolutions)
-        float frameBaseX = invX + 8f, frameBaseY = invY + 132f;
-        List<nint> frameKids = [];
-        if (invKids.Count > 7)
+        if (invEl == _cachedInvGeoEl
+            && MathF.Abs(invX - _cachedInvGeoX) < 0.5f
+            && MathF.Abs(invY - _cachedInvGeoY) < 0.5f
+            && _cachedBagGridEl != 0
+            && _cachedGridW >= 400f)
         {
-            frameBaseX = invX + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosX);
-            frameBaseY = invY + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosY);
-            frameKids = ReadUiChildPtrs(invKids[7], 64);
+            bagGridEl = _cachedBagGridEl;
+            gridAbsX = _cachedGridAbsX;
+            gridAbsY = _cachedGridAbsY;
+            gridW = _cachedGridW;
+            gridH = _cachedGridH;
+            equipSlots = _cachedEquipSlots;
         }
-        // [36.2] client_area provides exact fallback anchor if [36.5.39] shifts
-        float clientAbsX = 0f, clientAbsY = 0f, clientW = 0f, clientH = 0f;
-        if (invKids.Count > 2)
+        else
         {
-            var clientEl = invKids[2];
-            clientAbsX = invX + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosX);
-            clientAbsY = invY + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosY);
-            clientW = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Width);
-            clientH = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Height);
-        }
-
-        if (invKids.Count > 5)
-        {
-            var bodyEl = invKids[5];
-            var bodyAbsX = invX + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosX);
-            var bodyAbsY = invY + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosY);
-            var bodyKids = ReadUiChildPtrs(bodyEl, 96);
-
-            // [36.5.6.1] live Gold counter (kept updated even while inventory panel is closed)
-            if (bodyKids.Count > 6)
+            equipSlots = new Dictionary<string, EquipmentSlotRect>(StringComparer.OrdinalIgnoreCase);
+            var invKids = ReadUiChildPtrs(invEl, 64);
+            float frameBaseX = invX + 8f, frameBaseY = invY + 132f;
+            List<nint> frameKids = [];
+            if (invKids.Count > 7)
             {
-                var goldKids = ReadUiChildPtrs(bodyKids[6], 8);
-                for (int gi = 0; gi < goldKids.Count; gi++)
+                frameBaseX = invX + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosX);
+                frameBaseY = invY + ReadFiniteFloat(invKids[7] + Poe2.UiElementTextAndRect.PosY);
+                frameKids = ReadUiChildPtrs(invKids[7], 64);
+            }
+            float clientAbsX = 0f, clientAbsY = 0f, clientW = 0f, clientH = 0f;
+            if (invKids.Count > 2)
+            {
+                var clientEl = invKids[2];
+                clientAbsX = invX + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosX);
+                clientAbsY = invY + ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.PosY);
+                clientW = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Width);
+                clientH = ReadFiniteFloat(clientEl + Poe2.UiElementTextAndRect.Height);
+            }
+
+            if (invKids.Count > 5)
+            {
+                var bodyEl = invKids[5];
+                var bodyAbsX = invX + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosX);
+                var bodyAbsY = invY + ReadFiniteFloat(bodyEl + Poe2.UiElementTextAndRect.PosY);
+                var bodyKids = ReadUiChildPtrs(bodyEl, 96);
+
+                ReadOnlySpan<(string Name, int BodyIdx, int FrameIdx)> slotBindings =
+                [
+                    ("MainHand",   19,  5),
+                    ("OffHand",    18,  8),
+                    ("Helm",       15, 11),
+                    ("BodyArmour", 24, 13),
+                    ("Gloves",     28, 15),
+                    ("Boots",      30, 16),
+                    ("Belt",       29, 27),
+                    ("Amulet",     25, 28),
+                    ("Ring1",      26, 31),
+                    ("Ring2",      27, 32),
+                    ("LifeFlask",  31, 29),
+                    ("ManaFlask",  32, 30),
+                ];
+                for (int si = 0; si < slotBindings.Length; si++)
                 {
-                    var gt = ReadUiStdWString(goldKids[gi] + Poe2.UiElementTextAndRect.TextStdWString);
-                    if (TryParseGroupedInt(gt, out var parsedGold))
+                    var (sName, bIdx, fIdx) = slotBindings[si];
+                    float sx = 0f, sy = 0f, sw = 0f, sh = 0f;
+                    var isSlotOccupied = false;
+                    if (bIdx < bodyKids.Count)
                     {
-                        gold = parsedGold;
-                        break;
+                        var bEl = bodyKids[bIdx];
+                        if (invOpen)
+                            isSlotOccupied = ReadUiChildPtrs(bEl, 6).Count >= 3;
+                        var brx = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosX);
+                        var bry = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosY);
+                        var brw = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Width);
+                        var brh = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Height);
+                        if (bodyAbsY + bry >= 100f && brw >= 60f && brh >= 60f)
+                        {
+                            sx = bodyAbsX + brx;
+                            sy = bodyAbsY + bry;
+                            sw = brw;
+                            sh = brh;
+                        }
+                    }
+                    if ((sw < 60f || sh < 60f) && fIdx < frameKids.Count)
+                    {
+                        var fEl = frameKids[fIdx];
+                        var fx = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosX);
+                        var fy = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosY);
+                        var fw = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Width);
+                        var fh = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Height);
+                        if (fw >= 60f && fh >= 60f)
+                        {
+                            sx = frameBaseX + fx;
+                            sy = frameBaseY + fy;
+                            sw = fw;
+                            sh = fh;
+                        }
+                    }
+                    if (sw >= 60f && sh >= 60f)
+                        equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh, isSlotOccupied);
+                }
+
+                if (!equipSlots.ContainsKey("Charm1")
+                    && equipSlots.TryGetValue("Belt", out var beltRect)
+                    && equipSlots.TryGetValue("LifeFlask", out var lifeRect)
+                    && equipSlots.TryGetValue("ManaFlask", out var manaRect))
+                {
+                    var charmLeft = lifeRect.AbsX + lifeRect.Width;
+                    var charmRight = manaRect.AbsX;
+                    var charmTop = beltRect.AbsY + beltRect.Height;
+                    var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
+                    if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
+                    {
+                        var span = charmRight - charmLeft;
+                        var cw = MathF.Min(78f, span * 0.30f);
+                        var ch = MathF.Min(110f, charmBottom - charmTop);
+                        var cx = charmLeft + span * 0.03f;
+                        var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
+                        equipSlots["Charm1"] = new EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
+                    }
+                }
+
+                if (bodyKids.Count > 39)
+                {
+                    bagGridEl = bodyKids[39];
+                    var bx = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosX);
+                    var by = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosY);
+                    var bw = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Width);
+                    var bh = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Height);
+                    if (bw >= 500f && bh >= 200f)
+                    {
+                        gridW = bw;
+                        gridH = bh;
+                        if (bodyAbsY + by >= 200f)
+                        {
+                            gridAbsX = bodyAbsX + bx;
+                            gridAbsY = bodyAbsY + by;
+                        }
+                        else if (clientW >= 600f && clientAbsY >= 200f)
+                        {
+                            gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
+                            gridAbsY = clientAbsY;
+                        }
+                        else
+                        {
+                            gridAbsX = bodyAbsX + bx;
+                            gridAbsY = bodyAbsY + by;
+                        }
                     }
                 }
             }
 
-            // [36.5.15..32] equipped gear slot containers, paired with [36.7] paper-doll frame rects
-            // (live-verified: [36.5.18/19] expose live PosY directly; others anchor to [36.7] frames while rel=(0,0)).
-            ReadOnlySpan<(string Name, int BodyIdx, int FrameIdx)> slotBindings =
-            [
-                ("MainHand",   19,  5),
-                ("OffHand",    18,  8),
-                ("Helm",       15, 11),
-                ("BodyArmour", 24, 13),
-                ("Gloves",     28, 15),
-                ("Boots",      30, 16),
-                ("Belt",       29, 27),
-                ("Amulet",     25, 28),
-                ("Ring1",      26, 31),
-                ("Ring2",      27, 32),
-                ("LifeFlask",  31, 29),
-                ("ManaFlask",  32, 30),
-            ];
-            for (int si = 0; si < slotBindings.Length; si++)
+            if (gridW < 500f && clientW >= 600f && clientH >= 200f)
             {
-                var (sName, bIdx, fIdx) = slotBindings[si];
-                float sx = 0f, sy = 0f, sw = 0f, sh = 0f;
-                var isSlotOccupied = false;
-                if (bIdx < bodyKids.Count)
-                {
-                    var bEl = bodyKids[bIdx];
-                    // Live-verified on PoE2 UiRoot[36].5.15..32: when Inventory is open, empty slots have 2 children
-                    // (placeholder + build_planner_indicator) whereas occupied slots spawn a 3rd item widget child.
-                    if (invOpen)
-                        isSlotOccupied = ReadUiChildPtrs(bEl, 6).Count >= 3;
-                    var brx = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosX);
-                    var bry = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.PosY);
-                    var brw = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Width);
-                    var brh = ReadFiniteFloat(bEl + Poe2.UiElementTextAndRect.Height);
-                    if (bodyAbsY + bry >= 100f && brw >= 60f && brh >= 60f)
-                    {
-                        sx = bodyAbsX + brx;
-                        sy = bodyAbsY + bry;
-                        sw = brw;
-                        sh = brh;
-                    }
-                }
-                if ((sw < 60f || sh < 60f) && fIdx < frameKids.Count)
-                {
-                    var fEl = frameKids[fIdx];
-                    var fx = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosX);
-                    var fy = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.PosY);
-                    var fw = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Width);
-                    var fh = ReadFiniteFloat(fEl + Poe2.UiElementTextAndRect.Height);
-                    if (fw >= 60f && fh >= 60f)
-                    {
-                        sx = frameBaseX + fx;
-                        sy = frameBaseY + fy;
-                        sw = fw;
-                        sh = fh;
-                    }
-                }
-                if (sw >= 60f && sh >= 60f)
-                    equipSlots[sName] = new EquipmentSlotRect(sName, sx, sy, sw, sh, isSlotOccupied);
+                gridW = MathF.Min(936f, clientW);
+                gridH = MathF.Min(390f, clientH);
+                gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
+                gridAbsY = clientAbsY;
             }
 
-            // Derive primary Charm slot (Charm1) directly below Belt and centered between LifeFlask & ManaFlask
-            // on PoE2's paper-doll layout when all three live-verified anchor slots are present.
-            if (!equipSlots.ContainsKey("Charm1")
-                && equipSlots.TryGetValue("Belt", out var beltRect)
-                && equipSlots.TryGetValue("LifeFlask", out var lifeRect)
-                && equipSlots.TryGetValue("ManaFlask", out var manaRect))
+            if (bagGridEl != 0 && gridW >= 400f)
             {
-                var charmLeft = lifeRect.AbsX + lifeRect.Width;
-                var charmRight = manaRect.AbsX;
-                var charmTop = beltRect.AbsY + beltRect.Height;
-                var charmBottom = MathF.Max(lifeRect.AbsY + lifeRect.Height, manaRect.AbsY + manaRect.Height);
-                if (charmRight - charmLeft >= 60f && charmBottom - charmTop >= 45f)
-                {
-                    // PoE2 has 3 side-by-side charm slots below Belt; ONLY the leftmost slot (1st third) is unlocked by default!
-                    var span = charmRight - charmLeft;
-                    var cw = MathF.Min(78f, span * 0.30f);
-                    var ch = MathF.Min(110f, charmBottom - charmTop);
-                    var cx = charmLeft + span * 0.03f;
-                    var cy = charmTop + (charmBottom - charmTop - ch) * 0.5f;
-                    equipSlots["Charm1"] = new EquipmentSlotRect("Charm1", cx, cy, cw, ch, IsOccupied: false);
-                }
+                _cachedInvGeoEl = invEl;
+                _cachedInvGeoX = invX;
+                _cachedInvGeoY = invY;
+                _cachedBagGridEl = bagGridEl;
+                _cachedGridAbsX = gridAbsX;
+                _cachedGridAbsY = gridAbsY;
+                _cachedGridW = gridW;
+                _cachedGridH = gridH;
+                _cachedEquipSlots = equipSlots;
             }
-
-            // [36.5.39] 12x5 backpack grid (936x390 on 1600p virtual canvas).
-            // Live-verified: [36.5] and [36.5.39] report rel=(0,0) while [36.2] client_area holds the true
-            // screen anchor (abs=(1834,886), sz=(970,390)); only trust bagGridEl's PosY when >= 200.
-            if (bodyKids.Count > 39)
-            {
-                bagGridEl = bodyKids[39];
-                var bx = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosX);
-                var by = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.PosY);
-                var bw = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Width);
-                var bh = ReadFiniteFloat(bagGridEl + Poe2.UiElementTextAndRect.Height);
-                if (bw >= 500f && bh >= 200f)
-                {
-                    gridW = bw;
-                    gridH = bh;
-                    if (bodyAbsY + by >= 200f)
-                    {
-                        gridAbsX = bodyAbsX + bx;
-                        gridAbsY = bodyAbsY + by;
-                    }
-                    else if (clientW >= 600f && clientAbsY >= 200f)
-                    {
-                        gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
-                        gridAbsY = clientAbsY;
-                    }
-                    else
-                    {
-                        gridAbsX = bodyAbsX + bx;
-                        gridAbsY = bodyAbsY + by;
-                    }
-                }
-            }
-        }
-
-        // Fallback grid rect from client_area (970x390 with 17px horizontal padding -> 936x390)
-        if (gridW < 500f && clientW >= 600f && clientH >= 200f)
-        {
-            gridW = MathF.Min(936f, clientW);
-            gridH = MathF.Min(390f, clientH);
-            gridAbsX = clientAbsX + MathF.Max(0f, (clientW - gridW) * 0.5f);
-            gridAbsY = clientAbsY;
         }
 
         var items = new List<InventorySlotItem>();
@@ -3706,41 +3726,48 @@ public sealed partial class Poe2Live
 
             var containers = ReadUiChildPtrs(bagGridEl, 64);
             var candidateNodes = new List<(nint El, float OffsetX, float OffsetY)>();
+            Span<byte> itemBuf = stackalloc byte[0x380];
 
             for (int i = 0; i < containers.Count; i++)
             {
                 var c = containers[i];
-                var cw = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.Width);
-                var ch = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.Height);
-                var cx = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.PosX);
-                var cy = ReadFiniteFloat(c + Poe2.UiElementTextAndRect.PosY);
+                if (_reader.TryReadBytes(c, itemBuf) < itemBuf.Length) continue;
+                var cw = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.Width, 4));
+                var ch = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.Height, 4));
+                var cx = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.PosX, 4));
+                var cy = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.PosY, 4));
+                if (!float.IsFinite(cx)) cx = 0f;
+                if (!float.IsFinite(cy)) cy = 0f;
+                bool cVis = (BitConverter.ToUInt32(itemBuf.Slice(Poe2.UiElement.Flags, 4)) & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
 
-                // Direct item widget under bagGrid
-                if (cw >= cellW * 0.65f && cw <= cellW * 4.5f && ch >= cellH * 0.65f && ch <= cellH * 4.5f && IsVisible(c))
+                if (cVis && float.IsFinite(cw) && float.IsFinite(ch)
+                    && cw >= cellW * 0.65f && cw <= cellW * 4.5f && ch >= cellH * 0.65f && ch <= cellH * 4.5f)
                 {
                     candidateNodes.Add((c, 0f, 0f));
                     continue;
                 }
 
-                // Standard PoE2 container [36.5.39.0] holds individual item children
-                var subKids = ReadUiChildPtrs(c, 128);
+                var cf = (nint)BitConverter.ToInt64(itemBuf.Slice(Poe2.UiElement.Children, 8));
+                var cl = (nint)BitConverter.ToInt64(itemBuf.Slice(Poe2.UiElement.Children + 8, 8));
+                var subKids = ReadUiChildPtrsFromBounds(cf, cl, 128);
                 for (int j = 0; j < subKids.Count; j++)
-                {
-                    var it = subKids[j];
-                    if (it != 0 && IsVisible(it))
-                        candidateNodes.Add((it, cx, cy));
-                }
+                    candidateNodes.Add((subKids[j], cx, cy));
             }
 
             for (int k = 0; k < candidateNodes.Count; k++)
             {
                 var (it, ox, oy) = candidateNodes[k];
-                var ix = ox + ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosX);
-                var iy = oy + ReadFiniteFloat(it + Poe2.UiElementTextAndRect.PosY);
-                var iw = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Width);
-                var ih = ReadFiniteFloat(it + Poe2.UiElementTextAndRect.Height);
-                if (iw < cellW * 0.65f || iw > cellW * 4.5f || ih < cellH * 0.65f || ih > cellH * 4.5f)
+                if (_reader.TryReadBytes(it, itemBuf) < itemBuf.Length) continue;
+                if ((BitConverter.ToUInt32(itemBuf.Slice(Poe2.UiElement.Flags, 4)) & (1u << Poe2.UiElement.FlagVisibleBit)) == 0)
                     continue;
+                var rawIx = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.PosX, 4));
+                var rawIy = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.PosY, 4));
+                var iw = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.Width, 4));
+                var ih = BitConverter.ToSingle(itemBuf.Slice(Poe2.UiElementTextAndRect.Height, 4));
+                if (!float.IsFinite(iw) || !float.IsFinite(ih) || iw < cellW * 0.65f || iw > cellW * 4.5f || ih < cellH * 0.65f || ih > cellH * 4.5f)
+                    continue;
+                var ix = ox + (float.IsFinite(rawIx) ? rawIx : 0f);
+                var iy = oy + (float.IsFinite(rawIy) ? rawIy : 0f);
                 if (ix < -cellW * 0.4f || iy < -cellH * 0.4f || ix >= gridW || iy >= gridH)
                     continue;
 
@@ -3751,20 +3778,7 @@ public sealed partial class Poe2Live
                 if (!seenSlot.Add(row * 12 + col))
                     continue;
 
-                var txt = ReadUiStdWString(it + Poe2.UiElementTextAndRect.TextStdWString).Trim();
-                if (txt.Length == 0)
-                {
-                    var itKids = ReadUiChildPtrs(it, 6);
-                    for (int t = 0; t < itKids.Count; t++)
-                    {
-                        var sub = ReadUiStdWString(itKids[t] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
-                        if (sub.Length > 0 && !string.Equals(sub, "Noto Sans CJK TC", StringComparison.Ordinal))
-                        {
-                            txt = sub;
-                            break;
-                        }
-                    }
-                }
+                var txt = DecodeStdWStringFromSpan(itemBuf, Poe2.UiElementTextAndRect.TextStdWString).Trim();
 
                 items.Add(new InventorySlotItem(
                     Address: it,
@@ -4036,23 +4050,6 @@ public sealed partial class Poe2Live
             return "";
         var s = _reader.ReadStringUtf16(ptr, (int)len);
         return s.Length > (int)len ? s[..(int)len] : s;
-    }
-
-    private UiNode ReadUiElementAsNode(nint el, string name)
-    {
-        float absX = 0f, absY = 0f;
-        nint cur = el;
-        for (int step = 0; step < 12 && cur != 0; step++)
-        {
-            absX += ReadFiniteFloat(cur + Poe2.UiElementTextAndRect.PosX);
-            absY += ReadFiniteFloat(cur + Poe2.UiElementTextAndRect.PosY);
-            var parent = Ptr(cur + Poe2.UiElement.Parent);
-            if (parent == 0 || parent == cur) break;
-            cur = parent;
-        }
-        var w = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Width);
-        var h = ReadFiniteFloat(el + Poe2.UiElementTextAndRect.Height);
-        return new UiNode(el, name, absX, absY, w, h, true, 0);
     }
 
     private int ReadCachedGold(nint invEl)
