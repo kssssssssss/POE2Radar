@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.1.2";
+    public const string FormalScriptVersion = "1.1.3";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
@@ -34,7 +34,7 @@ public static class Act2MissionCatalog
         new("G2_town", "TalkTo", TargetPattern: "MarakethMatriarchCouncil|Sekhema Asala|絲克瑪．阿薩拉|阿薩拉|阿萨拉", Milestone: "a2_town_asala_intro", Optional: true),
         new("G2_town", "EnterZone", TargetPattern: "莫頓挖石場|莫頓採石場|莫顿采石场|MawdunQuarry|Mawdun Quarry|G2_10_1", SkipIfCsv: "a2_rudja"),
         new("G2_town", "TalkTo", TargetPattern: "RisuCouncil|Risu|芮蘇|莉蘇", RequireCsv: "a2_rudja", Milestone: "a2_town_risu_intro", Optional: true),
-        new("G2_town", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|HalaniGates|Halani Gates|G2_3a|G2_3", RequireCsv: "a2_rudja", SkipIfCsv: "a2_halani_intro"),
+        new("G2_town", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|HalaniGates|Halani Gates|G2_3a|G2_3", RequireCsv: "a2_rudja", SkipIfCsv: "a2_halani_intro,a2_g2_3a_done"),
         new("G2_town", "EnterZone", TargetPattern: "叛徒之路|叛徒通道|TraitorsPassage|Traitor's Passage|G2_2", RequireCsv: "a2_rudja", SkipIfCsv: "a2_halani_intro"),
         new("G2_town", "EnterZone", TargetPattern: "凱斯城|凱斯|凯斯|Keth|G2_4_1", RequireCsv: "a2_halani_intro", SkipIfCsv: "a2_azarian"),
         new("G2_town", "EnterZone", TargetPattern: "乳齒象惡地|乳齒象荒原|乳齿象荒原|Mastodon|Badlands|G2_5_1", RequireCsv: "a2_azarian", SkipIfCsv: "a2_bone_pits_boss"),

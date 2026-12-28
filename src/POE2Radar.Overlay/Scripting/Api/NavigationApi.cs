@@ -1584,6 +1584,20 @@ public sealed class NavApi
             return _wallClearanceCost;
 
         _wallClearanceCost = AStarPathfinder.ComputeWallClearanceCost(t.Walkable, t.Width, t.Height);
+        // Penalize G2_town's false-walkable fish-table tent pole (393..416, 326..356) so A* routes via open deck stairs.
+        if (string.Equals(_ctx.Snap().AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase) && _wallClearanceCost is not null)
+        {
+            int x0 = Math.Clamp(393, 0, t.Width - 1);
+            int x1 = Math.Clamp(416, 0, t.Width - 1);
+            int y0 = Math.Clamp(326, 0, t.Height - 1);
+            int y1 = Math.Clamp(356, 0, t.Height - 1);
+            for (int y = y0; y <= y1; y++)
+            {
+                int row = y * t.Width;
+                for (int x = x0; x <= x1; x++)
+                    _wallClearanceCost[row + x] = Math.Max(_wallClearanceCost[row + x], (byte)200);
+            }
+        }
         _wallClearanceW = t.Width;
         _wallClearanceH = t.Height;
         _wallClearanceRev = t.Revision;

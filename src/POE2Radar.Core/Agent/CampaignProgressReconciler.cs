@@ -48,6 +48,8 @@ public static class CampaignProgressReconciler
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
         ("前往 莫頓挖石場|前往 莫顿挖石场|Go to Mawdun Quarry|探索莫頓挖石場|探索莫顿采石场",
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
+        ("使用沙漠地圖以前往哈拉妮關口所在之處|返回車隊的領路車處|和阿薩拉談談關於芮蘇的情報|返回車隊，和芮蘇討論封閉的古老關口",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed"]),
     ];
 
     private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =
@@ -80,20 +82,20 @@ public static class CampaignProgressReconciler
         ("G2_town", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
         ("G2_10_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
         ("G2_10_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
-        ("G2_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
-        ("G2_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
-        ("G2_4_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_4_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_4_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_5_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_5_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_6", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_7", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro"]),
-        ("G2_8", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_9_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_9_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_12_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
-        ("G2_12_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
+        ("G2_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
+        ("G2_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
+        ("G2_4_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_4_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_4_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_5_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_5_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_6", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_7", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+        ("G2_8", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_9_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_9_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_12_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
+        ("G2_12_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
     ];
 
     private static readonly Dictionary<string, string[]> CampaignZoneAdjacency = new(StringComparer.OrdinalIgnoreCase)
@@ -213,7 +215,7 @@ public static class CampaignProgressReconciler
             if (normArea.StartsWith("G2_", StringComparison.OrdinalIgnoreCase))
                 Mark(["a1_executioner", "a1_geonor", "a1_geonor_turnin", "a1_travel_act2"]);
             if (normArea.StartsWith("G3_", StringComparison.OrdinalIgnoreCase))
-                Mark(["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul", "a2_jamanra", "a2_travel_act3"]);
+                Mark(["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul", "a2_jamanra", "a2_travel_act3"]);
         }
 
         return added;
