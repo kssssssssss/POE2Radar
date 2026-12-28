@@ -597,7 +597,7 @@ public sealed class WorldModel
     private static readonly string[] HighThreatHazardKeywords =
     [
         "Meteor", "Slam", "Detonate", "Explosion", "Volatile", "Blast", "Beam",
-        "Laser", "Eruption", "Bomb", "Grenade", "Telegraph", "Strike", "Nova", "Shatter",
+        "Laser", "Eruption", "Bomb", "Grenade", "Flashbang", "Telegraph", "Strike", "Nova", "Shatter",
         "Cataclysm", "Fissure", "Sunder", "Shockwave",
         "Explode", "Detonation", "Afterdeath", "OnDeath", "CorpseExplosion",
         "Geyser", "Bubble", "Delayed", "Impact",
@@ -616,7 +616,7 @@ public sealed class WorldModel
         "Spire", "Orb", "Crack", "Fire", "Cold", "Lightning", "Chaos", "Poison", "Blood",
         "Water", "Frost", "Ice", "Crystal", "Spike", "Swirl", "Warning",
         "Rune", "Sigil", "Effects/", "Projectiles/", "Swollen", "Miller", "Bloat", "Putrid",
-        "Ghostflame", "Icicle", "ColdGround", "Degen", "Toad", "Effigy"
+        "Ghostflame", "Icicle", "ColdGround", "Degen", "Toad", "Effigy", "OilGround", "Tar"
     ];
 
     private static readonly string[] BossOrHeavyProjectileKeywords =
@@ -626,7 +626,7 @@ public sealed class WorldModel
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
         "Executioner", "Geonor", "IronCount", "Baron", "GigaStab", "Icicle", "Moonbeam", "BloodBurst",
         "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
-        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade"
+        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade", "Tar", "Flashbang"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =

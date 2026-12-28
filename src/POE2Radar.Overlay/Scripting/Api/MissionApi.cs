@@ -1386,6 +1386,11 @@ public sealed class MissionApi
             && ScriptHostContext.MatchesPattern(lb.Text, transitionPattern));
         if (match is null)
             return false;
+        var scale = snap.WindowHeight / Math.Max(1.0, match.CanvasHeight > 0f ? match.CanvasHeight : 1600.0);
+        var rawCx = (match.X + match.Width * 0.5f) * scale;
+        var rawCy = (match.Y + match.Height * 0.5f) * scale;
+        if (rawCx < 24.0 || rawCx > snap.WindowWidth - 24.0 || rawCy < 24.0 || rawCy > snap.WindowHeight - 24.0)
+            return false;
         var (px, py) = Poe2Live.UiRectToClientPixel(
             new Poe2Live.UiRect(match.X, match.Y, match.Width, match.Height),
             snap.WindowWidth, snap.WindowHeight, match.CanvasHeight);

@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.1.1";
+    public const string FormalScriptVersion = "1.1.2";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
@@ -16,8 +16,11 @@ public static class Act2MissionCatalog
     //   - G2_10_1 莫頓挖石場: 地标 Mawdun Mine (MiningShaftCrane.tdt), The Ardura Caravan (Maraketh_Entrance_01.tdt);
     //     出口物件 QuarryCrane_ExitPortal (cat=Object, ui_label:莫頓礦坑)。
     //   - G2_10_2 莫頓礦坑: 入口 NPC VarekMawdunMines (瓦雷克), 返回出口 FoundryCrane_ExitPortal (cat=Object);
-    //     首领地标 Munitions Bunker。
-    // 其余区域（G2_10_2 首领击杀后及后续章节 NPC/首领繁中文案）待实机抵达后逐阶段校准回填。
+    //     首领 RudjaDreadEngineer@18 (恐懼工程師．魯賈, Munitions Bunker)。击杀后必须先点 RisuCage (targetable=true)
+    //     再对话 Risu (法里登叛變者．芮蘇)，任务推进至「使用沙漠地圖以前往哈拉妮關口所在之處」。
+    //   - G2_town 沙漠地圖 (MapTable -> UiRoot[23] 標題「快速移動」): G2_3a 金轮位于 (pinCenter + ~46,-25 px)，
+    //     点击后商队移动至哈拉妮關口，门口实时地面标签更新为「哈拉妮關口」，议事区新增 RisuCouncil (芮蘇)。
+    // 其余区域（G2_3a 哈拉妮關口剧情及后续章节）待实机抵达后逐阶段校准回填。
     public static readonly IReadOnlyList<MissionStepSpec> DefaultSteps =
     [
         new("G2_1", "TalkTo", TargetPattern: "MarakethVastiriOutskirts|Zarka|札卡|扎卡", Milestone: "a2_outskirts_zarka"),
@@ -30,6 +33,8 @@ public static class Act2MissionCatalog
         new("G2_town", "TalkTo", TargetPattern: "MarakethMatriarchWalk|Sekhema Asala|絲克瑪．阿薩拉|阿薩拉|阿萨拉", Milestone: "a2_town_asala_walk", Optional: true),
         new("G2_town", "TalkTo", TargetPattern: "MarakethMatriarchCouncil|Sekhema Asala|絲克瑪．阿薩拉|阿薩拉|阿萨拉", Milestone: "a2_town_asala_intro", Optional: true),
         new("G2_town", "EnterZone", TargetPattern: "莫頓挖石場|莫頓採石場|莫顿采石场|MawdunQuarry|Mawdun Quarry|G2_10_1", SkipIfCsv: "a2_rudja"),
+        new("G2_town", "TalkTo", TargetPattern: "RisuCouncil|Risu|芮蘇|莉蘇", RequireCsv: "a2_rudja", Milestone: "a2_town_risu_intro", Optional: true),
+        new("G2_town", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|HalaniGates|Halani Gates|G2_3a|G2_3", RequireCsv: "a2_rudja", SkipIfCsv: "a2_halani_intro"),
         new("G2_town", "EnterZone", TargetPattern: "叛徒之路|叛徒通道|TraitorsPassage|Traitor's Passage|G2_2", RequireCsv: "a2_rudja", SkipIfCsv: "a2_halani_intro"),
         new("G2_town", "EnterZone", TargetPattern: "凱斯城|凱斯|凯斯|Keth|G2_4_1", RequireCsv: "a2_halani_intro", SkipIfCsv: "a2_azarian"),
         new("G2_town", "EnterZone", TargetPattern: "乳齒象惡地|乳齒象荒原|乳齿象荒原|Mastodon|Badlands|G2_5_1", RequireCsv: "a2_azarian", SkipIfCsv: "a2_bone_pits_boss"),
@@ -40,8 +45,9 @@ public static class Act2MissionCatalog
 
         new("G2_10_1|G2_10", "EnterZone", TargetPattern: "莫頓礦坑|莫頓礦井|莫顿矿井|QuarryCrane_ExitPortal|MawdunMine|Mawdun Mine|G2_10_2", LandmarkPattern: "Mawdun Mine|MiningShaftCrane"),
         new("G2_10_2", "KillBoss", TargetPattern: "Rudja|DreadEngineer|魯賈|鲁贾", LandmarkPattern: "Munitions Bunker|Foundry_Bossroom", Milestone: "a2_rudja"),
-        new("G2_10_2", "Interact", TargetPattern: "Risu|Cage|莉蘇|莉苏|牢籠|牢笼", RequireCsv: "a2_rudja", Milestone: "a2_risu_freed", Optional: true),
-        new("G2_10_2", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|FoundryCrane_ExitPortal|MawdunQuarry|莫頓挖石場|G2_10_1|G2_town", RequireCsv: "a2_rudja"),
+        new("G2_10_2", "Interact", TargetPattern: "RisuCage|Cage|牢籠|牢笼", RequireCsv: "a2_rudja", Milestone: "a2_risu_cage"),
+        new("G2_10_2", "TalkTo", TargetPattern: "Risu|法里登叛變者|芮蘇|莉蘇|莉苏", RequireCsv: "a2_risu_cage", Milestone: "a2_risu_freed"),
+        new("G2_10_2", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|FoundryCrane_ExitPortal|MawdunQuarry|莫頓挖石場|G2_10_1|G2_town", RequireCsv: "a2_risu_freed"),
 
         new("G2_2", "KillBoss", TargetPattern: "Balbala|巴爾巴拉|巴尔巴拉", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", Milestone: "a2_balbala", Optional: true),
         new("G2_2", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|哈拉尼之门|HalaniGates|Halani Gates|G2_3", LandmarkPattern: "The Halani Gates|Halani Gates"),
