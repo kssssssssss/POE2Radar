@@ -183,7 +183,8 @@ public static class TacticalPositioningEngine
 
         if (checkRollLanding && canDodgeRoll && (best == null || !best.Value.IsMonsterSafe))
         {
-            canDodgeRoll = false;
+            if (!forceRollEscalation)
+                canDodgeRoll = false;
             best = EvaluateContextSteering(
                 playerGrid,
                 terrain,
@@ -327,7 +328,10 @@ public static class TacticalPositioningEngine
             ttcUrgent = true;
         }
 
+        var curTriggerClearanceForRoll = WorldModel.ComputeHazardClearance(playerGrid, triggerHazard);
+        var inHazardStalled = forceRollEscalation && curTriggerClearanceForRoll <= 0f;
         var allowAdjacentAddPhasing = isBodyBlockedByNonBossAdds
+            || inHazardStalled
             || (forceRollEscalation && currentMinMob <= 10.5f && curBossDistForRoll >= 8.0f);
 
         // Swept-Segment CCD + Multi-Monster Pack Density Hard Mask on the actual fixed-distance roll path
@@ -348,7 +352,7 @@ public static class TacticalPositioningEngine
                 rollEndPackCount = CountMonstersWithin(rollEnd, monsterPositions, 10f);
                 rollEndMinMob = MinMonsterDist(rollEnd, monsterPositions);
 
-                if (rollEndPackCount >= 2 && rollEndPackCount > curPackCount)
+                if (rollEndPackCount >= 2 && rollEndPackCount > curPackCount + (inHazardStalled ? 1 : 0))
                 {
                     rollPathClear = false;
                 }
@@ -358,7 +362,7 @@ public static class TacticalPositioningEngine
                     if (bossAnchorPos is { } bossBody)
                     {
                         var bossSwept = ComputeSweptMinMonsterDist(playerGrid, rollEnd, [bossBody]);
-                        var bossFloor = MathF.Min(7.5f, MathF.Max(4.5f, curBossDistForRoll - 0.5f));
+                        var bossFloor = inHazardStalled ? 4.5f : MathF.Min(7.5f, MathF.Max(4.5f, curBossDistForRoll - 0.5f));
                         if (bossSwept < bossFloor)
                             rollPathClear = false;
                     }
@@ -366,13 +370,16 @@ public static class TacticalPositioningEngine
                     if (rollPathClear)
                     {
                         var sweptFarMob = ComputeSweptMinNonAdjacentMonsterDist(playerGrid, rollEnd, monsterPositions, adjacentRadius: 7.5f);
-                        if (sweptFarMob < (forceRollEscalation ? 4.8f : 6.0f))
+                        var farMobFloor = inHazardStalled ? 2.5f : (forceRollEscalation ? 4.8f : 6.0f);
+                        if (sweptFarMob < farMobFloor)
                             rollPathClear = false;
                     }
-                    // Must actually gain meaningful clearance at roll landing
-                    var minClearReq = forceRollEscalation
-                        ? MathF.Max(6.0f, currentMinMob + 1.0f)
-                        : MathF.Max(7.0f, currentMinMob + 1.5f);
+                    // Must actually gain meaningful clearance at roll landing (relaxed when pinned inside a hazard and stalled)
+                    var minClearReq = inHazardStalled
+                        ? 2.5f
+                        : (forceRollEscalation
+                            ? MathF.Max(6.0f, currentMinMob + 1.0f)
+                            : MathF.Max(7.0f, currentMinMob + 1.5f));
                     if (rollPathClear && rollEndMinMob < minClearReq)
                         rollPathClear = false;
                 }
@@ -404,12 +411,15 @@ public static class TacticalPositioningEngine
 
         var bodyBlockSafeLanding = allowAdjacentAddPhasing
             && rollPathClear
-            && best.Value.MinMonsterDist >= 8f
-            && best.Value.MinMonsterDist >= currentMinMob + 2.0f
-            && rollEndPackCount <= curPackCount;
+            && ((inHazardStalled && best.Value.MinMonsterDist >= 2.5f && rollEndPackCount <= curPackCount + 1)
+                || (best.Value.MinMonsterDist >= 8f
+                    && best.Value.MinMonsterDist >= currentMinMob + 2.0f
+                    && rollEndPackCount <= curPackCount));
 
         var rollMonsterAllowed = !rangePolicy.ForbidRollIntoMonsters
-            || ((best.Value.IsMonsterSafe || bodyBlockSafeLanding) && best.Value.MinMonsterDist >= 8f && rollPathClear);
+            || ((best.Value.IsMonsterSafe || bodyBlockSafeLanding)
+                && best.Value.MinMonsterDist >= (inHazardStalled ? 2.5f : 8f)
+                && rollPathClear);
 
         var useRoll = canDodgeRoll && rollMonsterAllowed && !walkOutAmple && ttcUrgent;
 

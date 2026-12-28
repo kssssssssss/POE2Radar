@@ -3465,7 +3465,7 @@ public sealed class MissionApi
             var pt = GetEquipCenter(slot);
             if (pt is null) { equippedCache[slot] = null; return null; }
             var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(pt.Value.Sx, pt.Value.Sy));
-            if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand)
+            if (parsed is null && slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand or EquipmentSlot.Ring1 or EquipmentSlot.Ring2 or EquipmentSlot.Amulet or EquipmentSlot.BodyArmour or EquipmentSlot.Helm or EquipmentSlot.Gloves or EquipmentSlot.Boots or EquipmentSlot.Belt)
             {
                 _ctx.EffectiveInput.MouseMove(Math.Max(12, pt.Value.Sx - 10), Math.Max(12, pt.Value.Sy - 10));
                 _ctx.Sleep(45);
@@ -3489,6 +3489,19 @@ public sealed class MissionApi
             if (tabIdx > 0 && shopTabs is not null && tabIdx < shopTabs.Count)
             {
                 var tabNode = shopTabs[tabIdx];
+                if (!string.IsNullOrWhiteSpace(tabNode.Text)
+                    && (tabNode.Text.Contains("Buyback", StringComparison.OrdinalIgnoreCase)
+                        || tabNode.Text.Contains("回購", StringComparison.OrdinalIgnoreCase)
+                        || tabNode.Text.Contains("回购", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _ctx.Log($"[MISSION][SHOP] 跳过回购页签 {tabIdx + 1}/{tabCount} ({tabNode.Text})");
+                    continue;
+                }
+                if (tabCount >= 4 && tabIdx == tabCount - 1 && string.IsNullOrWhiteSpace(tabNode.Text))
+                {
+                    _ctx.Log($"[MISSION][SHOP] 跳过疑似回购末尾页签 {tabIdx + 1}/{tabCount}");
+                    continue;
+                }
                 var tx = snap.WindowX + Math.Clamp((int)Math.Round((tabNode.X + tabNode.Width * 0.5) * scale), 12, winW - 12);
                 var ty = snap.WindowY + Math.Clamp((int)Math.Round((tabNode.Y + tabNode.Height * 0.5) * scale), 12, winH - 12);
                 if (!_ctx.EnsureInputReady($"mission.vendor_tab({tabIdx})", needsMouse: true, allowModalOverlay: true))
@@ -3526,17 +3539,30 @@ public sealed class MissionApi
                 parsedShopCount++;
 
                 var slot = parsed.Slot.Value;
-                ParsedPoe2Item? eqPrimary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring1) : GetEquipped(slot);
-                ParsedPoe2Item? eqSecondary = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? GetEquipped(EquipmentSlot.Ring2) : null;
+                var isRing = slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2;
+                ParsedPoe2Item? eqPrimary = isRing ? GetEquipped(EquipmentSlot.Ring1) : GetEquipped(slot);
+                ParsedPoe2Item? eqSecondary = isRing ? GetEquipped(EquipmentSlot.Ring2) : null;
+                var primaryKey = isRing ? "Ring1" : slot.ToString();
+                var primaryOccupiedUnparsed = false;
+                var secondaryOccupiedUnparsed = false;
                 if (eqPrimary is null && pinvShop is { HasData: true }
-                    && pinvShop.EquippedItems.TryGetValue(slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 ? "Ring1" : slot.ToString(), out var memEq1))
+                    && pinvShop.EquippedItems.TryGetValue(primaryKey, out var memEq1))
                 {
                     eqPrimary = BuildParsedFromMemory(memEq1);
+                    if (eqPrimary.Equipment is null && parsed.Category == Poe2ItemCategory.Equipment)
+                        primaryOccupiedUnparsed = true;
                 }
-                if (eqSecondary is null && slot is EquipmentSlot.Ring1 or EquipmentSlot.Ring2 && pinvShop is { HasData: true }
+                if (isRing && eqSecondary is null && pinvShop is { HasData: true }
                     && pinvShop.EquippedItems.TryGetValue("Ring2", out var memEq2))
                 {
                     eqSecondary = BuildParsedFromMemory(memEq2);
+                    if (eqSecondary.Equipment is null && parsed.Category == Poe2ItemCategory.Equipment)
+                        secondaryOccupiedUnparsed = true;
+                }
+                if (primaryOccupiedUnparsed || secondaryOccupiedUnparsed)
+                {
+                    // Never treat a memory-occupied slot with unparsed UI text (Equipment == null) as an empty slot!
+                    continue;
                 }
                 ParsedPoe2Item? mhCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.MainHand) : null;
                 ParsedPoe2Item? ohCtx = slot is EquipmentSlot.MainHand or EquipmentSlot.OffHand ? GetEquipped(EquipmentSlot.OffHand) : null;
@@ -3645,6 +3671,20 @@ public sealed class MissionApi
 
             // Immediately equip the newly purchased item while Inventory is open (closed-loop lift + cursor-park verified!)
             var newBagSlot = postInv.Items.FirstOrDefault(x => !prevBagKeys.Contains(x.Row * 12 + x.Col));
+            if (newBagSlot.Width <= 0 && _ctx.IsLiveNativeInput)
+            {
+                var waitBagSlotUntil = _ctx.Clock.UtcNow.AddMilliseconds(320);
+                while (_ctx.Clock.UtcNow < waitBagSlotUntil && newBagSlot.Width <= 0)
+                {
+                    _ctx.Sleep(30);
+                    var retryInv = _ctx.Snap().InventoryUi;
+                    if (retryInv is { IsInventoryOpen: true })
+                    {
+                        postInv = retryInv;
+                        newBagSlot = retryInv.Items.FirstOrDefault(x => !prevBagKeys.Contains(x.Row * 12 + x.Col));
+                    }
+                }
+            }
             var targetEqPt = GetEquipCenter(cand.Decision.TargetSlot);
             if (newBagSlot.Width > 0 && targetEqPt is not null)
             {

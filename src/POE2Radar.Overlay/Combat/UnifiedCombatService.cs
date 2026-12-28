@@ -1897,10 +1897,67 @@ public sealed class UnifiedCombatService
                     escape = cornerEscape;
             }
 
+            var insideSevereHazard = triggerHazard.ThreatWeight >= 1.5f
+                && WorldModel.ComputeHazardClearance(snap.PlayerGrid, triggerHazard) <= 0f;
+
             // Anti-livelock breaker (live blackbox inc_20261226_091905): if walk_escape stalled 4+ times in a row
             // with <1.5 cells moved and no safe roll exists (e.g. boxed in by adds against a cliff), fall through
-            // to Bucket 3 to attack/clear blockers instead of burning 90 consecutive ticks clicking a wall!
-            if (escape.Kind == PositioningMoveKind.WalkKite && session.ConsecutiveStalledWalkEscapes >= 4)
+            // to Bucket 3 to attack/clear blockers instead of burning 90 consecutive ticks clicking a wall.
+            // EXCEPTION (live blackbox inc_20261228_200928_334): NEVER yield to standing casts while actively
+            // sitting inside a lethal moving hazard/Boss AoE (e.g. ObsidianStorm at clear=-13.4)! Force a Space
+            // roll escape (or tangential walk step if roll is on CD) so we break out of wall+add traps alive.
+            var yieldToAttack = escape.Kind == PositioningMoveKind.WalkKite
+                && session.ConsecutiveStalledWalkEscapes >= 4
+                && !insideSevereHazard;
+            if (escape.Kind == PositioningMoveKind.WalkKite
+                && session.ConsecutiveStalledWalkEscapes >= 4
+                && insideSevereHazard)
+            {
+                var awayVec = snap.PlayerGrid - triggerHazard.Grid;
+                if (awayVec.LengthSquared() < 0.25f)
+                    awayVec = escape.TargetGrid - snap.PlayerGrid;
+                if (awayVec.LengthSquared() < 0.25f)
+                    awayVec = new NumVec2(1f, 0f);
+                var awayUnit = NumVec2.Normalize(awayVec);
+                var tangentA = new NumVec2(-awayUnit.Y, awayUnit.X) * session.OrbitSign;
+                var tangentB = -tangentA;
+                var chosenPt = escape.TargetGrid;
+                ReadOnlySpan<NumVec2> emergencyDirs =
+                [
+                    tangentA,
+                    tangentB,
+                    NumVec2.Normalize(awayUnit * 0.7f + tangentA * 0.7f),
+                    NumVec2.Normalize(awayUnit * 0.7f + tangentB * 0.7f),
+                    awayUnit,
+                ];
+                var bestScore = float.NegativeInfinity;
+                for (int ed = 0; ed < emergencyDirs.Length; ed++)
+                {
+                    var cand = snap.PlayerGrid + emergencyDirs[ed] * 10f;
+                    var gx = (int)MathF.Round(cand.X);
+                    var gy = (int)MathF.Round(cand.Y);
+                    if (snap.Terrain is not null && !snap.Terrain.IsWalkable(gx, gy))
+                        continue;
+                    var clearScore = WorldModel.ComputeHazardClearance(cand, triggerHazard);
+                    if (bossAnchorGrid is { } ba && NumVec2.Distance(cand, ba) < 5.5f)
+                        clearScore -= 25f;
+                    if (clearScore > bestScore)
+                    {
+                        bestScore = clearScore;
+                        chosenPt = cand;
+                    }
+                }
+                escape = escape with
+                {
+                    Kind = escapeCanRoll ? PositioningMoveKind.RollEscape : PositioningMoveKind.WalkKite,
+                    TargetGrid = chosenPt,
+                    Reason = $"forced_stall_breakout:{triggerHazard.ShortName}(stalls={session.ConsecutiveStalledWalkEscapes},to={chosenPt.X:F0},{chosenPt.Y:F0})",
+                };
+                session.ConsecutiveStalledWalkEscapes = 0;
+                session.LastWalkEscapeOriginGrid = null;
+            }
+
+            if (yieldToAttack)
             {
                 session.ConsecutiveStalledWalkEscapes = 0;
                 session.LastWalkEscapeOriginGrid = null;
