@@ -180,7 +180,7 @@ public static class BossStrategyRegistry
             GearTipZh: "提升最大生命、生命药剂回复量与移速。"),
 
         new("a2_jamanra", "Jamanra, the Abomination", "憎恶·贾曼拉", 2,
-            ["Jamanra", "賈曼拉", "贾曼拉"],
+            ["PerennialKing", "Jamanra", "賈曼拉", "贾曼拉"],
             PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
             OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1200, PrimaryElement: "Lightning",
             TacticalNoteZh: "第二章终极多阶段 Boss！躲避电柱连线与旋风斩，沙暴阶段紧跟安全区并保留翻滚冷却。",

@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.1.4";
+    public const string FormalScriptVersion = "1.1.5";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
@@ -55,7 +55,7 @@ public static class Act2MissionCatalog
         new("G2_2", "Interact", TargetPattern: "BossChainAnchor|符文之印", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", Milestone: "a2_balbala_seals", InteractAll: true, Optional: true),
         new("G2_2", "KillBoss", TargetPattern: "Balbala|巴爾巴拉|巴尔巴拉", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", RequireCsv: "a2_balbala_seals", Milestone: "a2_balbala", Optional: true),
 
-        new("G2_3|G2_3a|G2_3s", "KillBoss", TargetPattern: "Jamanra|RisenKing|賈曼拉|贾曼拉|亞曼拉|亚曼拉", LandmarkPattern: "Infested Tower|boss_arena", SkipIfCsv: "a2_halani_intro", Milestone: "a2_halani_intro"),
+        new("G2_3|G2_3a|G2_3s", "KillBoss", TargetPattern: "PerennialKing|Jamanra|RisenKing|賈曼拉|贾曼拉|亞曼拉|亚曼拉", LandmarkPattern: "Infested Tower|boss_arena", SkipIfCsv: "a2_halani_intro", Milestone: "a2_halani_intro"),
         new("G2_3|G2_3a|G2_3s", "Interact", TargetPattern: "Horn|Asala|號角|号角|阿薩拉|阿萨拉", RequireCsv: "a2_zalmarath", SkipIfCsv: "a2_horn_blown", Milestone: "a2_horn_blown"),
         new("G2_3|G2_3a|G2_3s", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|Traitor's Passage|叛徒之路|G2_2|G2_town"),
 
@@ -85,7 +85,7 @@ public static class Act2MissionCatalog
         new("G2_9_2", "EnterZone", TargetPattern: "悼念之路|阿杜拉車隊|PathOfMourning|G2_9_1|G2_town", RequireCsv: "a2_tor_gul"),
 
         new("G2_12_1|G2_12", "EnterZone", TargetPattern: "無畏號先鋒|无畏号先锋|DreadnoughtVanguard|Dreadnought Vanguard|G2_12_2", LandmarkPattern: "Dreadnought Vanguard|cart_walkway"),
-        new("G2_12_2", "KillBoss", TargetPattern: "Jamanra|Abomination|Faridun|賈曼拉|贾曼拉|亞曼拉|亚曼拉|憎惡|憎恶", LandmarkPattern: "The Faridun Throne|DreadnoughtArena", Milestone: "a2_jamanra"),
+        new("G2_12_2", "KillBoss", TargetPattern: "PerennialKing|Jamanra|Abomination|Faridun|賈曼拉|贾曼拉|亞曼拉|亚曼拉|憎惡|憎恶", LandmarkPattern: "The Faridun Throne|DreadnoughtArena", Milestone: "a2_jamanra"),
         new("G2_12_2", "LootNearby", RequireCsv: "a2_jamanra", SkipIfCsv: "a2_travel_act3", Milestone: "a2_jamanra_loot", Optional: true, Radius: 95),
         new("G2_12_2", "TalkTo", TargetPattern: "Asala|HoodedMentor|HoodedOne|阿薩拉|阿萨拉|黑衣幽魂|兜帽人", RequireCsv: "a2_jamanra", Milestone: "a2_travel_act3", Optional: true),
         new("G2_12_2", "EnterZone", TargetPattern: "風沙沼澤|沙風沼澤|Sandswept|G3_1|MultiplexPortal|Portal|阿杜拉車隊|G2_town", RequireCsv: "a2_jamanra"),

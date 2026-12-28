@@ -605,7 +605,7 @@ public sealed class WorldModel
         "Leap", "Stomp", "Quake", "Tremor", "Cone", "Boulder", "Spike",
         "Vomit", "Bile", "Warning", "Indicator", "Danger",
         "Guillotine", "Solstice", "Avalanche", "Purge", "Thorngrip", "BloodTele", "BlazingLance",
-        "FlameWave", "Ghostflame"
+        "FlameWave", "Ghostflame", "ObsidianStorm"
     ];
 
     private static readonly string[] GroundEffectHazardKeywords =
@@ -626,7 +626,7 @@ public sealed class WorldModel
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
         "Executioner", "Geonor", "IronCount", "Baron", "GigaStab", "Icicle", "Moonbeam", "BloodBurst",
         "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
-        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade", "Tar", "Flashbang"
+        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade", "Tar", "Flashbang", "ObsidianStorm", "PerennialKing"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
