@@ -4295,6 +4295,12 @@ public sealed class ApiServer : IDisposable
             absY = p.AbsY,
             width = p.Width,
             height = p.Height,
+            hasSubIcon = p.HasSubIcon,
+            isSubIconVisible = p.IsSubIconVisible,
+            subIconAbsX = p.SubIconAbsX,
+            subIconAbsY = p.SubIconAbsY,
+            subIconWidth = p.SubIconWidth,
+            subIconHeight = p.SubIconHeight,
         }).ToArray(),
     };
 

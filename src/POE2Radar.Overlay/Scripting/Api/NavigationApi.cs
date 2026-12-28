@@ -1086,6 +1086,7 @@ public sealed class NavApi
         if (!_ctx.AllowSideEffect("nav.interact", $"interact({patternOrFilter})"))
             return new { ok = false, reason = "blocked_by_qa_guard", zoneChanged = false, entity = (ScriptEntity?)null };
         var expectZoneChange = ScriptHostContext.OptBool(opts, "expectZoneChange", false);
+        var expectWorldScreen = ScriptHostContext.OptBool(opts, "expectWorldScreen", false);
         ScriptEntity? initialEntity = null;
         if (patternOrFilter is string strPat)
         {
@@ -1271,6 +1272,10 @@ public sealed class NavApi
                 if (triggeredSummonDaemon)
                 {
                     return new { ok = true, reason = "summon_triggered", zoneChanged = afterSnap.AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
+                }
+                if (expectWorldScreen && afterSnap.WorldMap is { IsWorldScreenOpen: true })
+                {
+                    return new { ok = true, reason = "world_map_opened", zoneChanged = afterSnap.AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
                 }
                 if (i + 1 < totalAttempts
                     && (entity.category is "Object" or "Chest")

@@ -534,10 +534,18 @@ public sealed record WorldMapPinSnapshot(
     float AbsX,
     float AbsY,
     float Width,
-    float Height)
+    float Height,
+    bool HasSubIcon = false,
+    bool IsSubIconVisible = false,
+    float SubIconAbsX = 0f,
+    float SubIconAbsY = 0f,
+    float SubIconWidth = 0f,
+    float SubIconHeight = 0f)
 {
     public float CenterX => AbsX + Width * 0.5f;
     public float CenterY => AbsY + Height * 0.5f;
+    public float SubIconCenterX => SubIconAbsX + SubIconWidth * 0.5f;
+    public float SubIconCenterY => SubIconAbsY + SubIconHeight * 0.5f;
 }
 
 public sealed record WorldMapActTabSnapshot(
@@ -548,6 +556,16 @@ public sealed record WorldMapActTabSnapshot(
     float Width,
     float Height);
 
+public sealed record WorldMapDesertDockPin(
+    float AbsX,
+    float AbsY,
+    float Width,
+    float Height)
+{
+    public float CenterX => AbsX + Width * 0.5f;
+    public float CenterY => AbsY + Height * 0.5f;
+}
+
 public sealed record WorldMapSnapshot(
     bool HasData,
     bool IsWorldScreenOpen,
@@ -556,7 +574,8 @@ public sealed record WorldMapSnapshot(
     float CanvasHeight,
     IReadOnlyList<WorldMapQuestEntry> Quests,
     IReadOnlyList<WorldMapPinSnapshot> Pins,
-    IReadOnlyList<WorldMapActTabSnapshot>? ActTabs = null)
+    IReadOnlyList<WorldMapActTabSnapshot>? ActTabs = null,
+    IReadOnlyList<WorldMapDesertDockPin>? DesertDockPins = null)
 {
     public static readonly WorldMapSnapshot Empty = new(
         HasData: false,

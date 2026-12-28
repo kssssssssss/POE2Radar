@@ -1133,7 +1133,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
         var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
         var quests = ReadWorldScreenQuests(ws);
-        var (pins, activeActIdx) = ReadWorldScreenPins(ws);
+        var (pins, activeActIdx, desertDockPins) = ReadWorldScreenPins(ws);
         var actTabs = ReadWorldScreenActTabs(ws);
 
         var snapshot = new WorldMapSnapshot(
@@ -1144,7 +1144,8 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             CanvasHeight: canvasH,
             Quests: quests,
             Pins: pins,
-            ActTabs: actTabs);
+            ActTabs: actTabs,
+            DesertDockPins: desertDockPins);
 
         _cachedWorldScreen = ws;
         _cachedWorldMapQuestHash = _lastQuestFlagHash;
@@ -1226,11 +1227,11 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         return result;
     }
 
-    private (IReadOnlyList<WorldMapPinSnapshot> Pins, int ActiveActIndex) ReadWorldScreenPins(nint worldScreen)
+    private (IReadOnlyList<WorldMapPinSnapshot> Pins, int ActiveActIndex, IReadOnlyList<WorldMapDesertDockPin> DesertDockPins) ReadWorldScreenPins(nint worldScreen)
     {
         var mapControl = GetUiChild(worldScreen, Poe2.WorldScreen.MapControlChildIdx);
         if (!IsValidMemoryPtr(mapControl))
-            return (Array.Empty<WorldMapPinSnapshot>(), 0);
+            return (Array.Empty<WorldMapPinSnapshot>(), 0, Array.Empty<WorldMapDesertDockPin>());
 
         float wsX = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosX);
         float wsY = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosY);
@@ -1240,6 +1241,8 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int actCount = Math.Min(GetUiChildCount(mapControl), 8);
         int activeActIdx = 0;
         var byCode = new Dictionary<string, WorldMapPinSnapshot>(StringComparer.OrdinalIgnoreCase);
+        var subIconsByCode = new Dictionary<string, (bool Visible, float AbsX, float AbsY, float W, float H)>(StringComparer.OrdinalIgnoreCase);
+        var desertDockPins = new List<WorldMapDesertDockPin>();
         var order = new List<string>(32);
         Span<byte> rowBuf = stackalloc byte[0x20];
 
@@ -1275,8 +1278,8 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
                 var areaRow = Ptr(pin + Poe2.WorldScreen.PinAreaRowPtr);
                 if (!IsValidMemoryPtr(areaRow))
                     continue;
-                if (_reader.TryReadStruct<uint>(pin + Poe2.WorldScreen.PinKind, out var pinKind) && pinKind == Poe2.WorldScreen.PinKindSubIcon)
-                    continue;
+                bool isSubIcon = _reader.TryReadStruct<uint>(pin + Poe2.WorldScreen.PinKind, out var pinKind)
+                    && pinKind == Poe2.WorldScreen.PinKindSubIcon;
 
                 float px = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.PosX);
                 float py = ReadSafeUiCoord(pin + Poe2.UiElementTextAndRect.PosY);
@@ -1294,13 +1297,31 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
                 var code = ReadNullTerminatedUtf16(codePtr, 48);
                 if (string.IsNullOrEmpty(code))
                     continue;
+
+                _reader.TryReadStruct<uint>(pin + Poe2.UiElement.Flags, out var flags);
+                bool pinVis = (flags & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
+                if (isSubIcon)
+                {
+                    if (!subIconsByCode.TryGetValue(code, out var exSub) || (!exSub.Visible && pinVis))
+                        subIconsByCode[code] = (pinVis, baseX + px, baseY + py, pw, ph);
+                    continue;
+                }
+
+                // Act 2 Ardura Caravan (G2_town) Desert Map exposes movable golden-wheel dock pins as
+                // AreaCode="G2_town", PinKind=0, Visible=true, with 1 visible child badge (c0 ~80x80).
+                if (actIdx == 1
+                    && pinVis
+                    && string.Equals(code, "G2_town", StringComparison.OrdinalIgnoreCase)
+                    && GetUiChildCount(pin) >= 1
+                    && IsVisible(GetUiChild(pin, 0)))
+                {
+                    desertDockPins.Add(new WorldMapDesertDockPin(baseX + px, baseY + py, pw, ph));
+                }
+
                 var name = IsValidMemoryPtr(namePtr) ? ReadNullTerminatedUtf16(namePtr, 64) : "";
                 int act = BitConverter.ToInt32(rowBuf.Slice(Poe2.WorldAreaRow.Act, 4));
                 bool isTown = rowBuf[Poe2.WorldAreaRow.IsTown] != 0;
                 bool hasWp = rowBuf[Poe2.WorldAreaRow.HasWaypoint] != 0;
-
-                _reader.TryReadStruct<uint>(pin + Poe2.UiElement.Flags, out var flags);
-                bool pinVis = (flags & (1u << Poe2.UiElement.FlagVisibleBit)) != 0;
                 bool wpUnlocked = hasWp && (flags & Poe2.WorldScreen.PinWaypointUnlockedFlag) != 0;
 
                 var entry = new WorldMapPinSnapshot(
@@ -1331,8 +1352,23 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
         var pins = new List<WorldMapPinSnapshot>(order.Count);
         for (int i = 0; i < order.Count; i++)
-            pins.Add(byCode[order[i]]);
-        return (pins, activeActIdx);
+        {
+            var pEntry = byCode[order[i]];
+            if (subIconsByCode.TryGetValue(pEntry.AreaCode, out var sub))
+            {
+                pEntry = pEntry with
+                {
+                    HasSubIcon = true,
+                    IsSubIconVisible = sub.Visible,
+                    SubIconAbsX = sub.AbsX,
+                    SubIconAbsY = sub.AbsY,
+                    SubIconWidth = sub.W,
+                    SubIconHeight = sub.H,
+                };
+            }
+            pins.Add(pEntry);
+        }
+        return (pins, activeActIdx, desertDockPins);
     }
 
     private int GetUiChildCount(nint parent)

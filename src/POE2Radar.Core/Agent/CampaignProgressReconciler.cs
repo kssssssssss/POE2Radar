@@ -50,6 +50,10 @@ public static class CampaignProgressReconciler
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
         ("使用沙漠地圖以前往哈拉妮關口所在之處|返回車隊的領路車處|和阿薩拉談談關於芮蘇的情報|返回車隊，和芮蘇討論封閉的古老關口",
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed"]),
+        ("想辦法和阿薩拉一起開啟古老關口|一路殺向第二道關口並開啟它|幫助阿薩拉擊殺法里登的腐化首領|沿著叛徒之路向上，抵達古老關口頂端",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
+        ("返回阿杜拉車隊，並和札卡交談|返回車隊，和札卡交談|追尋傳奇人物奧爾巴拉的腳步，重鑄瓦斯提里的戰角|使用沙漠地圖以前往凱斯城所在之處|前往乳齒象惡地|使用沙漠地圖以前往泰坦之谷所在之處",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
     ];
 
     private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =

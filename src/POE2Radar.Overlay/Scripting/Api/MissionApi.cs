@@ -1299,9 +1299,21 @@ public sealed class MissionApi
     {
         _ctx.SetStep($"[Mission] 切换区域: {transitionPattern}");
         var startHash = _ctx.Snap().AreaHash;
-        if (!_ctx.DryRun && string.Equals(_game.areaCode(), "G2_town", StringComparison.OrdinalIgnoreCase)
-            && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
-            return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
+        if (!_ctx.DryRun && string.Equals(_game.areaCode(), "G2_town", StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+                return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
+            var dmPin = _ctx.Snap().WorldMap?.Pins.FirstOrDefault(p =>
+                p.Act == 2 && !p.IsTown && p.IsVisible
+                && (ScriptHostContext.MatchesPattern(p.AreaCode, transitionPattern)
+                    || ScriptHostContext.MatchesPattern(p.AreaName, transitionPattern)));
+            if (dmPin is not null)
+            {
+                if (TryTravelViaDesertMap(transitionPattern, startHash))
+                    return new { ok = true, zoneChanged = true, reason = "zone_changed_desert_map" };
+                return new { ok = false, zoneChanged = false, reason = "desert_map_failed" };
+            }
+        }
         var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["category"] = "Transition",
@@ -1433,6 +1445,190 @@ public sealed class MissionApi
             var cur = _ctx.Snap();
             if (cur.InGame && cur.AreaHash != 0 && cur.AreaHash != startHash)
                 return true;
+        }
+        return false;
+    }
+
+    private bool TryTravelViaDesertMap(string transitionPattern, uint startHash)
+    {
+        var snap = _ctx.Snap();
+        var wm = snap.WorldMap;
+        if (wm is not { HasData: true } || wm.Pins is not { Count: > 0 })
+            return false;
+
+        WorldMapPinSnapshot? MatchDesertPin(WorldMapSnapshot? w)
+        {
+            if (w is not { HasData: true } || w.Pins is not { Count: > 0 })
+                return null;
+            return w.Pins.FirstOrDefault(p =>
+                p.Act == 2
+                && !p.IsTown
+                && p.IsVisible
+                && (ScriptHostContext.MatchesPattern(p.AreaCode, transitionPattern)
+                    || ScriptHostContext.MatchesPattern(p.AreaName, transitionPattern)));
+        }
+
+        var pin = MatchDesertPin(wm);
+        if (pin is null)
+            return false;
+
+        // If the destination already has an unlocked waypoint, let standard waypoint TP handle it fast.
+        if (pin.IsWaypointUnlocked && TryTeleportViaWaypoint(pin.AreaCode, combatRadius: 0.0, allowPortalFallback: false))
+            return true;
+
+        var mapTable = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["pattern"] = "MapTable",
+            ["targetable"] = true,
+        }).FirstOrDefault();
+        if (mapTable is null)
+            return false;
+
+        if (!(wm.IsWorldScreenOpen))
+        {
+            _ctx.Log($"[MISSION][DESERT-MAP] 前往沙漠地圖 MapTable 选择目标 [{pin.AreaCode}] {pin.AreaName}");
+            var mv = _nav.moveTo(mapTable.x, mapTable.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = 18.0,
+                ["timeoutMs"] = 65_000,
+                ["allowModalOverlay"] = false,
+            });
+            _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["pattern"] = "MapTable",
+                ["targetable"] = true,
+            }, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = 20.0,
+                ["timeoutMs"] = 12_000,
+                ["expectWorldScreen"] = true,
+            });
+            var openUntil = _ctx.Clock.UtcNow.AddMilliseconds(3500);
+            while (_ctx.Clock.UtcNow < openUntil && _ctx.IsRunning())
+            {
+                _ctx.Sleep(120);
+                snap = _ctx.Snap();
+                wm = snap.WorldMap;
+                if (wm is { IsWorldScreenOpen: true })
+                    break;
+            }
+            if (wm is { IsWorldScreenOpen: true })
+                _ctx.Sleep(350);
+        }
+
+        if (wm is not { IsWorldScreenOpen: true })
+        {
+            _ctx.Log($"[MISSION][DESERT-MAP] 未能打开沙漠地圖界面，目标 [{pin.AreaCode}]");
+            return false;
+        }
+
+        pin = wm.FindPin(pin.AreaCode) ?? MatchDesertPin(wm);
+        if (pin is null || snap.WindowWidth <= 0 || snap.WindowHeight <= 0)
+            return false;
+
+        // Match the nearest visible Act 2 caravan dock golden-wheel pin (AreaCode="G2_town" with visible badge child)
+        // since the target area's own WorldMap pin marks the static landmark rather than the clickable wheel!
+        WorldMapDesertDockPin? bestDock = null;
+        float bestDockDist = 340f;
+        if (wm.DesertDockPins is { Count: > 0 } docks)
+        {
+            for (int dIdx = 0; dIdx < docks.Count; dIdx++)
+            {
+                var dk = docks[dIdx];
+                var ddx = dk.CenterX - pin.CenterX;
+                var ddy = dk.CenterY - pin.CenterY;
+                var dd = MathF.Sqrt(ddx * ddx + ddy * ddy);
+                if (dd < bestDockDist)
+                {
+                    bestDockDist = dd;
+                    bestDock = dk;
+                }
+            }
+        }
+
+        var useDock = bestDock is not null;
+        var useSub = !useDock && pin.HasSubIcon && pin.IsSubIconVisible && pin.SubIconWidth > 1f && pin.SubIconHeight > 1f;
+        var rectX = useDock ? bestDock!.AbsX : (useSub ? pin.SubIconAbsX : pin.AbsX);
+        var rectY = useDock ? bestDock!.AbsY : (useSub ? pin.SubIconAbsY : pin.AbsY);
+        var rectW = useDock ? bestDock!.Width : (useSub ? pin.SubIconWidth : pin.Width);
+        var rectH = useDock ? bestDock!.Height : (useSub ? pin.SubIconHeight : pin.Height);
+        var (px, py) = Poe2Live.UiRectToClientPixel(
+            new Poe2Live.UiRect(rectX, rectY, rectW, rectH),
+            snap.WindowWidth, snap.WindowHeight, wm.CanvasHeight);
+        var sx = snap.WindowX + px;
+        var sy = snap.WindowY + py;
+        _ctx.Log($"[MISSION][DESERT-MAP] 点击沙漠地圖金轮 [{pin.AreaCode}] {pin.AreaName} useDock={useDock}(d={bestDockDist:F0},n={wm.DesertDockPins?.Count ?? 0}) abs=({rectX:F0},{rectY:F0},{rectW:F0}x{rectH:F0}) main=({pin.AbsX:F0},{pin.AbsY:F0}) -> ({sx},{sy}) unlocked={pin.IsWaypointUnlocked}");
+
+        if (!_ctx.EnsureInputReady($"mission.desert_map.click({pin.AreaCode},{sx},{sy})", needsMouse: true, allowModalOverlay: true))
+            return false;
+
+        // Hover long enough for PoE2's route wheel tooltip ("點擊以移動至 ...") to engage, and hold click without instant cursor yank.
+        bool ClickGoldenWheelOnce()
+        {
+            _ctx.EffectiveInput.MouseMove(sx, sy);
+            _ctx.Sleep(320);
+            _ctx.EffectiveInput.MouseDown(MouseButton.Left);
+            try
+            {
+                _ctx.Sleep(85);
+            }
+            finally
+            {
+                _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            }
+            _ctx.Sleep(150);
+            return true;
+        }
+
+        ClickGoldenWheelOnce();
+        var clickedRetry = false;
+        var clickAt = _ctx.Clock.UtcNow;
+
+        var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(9000);
+        while (_ctx.Clock.UtcNow < waitUntil && _ctx.IsRunning())
+        {
+            _ctx.Sleep(180);
+            var after = _ctx.Snap();
+            if (!after.InGame)
+            {
+                waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(10_000);
+                continue;
+            }
+            if (after.AreaHash != 0 && after.AreaHash != startHash)
+                return string.Equals(after.AreaCode, pin.AreaCode, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(after.AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase);
+            if (after.WorldMap is { IsWorldScreenOpen: false })
+            {
+                // Caravan drives to destination and reveals ExitTransition ground label at rear/side door (~200 cells from MapTable).
+                _ctx.Sleep(900);
+                if (TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+                    return true;
+                var exitEnt = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["category"] = "Transition",
+                }).FirstOrDefault(e => (e.metadata ?? "").Contains("ExitTransition", StringComparison.OrdinalIgnoreCase)
+                    && !(e.metadata ?? "").Contains("ExpeditionSubArea", StringComparison.OrdinalIgnoreCase));
+                if (exitEnt is not null)
+                {
+                    _ctx.Log($"[MISSION][DESERT-MAP] 商队已就位，前往车尾出口 ({exitEnt.x:F0},{exitEnt.y:F0}) dist={exitEnt.dist:F0} 查找 \"{transitionPattern}\" 标签");
+                    _nav.moveTo(exitEnt.x, exitEnt.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = 22.0,
+                        ["timeoutMs"] = 65_000,
+                        ["allowModalOverlay"] = false,
+                    });
+                    _ctx.Sleep(500);
+                    if (TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+                        return true;
+                }
+                return false;
+            }
+            if (!clickedRetry && (_ctx.Clock.UtcNow - clickAt).TotalMilliseconds >= 2200)
+            {
+                clickedRetry = true;
+                _ctx.Log($"[MISSION][DESERT-MAP] 沙漠地圖仍未关闭，补点一次金轮 [{pin.AreaCode}] ({sx},{sy})");
+                ClickGoldenWheelOnce();
+            }
         }
         return false;
     }
