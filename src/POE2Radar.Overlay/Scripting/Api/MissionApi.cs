@@ -5496,7 +5496,13 @@ public sealed class MissionApi
                     var movedDist = (stepAfterSnap.PlayerGrid - stepBeforePos).Length();
                     var exploredDelta = stepAfterSnap.ExploredCount - stepBeforeExplored;
                     var leveledUp = _player.level() > stepBeforeLevel;
-                    if (stepReason == "timeout" && (movedDist >= 40f || exploredDelta >= 80 || leveledUp))
+                    if (stepReason == "redirected_to_town")
+                    {
+                        consecutiveStepFails = 0;
+                        lastFailedKey = "";
+                        _ctx.Log($"[MISSION] 步骤 [{areaCode}] {action}({targetStr}) 途中回城清包且未自动返图，不计入失败次数，下一轮从主城自动重返");
+                    }
+                    else if (stepReason == "timeout" && (movedDist >= 40f || exploredDelta >= 80 || leveledUp))
                     {
                         consecutiveStepFails = 0;
                         lastFailedKey = "";

@@ -743,12 +743,13 @@ public sealed class FlightRecorderService
             var townUi = POE2Radar.Core.Agent.PerceptionProjection.ProjectTownUi(
                 areaCode, snap.InventoryUi, snap.NpcDialog, snap.ProgressionUi, snap.ModalOverlay);
 
+            var windowInactive = !snap.IsFocused || snap.WindowX < -10_000 || snap.WindowY < -10_000;
             watchdogEvidence = Watchdog.Observe(
                 virtualMs: virtualMs,
                 areaCode: areaCode,
                 playerGrid: snap.PlayerGrid,
                 scriptRunning: status?.Running ?? false,
-                scriptPaused: status?.Paused ?? false,
+                scriptPaused: (status?.Paused ?? false) || windowInactive,
                 scriptName: status?.ScriptName ?? "",
                 scriptStep: status?.Step ?? "",
                 scriptLine: status?.CurrentLine ?? 0,

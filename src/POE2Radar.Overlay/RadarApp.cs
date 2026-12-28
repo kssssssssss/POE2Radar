@@ -101,6 +101,7 @@ public sealed class RadarApp : IDisposable
     private List<(int X, int Y)>? _pathPoints;
     private NumVec2 _lastPathPlayerGrid;
     private string _lastPathTarget = "";
+    private DateTime _lastPathLogUtc = DateTime.MinValue;
     private string? _manualPathPattern;
     private (int X, int Y)? _manualPathGridTarget;
     private readonly List<(float ScreenX, float ScreenY, string Metadata)> _entityScreenPos = new();
@@ -1040,7 +1041,12 @@ public sealed class RadarApp : IDisposable
         if (result is { Path: var pr })
         {
             _pathPoints = AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, pr.Points, maxSegmentGrid: 20, clearanceRadius: 1);
-            Console.WriteLine($"  Path found (reached={result.Value.ReachedGoal}): {pr.Points.Count} pts, {pr.GridDistance:F0} dist, {pr.NodesVisited} visited");
+            var nowUtc = DateTime.UtcNow;
+            if (targetChanged || (nowUtc - _lastPathLogUtc).TotalSeconds >= 5.0)
+            {
+                _lastPathLogUtc = nowUtc;
+                Console.WriteLine($"  Path found (reached={result.Value.ReachedGoal}): {pr.Points.Count} pts, {pr.GridDistance:F0} dist, {pr.NodesVisited} visited");
+            }
         }
         else
         {
