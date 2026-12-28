@@ -21,6 +21,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
     private sealed class CachedItemDecode
     {
         public required MemoryItemSnapshot Snapshot;
+        public nint DetailsPtr;
         public nint StackComp;
         public nint ChargesComp;
         public nint ModsComp;
@@ -260,7 +261,12 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         if (_itemEntityCache.TryGetValue(itemEntity, out var cached))
         {
             var snap = cached.Snapshot;
-            if (cached.ModsComp != 0 && !snap.IsIdentified
+            var curDetails = Ptr(itemEntity + Poe2.Entity.EntityDetailsPtr);
+            if (curDetails != cached.DetailsPtr)
+            {
+                _itemEntityCache.Remove(itemEntity);
+            }
+            else if (cached.ModsComp != 0 && !snap.IsIdentified
                 && _reader.TryReadStruct<byte>(cached.ModsComp + Poe2.ModsComponent.IsIdentified, out var nowId)
                 && nowId != 0)
             {
@@ -305,12 +311,13 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         }
 
         var fresh = ReadItemEntityInternal(itemEntity, serverSlotId, col, row, cellsW, cellsH,
-            out var stackComp, out var chargesComp, out var modsComp, out var maxChg, out var perUse);
+            out var detailsPtr, out var stackComp, out var chargesComp, out var modsComp, out var maxChg, out var perUse);
         if (fresh is not null)
         {
             _itemEntityCache[itemEntity] = new CachedItemDecode
             {
                 Snapshot = fresh,
+                DetailsPtr = detailsPtr,
                 StackComp = stackComp,
                 ChargesComp = chargesComp,
                 ModsComp = modsComp,
@@ -328,7 +335,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int row = 0,
         int cellsW = 0,
         int cellsH = 0)
-        => ReadItemEntityInternal(itemEntity, serverSlotId, col, row, cellsW, cellsH, out _, out _, out _, out _, out _);
+        => ReadItemEntityInternal(itemEntity, serverSlotId, col, row, cellsW, cellsH, out _, out _, out _, out _, out _, out _);
 
     private MemoryItemSnapshot? ReadItemEntityInternal(
         nint itemEntity,
@@ -337,12 +344,14 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         int row,
         int cellsW,
         int cellsH,
+        out nint detailsPtrOut,
         out nint stackCompOut,
         out nint chargesCompOut,
         out nint modsCompOut,
         out int maxChargesOut,
         out int chargesPerUseOut)
     {
+        detailsPtrOut = 0;
         stackCompOut = 0;
         chargesCompOut = 0;
         modsCompOut = 0;
@@ -355,6 +364,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         var details = Ptr(itemEntity + Poe2.Entity.EntityDetailsPtr);
         if (!IsValidMemoryPtr(details))
             return null;
+        detailsPtrOut = details;
 
         var metadata = ReadStdWStringMemory(details + Poe2.EntityDetails.Name);
         if (string.IsNullOrEmpty(metadata) || !metadata.StartsWith("Metadata/", StringComparison.Ordinal))

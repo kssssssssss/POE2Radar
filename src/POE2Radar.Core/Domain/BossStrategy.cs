@@ -179,6 +179,13 @@ public static class BossStrategyRegistry
             TacticalNoteZh: "毒雾阶段规避边缘毒气并寻找隐身位置，高机动环绕躲飞刀。",
             GearTipZh: "提升最大生命、生命药剂回复量与移速。"),
 
+        new("a2_halani_jamanra", "Jamanra, the Risen King", "复活之王·贾曼拉（哈拉尼关口）", 2,
+            ["PerennialKingHumanBoss"],
+            PreferredMinRange: 14f, PreferredMaxRange: 32f, KiteHpPct: 60f, HazardMarginBonus: 6.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 1000, PrimaryElement: "Lightning",
+            TacticalNoteZh: "哈拉妮关口圆形狭小塔台（71x63格），严禁贴墙，保持中距 14-32 格绕圈躲避黑曜风暴与雷电浪潮，压至 33% 血量即可逼退。",
+            GearTipZh: "优先补足闪电抗性与最大生命值（当前电抗较低时尽量避开雷波与风暴）。"),
+
         new("a2_jamanra", "Jamanra, the Abomination", "憎恶·贾曼拉", 2,
             ["PerennialKing", "Jamanra", "賈曼拉", "贾曼拉"],
             PreferredMinRange: 18f, PreferredMaxRange: 42f, KiteHpPct: 55f, HazardMarginBonus: 6.5f,
