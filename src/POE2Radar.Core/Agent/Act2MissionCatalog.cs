@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.1.0";
+    public const string FormalScriptVersion = "1.1.1";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
@@ -13,8 +13,11 @@ public static class Act2MissionCatalog
     //   - G2_town 阿杜拉車隊: NPC HoodedMentorCaravan (黑衣幽魂)、MarakethMatriarchWalk/Council (絲克瑪．阿薩拉)、
     //     MarakethTrader (夏布林)、MarakethMystic (札卡)、MapTable (沙漠地圖 -> UiRoot[23] 快速移動)。
     //     注意: 商队出口实体 ExitTransition 静态 metadata 可能滞后，实际目的地以 UiRoot[8] 实时地面标签为准。
-    //   - G2_10_1 莫頓挖石場: 地标 Mawdun Mine (MiningShaftCrane.tdt), The Ardura Caravan (Maraketh_Entrance_01.tdt)。
-    // 其余区域（G2_10_2 及后续章节 NPC/首领繁中文案）待实机抵达后逐阶段校准回填。
+    //   - G2_10_1 莫頓挖石場: 地标 Mawdun Mine (MiningShaftCrane.tdt), The Ardura Caravan (Maraketh_Entrance_01.tdt);
+    //     出口物件 QuarryCrane_ExitPortal (cat=Object, ui_label:莫頓礦坑)。
+    //   - G2_10_2 莫頓礦坑: 入口 NPC VarekMawdunMines (瓦雷克), 返回出口 FoundryCrane_ExitPortal (cat=Object);
+    //     首领地标 Munitions Bunker。
+    // 其余区域（G2_10_2 首领击杀后及后续章节 NPC/首领繁中文案）待实机抵达后逐阶段校准回填。
     public static readonly IReadOnlyList<MissionStepSpec> DefaultSteps =
     [
         new("G2_1", "TalkTo", TargetPattern: "MarakethVastiriOutskirts|Zarka|札卡|扎卡", Milestone: "a2_outskirts_zarka"),
@@ -35,10 +38,10 @@ public static class Act2MissionCatalog
         new("G2_town", "EnterZone", TargetPattern: "戴斯哈|戴沙爾|戴沙尔|Deshar|G2_8", RequireCsv: "a2_horn_blown", SkipIfCsv: "a2_tor_gul"),
         new("G2_town", "EnterZone", TargetPattern: "無畏隊|無畏號|无畏号|Dreadnought|G2_12_1|G2_12", RequireCsv: "a2_tor_gul"),
 
-        new("G2_10_1|G2_10", "EnterZone", TargetPattern: "莫頓礦坑|莫頓礦井|莫顿矿井|MawdunMine|Mawdun Mine|G2_10_2", LandmarkPattern: "Mawdun Mine|MiningShaftCrane"),
+        new("G2_10_1|G2_10", "EnterZone", TargetPattern: "莫頓礦坑|莫頓礦井|莫顿矿井|QuarryCrane_ExitPortal|MawdunMine|Mawdun Mine|G2_10_2", LandmarkPattern: "Mawdun Mine|MiningShaftCrane"),
         new("G2_10_2", "KillBoss", TargetPattern: "Rudja|DreadEngineer|魯賈|鲁贾", LandmarkPattern: "Munitions Bunker|Foundry_Bossroom", Milestone: "a2_rudja"),
         new("G2_10_2", "Interact", TargetPattern: "Risu|Cage|莉蘇|莉苏|牢籠|牢笼", RequireCsv: "a2_rudja", Milestone: "a2_risu_freed", Optional: true),
-        new("G2_10_2", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|MawdunQuarry|莫頓挖石場|G2_10_1|G2_town", RequireCsv: "a2_rudja"),
+        new("G2_10_2", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|FoundryCrane_ExitPortal|MawdunQuarry|莫頓挖石場|G2_10_1|G2_town", RequireCsv: "a2_rudja"),
 
         new("G2_2", "KillBoss", TargetPattern: "Balbala|巴爾巴拉|巴尔巴拉", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", Milestone: "a2_balbala", Optional: true),
         new("G2_2", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|哈拉尼之门|HalaniGates|Halani Gates|G2_3", LandmarkPattern: "The Halani Gates|Halani Gates"),

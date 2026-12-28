@@ -1306,27 +1306,53 @@ public sealed class MissionApi
                 return new { ok = false, zoneChanged = true, reason = "redirected_to_town" };
             return new { ok = true, zoneChanged = true, reason = "zone_changed" };
         }
-        if (!ReadBoolProp(navRes, "ok"))
-        {
-            var available = _world.findTransitions();
-            var visibleMatch = available.FirstOrDefault(t =>
-                t.targetable
-                && (ScriptHostContext.MatchesPattern(t.metadata, transitionPattern)
-                    || ScriptHostContext.MatchesPattern(t.shortName, transitionPattern)));
-            if (visibleMatch is null)
+            if (!ReadBoolProp(navRes, "ok"))
             {
-                // Act 2 Ardura Caravan (G2_town) keeps ExitTransition entities marked non-targetable with stale
-                // static destination metadata (@G2_1/@G3_1), while live UiRoot[8] ground labels carry the real exit!
-                if (!_ctx.DryRun && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
-                    return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
-                var availDesc = available.Length == 0
-                    ? "none"
-                    : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
-                _ctx.Log($"[MISSION][ENTER-ZONE] 未找到匹配出口 \"{transitionPattern}\" | 当前区域可见出口({available.Length}): {availDesc}");
-                return new { ok = false, zoneChanged = false, reason = "transition_not_found" };
+                var available = _world.findTransitions();
+                var visibleMatch = available.FirstOrDefault(t =>
+                    t.targetable
+                    && (ScriptHostContext.MatchesPattern(t.metadata, transitionPattern)
+                        || ScriptHostContext.MatchesPattern(t.shortName, transitionPattern)));
+                if (visibleMatch is null)
+                {
+                    // Also match non-Transition portal/crane objects (e.g. G2_10_1 QuarryCrane_ExitPortal -> G2_10_2)
+                    visibleMatch = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["pattern"] = "ExitPortal",
+                        ["targetable"] = true,
+                    }).FirstOrDefault(e =>
+                        ScriptHostContext.MatchesPattern(e.metadata, transitionPattern)
+                        || ScriptHostContext.MatchesPattern(e.shortName, transitionPattern));
+                }
+                if (visibleMatch is null)
+                {
+                    // Act 2 Ardura Caravan (G2_town) keeps ExitTransition entities marked non-targetable with stale
+                    // static destination metadata (@G2_1/@G3_1), and Act 2 crane lifts expose ExitPortal ground labels!
+                    if (!_ctx.DryRun && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+                        return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
+                    var availDesc = available.Length == 0
+                        ? "none"
+                        : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
+                    _ctx.Log($"[MISSION][ENTER-ZONE] 未找到匹配出口 \"{transitionPattern}\" | 当前区域可见出口({available.Length}): {availDesc}");
+                    return new { ok = false, zoneChanged = false, reason = "transition_not_found" };
+                }
+                _ctx.Log($"[MISSION][ENTER-ZONE] 导航未标记到达但匹配出口已在视野内 ({visibleMatch.metadata} d={visibleMatch.dist:F1})，直接交互切图");
+                if (!_ctx.DryRun && !string.Equals(visibleMatch.category, "Transition", StringComparison.OrdinalIgnoreCase))
+                {
+                    var objIr = _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["id"] = (int)visibleMatch.id,
+                    }, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = 20.0,
+                        ["expectZoneChange"] = true,
+                        ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0),
+                        ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 15_000),
+                    });
+                    var objChanged = ReadBoolProp(objIr, "zoneChanged") || (_ctx.Snap().AreaHash != startHash && startHash != 0);
+                    return new { ok = objChanged || ReadBoolProp(objIr, "ok"), zoneChanged = objChanged, reason = ReadStringProp(objIr, "reason") };
+                }
             }
-            _ctx.Log($"[MISSION][ENTER-ZONE] 导航未标记到达但匹配出口已在视野内 ({visibleMatch.metadata} d={visibleMatch.dist:F1})，直接交互切图");
-        }
         if (_ctx.DryRun)
             return new { ok = true, zoneChanged = false, reason = "dry_run_preview" };
 
@@ -1354,7 +1380,8 @@ public sealed class MissionApi
             return false;
         var match = labels.FirstOrDefault(lb =>
             (lb.Metadata.Contains("ExitTransition", StringComparison.OrdinalIgnoreCase)
-                || lb.Metadata.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase))
+                || lb.Metadata.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase)
+                || lb.Metadata.Contains("ExitPortal", StringComparison.OrdinalIgnoreCase))
             && lb.Width > 5f && lb.Height > 5f
             && ScriptHostContext.MatchesPattern(lb.Text, transitionPattern));
         if (match is null)
@@ -5963,6 +5990,7 @@ public sealed class MissionApi
             if (!interactableNow || kind is POE2Radar.Core.Agent.InteractableKind.None
                 or POE2Radar.Core.Agent.InteractableKind.TownNpc
                 or POE2Radar.Core.Agent.InteractableKind.Transition
+                or POE2Radar.Core.Agent.InteractableKind.Portal
                 or POE2Radar.Core.Agent.InteractableKind.Waypoint
                 or POE2Radar.Core.Agent.InteractableKind.Checkpoint
                 or POE2Radar.Core.Agent.InteractableKind.Stash)
