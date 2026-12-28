@@ -283,6 +283,30 @@ public sealed class MissionApi
                 lastKnownBossName = string.IsNullOrWhiteSpace(boss.shortName) ? bossPattern : boss.shortName;
                 if (startHash != 0)
                     _lastKnownBossByArea[bossCacheKey] = (lastKnownBossGrid.Value, lastKnownBossName, _ctx.Clock.UtcNow);
+                if (!boss.targetable && boss.dist > 60.0)
+                {
+                    var navRemMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
+                    _ctx.Log($"[MISSION] 首领 {lastKnownBossName} 尚在远处未激活 (d={boss.dist:F0}格)，使用导航贴近后开战");
+                    var approachRes = _nav.MoveToAlongPlannedRoute(
+                        boss.x, boss.y,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = 36.0,
+                            ["combatRadius"] = Math.Min(combatRadius, 36.0),
+                            ["timeoutMs"] = Math.Min(35_000, navRemMs),
+                            ["label"] = $"ApproachBoss:{lastKnownBossName}",
+                        },
+                        shouldAbortEarly: IsBossReadyForEngage,
+                        onAfterCombat: null,
+                        onEnRouteTick: null);
+                    if (_ctx.DryRun)
+                        return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
+                    if (ReadBoolProp(approachRes, "arrived") || IsBossReadyForEngage())
+                        continue;
+                    var approachReason = ReadStringProp(approachRes, "reason");
+                    if (approachReason is not ("unreachable" or "stuck_aborted"))
+                        continue;
+                }
                 var remMs = (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds;
                 var fightBudgetMs = Math.Clamp(Math.Max(remMs, 360_000), 180_000, Math.Max(480_000, timeoutMs));
                 if (remMs < fightBudgetMs)
