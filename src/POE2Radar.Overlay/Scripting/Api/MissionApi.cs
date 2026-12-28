@@ -1309,39 +1309,54 @@ public sealed class MissionApi
                     || ScriptHostContext.MatchesPattern(p.AreaName, transitionPattern)));
             if (dmPin is not null)
             {
+                if (dmPin.IsWaypointUnlocked
+                    && TryTeleportViaWaypoint(dmPin.AreaCode, combatRadius: 0.0, allowPortalFallback: false))
+                    return new { ok = true, zoneChanged = true, reason = "zone_changed_waypoint" };
                 if (TryTravelViaDesertMap(transitionPattern, startHash))
                     return new { ok = true, zoneChanged = true, reason = "zone_changed_desert_map" };
                 return new { ok = false, zoneChanged = false, reason = "desert_map_failed" };
             }
         }
-        var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["category"] = "Transition",
-            ["targetable"] = true,
-            ["requireEntity"] = true,
-            ["arriveDist"] = 22.0,
-            ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0),
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 240_000),
-            ["autoLoot"] = ScriptHostContext.OptBool(opts, "autoLoot", true),
-            ["autoInteractPoi"] = ScriptHostContext.OptBool(opts, "autoInteractPoi", true),
-        };
         var landmarkOverride = ScriptHostContext.OptString(opts, "landmark", "");
-        if (!string.IsNullOrWhiteSpace(landmarkOverride))
-            navOpts["landmark"] = landmarkOverride;
-        var navRes = navTo(transitionPattern, navOpts);
-        if (!_ctx.DryRun && _ctx.Snap().AreaHash != startHash)
+        var combatRadius = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0);
+        var autoLoot = ScriptHostContext.OptBool(opts, "autoLoot", true);
+        var autoInteractPoi = ScriptHostContext.OptBool(opts, "autoInteractPoi", true);
+        var timeoutMs = ScriptHostContext.OptInt(opts, "timeoutMs", 240_000);
+        if (_usedInZoneTransAreaHash != startHash)
         {
-            var curArea = _game.areaCode() ?? "";
-            var landedInTown = curArea.Contains("town", StringComparison.OrdinalIgnoreCase);
-            var targetIsTown = transitionPattern.Contains("town", StringComparison.OrdinalIgnoreCase)
-                || transitionPattern.Contains("營地", StringComparison.Ordinal)
-                || transitionPattern.Contains("營區", StringComparison.Ordinal)
-                || transitionPattern.Contains("車隊", StringComparison.Ordinal)
-                || transitionPattern.Contains("车队", StringComparison.Ordinal);
-            if (landedInTown && !targetIsTown)
-                return new { ok = false, zoneChanged = true, reason = "redirected_to_town" };
-            return new { ok = true, zoneChanged = true, reason = "zone_changed" };
+            _usedInZoneTransAreaHash = startHash;
+            _usedInZoneTransitions.Clear();
+            _usedInZoneLandingZones.Clear();
         }
+        for (int floorHop = 0; floorHop < 3; floorHop++)
+        {
+            var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["category"] = "Transition",
+                ["targetable"] = true,
+                ["requireEntity"] = true,
+                ["arriveDist"] = 22.0,
+                ["combatRadius"] = combatRadius,
+                ["timeoutMs"] = timeoutMs,
+                ["autoLoot"] = autoLoot,
+                ["autoInteractPoi"] = autoInteractPoi,
+            };
+            if (floorHop == 0 && !string.IsNullOrWhiteSpace(landmarkOverride))
+                navOpts["landmark"] = landmarkOverride;
+            var navRes = navTo(transitionPattern, navOpts);
+            if (!_ctx.DryRun && _ctx.Snap().AreaHash != startHash)
+            {
+                var curArea = _game.areaCode() ?? "";
+                var landedInTown = curArea.Contains("town", StringComparison.OrdinalIgnoreCase);
+                var targetIsTown = transitionPattern.Contains("town", StringComparison.OrdinalIgnoreCase)
+                    || transitionPattern.Contains("營地", StringComparison.Ordinal)
+                    || transitionPattern.Contains("營區", StringComparison.Ordinal)
+                    || transitionPattern.Contains("車隊", StringComparison.Ordinal)
+                    || transitionPattern.Contains("车队", StringComparison.Ordinal);
+                if (landedInTown && !targetIsTown)
+                    return new { ok = false, zoneChanged = true, reason = "redirected_to_town" };
+                return new { ok = true, zoneChanged = true, reason = "zone_changed" };
+            }
             if (!ReadBoolProp(navRes, "ok"))
             {
                 var available = _world.findTransitions();
@@ -1366,6 +1381,47 @@ public sealed class MissionApi
                     // static destination metadata (@G2_1/@G3_1), and Act 2 crane lifts expose ExitPortal ground labels!
                     if (!_ctx.DryRun && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
                         return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
+
+                    // Act 2 multi-floor zones (e.g. G2_4_1 KethEntrance_01 "樓梯") place an unnamed in-zone
+                    // AreaTransition_Animate (no "@dest" suffix) at the arrived landmark leading to the lower floor.
+                    if (!_ctx.DryRun && floorHop < 2)
+                    {
+                        var preHopSnap = _ctx.Snap();
+                        var preHopGrid = preHopSnap.PlayerGrid;
+                        var unnamedStair = available.FirstOrDefault(t =>
+                            t.targetable
+                            && t.dist <= 110.0
+                            && !(t.metadata ?? "").Contains('@')
+                            && (t.metadata ?? "").Contains("AreaTransition_Animate", StringComparison.OrdinalIgnoreCase)
+                            && !_usedInZoneTransitions.Contains(t.id)
+                            && !_usedInZoneLandingZones.Any(z => (new System.Numerics.Vector2((float)t.x, (float)t.y) - z).Length() < 45f));
+                        if (unnamedStair is not null)
+                        {
+                            _usedInZoneTransitions.Add(unnamedStair.id);
+                            _ctx.Log($"[MISSION][ENTER-ZONE] 发现无后缀跨层出口 {unnamedStair.metadata} (#{unnamedStair.id}, d={unnamedStair.dist:F1})，尝试下层推进 ({floorHop + 1}/2)");
+                            _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["id"] = (int)unnamedStair.id,
+                            }, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 18.0,
+                                ["expectZoneChange"] = false,
+                                ["combatRadius"] = combatRadius,
+                                ["timeoutMs"] = 20_000,
+                            });
+                            _ctx.Sleep(700);
+                            var postHopSnap = _ctx.Snap();
+                            if (postHopSnap.InGame && postHopSnap.AreaHash != 0 && postHopSnap.AreaHash != startHash)
+                                return new { ok = true, zoneChanged = true, reason = "zone_changed_unnamed_transition" };
+                            if (postHopSnap.InGame && (postHopSnap.PlayerGrid - preHopGrid).Length() >= 100f)
+                            {
+                                _usedInZoneLandingZones.Add(postHopSnap.PlayerGrid);
+                                _ctx.Log($"[MISSION][ENTER-ZONE] 同图跨层成功 ({preHopGrid.X:F0},{preHopGrid.Y:F0}) -> ({postHopSnap.PlayerGrid.X:F0},{postHopSnap.PlayerGrid.Y:F0})，继续寻找 \"{transitionPattern}\"");
+                                continue;
+                            }
+                        }
+                    }
+
                     var availDesc = available.Length == 0
                         ? "none"
                         : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
@@ -1382,13 +1438,15 @@ public sealed class MissionApi
                     {
                         ["arriveDist"] = 20.0,
                         ["expectZoneChange"] = true,
-                        ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 38.0),
+                        ["combatRadius"] = combatRadius,
                         ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", 15_000),
                     });
                     var objChanged = ReadBoolProp(objIr, "zoneChanged") || (_ctx.Snap().AreaHash != startHash && startHash != 0);
                     return new { ok = objChanged || ReadBoolProp(objIr, "ok"), zoneChanged = objChanged, reason = ReadStringProp(objIr, "reason") };
                 }
             }
+            break;
+        }
         if (_ctx.DryRun)
             return new { ok = true, zoneChanged = false, reason = "dry_run_preview" };
 
@@ -1547,11 +1605,12 @@ public sealed class MissionApi
         }
 
         var useDock = bestDock is not null;
-        var useSub = !useDock && pin.HasSubIcon && pin.IsSubIconVisible && pin.SubIconWidth > 1f && pin.SubIconHeight > 1f;
-        var rectX = useDock ? bestDock!.AbsX : (useSub ? pin.SubIconAbsX : pin.AbsX);
-        var rectY = useDock ? bestDock!.AbsY : (useSub ? pin.SubIconAbsY : pin.AbsY);
-        var rectW = useDock ? bestDock!.Width : (useSub ? pin.SubIconWidth : pin.Width);
-        var rectH = useDock ? bestDock!.Height : (useSub ? pin.SubIconHeight : pin.Height);
+        // Never fall back to pin.SubIcon here: on Act 2 pins SubIcon is the optional boss skull / lore badge
+        // (e.g. Kabala on G2_4_1), not a clickable caravan travel button.
+        var rectX = useDock ? bestDock!.AbsX : pin.AbsX;
+        var rectY = useDock ? bestDock!.AbsY : pin.AbsY;
+        var rectW = useDock ? bestDock!.Width : pin.Width;
+        var rectH = useDock ? bestDock!.Height : pin.Height;
         var (px, py) = Poe2Live.UiRectToClientPixel(
             new Poe2Live.UiRect(rectX, rectY, rectW, rectH),
             snap.WindowWidth, snap.WindowHeight, wm.CanvasHeight);
@@ -7248,24 +7307,25 @@ public sealed class MissionApi
         var inTown = (snap.AreaCode ?? "").Contains("town", StringComparison.OrdinalIgnoreCase);
         var wp = FindNearestWaypointEntity(snap, inTown ? 320.0 : 140.0);
 
-        if (wp is null && !inTown)
+        if (wp is null)
         {
             var wpLandmark = _world.nearestLandmark("Waypoint");
-            if (wpLandmark is not null && wpLandmark.dist <= 135.0)
+            var maxLmDist = inTown ? 450.0 : 135.0;
+            if (wpLandmark is not null && wpLandmark.dist <= maxLmDist)
             {
                 _nav.MoveToAlongPlannedRoute(
                     wpLandmark.x, wpLandmark.y,
                     new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                     {
                         ["arriveDist"] = 24.0,
-                        ["combatRadius"] = combatRadius,
-                        ["timeoutMs"] = 18_000,
+                        ["combatRadius"] = inTown ? 0.0 : combatRadius,
+                        ["timeoutMs"] = inTown ? 65_000 : 18_000,
                         ["label"] = "ApproachWaypoint",
                     },
                     shouldAbortEarly: () => FindNearestWaypointEntity(_ctx.Snap(), 70.0) is not null,
                     onAfterCombat: null,
                     onEnRouteTick: null);
-                wp = FindNearestWaypointEntity(_ctx.Snap(), 140.0);
+                wp = FindNearestWaypointEntity(_ctx.Snap(), inTown ? 320.0 : 140.0);
             }
         }
 

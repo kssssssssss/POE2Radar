@@ -20,7 +20,9 @@ public static class Act2MissionCatalog
     //     再对话 Risu (法里登叛變者．芮蘇)，任务推进至「使用沙漠地圖以前往哈拉妮關口所在之處」。
     //   - G2_town 沙漠地圖 (MapTable -> UiRoot[23] 標題「快速移動」): G2_3a 金轮位于 (pinCenter + ~46,-25 px)，
     //     点击后商队移动至哈拉妮關口，门口实时地面标签更新为「哈拉妮關口」，议事区新增 RisuCouncil (芮蘇)。
-    // 其余区域（G2_3a 哈拉妮關口剧情及后续章节）待实机抵达后逐阶段校准回填。
+    //   - G2_4_1 凱斯城: 地标 KethEntrance_01 为无后缀 AreaTransition_Animate (地面标签「樓梯」)，点击后同图跨层跳至下层走廊
+    //     通往失落之城 (G2_4_2)；可选首领 SerpentClanCasterBoss (蟒蛇女王·卡巴拉, Kabala (+2 Passive))。
+    // 其余区域待实机抵达后逐阶段校准回填。
     public static readonly IReadOnlyList<MissionStepSpec> DefaultSteps =
     [
         new("G2_1", "TalkTo", TargetPattern: "MarakethVastiriOutskirts|Zarka|札卡|扎卡", Milestone: "a2_outskirts_zarka"),
@@ -59,7 +61,7 @@ public static class Act2MissionCatalog
         new("G2_3|G2_3a|G2_3s", "Interact", TargetPattern: "Horn|Asala|號角|号角|阿薩拉|阿萨拉", RequireCsv: "a2_zalmarath", SkipIfCsv: "a2_horn_blown", Milestone: "a2_horn_blown"),
         new("G2_3|G2_3a|G2_3s", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|Traitor's Passage|叛徒之路|G2_2|G2_town"),
 
-        new("G2_4_1|G2_4", "EnterZone", TargetPattern: "失落之城|LostCity|Lost City|G2_4_2", LandmarkPattern: "The Lost City|Lost City"),
+        new("G2_4_1|G2_4", "EnterZone", TargetPattern: "失落之城|LostCity|Lost City|G2_4_2", LandmarkPattern: "KethEntrance_01|The Lost City|Lost City"),
         new("G2_4_1|G2_4", "KillBoss", TargetPattern: "Kabala|Constrictor|卡巴拉", LandmarkPattern: "Kabala|QueenKabala", Milestone: "a2_kabala", Optional: true),
         new("G2_4_2", "EnterZone", TargetPattern: "掩埋神殿|埋葬神龕|埋葬神龛|BuriedShrines|Buried Shrines|G2_4_3", LandmarkPattern: "Buried Shrines|StairsDown"),
         new("G2_4_3", "KillBoss", TargetPattern: "Azarian|ForsakenSon|阿扎里安", LandmarkPattern: "The Heart of Keth|The Vestibule|The Water Goddess", Milestone: "a2_azarian"),
