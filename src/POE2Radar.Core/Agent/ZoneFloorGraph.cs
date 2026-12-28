@@ -796,7 +796,8 @@ public sealed class ZoneFloorGraphTracker
             return false;
         return metadata.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
             || metadata.Contains("BossArenaTransition", StringComparison.OrdinalIgnoreCase)
-            || metadata.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase);
+            || metadata.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase)
+            || metadata.Contains("BossTransition_Default", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsDescentLandmark(Poe2Live.Landmark lm)
