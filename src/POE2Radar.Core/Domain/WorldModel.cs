@@ -856,7 +856,8 @@ public sealed class WorldModel
                 if (isChasingMonsterHazard)
                 {
                     var isDaemonNova = !string.IsNullOrEmpty(hazard.Metadata)
-                        && hazard.Metadata.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase);
+                        && (hazard.Metadata.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
+                            || hazard.Metadata.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase));
                     var chaseRadius = MathF.Max(hazard.Radius, isDaemonNova ? 13.5f : 10.5f);
                     var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.2f);
                     var vel = velocityTracker is not null && hazard.EntityId != 0
@@ -1879,7 +1880,9 @@ public sealed class WorldModel
             {
                 // Live-verified on Lachlann (G1_7 probes 011104 & 021130): BitterGuyWifeChasingDaemon / BitterGuyWifeGhost
                 // chase the player rapidly and deal -165 HP bursts; velocity projection extends 9.5f corridor in SynthesizeActionAndVelocityHazards.
-                baseRadius = isChasingHazard ? 9.5f : 8.0f;
+                baseRadius = isChasingHazard
+                    ? (meta.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase) ? 13.5f : 9.5f)
+                    : 8.0f;
                 threatWeight = isChasingHazard ? 4.0f : 3.8f;
             }
         }
@@ -2309,7 +2312,8 @@ public sealed class WorldModel
         if (IsChasingHazardMetadata(meta))
         {
             var explicitChasingActor = meta.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
-                || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase);
+                || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase);
             if (explicitChasingActor || !e.IsTargetable || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase) && e.Reaction == 0))
             {
                 isChasingHazard = true;
@@ -2374,6 +2378,7 @@ public sealed class WorldModel
             return false;
         return meta.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase)
             || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
                 && (meta.Contains("Ghost", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Daemon", StringComparison.OrdinalIgnoreCase)));
