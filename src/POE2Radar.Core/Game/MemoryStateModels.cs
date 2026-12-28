@@ -61,11 +61,12 @@ public sealed record MemoryItemSnapshot(
 
     public bool IsPermanentQuestConsumable => IsQuestItem && Flags.HasFlag(MemoryItemFlags.Usable);
 
-    public bool IsSkillGem => Flags.HasFlag(MemoryItemFlags.SkillGem)
-        || Metadata.Contains("/Gem/", StringComparison.OrdinalIgnoreCase)
-        || Metadata.Contains("/Gems/", StringComparison.OrdinalIgnoreCase)
-        || Metadata.Contains("SkillGem", StringComparison.OrdinalIgnoreCase)
-        || Metadata.Contains("SupportGem", StringComparison.OrdinalIgnoreCase);
+    public bool IsSkillGem => !IsCurrency && !IsQuestItem
+        && (Flags.HasFlag(MemoryItemFlags.SkillGem)
+            || Metadata.Contains("/Gem/", StringComparison.OrdinalIgnoreCase)
+            || Metadata.Contains("/Gems/", StringComparison.OrdinalIgnoreCase)
+            || Metadata.Contains("SkillGem", StringComparison.OrdinalIgnoreCase)
+            || Metadata.Contains("SupportGem", StringComparison.OrdinalIgnoreCase));
 
     public bool IsUncutSkillGem => IsSkillGem
         && Metadata.Contains("Uncut", StringComparison.OrdinalIgnoreCase)
@@ -313,11 +314,34 @@ public sealed record PersistentInventorySnapshot(
 
     public IReadOnlyList<MemoryItemSnapshot> GetSellableGear()
     {
+        int maxLifeFlaskIlvl = 0;
+        int maxManaFlaskIlvl = 0;
+        for (int i = 0; i < FlaskItems.Count; i++)
+        {
+            var fl = FlaskItems[i];
+            if (fl.IsCharm) continue;
+            if (fl.IsLifeFlask) maxLifeFlaskIlvl = Math.Max(maxLifeFlaskIlvl, fl.ItemLevel);
+            if (fl.IsManaFlask) maxManaFlaskIlvl = Math.Max(maxManaFlaskIlvl, fl.ItemLevel);
+        }
+
         var list = new List<MemoryItemSnapshot>();
         for (int i = 0; i < BackpackItems.Count; i++)
         {
-            if (BackpackItems[i].IsSellableGear)
-                list.Add(BackpackItems[i]);
+            var it = BackpackItems[i];
+            if (it.IsSellableGear)
+            {
+                list.Add(it);
+                continue;
+            }
+            // Sell inferior/equal non-unique Life/Mana flasks once better ones are equipped so
+            // spare flasks do not pile up and trigger constant town runs.
+            if (it.IsFlask && !it.IsCharm && !it.IsQuestItem
+                && it.Rarity is MemoryItemRarity.Normal or MemoryItemRarity.Magic or MemoryItemRarity.Rare
+                && ((it.IsLifeFlask && maxLifeFlaskIlvl > 0 && it.ItemLevel <= maxLifeFlaskIlvl)
+                    || (it.IsManaFlask && maxManaFlaskIlvl > 0 && it.ItemLevel <= maxManaFlaskIlvl)))
+            {
+                list.Add(it);
+            }
         }
         return list;
     }

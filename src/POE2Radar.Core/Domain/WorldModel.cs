@@ -2258,6 +2258,7 @@ public sealed class WorldModel
             || meta.Contains("Anomalies/Firewall", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("BaronMinerPleb", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("GargoyleGlyph", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("ForsakenSonCenser", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("WallAnimated", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("InvisibleWall", StringComparison.OrdinalIgnoreCase)
