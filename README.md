@@ -120,6 +120,7 @@ Output: `Overlay.exe` (self-contained, no runtime needed).
 
 | Document | Scope |
 |---|---|
+| [docs/ACT1_TO_ACT2_HANDOFF.md](docs/ACT1_TO_ACT2_HANDOFF.md) | Act 1 final shipped baseline (`origin/main`), reusable memory/topology/UI-ops/combat architecture, and Act 2 campaign kickoff checklist |
 | [docs/ACT1_CAMPAIGN_LESSONS.md](docs/ACT1_CAMPAIGN_LESSONS.md) | Formal Act 1 declarative script (`00_act1_mission.js` v2.0.0), single-source catalog, read-only memory & `ZoneFloorGraph` multi-floor topology, boss lessons, release packaging, and verification checklist |
 | [docs/ACT1_BOSS_MOVES.md](docs/ACT1_BOSS_MOVES.md) | Act 1 boss move database (`act1_boss_moves.json`), forecast pipeline, and offline refresh scripts |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Project boundaries, runtime dataflow, strategy scheduler, `POE2Radar.Core/Agent`, and offline simulation/replay |
