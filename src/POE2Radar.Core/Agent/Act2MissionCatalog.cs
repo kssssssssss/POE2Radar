@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.1.3";
+    public const string FormalScriptVersion = "1.1.4";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
@@ -49,15 +49,18 @@ public static class Act2MissionCatalog
         new("G2_10_2", "TalkTo", TargetPattern: "Risu|法里登叛變者|芮蘇|莉蘇|莉苏", RequireCsv: "a2_risu_cage", Milestone: "a2_risu_freed"),
         new("G2_10_2", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|FoundryCrane_ExitPortal|MawdunQuarry|莫頓挖石場|G2_10_1|G2_town", RequireCsv: "a2_risu_freed"),
 
-        new("G2_2", "KillBoss", TargetPattern: "Balbala|巴爾巴拉|巴尔巴拉", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", Milestone: "a2_balbala", Optional: true),
+        // Balbala requires unsealing all 3 BossChainAnchor seals (符文之印) and clearing arena fog; keep it non-blocking
+        // behind main progression so optional Ascendancy trial never stalls G2_2 -> G2_3.
         new("G2_2", "EnterZone", TargetPattern: "哈拉妮關口|哈拉尼之門|哈拉尼之门|HalaniGates|Halani Gates|G2_3", LandmarkPattern: "The Halani Gates|Halani Gates"),
+        new("G2_2", "Interact", TargetPattern: "BossChainAnchor|符文之印", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", Milestone: "a2_balbala_seals", InteractAll: true, Optional: true),
+        new("G2_2", "KillBoss", TargetPattern: "Balbala|巴爾巴拉|巴尔巴拉", LandmarkPattern: "Prison of the Disgraced|Djinn Barya", RequireCsv: "a2_balbala_seals", Milestone: "a2_balbala", Optional: true),
 
         new("G2_3|G2_3a|G2_3s", "KillBoss", TargetPattern: "Jamanra|RisenKing|賈曼拉|贾曼拉|亞曼拉|亚曼拉", LandmarkPattern: "Infested Tower|boss_arena", SkipIfCsv: "a2_halani_intro", Milestone: "a2_halani_intro"),
         new("G2_3|G2_3a|G2_3s", "Interact", TargetPattern: "Horn|Asala|號角|号角|阿薩拉|阿萨拉", RequireCsv: "a2_zalmarath", SkipIfCsv: "a2_horn_blown", Milestone: "a2_horn_blown"),
         new("G2_3|G2_3a|G2_3s", "EnterZone", TargetPattern: "阿杜拉車隊|阿杜拉商隊|Traitor's Passage|叛徒之路|G2_2|G2_town"),
 
-        new("G2_4_1|G2_4", "KillBoss", TargetPattern: "Kabala|Constrictor|卡巴拉", LandmarkPattern: "Kabala|QueenKabala", Milestone: "a2_kabala", Optional: true),
         new("G2_4_1|G2_4", "EnterZone", TargetPattern: "失落之城|LostCity|Lost City|G2_4_2", LandmarkPattern: "The Lost City|Lost City"),
+        new("G2_4_1|G2_4", "KillBoss", TargetPattern: "Kabala|Constrictor|卡巴拉", LandmarkPattern: "Kabala|QueenKabala", Milestone: "a2_kabala", Optional: true),
         new("G2_4_2", "EnterZone", TargetPattern: "掩埋神殿|埋葬神龕|埋葬神龛|BuriedShrines|Buried Shrines|G2_4_3", LandmarkPattern: "Buried Shrines|StairsDown"),
         new("G2_4_3", "KillBoss", TargetPattern: "Azarian|ForsakenSon|阿扎里安", LandmarkPattern: "The Heart of Keth|The Vestibule|The Water Goddess", Milestone: "a2_azarian"),
         new("G2_4_3", "Interact", TargetPattern: "Goddess|Water|Essence|Altar|女神|水之精華|水之精华", RequireCsv: "a2_azarian", Milestone: "a2_water_essence", Optional: true),
