@@ -2355,6 +2355,17 @@ internal static class ReactiveFrameworkTests
         Assert(geonorUiMilestones.Contains("a1_geonor"),
             "CampaignProgressReconciler must recognize live UI quest '返回皆伐營地並和黑衣幽魂交談' as a1_geonor completed");
 
+        var formalAct1Js = Act1MissionCatalog.RenderDeclarativeScript();
+        var act1Syntax = ScriptEngine.ValidateSyntax(formalAct1Js);
+        Assert(act1Syntax.Ok, $"Act1MissionCatalog.RenderDeclarativeScript must produce valid JS, got: {act1Syntax.Error}");
+        Assert(formalAct1Js.Contains("追尋巨獸的蹤跡", StringComparison.Ordinal)
+            && formalAct1Js.Contains("MultiplexPortal", StringComparison.Ordinal)
+            && formalAct1Js.Contains("CanopyRitualAltar", StringComparison.Ordinal)
+            && formalAct1Js.Contains("VoodooKing", StringComparison.Ordinal)
+            && formalAct1Js.Contains("a1_geonor_loot\", optional: true", StringComparison.Ordinal)
+            && !formalAct1Js.Contains("a1_geonor_turnin", StringComparison.Ordinal),
+            "Formal Act 1 mission script must match live-verified Act 1 steps without bogus G1_15 HoodedMentor turn-in");
+
         var manorDoor = MakeEntity(
             id: 615, grid: new Vector2(500f, 500f), category: Poe2Live.EntityCategory.Object,
             metadata: "Metadata/Terrain/Gallows/Act1/1_15/Objects/ManorDoor");

@@ -10,7 +10,10 @@ public sealed record MissionStepSpec(
     string Milestone = "",
     bool Optional = false,
     bool InteractAll = false,
-    string DialogOption = "");
+    string DialogOption = "",
+    bool OneWay = false,
+    bool? ReturnToField = null,
+    int? Radius = null);
 
 public sealed record HtnWorldState(
     string AreaCode,

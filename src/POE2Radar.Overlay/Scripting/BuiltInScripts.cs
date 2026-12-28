@@ -1,72 +1,18 @@
+using POE2Radar.Core.Agent;
+
 namespace POE2Radar.Overlay.Scripting;
 
-/// <summary>
-/// Built-in starter &amp; campaign JavaScript templates seeded into <c>config/scripts/</c>.
-/// </summary>
 internal static class BuiltInScripts
 {
     public static readonly (string Name, string Code)[] All =
     [
-        ("00_act1_mission.js", Act1DeclarativeMissionScript),
+        ("00_act1_mission.js", Act1MissionCatalog.RenderDeclarativeScript()),
         ("01_campaign_auto.js", CampaignAutoScript),
         ("02_combat_farm.js", CombatFarmScript),
         ("03_self_test.js", SelfTestScript),
         ("04_verify_underlying_apis.js", VerifyUnderlyingApisScript),
         ..ActionTestScripts.All,
     ];
-
-    private const string Act1DeclarativeMissionScript = """
-// 第一章全程声明式任务脚本（魔兽兄弟风格）：导航/战斗/拾取/回城清包/记忆点/天赋/防卡弹窗/自动登录全部交由底层引擎
-const ACT1_MISSION = [
-  { zone: "G1_1", action: "KillBoss",  target: "Miller|BloatedMiller|浮肿米勒|浮腫米勒", landmark: "Miller|Boss|Arena", milestone: "a1_miller", oneWay: true },
-  { zone: "G1_1", action: "EnterZone", target: "Clearfell|Encampment|Town|G1_town|皆伐营地|皆伐營地" },
-  { zone: "G1_town", action: "Passives" },
-  { zone: "G1_town", action: "TalkTo",    target: "Una|乌娜|烏娜", milestone: "a1_talk_una" },
-  { zone: "G1_town", action: "TalkTo",    target: "Renly|伦利|倫利", milestone: "a1_talk_renly" },
-  { zone: "G1_town", action: "TalkTo",    target: "Renly|伦利|倫利", require: "a1_rust_king", milestone: "a1_renly_spikes" },
-  { zone: "G1_town", action: "TalkTo",    target: "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂", require: "a1_geonor", milestone: "a1_travel_act2" },
-  { zone: "G1_town", action: "EnterZone", target: "Clearfell|G1_2|皆伐荒野|皆伐", skipIf: "a1_geonor" },
-  { zone: "G1_2", action: "KillBoss",  target: "Beira|UrchinHagBoss|HagWitch|贝伊拉|貝伊拉|腐烂贝拉", landmark: "Beira|HagWitch|Cold Res", milestone: "a1_beira" },
-  { zone: "G1_2", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林" },
-  { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|黑衣幽魂|烏娜", landmark: "Corpse Tree", milestone: "a1_corpse_tree" },
-  { zone: "G1_4", action: "EnterZone", target: "RedVale|Red Vale|G1_5|赤谷", landmark: "The Red Vale|Red Vale|赤谷", skipIf: "a1_rust_king" },
-  { zone: "G1_4", action: "SellInTown", returnToField: false, require: "a1_rust_king", skipIf: "a1_renly_spikes" },
-  { zone: "G1_4", action: "Interact",  target: "TreeOfSoulsNailStake|NailStake", landmark: "Corpse Tree", require: "a1_renly_spikes", milestone: "a1_hooded_freed", interactAll: true },
-  { zone: "G1_4", action: "TalkTo",    target: "HoodedMentorOldForestInTree|HoodedMentor|UnaTreeSummon|Una|黑衣幽魂|兜帽人|烏娜", landmark: "Corpse Tree", require: "a1_hooded_freed", milestone: "a1_grelwood_hooded_talk" },
-  { zone: "G1_4", action: "EnterZone", target: "GrimTangle|Grim Tangle|G1_6|纏縛陰林|纏繞幽暗|缠绕幽暗|陰鬱纏繞", landmark: "The Grim Tangle|Grim Tangle|纏縛陰林|纏繞幽暗", require: "a1_hooded_freed" },
-  { zone: "G1_5", action: "KillBoss",  target: "RustKing|Rust King|锈蚀之王|鏽蝕之王", landmark: "Obelisk|Altar|Rust|Rustking", milestone: "a1_rust_king" },
-  { zone: "G1_5", action: "SellInTown", returnToField: false, require: "a1_rust_king", skipIf: "a1_renly_spikes" },
-  { zone: "G1_5", action: "EnterZone", target: "Grelwood|OldForest|G1_4|葛瑞尔林|葛瑞爾林", landmark: "The Grelwood|Grelwood|葛瑞爾林" },
-  { zone: "G1_6", action: "EnterZone", target: "Cemetery|Graveyard|G1_7|永恆墓園|永恒墓园|不朽帝國之墓", landmark: "Cemetery of the Eternals|Cemetery|永恆墓園|不朽帝國之墓" },
-  { zone: "G1_7", action: "EnterZone", target: "Mausoleum|G1_8|執政官陵墓|执政官陵墓|政務官陵墓|陵墓", landmark: "Mausoleum of the Praetor|Mausoleum", skipIf: "a1_draven" },
-  { zone: "G1_7", action: "EnterZone", target: "Tomb|G1_9|妃子之墓|配偶的墓室", landmark: "Tomb of the Consort|Tomb", skipIf: "a1_asinia" },
-  { zone: "G1_7", action: "Interact",  target: "Memorial|Gate|Lachlann|BitterGuy|紀念門|纪念门|大門|大门", landmark: "Arena / Hunting Grounds|GraveyardArena|Arena", require: "a1_draven,a1_asinia", milestone: "a1_memorial_gate" },
-  { zone: "G1_7", action: "KillBoss",  target: "Lachlann|BitterGuy|拉克蘭|拉克兰", landmark: "Arena / Hunting Grounds|GraveyardArena|Arena", require: "a1_draven,a1_asinia", milestone: "a1_lachlann" },
-  { zone: "G1_7", action: "EnterZone", target: "HuntingGrounds|Hunting Grounds|G1_11|獵場|狩獵場|狩猎场", landmark: "Arena / Hunting Grounds|Hunting Grounds", require: "a1_lachlann" },
-  { zone: "G1_8", action: "KillBoss",  target: "Draven|Praetor|HusbandMonster|德雷文|執政官|执政官|政務官", landmark: "MausoleumBoss|Arena|Draven", milestone: "a1_draven" },
-  { zone: "G1_8", action: "Interact",  target: "Memorial|Key|Tomb|Quest|紀念|纪念|鑰匙|钥匙", milestone: "a1_draven_key", optional: true },
-  { zone: "G1_8", action: "EnterZone", target: "Cemetery|Graveyard|G1_7|永恆墓園|永恒墓园|不朽帝國之墓", landmark: "Cemetery of the Eternals|Cemetery" },
-  { zone: "G1_9", action: "KillBoss",  target: "Asinia|Consort|WifeMonster|阿西尼亞|阿西尼亚", landmark: "Asinia|TombBoss|Arena", milestone: "a1_asinia" },
-  { zone: "G1_9", action: "Interact",  target: "Memorial|Key|Consort|Quest|紀念|纪念|鑰匙|钥匙", milestone: "a1_asinia_key", optional: true },
-  { zone: "G1_9", action: "EnterZone", target: "Cemetery|Graveyard|G1_7|永恆墓園|永恒墓园|不朽帝國之墓", landmark: "Cemetery of the Eternals|Cemetery|Entrance" },
-  { zone: "G1_10", action: "KillBoss",  target: "Lachlann|BitterGuy|拉克蘭|拉克兰", milestone: "a1_lachlann" },
-  { zone: "G1_10", action: "EnterZone", target: "HuntingGrounds|Hunting Grounds|G1_11|Cemetery|G1_7|獵場|狩獵場|狩猎场" },
-  { zone: "G1_11", action: "EnterZone", target: "OghamFarmlands|Farmlands|Bramble|G1_13|奧格姆農田|奥格姆农田|奧格姆農地", landmark: "Ogham Farmlands|Farmlands" },
-  { zone: "G1_12", action: "KillBoss",  target: "KingInTheMists|King in the Mists|MistKing|迷霧之王|迷雾之王", landmark: "The King in the Mists|CanopyArena", milestone: "a1_king_in_mists", optional: true },
-  { zone: "G1_12", action: "EnterZone", target: "HuntingGrounds|Hunting Grounds|G1_11|獵場|狩獵場|狩猎场", landmark: "Hunting Grounds" },
-  { zone: "G1_13_1|G1_13", action: "EnterZone", target: "OghamVillage|Ogham Village|RoadVillage|G1_13_2|奧格姆村|奥格姆村", landmark: "Ogham Village" },
-  { zone: "G1_13_2", action: "KillBoss",  target: "Executioner|劊子手|刽子手", landmark: "Executioner's Block|VillageArena", milestone: "a1_executioner" },
-  { zone: "G1_13_2", action: "Interact",  target: "TortureDevice|ExecutionerFemaleNPC|Leitis|Cage|蕾提絲|蕾提丝|囚犯", landmark: "Executioner's Block", milestone: "a1_leitis_freed", optional: true },
-  { zone: "G1_13_2", action: "EnterZone", target: "ManorRamparts|Ramparts|G1_14|宅第壁壘|莊園城牆|庄园城墙", landmark: "The Manor Ramparts|Ramparts|Executioner's Block" },
-  { zone: "G1_14", action: "EnterZone", target: "OghamManor|Oghams Manor|Manor|GrandEntrance|G1_15|奧格姆莊園|奥格姆庄园|奧格姆宅第", landmark: "Oghams Manor|Ogham Manor" },
-  { zone: "G1_15", action: "KillBoss",   target: "Geonor|IronCount|PutridWolf|BaronBossHumanForm|BaronBossCorruptedWolfForm|WolfBoss|CountGeonor|ManorBoss|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", landmark: "Throne of the Wolf|ArenaTop", milestone: "a1_geonor" },
-  { zone: "G1_15", action: "LootNearby", require: "a1_geonor", milestone: "a1_geonor_loot", radius: 95 },
-  { zone: "G1_15", action: "EnterZone",  target: "MultiplexPortal|Portal|Clearfell|G1_town|皆伐營地", require: "a1_geonor", skipIf: "a1_travel_act2" },
-  { zone: "G1_15", action: "SellInTown", returnToField: false, require: "a1_geonor", skipIf: "a1_travel_act2" },
-];
-EnsureLoggedIn(150000);
-RunMission(ACT1_MISSION, { autoPassivesInTown: true });
-""";
 
     private const string CampaignAutoScript = """
 // 自动过剧情主流程模板：按当前区域表推进任务目标、清理路径怪物并交互传送门/NPC
