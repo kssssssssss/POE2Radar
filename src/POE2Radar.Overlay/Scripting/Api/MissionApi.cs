@@ -1353,7 +1353,7 @@ public sealed class MissionApi
             _usedInZoneTransitions.Clear();
             _usedInZoneLandingZones.Clear();
         }
-        for (int floorHop = 0; floorHop < 3; floorHop++)
+        for (int floorHop = 0; floorHop < 8; floorHop++)
         {
             var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -1365,7 +1365,7 @@ public sealed class MissionApi
                 ["timeoutMs"] = timeoutMs,
                 ["autoLoot"] = autoLoot,
                 ["autoInteractPoi"] = autoInteractPoi,
-                ["allowUnnamedFloorStairs"] = floorHop < 2,
+                ["allowUnnamedFloorStairs"] = floorHop < 7,
             };
             if (floorHop == 0 && !string.IsNullOrWhiteSpace(landmarkOverride))
                 navOpts["landmark"] = landmarkOverride;
@@ -1410,7 +1410,7 @@ public sealed class MissionApi
 
                     // Act 2 multi-floor zones (e.g. G2_4_1 KethEntrance_01 "樓梯") place an unnamed in-zone
                     // AreaTransition_Animate (no "@dest" suffix) at the arrived landmark leading to the lower floor.
-                    if (!_ctx.DryRun && floorHop < 2)
+                    if (!_ctx.DryRun && floorHop < 7)
                     {
                         var preHopSnap = _ctx.Snap();
                         var preHopGrid = preHopSnap.PlayerGrid;
@@ -1424,7 +1424,7 @@ public sealed class MissionApi
                         if (unnamedStair is not null)
                         {
                             _usedInZoneTransitions.Add(unnamedStair.id);
-                            _ctx.Log($"[MISSION][ENTER-ZONE] 发现无后缀跨层出口 {unnamedStair.metadata} (#{unnamedStair.id}, d={unnamedStair.dist:F1})，尝试下层推进 ({floorHop + 1}/2)");
+                            _ctx.Log($"[MISSION][ENTER-ZONE] 发现无后缀跨层出口 {unnamedStair.metadata} (#{unnamedStair.id}, d={unnamedStair.dist:F1})，尝试下层推进 ({floorHop + 1}/7)");
                             _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                             {
                                 ["id"] = (int)unnamedStair.id,
