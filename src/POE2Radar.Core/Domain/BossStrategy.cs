@@ -181,9 +181,9 @@ public static class BossStrategyRegistry
 
         new("a2_azarian", "Azarian, the Forsaken Son", "被遗弃之子·阿扎里安", 2,
             ["Azarian", "ForsakenSon", "阿扎里安", "被遺棄之子"],
-            PreferredMinRange: 22f, PreferredMaxRange: 38f, KiteHpPct: 68f, HazardMarginBonus: 7.5f,
-            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 800, PrimaryElement: "Fire",
-            TacticalNoteZh: "四座香炉围成 100x100 方形火圈场地（ForsakenSonCenser 为不可攻击物件）：严禁贴近四角/东墙直线退行至 45-54 格（会被火浪/榴弹 340+ 秒杀），保持 22-38 格高频 800ms 切向绕圈，躲避 FireGrenade 与地面火浪。",
+            PreferredMinRange: 20f, PreferredMaxRange: 36f, KiteHpPct: 68f, HazardMarginBonus: 7.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 750, PrimaryElement: "Fire",
+            TacticalNoteZh: "四座香炉围成 100x100 方形火圈场地（ForsakenSonCenser 为不可攻击物件）：严禁贴近四角/东墙直线退行至 45-54 格（会被火浪/榴弹 340+ 秒杀），保持 20-36 格高频 750ms 切向绕圈，躲避 FireGrenade 与地面火浪。",
             GearTipZh: "建议火焰抗性 >= 50%（红玉戒指/火抗腰带）、最大生命 400+，并优先避开 Boss 正南/正北直线。"),
 
         new("a2_halani_jamanra", "Jamanra, the Risen King", "复活之王·贾曼拉（哈拉尼关口）", 2,
