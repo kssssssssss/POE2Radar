@@ -178,6 +178,7 @@ public sealed class LootApi
             // so the bot never spams ground equipment clicks instead of TPing to town to sell.
             var fullNow = !ignoreFullBag && isInventoryFull();
             var lowSpace = !ignoreFullBag && s.PersistentInventory is { HasData: true } lpInv && lpInv.OccupiedBagCells >= 48;
+            var mediumSpace = !ignoreFullBag && s.PersistentInventory is { HasData: true } mpInv && mpInv.OccupiedBagCells >= 38;
             var filter = fullNow
                 ? baseFilter with { Currency = false, Gems = false, Equipment = false, Flasks = false }
                 : baseFilter;
@@ -185,7 +186,8 @@ public sealed class LootApi
             var candidates = CollectLootCandidates(maxDist, filter, onlyPickupable: true);
             var target = candidates.FirstOrDefault(c =>
                 !IsBlacklisted(c)
-                && !(lowSpace && c.Classified.Kind is LootKind.Equipment or LootKind.Other && c.Classified.Priority < 80));
+                && !(lowSpace && c.Classified.Kind is LootKind.Equipment or LootKind.Other && c.Classified.Priority < 80)
+                && !(mediumSpace && c.Classified.Kind is LootKind.Equipment or LootKind.Other && c.Classified.Priority < 75));
             if (target is null)
                 break;
 

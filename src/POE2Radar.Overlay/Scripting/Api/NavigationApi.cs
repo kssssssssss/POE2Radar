@@ -632,7 +632,18 @@ public sealed class NavApi
         int deadEndHits = 0;
         int steps = 0;
         int entityClearLoops = 0;
+        var moveKeyOpt = ScriptHostContext.OptString(opts, "moveKey", "LMB");
+        var useHoldDrag = !_ctx.DryRun && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
+        var holdingLmb = false;
+        void ReleaseHeldLmb()
+        {
+            if (!holdingLmb) return;
+            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            holdingLmb = false;
+        }
 
+        try
+        {
         while (_ctx.Clock.UtcNow <= deadline)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -642,6 +653,7 @@ public sealed class NavApi
 
             if (_player.isDead() || _ui.isResurrectOpen())
             {
+                ReleaseHeldLmb();
                 if (autoResurrect)
                 {
                     _ctx.Log("[NAV] 检测到角色死亡，尝试点击重生");
@@ -652,6 +664,7 @@ public sealed class NavApi
 
             if (dodgeHazards && _world.inHazard())
             {
+                ReleaseHeldLmb();
                 _dodgeHazard();
                 _ctx.Sleep(120);
                 continue;
@@ -659,6 +672,7 @@ public sealed class NavApi
 
             if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscUtc).TotalMilliseconds >= 600.0)
             {
+                ReleaseHeldLmb();
                 lastDialogEscUtc = _ctx.Clock.UtcNow;
                 _ctx.Log("[NAV][ENTITY] 接近目标途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
                 _input.tap("ESCAPE", 45);
@@ -731,7 +745,10 @@ public sealed class NavApi
                     MarkDynamicObstacleAhead(s, target.x, target.y, radius: 2);
                     _ctx.Runtime.RequestTerrainRefresh();
                     if (circleRecoveries >= 2)
+                    {
+                        ReleaseHeldLmb();
                         PerformCornerUnstuck(s, target.x, target.y, circleRecoveries);
+                    }
                     InvalidateCache();
                     netAnchorPos = _ctx.Snap().PlayerGrid;
                     netAnchorUtc = _ctx.Clock.UtcNow;
@@ -767,6 +784,7 @@ public sealed class NavApi
                     return new { arrived = false, reason = "stuck", entity = target };
                 }
                 _ctx.Log($"[NAV][ENTITY] 接近 {target.shortName} 墙角卡位 (#{stuckRecoveries}/{maxStuckRecoveries})，标记动态障碍并脱困");
+                ReleaseHeldLmb();
                 MarkDynamicObstacleAhead(s, target.x, target.y);
                 PerformCornerUnstuck(s, target.x, target.y, stuckRecoveries);
                 InvalidateCache();
@@ -779,6 +797,7 @@ public sealed class NavApi
             {
                 if (_world.findMonsters(combatRadius).Length > 0)
                 {
+                    ReleaseHeldLmb();
                     var encOpts = opts is not null
                         ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -799,9 +818,10 @@ public sealed class NavApi
                 }
             }
 
-            var stepRes = stepToward(target.x, target.y, opts);
+            var stepRes = StepTowardCore(target.x, target.y, opts, useHoldDrag, ref holdingLmb);
             if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
             {
+                ReleaseHeldLmb();
                 if (_ctx.DryRun || ++stuckRecoveries > maxStuckRecoveries)
                 {
                     clearHighlight();
@@ -816,7 +836,12 @@ public sealed class NavApi
             if (_ctx.DryRun && steps >= 2)
                 return new { arrived = false, reason = "dry_run_preview", entity = target };
 
-            _ctx.Sleep(stepDelayMs);
+            _ctx.Sleep(holdingLmb ? Math.Min(stepDelayMs, 95) : stepDelayMs);
+        }
+        }
+        finally
+        {
+            ReleaseHeldLmb();
         }
 
         return new { arrived = false, reason = "timeout", entity = _world.findNearest(patternOrFilter) };
@@ -1833,6 +1858,10 @@ public sealed class NavApi
                     var cx = (int)MathF.Round(px + dir.X * dist);
                     var cy = (int)MathF.Round(py + dir.Y * dist);
                     if ((uint)cx >= (uint)t.Width || (uint)cy >= (uint)t.Height) continue;
+                    // Avoid kicking the character into G2_town's false-walkable side wagon (378..415, 320..360)
+                    if (string.Equals(s.AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase)
+                        && cx >= 378 && cx <= 415 && cy >= 320 && cy <= 360)
+                        continue;
                     var idx = cy * t.Width + cx;
                     var walkVal = t.Walkable[idx];
                     if (walkVal == 0) continue;
