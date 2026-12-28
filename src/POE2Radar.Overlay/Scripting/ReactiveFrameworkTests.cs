@@ -2791,6 +2791,30 @@ internal static class ReactiveFrameworkTests
             hairpinTerrain, hairpinPts, 0, new System.Numerics.Vector2(10, 20), new System.Numerics.Vector2(10, 20), 22f, out _);
         Assert(cornerPick.X == 22 && cornerPick.Y == 20,
             $"SelectPurePursuitLookahead must stop at sharp hairpin corner (22,20) instead of cutting across chasm, got ({cornerPick.X},{cornerPick.Y})");
+
+        // 2c) Narrow elevated bridge: coarse A* lifting must center along the bridge instead of hugging the -X railing,
+        // and PurePursuit must cap lookahead <= 14 cells on narrow bridges to avoid railing-piercing clicks.
+        var nbW = 400;
+        var nbH = 400;
+        var nbWalk = new byte[nbW * nbH];
+        for (int y = 40; y <= 360; y++)
+            for (int x = 100; x <= 105; x++)
+                nbWalk[y * nbW + x] = (byte)(x is 100 or 105 ? 1 : 2);
+        var nbClearance = POE2Radar.Core.Pathfinding.AStarPathfinder.ComputeWallClearanceCost(nbWalk, nbW, nbH);
+        var nbRes = POE2Radar.Core.Pathfinding.AStarPathfinder.FindGlobalPath(nbWalk, nbW, nbH, 102, 340, 102, 60, nbClearance, dangerWeight: 1.5f);
+        Assert(nbRes is { ReachedGoal: true, Path.Points.Count: > 5 },
+            "FindGlobalPath must cross the 6-cell vertical bridge");
+        var midPts = nbRes!.Value.Path.Points.Where(p => p.Y >= 100 && p.Y <= 240).ToList();
+        var avgBridgeX = midPts.Average(p => (float)p.X);
+        Assert(avgBridgeX >= 101.4f && avgBridgeX <= 103.6f,
+            $"FindGlobalPath must center lifted bridge waypoints instead of hugging x=100 edge, got avgX={avgBridgeX:F2}");
+        var nbTerrain = new Poe2Live.TerrainData(nbWalk, nbW, nbH, Revision: 1);
+        var nbPts = new List<(int X, int Y)> { (102, 200), (102, 160) };
+        var nbPick = NavApi.SelectPurePursuitLookahead(
+            nbTerrain, nbPts, 0, new System.Numerics.Vector2(102, 200), new System.Numerics.Vector2(102, 200), 22f, out var nbVis);
+        var nbDist = (new System.Numerics.Vector2(nbPick.X, nbPick.Y) - new System.Numerics.Vector2(102, 200)).Length();
+        Assert(nbVis && nbDist <= 14.5f && nbWalk[nbPick.Y * nbW + nbPick.X] >= 2,
+            $"SelectPurePursuitLookahead on narrow bridge must stay <= 14.5 cells on center clearance>=2, got ({nbPick.X},{nbPick.Y}) d={nbDist:F1} vis={nbVis}");
         Assert(a2Wm.FindActTab(1)?.Label == "第 2 章",
             "WorldMapSnapshot.FindActTab must locate Act 2 tab metadata");
 

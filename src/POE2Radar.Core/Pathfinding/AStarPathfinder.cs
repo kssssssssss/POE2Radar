@@ -109,6 +109,9 @@ public static class AStarPathfinder
                     byte minDanger = byte.MaxValue;
                     var bx = x0;
                     var by = y0;
+                    var walkSumX = 0;
+                    var walkSumY = 0;
+                    var walkCnt = 0;
 
                     for (var y = y0; y < y1; y++)
                     {
@@ -117,6 +120,9 @@ public static class AStarPathfinder
                         {
                             var v = walkable[row + x];
                             if (v == 0) continue;
+                            walkSumX += x;
+                            walkSumY += y;
+                            walkCnt++;
                             var d = hasDanger ? dangerCost![row + x] : (byte)0;
                             // Prefer higher native clearance nibble, breaking ties by lower danger cost
                             if (v > bestVal || (v == bestVal && d < minDanger))
@@ -125,6 +131,34 @@ public static class AStarPathfinder
                                 minDanger = d;
                                 bx = x;
                                 by = y;
+                            }
+                        }
+                    }
+
+                    // Tie-break equal-quality cells toward the walkable centroid of the coarse block
+                    // instead of the first (top-left/-X/-Y) cell, which hugs bridge railings and catwalk edges.
+                    if (walkCnt > 1)
+                    {
+                        var meanX = walkSumX / (float)walkCnt;
+                        var meanY = walkSumY / (float)walkCnt;
+                        var bestDistSq = float.MaxValue;
+                        for (var y = y0; y < y1; y++)
+                        {
+                            var row = y * width;
+                            for (var x = x0; x < x1; x++)
+                            {
+                                if (walkable[row + x] != bestVal) continue;
+                                var d = hasDanger ? dangerCost![row + x] : (byte)0;
+                                if (d != minDanger) continue;
+                                var dx = x - meanX;
+                                var dy = y - meanY;
+                                var distSq = dx * dx + dy * dy;
+                                if (distSq < bestDistSq)
+                                {
+                                    bestDistSq = distSq;
+                                    bx = x;
+                                    by = y;
+                                }
                             }
                         }
                     }
@@ -656,9 +690,10 @@ public static class AStarPathfinder
             {
                 cost[i] = walkable[i] switch
                 {
-                    1 => 14,
-                    2 => 6,
-                    3 => 2,
+                    1 => 18,
+                    2 => 8,
+                    3 => 3,
+                    4 => 1,
                     _ => 0,
                 };
             }

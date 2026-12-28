@@ -70,7 +70,32 @@ public sealed class MissionApi
     private readonly HashSet<uint> _usedInZoneTransitions = new();
     private readonly List<System.Numerics.Vector2> _usedInZoneLandingZones = new();
     private uint _usedInZoneTransAreaHash;
-    private readonly HashSet<(string SupportName, int RowIndex)> _rejectedSupportRowPairs = new();
+    private static readonly object _sharedRejectedSupportLock = new();
+    private static readonly Dictionary<string, HashSet<(string SupportName, int RowIndex)>> _sharedRejectedSupportByChar = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<(string SupportName, int RowIndex)> GetRejectedSupportRowPairs(ScriptGameSnapshot? snap = null)
+    {
+        var s = snap ?? _ctx.Snap();
+        var key = $"{s.PlayerName}|lv={s.PlayerLevel}";
+        lock (_sharedRejectedSupportLock)
+        {
+            if (!_sharedRejectedSupportByChar.TryGetValue(key, out var set))
+            {
+                set = new HashSet<(string SupportName, int RowIndex)>();
+                _sharedRejectedSupportByChar[key] = set;
+            }
+            return set;
+        }
+    }
+    private void ClearRejectedSupportRowPairs(ScriptGameSnapshot? snap = null)
+    {
+        var s = snap ?? _ctx.Snap();
+        var prefix = $"{s.PlayerName}|";
+        lock (_sharedRejectedSupportLock)
+        {
+            foreach (var k in _sharedRejectedSupportByChar.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+                _sharedRejectedSupportByChar.Remove(k);
+        }
+    }
     private readonly Dictionary<(uint AreaHash, string DestAreaCode), DateTime> _waypointTeleportCooldowns = new();
     private readonly Dictionary<(uint AreaHash, string BossPattern), (System.Numerics.Vector2 Grid, string Name, DateTime SeenUtc)> _lastKnownBossByArea = new();
     private DateTime _lastEnRouteLootUtc = DateTime.MinValue;
@@ -1269,7 +1294,18 @@ public sealed class MissionApi
             navOpts["landmark"] = landmarkOverride;
         var navRes = navTo(transitionPattern, navOpts);
         if (!_ctx.DryRun && _ctx.Snap().AreaHash != startHash)
+        {
+            var curArea = _game.areaCode() ?? "";
+            var landedInTown = curArea.Contains("town", StringComparison.OrdinalIgnoreCase);
+            var targetIsTown = transitionPattern.Contains("town", StringComparison.OrdinalIgnoreCase)
+                || transitionPattern.Contains("營地", StringComparison.Ordinal)
+                || transitionPattern.Contains("營區", StringComparison.Ordinal)
+                || transitionPattern.Contains("車隊", StringComparison.Ordinal)
+                || transitionPattern.Contains("车队", StringComparison.Ordinal);
+            if (landedInTown && !targetIsTown)
+                return new { ok = false, zoneChanged = true, reason = "redirected_to_town" };
             return new { ok = true, zoneChanged = true, reason = "zone_changed" };
+        }
         if (!ReadBoolProp(navRes, "ok"))
         {
             var available = _world.findTransitions();
@@ -4592,9 +4628,10 @@ public sealed class MissionApi
             // CRITICAL: when G is closed, curSkillsPanel.EmptySkillGemSlots may be empty (0) until G is opened!
             // Never short-circuit when bagGems contains any Cut Skill/Spirit/Support gem — open G first, then plan!
             var hasCutBagGem = bagGems.Any(b => b.Parsed.IsCutGem);
-            var curSkillsPanel = _ctx.Snap().ProgressionUi?.SkillsPanel;
+            var curSnapForSup = _ctx.Snap();
+            var curSkillsPanel = curSnapForSup.ProgressionUi?.SkillsPanel;
             var equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
-            var supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, bagGems, _rejectedSupportRowPairs);
+            var supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, bagGems, GetRejectedSupportRowPairs(curSnapForSup));
 
             if (!hasCutBagGem && equipPlan.Count == 0 && supportPlan.Count == 0)
                 return;
@@ -4725,7 +4762,8 @@ public sealed class MissionApi
             var remainingGems = bagByIdx.Values.ToList();
             openSnap = _ctx.Snap();
             curSkillsPanel = openSnap.ProgressionUi?.SkillsPanel;
-            supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, remainingGems, _rejectedSupportRowPairs);
+            var rejectedSupports = GetRejectedSupportRowPairs(openSnap);
+            supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, remainingGems, rejectedSupports);
 
             foreach (var spStep in supportPlan)
             {
@@ -4746,12 +4784,13 @@ public sealed class MissionApi
                     foreach (var cand in targets)
                     {
                         _ctx.CancellationToken.ThrowIfCancellationRequested();
-                        if (_rejectedSupportRowPairs.Contains((normSupName, cand.RowIndex)))
+                        if (rejectedSupports.Contains((normSupName, cand.RowIndex)))
                             continue;
                         var res = _ctx.CreateUiOps().SocketSupportGemFromBag(spCol, spRow, cand.RowIndex.ToString(), keepPanelsOpen: true);
                         if (res.Ok)
                         {
                             supportsSocketed++;
+                            ClearRejectedSupportRowPairs(openSnap);
                             bagByIdx.Remove(spStep.BagIndex);
                             _ctx.Log($"[MISSION][SUPPORT] 已嵌入辅助宝石 \"{spStep.SupportName}\" -> \"{cand.SkillTitle}\" ({res.ElapsedMs}ms)");
                             break;
@@ -4759,7 +4798,7 @@ public sealed class MissionApi
                         if (string.Equals(res.Code, "support_rejected_returned", StringComparison.OrdinalIgnoreCase)
                             || string.Equals(res.Code, "support_incompatible", StringComparison.OrdinalIgnoreCase))
                         {
-                            _rejectedSupportRowPairs.Add((normSupName, cand.RowIndex));
+                            rejectedSupports.Add((normSupName, cand.RowIndex));
                             _ctx.Log($"[MISSION][SUPPORT] 嵌入跳过: \"{spStep.SupportName}\" -> \"{cand.SkillTitle}\" code={res.Code}，尝试下一兼容技能");
                             continue;
                         }

@@ -233,10 +233,10 @@ public sealed class NavApi
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var lastProgressAt = _ctx.Clock.UtcNow;
         var lastEnRouteTickAt = DateTime.MinValue;
+        var lastDialogEscAt = DateTime.MinValue;
         var lastPos = startSnap.PlayerGrid;
         var netAnchorPos = startSnap.PlayerGrid;
         var netAnchorAt = _ctx.Clock.UtcNow;
-        var netAnchorRemArc = ComputeRemainingArcLength(startSnap.PlayerGrid);
         int circleRecoveries = 0;
         int steps = 0;
         int stuckRecoveries = 0;
@@ -254,6 +254,8 @@ public sealed class NavApi
             if (planned is { Count: > 1 })
                 _ctx.Runtime.SetScriptPathHighlight(BuildRemainingRouteForOverlay(startSnap.PlayerGrid, planned, initIdx), label);
         }
+        var netAnchorRemArc = ComputeRemainingArcLength(startSnap.PlayerGrid);
+        var bestRemArc = netAnchorRemArc;
 
         while (_ctx.Clock.UtcNow <= deadline)
         {
@@ -276,6 +278,15 @@ public sealed class NavApi
             {
                 clearHighlight();
                 return new { arrived = false, reason = "target_spotted", dist = Math.Round((new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length(), 1), steps };
+            }
+
+            if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscAt).TotalMilliseconds >= 600.0)
+            {
+                lastDialogEscAt = _ctx.Clock.UtcNow;
+                _ctx.Log("[NAV] 移动途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
+                _input.tap("ESCAPE", 45);
+                _ctx.Sleep(180);
+                continue;
             }
 
             if (dodgeHazards && _world.inHazard())
@@ -379,16 +390,28 @@ public sealed class NavApi
                 var arcGain = (float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
                     ? (netAnchorRemArc - curRemArc)
                     : 0f;
-                if (arcGain >= 22f)
+                var newBestGain = (float.IsFinite(bestRemArc) && float.IsFinite(curRemArc))
+                    ? (bestRemArc - curRemArc)
+                    : 0f;
+                if (newBestGain >= 20f)
                 {
+                    bestRemArc = curRemArc;
                     netAnchorPos = s.PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
                     netAnchorRemArc = curRemArc;
                     circleRecoveries = 0;
                 }
+                else if (arcGain >= 22f)
+                {
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = curRemArc;
+                }
                 else if (!float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
                 {
                     netAnchorRemArc = curRemArc;
+                    if (!float.IsFinite(bestRemArc))
+                        bestRemArc = curRemArc;
                 }
                 else if (netDisp >= 34f)
                 {
@@ -420,7 +443,8 @@ public sealed class NavApi
                     }
                     MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
                     _ctx.Runtime.RequestTerrainRefresh();
-                    PerformCornerUnstuck(s, destX, destY, circleRecoveries + 1);
+                    if (circleRecoveries >= 2)
+                        PerformCornerUnstuck(s, destX, destY, circleRecoveries);
                     InvalidateCache();
                     netAnchorPos = _ctx.Snap().PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
@@ -521,6 +545,7 @@ public sealed class NavApi
         var startHash = _ctx.Snap().AreaHash;
         var lastProgressPos = _ctx.Snap().PlayerGrid;
         var lastProgressUtc = _ctx.Clock.UtcNow;
+        var lastDialogEscUtc = DateTime.MinValue;
         var netAnchorPos = lastProgressPos;
         var netAnchorUtc = lastProgressUtc;
         int stuckRecoveries = 0;
@@ -551,6 +576,15 @@ public sealed class NavApi
             {
                 _dodgeHazard();
                 _ctx.Sleep(120);
+                continue;
+            }
+
+            if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscUtc).TotalMilliseconds >= 600.0)
+            {
+                lastDialogEscUtc = _ctx.Clock.UtcNow;
+                _ctx.Log("[NAV][ENTITY] 接近目标途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
+                _input.tap("ESCAPE", 45);
+                _ctx.Sleep(180);
                 continue;
             }
 
@@ -919,15 +953,15 @@ public sealed class NavApi
         var arriveDist = ScriptHostContext.OptDouble(opts, "arriveDist", isTownPortal ? 22 : 16);
         var zoneWaitMs = ScriptHostContext.OptInt(opts, "zoneChangeWaitMs", isTownPortal ? 2000 : 3000);
         var moveTimeoutMs = ScriptHostContext.OptInt(opts, "moveTimeoutMs",
-            isTownPortal ? Math.Min(8000, ScriptHostContext.OptInt(opts, "timeoutMs", 8000))
+            isTownPortal ? Math.Max(18_000, ScriptHostContext.OptInt(opts, "timeoutMs", 18_000))
                          : ScriptHostContext.OptInt(opts, "timeoutMs", 45000));
 
         var moveOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["arriveDist"] = arriveDist,
             ["timeoutMs"] = moveTimeoutMs,
-            ["stuckTimeoutMs"] = isTownPortal ? 1800 : 2200,
-            ["maxStuckRecoveries"] = isTownPortal ? 1 : 2,
+            ["stuckTimeoutMs"] = isTownPortal ? 2200 : 2200,
+            ["maxStuckRecoveries"] = isTownPortal ? 2 : 2,
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 0),
             ["moveKey"] = ScriptHostContext.OptString(opts, "moveKey", "LMB"),
         };
@@ -954,7 +988,7 @@ public sealed class NavApi
         var entity = _world.findNearest(patternOrFilter);
         if (entity == null)
             return new { ok = false, reason = isTownPortal ? "portal_collapsed_or_expired" : "not_found", zoneChanged = false, portalUnavailable = isTownPortal, entity = (ScriptEntity?)null };
-        if (!_ctx.DryRun && !isTownPortal && entity.dist > Math.Max(arriveDist + 14.0, 28.0))
+        if (!_ctx.DryRun && entity.dist > Math.Max(arriveDist + 14.0, isTownPortal ? 34.0 : 28.0))
             return new { ok = false, reason = "too_far_after_approach", zoneChanged = false, portalUnavailable = false, entity };
 
         var beforeHash = _ctx.Snap().AreaHash;
@@ -1522,7 +1556,30 @@ public sealed class NavApi
 
         // Curvature regulation: never cut straight across a sharp corner/hairpin (> ~50 deg),
         // because on elevated bridges/catwalks that projects the click into the chasm/railing inside the turn.
+        // On narrow bridges/catwalks (7x7 walk ratio < 55% or player on low-clearance cell), cap lookahead to <= 14
+        // cells so clicks never pierce railings onto an underlying/return walkway.
         var desiredLookahead = Math.Clamp(stepGrid, 14f, 28f);
+        var onNarrowBridge = t.Walkable[py * t.Width + px] <= 2;
+        if (!onNarrowBridge)
+        {
+            int pTot = 0, pWalk = 0;
+            for (int dy = -3; dy <= 3; dy++)
+            {
+                var ny = py + dy;
+                if ((uint)ny >= (uint)t.Height) continue;
+                var row = ny * t.Width;
+                for (int dx = -3; dx <= 3; dx++)
+                {
+                    var nx = px + dx;
+                    if ((uint)nx >= (uint)t.Width) continue;
+                    pTot++;
+                    if (t.Walkable[row + nx] != 0) pWalk++;
+                }
+            }
+            onNarrowBridge = pTot > 0 && pWalk / (float)pTot < 0.55f;
+        }
+        if (onNarrowBridge)
+            desiredLookahead = Math.Min(desiredLookahead, 14f);
         var hasSharpCornerStop = false;
         var cornerStopIdx = points.Count - 1;
         var accumForCorner = 0f;
@@ -1573,6 +1630,12 @@ public sealed class NavApi
                 var frac = s / (float)subSteps;
                 var pt = curPos + seg * frac;
                 var stepArc = accumArc + segLen * frac;
+                if (stepArc > desiredLookahead && accumArc < desiredLookahead)
+                {
+                    frac = (desiredLookahead - accumArc) / segLen;
+                    pt = curPos + seg * frac;
+                    stepArc = desiredLookahead;
+                }
                 var gx = Math.Clamp((int)MathF.Round(pt.X), 0, t.Width - 1);
                 var gy = Math.Clamp((int)MathF.Round(pt.Y), 0, t.Height - 1);
                 if (t.Walkable[gy * t.Width + gx] == 0)
@@ -1591,10 +1654,22 @@ public sealed class NavApi
         }
 
         // 1) Prefer farthest candidate with 1-cell clearance LOS (regulated pure pursuit carrot)
+        var maxAcceptDist = onNarrowBridge ? desiredLookahead + 1.5f : desiredLookahead + 6f;
         for (int i = candidates.Count - 1; i >= 0; i--)
         {
             var c = candidates[i];
-            if (c.Dist > stepGrid + 6f) continue;
+            if (c.Dist > maxAcceptDist) continue;
+            if (t.Walkable[c.Y * t.Width + c.X] < 2) continue;
+            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
+            {
+                hadVisibleLookahead = true;
+                return (c.X, c.Y);
+            }
+        }
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            var c = candidates[i];
+            if (c.Dist > maxAcceptDist) continue;
             if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
             {
                 hadVisibleLookahead = true;
@@ -1606,7 +1681,18 @@ public sealed class NavApi
         for (int i = candidates.Count - 1; i >= 0; i--)
         {
             var c = candidates[i];
-            if (c.Dist > stepGrid + 6f) continue;
+            if (c.Dist > maxAcceptDist) continue;
+            if (t.Walkable[c.Y * t.Width + c.X] < 2) continue;
+            if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
+            {
+                hadVisibleLookahead = true;
+                return (c.X, c.Y);
+            }
+        }
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            var c = candidates[i];
+            if (c.Dist > maxAcceptDist) continue;
             if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
             {
                 hadVisibleLookahead = true;
