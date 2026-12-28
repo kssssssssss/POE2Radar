@@ -2123,7 +2123,7 @@ public sealed class MissionApi
         if (!ReadBoolProp(ir, "ok"))
             return false;
 
-        var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(1500);
+        var waitDlg = _ctx.Clock.UtcNow.AddMilliseconds(2800);
         while (_ctx.Clock.UtcNow < waitDlg && !_ui.isDialogOpen())
             _ctx.Sleep(100);
 
@@ -2133,8 +2133,20 @@ public sealed class MissionApi
             clickedIdentify = ReadBoolProp(_ui.selectDialog(DefaultIdentifyOptionPattern, 320), "ok");
             if (clickedIdentify)
                 _ctx.Log("[MISSION][IDENTIFY] 已通过兜帽人免费鉴定全部装备");
+            else
+            {
+                var opts = _ctx.Snap().NpcDialog?.Options;
+                var optSummary = opts is { Count: > 0 }
+                    ? string.Join(" | ", opts.Take(6).Select(o => o.Text))
+                    : "(none)";
+                _ctx.Log($"[MISSION][IDENTIFY] 兜帽人对话未匹配鉴定项，当前选项: {optSummary}");
+            }
             if (_ui.isDialogOpen())
                 _ui.closeDialog();
+        }
+        else
+        {
+            _ctx.Log("[MISSION][IDENTIFY] 点击兜帽人后 2.8s 内未打开对话框");
         }
         return clickedIdentify;
     }
@@ -2959,6 +2971,11 @@ public sealed class MissionApi
         var stashed = 0;
         if (_ctx.EnsureInputReady("mission.stash.ctrl_click", needsMouse: true, allowModalOverlay: true))
         {
+            if (_ctx.Snap().InventoryUi?.HasCursorItem == true
+                || _ctx.Snap().PersistentInventory?.HasCursorItem == true)
+            {
+                _ctx.TryParkStuckCursorItemInBag("mission.stash.pre_cursor", keepInventoryOpen: true, allowSwapPark: true);
+            }
             var useNativeCtrl = UseNativeModifierKeys();
             if (useNativeCtrl) SendInputNative.KeyDown(LeftControlVk);
             else _ctx.EffectiveInput.KeyDown(LeftControlVk);

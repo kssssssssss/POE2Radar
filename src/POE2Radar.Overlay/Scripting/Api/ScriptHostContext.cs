@@ -57,6 +57,7 @@ internal sealed class ScriptHostContext
     public DateTime LastPauseEndedUtc { get; private set; } = DateTime.MinValue;
     public int GlobalModalDismissCount { get; private set; }
     private DateTime _lastRefocusAttemptUtc = DateTime.MinValue;
+    private DateTime _lastUnfocusedWaitLogUtc = DateTime.MinValue;
     private DateTime _lastModalEscUtc = DateTime.MinValue;
     private DateTime _lastCursorParkUtc = DateTime.MinValue;
     private bool _inCursorParkRecovery;
@@ -196,7 +197,11 @@ internal sealed class ScriptHostContext
             if (!s.IsFocused)
             {
                 // Never send foreground OS input to non-game windows; pause briefly until game regains focus.
-                Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
+                if ((Clock.UtcNow - _lastUnfocusedWaitLogUtc).TotalSeconds >= 20.0)
+                {
+                    _lastUnfocusedWaitLogUtc = Clock.UtcNow;
+                    Log($"[WAIT] 游戏窗口未聚焦，暂停操作: {actionDesc}");
+                }
                 var waitUntil = Clock.UtcNow.AddSeconds(3);
                 while (Clock.UtcNow < waitUntil)
                 {
@@ -206,6 +211,7 @@ internal sealed class ScriptHostContext
                 LastPauseEndedUtc = Clock.UtcNow;
                 if (!Snap().IsFocused) return false;
             }
+            _lastUnfocusedWaitLogUtc = DateTime.MinValue;
         }
 
         // Auto-yield whenever the user manually moves the mouse, clicks, or holds Alt
