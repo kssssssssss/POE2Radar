@@ -597,7 +597,7 @@ public sealed class WorldModel
     private static readonly string[] HighThreatHazardKeywords =
     [
         "Meteor", "Slam", "Detonate", "Explosion", "Volatile", "Blast", "Beam",
-        "Laser", "Eruption", "Bomb", "Telegraph", "Strike", "Nova", "Shatter",
+        "Laser", "Eruption", "Bomb", "Grenade", "Telegraph", "Strike", "Nova", "Shatter",
         "Cataclysm", "Fissure", "Sunder", "Shockwave",
         "Explode", "Detonation", "Afterdeath", "OnDeath", "CorpseExplosion",
         "Geyser", "Bubble", "Delayed", "Impact",
@@ -626,7 +626,7 @@ public sealed class WorldModel
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
         "Executioner", "Geonor", "IronCount", "Baron", "GigaStab", "Icicle", "Moonbeam", "BloodBurst",
         "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
-        "BugBomb", "BugSoulrend", "Siphon", "SporePod"
+        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =

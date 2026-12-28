@@ -6866,20 +6866,38 @@ public sealed class MissionApi
                 }
             }
 
-            bool needPanX = pin.CenterX < 100f || pin.CenterX > wm.CanvasWidth - 100f;
-            bool needPanY = pin.CenterY < 180f || pin.CenterY > wm.CanvasHeight - 360f;
-            // Act 2 bottom-center league tray covers roughly x=[0.36..0.64]*W, y=[0.80..1.0]*H
-            bool underBottomTray = pin.CenterY > wm.CanvasHeight - 320f
-                && pin.CenterX > wm.CanvasWidth * 0.36f
-                && pin.CenterX < wm.CanvasWidth * 0.64f;
-            if (needPanX || needPanY || underBottomTray)
+            static bool PinNeedsPan(WorldMapSnapshot wms, WorldMapPinSnapshot p)
             {
+                bool nx = p.CenterX < 100f || p.CenterX > wms.CanvasWidth - 100f;
+                bool ny = p.CenterY < 180f || p.CenterY > wms.CanvasHeight - 360f;
+                // Act 2 bottom-center league tray covers roughly x=[0.36..0.64]*W, y=[0.80..1.0]*H
+                bool tray = p.CenterY > wms.CanvasHeight - 320f
+                    && p.CenterX > wms.CanvasWidth * 0.36f
+                    && p.CenterX < wms.CanvasWidth * 0.64f;
+                return nx || ny || tray;
+            }
+
+            for (int panTry = 0; panTry < 6 && PinNeedsPan(wm, pin); panTry++)
+            {
+                var prevX = pin.AbsX;
+                var prevY = pin.AbsY;
                 TryPanWorldMapTowardPin(curSnap, wm, pin);
                 curSnap = _ctx.Snap();
                 wm = curSnap.WorldMap;
                 pin = wm?.FindPin(destAreaCode);
                 if (wm is not { IsWorldScreenOpen: true } || pin is null)
                     break;
+                if (Math.Abs(pin.AbsX - prevX) < 6f && Math.Abs(pin.AbsY - prevY) < 6f)
+                    break;
+            }
+            if (wm is not { IsWorldScreenOpen: true } || pin is null)
+                break;
+
+            if (pin.CenterX < 30f || pin.CenterX > wm.CanvasWidth - 30f
+                || pin.CenterY < 80f || pin.CenterY > wm.CanvasHeight - 50f)
+            {
+                _ctx.Log($"[MISSION][WAYPOINT-TP] 传送点 {destAreaCode} 仍位于视口外 ({pin.CenterX:F0},{pin.CenterY:F0})，跳过边缘误点");
+                break;
             }
 
             var (px, py) = Poe2Live.UiRectToClientPixel(

@@ -3831,11 +3831,15 @@ public sealed class UnifiedCombatService
             var hm = IsOfflineSimulator(runtime) || spec.OverrideBossProfile is not null
                 ? Math.Clamp(2.5f + bossStrat.HazardMarginBonus * 0.4f, 2.5f, 5.0f)
                 : Math.Clamp(1.8f + bossStrat.HazardMarginBonus * 0.18f, 1.8f, 3.4f);
-            if (activeProf.Archetype == CombatArchetype.MinionSummoner && activeProf.Evasion.BaseHazardMargin > hm)
+            if (activeProf.Archetype == CombatArchetype.MinionSummoner)
             {
                 // Cap live Boss hazard margin at 3.0f: 4.5f caused V5 Rathbreaker to panic-escape 34x in 17.6s into cliffside archers.
+                // Guard low <= high because bosses with HazardMarginBonus >= 7 (e.g. Rudja = 7.0 -> 3.06f) exceed 3.0f.
                 var maxHm = activeProf.Evasion.MaxHazardMargin > 0f ? activeProf.Evasion.MaxHazardMargin : 7.0f;
-                hm = Math.Clamp(activeProf.Evasion.BaseHazardMargin, hm, MathF.Min(maxHm, 3.0f));
+                var hi = MathF.Min(maxHm, 3.0f);
+                hm = activeProf.Evasion.BaseHazardMargin > hm
+                    ? Math.Clamp(activeProf.Evasion.BaseHazardMargin, MathF.Min(hm, hi), hi)
+                    : MathF.Min(hm, hi);
             }
             spec = spec with { OverrideHazardMargin = spec.OverrideHazardMargin ?? hm };
             var isRangedLog = activeProf.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
