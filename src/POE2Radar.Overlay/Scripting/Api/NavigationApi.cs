@@ -174,6 +174,8 @@ public sealed class NavApi
         }
 
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
+        if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
+            holdMs = Math.Max(holdMs, 300);
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(s, nextX, nextY);
         if (_ctx.EnsureInputReady($"stepToward ({nextX:F0},{nextY:F0}) -> screen({clickSx},{clickSy}) key={moveKey}", needsMouse: true))
         {
@@ -329,8 +331,7 @@ public sealed class NavApi
 
             if (combatRadius > 0)
             {
-                var nearby = _world.findMonsters(combatRadius);
-                if (nearby.Length > 0)
+                if (HasEngageableMonsterNearby(s, combatRadius))
                 {
                     var encOpts = opts is not null
                         ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
@@ -340,7 +341,7 @@ public sealed class NavApi
                     encOpts["radius"] = Math.Max(combatRadius, 48.0);
                     encOpts["combatTimeoutMs"] = Math.Min(22_000, Math.Max(6000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds));
                     _clearNearby(encOpts);
-                    // Reset stuck timer after legitimate combat and immediately run post-combat loot/POI sweep
+                    // Reset stuck timer and step-rollback baseline after legitimate combat
                     onAfterCombat?.Invoke();
                     s = _ctx.Snap();
                     lastProgressAt = _ctx.Clock.UtcNow;
@@ -350,8 +351,8 @@ public sealed class NavApi
                     netAnchorRemArc = ComputeRemainingArcLength(s.PlayerGrid);
                     lastEnRouteTickAt = _ctx.Clock.UtcNow;
 
-                    // Never rush forward past surviving monsters: re-engage up to 3 consecutive clear passes.
-                    if (!_ctx.DryRun && _world.findMonsters(combatRadius).Length > 0 && ++consecutiveClearLoops < 3)
+                    // Never rush forward past surviving reachable monsters: re-engage up to 3 consecutive clear passes.
+                    if (!_ctx.DryRun && HasEngageableMonsterNearby(s, combatRadius) && ++consecutiveClearLoops < 3)
                     {
                         _ctx.Sleep(80);
                         continue;
@@ -441,10 +442,15 @@ public sealed class NavApi
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", dist = Math.Round(dist, 1), steps };
                     }
-                    MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
-                    _ctx.Runtime.RequestTerrainRefresh();
-                    if (circleRecoveries >= 2)
+                    var onChoke = s.Terrain is { } act && IsNarrowWalkableChoke(act, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.62f);
+                    // On #1 recovery (or narrow bridges/chokes), avoid stamping a dynamic wall that could seal
+                    // the sole forward path during a transient PoE2 server rubberband/desync.
+                    if (circleRecoveries >= 2 && !onChoke)
+                    {
+                        MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
                         PerformCornerUnstuck(s, destX, destY, circleRecoveries);
+                    }
+                    _ctx.Runtime.RequestTerrainRefresh();
                     InvalidateCache();
                     netAnchorPos = _ctx.Snap().PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
@@ -650,9 +656,10 @@ public sealed class NavApi
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", entity = target };
                     }
-                    MarkDynamicObstacleAhead(s, target.x, target.y, radius: 5);
+                    MarkDynamicObstacleAhead(s, target.x, target.y, radius: 2);
                     _ctx.Runtime.RequestTerrainRefresh();
-                    PerformCornerUnstuck(s, target.x, target.y, circleRecoveries + 1);
+                    if (circleRecoveries >= 2)
+                        PerformCornerUnstuck(s, target.x, target.y, circleRecoveries);
                     InvalidateCache();
                     netAnchorPos = _ctx.Snap().PlayerGrid;
                     netAnchorUtc = _ctx.Clock.UtcNow;
@@ -2047,6 +2054,54 @@ public sealed class NavApi
         }
 
         return PathEndpointAction.None;
+    }
+
+    private bool HasEngageableMonsterNearby(ScriptGameSnapshot s, double maxDist)
+    {
+        var monsters = _world.findMonsters(maxDist);
+        if (monsters.Length == 0)
+            return false;
+        if (s.Terrain is not { } t)
+            return true;
+        var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+        var (spx, spy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, px, py, minValue: 1, maxRadius: 6);
+        for (int i = 0; i < monsters.Length; i++)
+        {
+            var m = monsters[i];
+            if (m.dist <= 16.0 && Math.Abs(m.worldZ - s.PlayerWorld.Z) <= 55.0)
+                return true;
+            var mx = Math.Clamp((int)MathF.Round((float)m.x), 0, t.Width - 1);
+            var my = Math.Clamp((int)MathF.Round((float)m.y), 0, t.Height - 1);
+            if (Math.Abs(m.worldZ - s.PlayerWorld.Z) > 55.0)
+                continue;
+            if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, spx, spy, mx, my))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsNarrowWalkableChoke(Poe2Live.TerrainData t, int cx, int cy, float maxRatio = 0.55f)
+    {
+        if (cx < 0 || cy < 0 || cx >= t.Width || cy >= t.Height)
+            return false;
+        if (t.Walkable[cy * t.Width + cx] <= 2)
+            return true;
+        int total = 0, walk = 0;
+        for (int dy = -3; dy <= 3; dy++)
+        {
+            var ny = cy + dy;
+            if ((uint)ny >= (uint)t.Height) continue;
+            var row = ny * t.Width;
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                var nx = cx + dx;
+                if ((uint)nx >= (uint)t.Width) continue;
+                total++;
+                if (t.Walkable[row + nx] != 0) walk++;
+            }
+        }
+        return total > 0 && walk / (float)total < maxRatio;
     }
 
     private void InvalidateCache()
