@@ -304,7 +304,7 @@ public sealed class MissionApi
                     if (ReadBoolProp(approachRes, "arrived") || IsBossReadyForEngage())
                         continue;
                     var approachReason = ReadStringProp(approachRes, "reason");
-                    if (approachReason is not ("unreachable" or "stuck_aborted"))
+                    if (approachReason is not ("unreachable" or "stuck_aborted" or "unreachable_deadend"))
                         continue;
                 }
                 var remMs = (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds;
@@ -470,7 +470,7 @@ public sealed class MissionApi
                     if (_ctx.DryRun)
                         return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
                     var backReason = ReadStringProp(backRes, "reason");
-                    if (ReadBoolProp(backRes, "arrived") || backReason is "unreachable" or "stuck_aborted")
+                    if (ReadBoolProp(backRes, "arrived") || backReason is "unreachable" or "stuck_aborted" or "unreachable_deadend")
                     {
                         if (FindMatchingBoss(bossPattern, searchRadius) is null)
                             lastKnownBossGrid = null;
@@ -533,7 +533,7 @@ public sealed class MissionApi
                     if (_ctx.DryRun)
                         return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview" };
                     var stReason = ReadStringProp(stRes, "reason");
-                    if (ReadBoolProp(stRes, "arrived") || stReason is "unreachable" or "stuck_aborted")
+                    if (ReadBoolProp(stRes, "arrived") || stReason is "unreachable" or "stuck_aborted" or "unreachable_deadend")
                         visitedDescentLandmarks.Add(downLm.Center);
                     continue;
                 }
@@ -584,9 +584,9 @@ public sealed class MissionApi
                         _ctx.Runtime.RequestTerrainRefresh();
                         _ctx.Sleep(300);
                     }
-                    else if (moveReason is "unreachable" or "stuck_aborted")
+                    else if (moveReason is "unreachable" or "stuck_aborted" or "unreachable_deadend")
                     {
-                        landmarkUnreachableCount++;
+                        landmarkUnreachableCount += moveReason == "unreachable_deadend" ? 2 : 1;
                         _ctx.Runtime.RequestTerrainRefresh();
                         TryEnRouteLootAndInteract("KillBoss.Unblock", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
                         if (landmarkUnreachableCount >= 3)
@@ -691,6 +691,7 @@ public sealed class MissionApi
 
         var landmarkPattern = ScriptHostContext.OptString(opts, "landmark", pattern);
         var requireEntity = ScriptHostContext.OptBool(opts, "requireEntity", false);
+        var allowUnnamedFloorStairs = ScriptHostContext.OptBool(opts, "allowUnnamedFloorStairs", false);
         var category = ScriptHostContext.OptString(opts, "category", "");
         var hasTargetableFilter = opts is not null && opts.ContainsKey("targetable");
         var targetableFilter = ScriptHostContext.OptBool(opts, "targetable", true);
@@ -742,6 +743,21 @@ public sealed class MissionApi
                     return new { ok = true, arrived = arr, reason = ReadStringProp(mr, "reason"), entity = latest ?? ent };
             }
 
+            bool HasUnvisitedUnnamedStair(double maxDist)
+            {
+                if (!allowUnnamedFloorStairs || _ctx.DryRun)
+                    return false;
+                return _world.findTransitions().Any(t =>
+                    t.targetable
+                    && t.dist <= maxDist
+                    && !(t.metadata ?? "").Contains('@')
+                    && (t.metadata ?? "").Contains("AreaTransition_Animate", StringComparison.OrdinalIgnoreCase)
+                    && !_usedInZoneTransitions.Contains(t.id)
+                    && !_usedInZoneLandingZones.Any(z => (new System.Numerics.Vector2((float)t.x, (float)t.y) - z).Length() < 45f));
+            }
+            if (HasUnvisitedUnnamedStair(85.0))
+                return new { ok = false, arrived = false, reason = "unnamed_transition_found" };
+
             if (!landmarkArrived && !string.IsNullOrWhiteSpace(landmarkPattern))
             {
                 var matchingLms = _world.landmarks(landmarkPattern);
@@ -772,6 +788,15 @@ public sealed class MissionApi
                 }
                 else
                 {
+                    var fp = _nav.findPath(lm.x, lm.y, 400_000);
+                    if (!_ctx.DryRun && !ReadBoolProp(fp, "reachedGoal") && !ReadBoolProp(fp, "isGateBridge"))
+                    {
+                        _ctx.Log($"[MISSION] 地标 \"{lm.name}\" ({lm.x:F0},{lm.y:F0}) 位于其他楼层/隔墙不可达，跳过并探索当前层入口");
+                        visitedLandmarks.Add((lm.x, lm.y));
+                        landmarkLogged = false;
+                        landmarkUnreachableCount = 0;
+                        continue;
+                    }
                     var remMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
                     if (!landmarkLogged)
                     {
@@ -787,7 +812,7 @@ public sealed class MissionApi
                             ["timeoutMs"] = Math.Min(65_000, remMs),
                             ["label"] = $"NavLM:{lm.name}",
                         },
-                        shouldAbortEarly: () => _world.findNearest(entityFilter) is not null,
+                        shouldAbortEarly: () => _world.findNearest(entityFilter) is not null || HasUnvisitedUnnamedStair(85.0),
                         onAfterCombat: () => TryEnRouteLootAndInteract("NavTo.LM", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
                         onEnRouteTick: () => TryEnRouteLootAndInteract("NavTo.LM", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
                     var arr = ReadBoolProp(mr, "arrived");
@@ -825,9 +850,9 @@ public sealed class MissionApi
                         _ctx.Runtime.RequestTerrainRefresh();
                         _ctx.Sleep(300);
                     }
-                    else if (moveReason is "unreachable" or "stuck_aborted")
+                    else if (moveReason is "unreachable" or "stuck_aborted" or "unreachable_deadend")
                     {
-                        landmarkUnreachableCount++;
+                        landmarkUnreachableCount += moveReason == "unreachable_deadend" ? 2 : 1;
                         _ctx.Runtime.RequestTerrainRefresh();
                         TryEnRouteLootAndInteract("NavTo.Unblock", autoLoot, autoInteractPoi, combatRadius, forceLoot: false, poiMaxDist: 75.0);
                         if (landmarkUnreachableCount >= 3)
@@ -1340,6 +1365,7 @@ public sealed class MissionApi
                 ["timeoutMs"] = timeoutMs,
                 ["autoLoot"] = autoLoot,
                 ["autoInteractPoi"] = autoInteractPoi,
+                ["allowUnnamedFloorStairs"] = floorHop < 2,
             };
             if (floorHop == 0 && !string.IsNullOrWhiteSpace(landmarkOverride))
                 navOpts["landmark"] = landmarkOverride;
