@@ -3035,6 +3035,22 @@ public sealed class UnifiedCombatService
         // Snap-cast whenever any high-value burst/command/combo skill (W Skill-2 Gas Arrow, R Flame Wall,
         // E Contagion/Essence Drain, or Priority >= 70) is READY; between cooldowns, run continuously
         // around the entire Boss Safe Action Zone racetrack so 90%+ of Boss slams/chilled ground whiff behind us!
+        var hasRagingSpiritsBuff = snap.CharacterMemory?.ActiveBuffs.Any(b =>
+            b.Name.Contains("raging_spirits", StringComparison.OrdinalIgnoreCase)) == true;
+        var hasFireMinionLoopInRotation = isMinionSummoner
+            && evaluatedSkills.Any(s =>
+                s.State is not (SkillBindingState.Empty or SkillBindingState.MovementSkill)
+                && (IsFlameWallSkill(s)
+                    || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
+                    || MatchesSkillToken(s, "arsonist")));
+        // Live-verified player strategy (Act 2 Halani Jamanra): keep Flame Wall (spawns Raging Spirits +
+        // ignites arrows) and Arsonist commands prioritized over Contagion/ED setup, and skip only the low-value
+        // RMB Chaos Bolt filler cast (keep high-DPS Contagion + Essence Drain DoT synergy intact!).
+        var preferPureFireMinionKite = isMinionSummoner
+            && primaryIsBossLike
+            && minionsActivelyEngaging
+            && hasRagingSpiritsBuff
+            && hasFireMinionLoopInRotation;
         var hasAnyHighValueBurstInRotation = evaluatedSkills.Any(s =>
             !s.Rule.Key.Equals("RMB", StringComparison.OrdinalIgnoreCase)
             && !s.Rule.Role.Equals("movement", StringComparison.OrdinalIgnoreCase)
@@ -3050,7 +3066,8 @@ public sealed class UnifiedCombatService
                 || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase))
             && primaryDist <= MathF.Min(s.EffectiveRange, s.Rule.MaxRange > 0f ? s.Rule.MaxRange : effMaxRange) + 1.5f);
         var playerInHazard = hazardState.StartsWith("in_hazard", StringComparison.Ordinal);
-        var safeToWeaveFiller = !playerInHazard
+        var safeToWeaveFiller = !preferPureFireMinionKite
+            && !playerInHazard
             && primaryDist >= effMinRange + 3f
             && primaryDist <= maxUsableSkillRange
             && (!isMinionSummoner || !spec.IsBossEncounter || nearestMobDist >= effMinRange)
@@ -3297,7 +3314,7 @@ public sealed class UnifiedCombatService
             .ToList();
 
         var preferAntiAddAoeOverContagion = isMinionSummoner
-            && !primaryIsBossLike
+            && (!primaryIsBossLike || preferPureFireMinionKite)
             && usableSkills.Any(s =>
                 IsFlameWallSkill(s)
                 || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
@@ -3373,6 +3390,13 @@ public sealed class UnifiedCombatService
         {
             if (vs.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
             {
+                if (preferPureFireMinionKite
+                    && MatchesSkillToken(vs, "chaos_bolt", "chaos bolt"))
+                {
+                    candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "minion_kite_skip_chaos_bolt_filler"));
+                    continue;
+                }
+
                 if (vs.Rule.RequiresTargetFrozen && !primary.IsFrozen)
                 {
                     candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "target_not_frozen"));
@@ -3502,6 +3526,36 @@ public sealed class UnifiedCombatService
 
             if (minionsActivelyEngaging)
             {
+                if (preferPureFireMinionKite)
+                {
+                    var holdOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                        safeZoneTarget: safeZoneGoal,
+                        safeArenaMap: session.SafeArenaMap,
+                        continuousArenaKite: true,
+                        cliffHazardPoints: cliffTurrets);
+                    if (holdOrb.Kind == PositioningMoveKind.OrbitStrafe)
+                    {
+                        var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, holdOrb.TargetGrid.X, holdOrb.TargetGrid.Y);
+                        var actId = ++session.ActionSeq;
+                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, hx, hy, 175,
+                            new StrictActionIntent(actId, primary.Id, "minion_pure_kite_orbit", null, "minion_pure_kite_orbit", holdOrb.Reason),
+                            intentSink, ensureFocused, dryRun, "minion_pure_kite_orbit", ct, actId,
+                            runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedHold);
+                        if (dRes.Accepted)
+                        {
+                            session.LastOrbitUtc = now;
+                            session.LastStutterStrafeUtc = now;
+                            session.AttacksSinceLastStrafe = 0;
+                            TrackMoveCommandForWatchdog(session, snap, now, holdOrb.TargetGrid);
+                            return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                                $"minion_pure_kite_orbit({holdOrb.Reason})", "minion_pure_kite_orbit", primary.Id, primaryName, primaryDist,
+                                dRes, hazardState, preemptedHold ? 16 : 35, moved: true);
+                        }
+                    }
+                }
                 candidates.Add(new CombatCandidateRecord("MinionHold", CombatDecisionKind.WaitCooldownOrMana, "", primaryName,
                     "minion_army_engaging_backline_hold", Selected: true));
                 return Finish(true, CombatDecisionKind.WaitCooldownOrMana,
@@ -3783,12 +3837,6 @@ public sealed class UnifiedCombatService
             session.ConsecutiveKitesWithoutCast = 0;
             session.AttacksSinceLastStrafe++;
             session.SkillLastUsedUtc[rule.Key] = now;
-            if (isLiveRuntime)
-            {
-                var castLockMs = ResolveCastLockMs(snap.CharacterMemory, chosenSkill, isFlameWallPlacement);
-                if (castLockMs > 0)
-                    session.CastLockUntilUtc = now.AddMilliseconds(castLockMs);
-            }
             if (isLiveRuntime)
             {
                 var castLockMs = ResolveCastLockMs(snap.CharacterMemory, chosenSkill, isFlameWallPlacement);
