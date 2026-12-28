@@ -30,8 +30,14 @@ public static class CampaignProgressReconciler
             ["a1_freythorn_rituals", "a1_king_in_mists"]),
         ("腐化痕跡|腐化痕迹|The Trail of Corruption",
             ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
-        ("瘋狂之狼|疯狂之狼|The Mad Wolf of Ogham",
+        ("瘋狂之狼|疯狂之狼|奧格姆的狂狼|奥格姆的狂狼|The Mad Wolf of Ogham",
             ["a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
+    ];
+
+    private static readonly (string UiQuestPattern, string[] Milestones)[] ActiveUiQuestMilestones =
+    [
+        ("返回皆伐營地並和黑衣幽魂交談|返回皆伐营地并与黑衣幽魂交谈|Return to Clearfell Encampment.*Hooded|Speak with The Hooded One",
+            ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner", "a1_geonor"]),
     ];
 
     private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =
@@ -40,6 +46,8 @@ public static class CampaignProgressReconciler
             ["a1_freythorn_rituals", "a1_king_in_mists"]),
         ("腐化痕跡|腐化痕迹|The Trail of Corruption", "村莊|村庄|奧格姆|奥格姆|Ogham|Village|Manor|莊園|庄园",
             ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption", "釋放囚犯|释放囚犯|Free the Prisoner|宅第壁壘|莊園城牆|庄园城墙|Manor Ramparts|奧格姆宅第|奧格姆莊園|奥格姆庄园|Ogham Manor|傑諾爾|杰诺尔|吉恩諾|Geonor",
+            ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
         ("尋找熔爐|寻找熔炉|Finding the Forge", "奧格姆村|奥格姆村|Ogham Village",
             ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
     ];
@@ -83,7 +91,8 @@ public static class CampaignProgressReconciler
     public static IReadOnlyList<string> ReconcileCompletedMilestones(
         WorldMapSnapshot? worldMap,
         string? currentAreaCode,
-        ISet<string> completedMilestones)
+        ISet<string> completedMilestones,
+        IReadOnlyList<Poe2Live.QuestEntry>? uiQuests = null)
     {
         var added = new List<string>();
         void Mark(string[] ms)
@@ -130,8 +139,28 @@ public static class CampaignProgressReconciler
             }
         }
 
+        if (uiQuests is { Count: > 0 })
+        {
+            for (int q = 0; q < uiQuests.Count; q++)
+            {
+                var entry = uiQuests[q];
+                var combined = string.IsNullOrWhiteSpace(entry.Detail)
+                    ? entry.Title
+                    : $"{entry.Title} {entry.Detail}";
+                for (int r = 0; r < ActiveUiQuestMilestones.Length; r++)
+                {
+                    if (HtnMissionPlanner.PatternMatches(combined, ActiveUiQuestMilestones[r].UiQuestPattern))
+                        Mark(ActiveUiQuestMilestones[r].Milestones);
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(currentAreaCode))
+        {
             MarkImpliedByArea(currentAreaCode, Mark);
+            if (currentAreaCode.StartsWith("G2_", StringComparison.OrdinalIgnoreCase))
+                Mark(["a1_executioner", "a1_geonor", "a1_geonor_turnin", "a1_travel_act2"]);
+        }
 
         return added;
     }

@@ -2146,6 +2146,324 @@ internal static class ReactiveFrameworkTests
             "BossRootDoor must NOT be flagged as an accidental-interact screen deflection hazard");
         Assert(NavigatorService.IsAccidentalInteractRisk(caravanDoor),
             "Clickable PrisonerCartDoor must remain protected from accidental clicks");
+
+        Assert(Poe2.UiElementTextAndRect.ScrollOffsetY == 0x10C,
+            "ScrollableContainer live scroll offset must stay pinned at +0x10C");
+        Assert(Poe2.InventorySlotIds.Ring1 == 8 && Poe2.InventorySlotIds.Ring2 == 7,
+            "Ring1/Ring2 ServerInventory slot IDs must match left/right UI ring slots");
+
+        var rsrPanel = new Poe2Live.SkillsPanelUiInfo(
+            true, 36, 130, 0, 1, 2, 1, 1, 15,
+            [
+                new Poe2Live.SkillPanelRowInfo(
+                    142, "憤怒狂靈", 5, "", false, false, 0, null, null,
+                    new Poe2Live.UiRect(130f, 500f, 98f, 98f),
+                    Array.Empty<Poe2Live.SupportSocketUiInfo>(),
+                    new Poe2Live.UiRect(150f, 430f, 64f, 64f)),
+            ],
+            Array.Empty<Poe2Live.UiRect>());
+        var buffPlanOff = CombatPrepPlanner.PlanSpiritBuffActivations(witchProfile, new BuildStage(), rsrPanel, Array.Empty<MemoryBuffSnapshot>());
+        Assert(buffPlanOff.Count == 1 && buffPlanOff[0].RowIndex == 142 && buffPlanOff[0].GemId == "raging_spirits",
+            "PlanSpiritBuffActivations must toggle unactivated Raging Spirits when >= 30 Spirit is available");
+        var buffPlanOn = CombatPrepPlanner.PlanSpiritBuffActivations(
+            witchProfile, new BuildStage(), rsrPanel, [new MemoryBuffSnapshot("raging_spirits_buff", 0, 0, 0, true)]);
+        Assert(buffPlanOn.Count == 0,
+            "PlanSpiritBuffActivations must be idempotent when raging_spirits_buff is already active");
+
+        var essenceMonolith = MakeEntity(
+            id: 605, grid: new Vector2(80f, 80f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/MiscellaneousObjects/Monolith") with { Poi = true };
+        Assert(PerceptionProjection.ClassifyInteractable(essenceMonolith, "G1_13_2", out var monoCanInteract) == InteractableKind.None
+            && !monoCanInteract,
+            "Essence Monolith must be excluded from campaign auto-POI interaction");
+
+        var sniperBar = new Poe2Live.SkillBarUiInfo(
+            [
+                new Poe2Live.SkillBarSlotInfo(2, "RMB", default, "Art/2DArt/SkillIcons/ChaosBoltWeaponSkill.dds", true),
+                new Poe2Live.SkillBarSlotInfo(4, "W", default, "Art/2DArt/SkillIcons/WitchArcherSkeleton.dds", true),
+                new Poe2Live.SkillBarSlotInfo(6, "R", default, "Art/2DArt/SkillIcons/SorceressFlameWall.dds", true),
+            ],
+            false, Array.Empty<Poe2Live.SkillPickerTileInfo>());
+        var zeroSniperPanel = new Poe2Live.SkillsPanelUiInfo(
+            false, 6, 130, 0, 1, 2, 1, 1, 15,
+            [
+                new Poe2Live.SkillPanelRowInfo(
+                    137, "骷髏狙擊手", 3, "號令：毒氣箭矢", false, true, 0, null, null,
+                    new Poe2Live.UiRect(130f, 500f, 98f, 98f), Array.Empty<Poe2Live.SupportSocketUiInfo>()),
+            ],
+            Array.Empty<Poe2Live.UiRect>());
+        var rotWithoutDeadSniper = CombatPrepPlanner.BuildLiveSyncedCombatRotation(witchProfile, null, 15, sniperBar, zeroSniperPanel);
+        Assert(!rotWithoutDeadSniper.Any(r => string.Equals(r.Key, "W", StringComparison.OrdinalIgnoreCase)),
+            "BuildLiveSyncedCombatRotation must skip minion command skills when SkillsPanel MinionCount is 0");
+
+        var supTestStage = new BuildStage
+        {
+            SkillSetups =
+            [
+                new StageSkillSetup { SkillId = "contagion", Priority = 1, SupportOrder = ["swift_affliction_1"] },
+                new StageSkillSetup { SkillId = "essence_drain", Priority = 2, SupportOrder = ["swift_affliction_1"] },
+            ]
+        };
+        var supTestPanel = new Poe2Live.SkillsPanelUiInfo(
+            true, 6, 130, 0, 1, 2, 1, 1, 15,
+            [
+                new Poe2Live.SkillPanelRowInfo(139, "瘟疫", 2, "", false, false, 0, null, null,
+                    new Poe2Live.UiRect(130f, 300f, 98f, 98f),
+                    [new Poe2Live.SupportSocketUiInfo(0, new Poe2Live.UiRect(240f, 300f, 64f, 64f), false)]),
+                new Poe2Live.SkillPanelRowInfo(143, "靈魂吸取", 4, "", false, false, 0, null, null,
+                    new Poe2Live.UiRect(130f, 450f, 98f, 98f),
+                    [new Poe2Live.SupportSocketUiInfo(0, new Poe2Live.UiRect(240f, 450f, 64f, 64f), false)]),
+            ],
+            Array.Empty<Poe2Live.UiRect>());
+        var parsedSwift = Poe2ItemTextParser.Parse("Item Class: Support Gems\nRarity: Gem\n極速苦痛 I\n")!;
+        var bagSwift = new List<BagGemCandidate> { new(2, 0, 0, parsedSwift) };
+        var supPlanFull = CombatPrepPlanner.PlanSupportSocketing(witchProfile, supTestStage, supTestPanel, bagSwift);
+        Assert(supPlanFull.Count == 1 && supPlanFull[0].FallbackTargets is { Count: >= 1 } fbList
+            && fbList.Any(f => f.RowIndex == 143),
+            "PlanSupportSocketing must emit FallbackTargets including Essence Drain when primary skill may reject support");
+        var supPlanRejected = CombatPrepPlanner.PlanSupportSocketing(
+            witchProfile, supTestStage, supTestPanel, bagSwift,
+            new HashSet<(string, int)> { ("極速苦痛 i", 139) });
+        Assert(supPlanRejected.Count == 1 && supPlanRejected[0].TargetRowIndex == 143,
+            "PlanSupportSocketing must skip rejected (support, row) pairs and promote Essence Drain");
+
+        var leitisMap = new WorldMapSnapshot(
+            true, false, 0, 2560f, 1600f,
+            [new WorldMapQuestEntry("腐化痕跡", "釋放囚犯", false)],
+            Array.Empty<WorldMapPinSnapshot>());
+        var leitisMilestones = CampaignProgressReconciler.ReconcileCompletedMilestones(leitisMap, "G1_13_2", new HashSet<string>());
+        Assert(leitisMilestones.Contains("a1_executioner", StringComparer.OrdinalIgnoreCase),
+            "CampaignProgressReconciler must mark a1_executioner complete when Trail of Corruption is at Free the Prisoner");
+
+        var elevDown = MakeEntity(
+            id: 610, grid: new Vector2(1060.5f, 950.5f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/Terrain/Gallows/Act1/1_15/Objects/BossElevatorTransitionDown");
+        var elevUp = MakeEntity(
+            id: 611, grid: new Vector2(1080f, 950f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/Terrain/Gallows/Act1/1_15/Objects/BossElevatorTransitionUp@G1_15|奧格姆宅第");
+        var snapAtElevator = new ScriptGameSnapshot(
+            true, true, "G1_15", 15, 0x9500u, false, new Vector2(978f, 989f), default,
+            "Tester", 16, new Poe2Live.Vitals(220, 220, 100, 100, 100, 100),
+            [elevDown, elevUp], Array.Empty<Poe2Live.Landmark>(),
+            null, 0, static (_, _) => false, null, 0, 0, 1920, 1080);
+        var pickedElev = MissionApi.FindInZoneBossArenaTransition(snapAtElevator, 180f);
+        Assert(pickedElev is { Id: 610 },
+            "FindInZoneBossArenaTransition must select BossElevatorTransitionDown over BossElevatorTransitionUp");
+
+        var extExit = MakeEntity(
+            id: 612, grid: new Vector2(1650f, 3000f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_14|宅第壁壘");
+        var floorStairs = MakeEntity(
+            id: 613, grid: new Vector2(1680f, 2990f), category: Poe2Live.EntityCategory.Transition,
+            metadata: "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        var snapFloor1 = new ScriptGameSnapshot(
+            true, true, "G1_15", 15, 0x9500u, false, new Vector2(1700f, 3000f), default,
+            "Tester", 16, new Poe2Live.Vitals(220, 220, 100, 100, 100, 100),
+            [extExit, floorStairs], Array.Empty<Poe2Live.Landmark>(),
+            null, 0, static (_, _) => false, null, 0, 0, 1920, 1080);
+        Assert(MissionApi.FindInZoneBossArenaTransition(snapFloor1, 260f, includeInZoneStairs: true, excludeIds: new HashSet<uint>()) is { Id: 613 },
+            "FindInZoneBossArenaTransition(includeInZoneStairs=true) must pick in-zone bare AreaTransition_Animate over @G1_14 exit");
+        Assert(MissionApi.FindInZoneBossArenaTransition(snapFloor1, 260f, includeInZoneStairs: true, excludeIds: new HashSet<uint> { 613 }) is null,
+            "FindInZoneBossArenaTransition must skip already-used/arrival stairs IDs to avoid bouncing back upstairs");
+        Assert(MissionApi.FindInZoneBossArenaTransition(
+                snapFloor1, 260f, includeInZoneStairs: true,
+                excludeIds: new HashSet<uint>(),
+                excludeLandingZones: [new Vector2(1690f, 2995f)]) is null,
+            "FindInZoneBossArenaTransition must skip newly-streamed return stairs inside recorded landing zones");
+        var manorBottle = MakeEntity(
+            id: 614, grid: new Vector2(100f, 100f), category: Poe2Live.EntityCategory.Chest,
+            metadata: "Metadata/Chests/Manor/Bottle1");
+        Assert(PerceptionProjection.ClassifyInteractable(manorBottle, "G1_15", out _) == InteractableKind.None,
+            "Tiny Manor/Bottle clutter jars must be excluded from campaign chest POI detours");
+
+        var fogCenter = new Vector2(1801.5f, 283.5f);
+        var (ringPt, _, _) = UnifiedCombatService.ResolveSafeRingPerimeterStep(
+            new Vector2(1801.5f, 286.0f), fogCenter, targetRadius: 15.5f, maxSafeRadius: 18.5f,
+            terrain: null, hazards: Array.Empty<GroundHazard>(), monsterCoords: ReadOnlySpan<Vector2>.Empty,
+            orbitSign: 1, hazardMargin: 3f);
+        var ringDist = Vector2.Distance(ringPt, fogCenter);
+        Assert(ringDist is >= 12.0f and <= 18.6f && Vector2.Distance(ringPt, new Vector2(1801.5f, 286.0f)) >= 6.5f,
+            $"ResolveSafeRingPerimeterStep must push player out of dead center onto safe ring (12.0..18.6), got d={ringDist:F1}");
+
+        var (inwardPt, _, _) = UnifiedCombatService.ResolveSafeRingPerimeterStep(
+            new Vector2(1788.0f, 309.0f), fogCenter, targetRadius: 15.5f, maxSafeRadius: 18.5f,
+            terrain: null, hazards: Array.Empty<GroundHazard>(), monsterCoords: ReadOnlySpan<Vector2>.Empty,
+            orbitSign: 1, hazardMargin: 3f);
+        Assert(Vector2.Distance(inwardPt, fogCenter) <= 18.5f,
+            $"ResolveSafeRingPerimeterStep must recover inward from fogD=28.8 back inside <=18.5, got d={Vector2.Distance(inwardPt, fogCenter):F1}");
+
+        var fogChargeHaz = new GroundHazard(3221228743u, "Metadata/Effects/Effect", "BossEffect", new Vector2(1818.5f, 262.5f), Radius: 10f, ThreatWeight: 3.0f, DistanceFromPlayer: 20.7f);
+        var (avoidPt, _, _) = UnifiedCombatService.ResolveSafeRingPerimeterStep(
+            new Vector2(1818.4f, 283.2f), fogCenter, targetRadius: 15.5f, maxSafeRadius: 18.5f,
+            terrain: null, hazards: [fogChargeHaz], monsterCoords: ReadOnlySpan<Vector2>.Empty,
+            orbitSign: -1, hazardMargin: 3f);
+        Assert(Vector2.Distance(avoidPt, fogChargeHaz.Grid) > 13.0f,
+            $"ResolveSafeRingPerimeterStep must reverse away from active BossEffect at (1818.5,262.5), got d={Vector2.Distance(avoidPt, fogChargeHaz.Grid):F1}");
+
+        var fogSession = new CombatSessionState(1, SystemClock.Instance) { LastOrbitUtc = DateTime.MinValue };
+        var fogPlanSnap = snapFloor1 with { PlayerGrid = new Vector2(1812.3f, 309.3f) };
+        var hasFogPlan = UnifiedCombatService.TryPlanWolfFogPerimeterOrbit(
+            fogPlanSnap, fogCenter, new List<Poe2Live.EntityDot>(), Array.Empty<GroundHazard>(), ReadOnlySpan<Vector2>.Empty,
+            nearestMobDist: 99f, hazardMargin: 3f, fogSession, DateTime.UtcNow, out var fogPlan);
+        Assert(hasFogPlan && !fogPlan.UseRoll && Vector2.Distance(fogPlan.TargetGrid, fogCenter) <= 16.0f,
+            $"TryPlanWolfFogPerimeterOrbit must strictly run radially inward (UseRoll=false, target<=16.0), got roll={fogPlan.UseRoll} d={Vector2.Distance(fogPlan.TargetGrid, fogCenter):F1}");
+
+        var lungeOrigin = new Vector2(1842.5f, 255.5f);
+        var lungePlayer = new Vector2(1781.5f, 296.5f);
+        var lungeEffect = MakeEntity(
+            id: 2129, grid: lungeOrigin, category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/Effects/SleepableServerEffect");
+        var lungeSnap = snapFloor1 with { PlayerGrid = lungePlayer, Entities = [lungeEffect] };
+        var lungeNow = new DateTime(2026, 12, 28, 1, 4, 10, DateTimeKind.Utc);
+        var lungeHazards = UnifiedCombatService.TrackAndSynthesizeWolfFogLunges(
+            lungeSnap, fogCenter, ReadOnlySpan<Vector2>.Empty, Array.Empty<GroundHazard>(), 3f, fogSession, lungeNow,
+            out var lungeRollTarget, out var lungeRollId);
+        Assert(lungeRollId == 2129u && lungeRollTarget is { } lrt
+            && Vector2.Distance(lrt, fogCenter) <= 19.0f
+            && lungeHazards.Any(h => h.EntityId == 2129u && h.Shape == HazardShapeKind.Line),
+            $"TrackAndSynthesizeWolfFogLunges must detect SleepableServerEffect #2129 at fcD=49.6 and trigger perpendicular Space roll inside safe ring, got id={lungeRollId} pt={lungeRollTarget}");
+        var lungeDir = Vector2.Normalize(lungePlayer - lungeOrigin);
+        var rollPerpOff = MathF.Abs((lungeRollTarget!.Value.X - lungeOrigin.X) * lungeDir.Y - (lungeRollTarget.Value.Y - lungeOrigin.Y) * lungeDir.X);
+        Assert(rollPerpOff >= 9.0f,
+            $"WolfFogLunge perpendicular Space roll must clear the charge line by >=9 cells, got perp={rollPerpOff:F1}");
+
+        fogSession.RolledWolfFogLungeIds.Add(2129u);
+        var afterRollHazards = UnifiedCombatService.TrackAndSynthesizeWolfFogLunges(
+            lungeSnap, fogCenter, ReadOnlySpan<Vector2>.Empty, Array.Empty<GroundHazard>(), 3f, fogSession, lungeNow.AddMilliseconds(150),
+            out var afterRollTarget, out var afterRollId);
+        Assert(afterRollId == 0u && afterRollTarget is null && !afterRollHazards.Any(h => h.EntityId == 2129u),
+            $"Already-rolled WolfFogLunge #2129 must not re-emit walk_escape hazard or second roll, got id={afterRollId} count={afterRollHazards.Count}");
+
+        var nearbyAdd = MakeEntity(
+            id: 2414, grid: new Vector2(1816.0f, 290.0f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/Baron/BaronWerewolfProwlerSummon@15");
+        var preLungeSnap = snapFloor1 with { PlayerGrid = new Vector2(1814.0f, 283.5f) };
+        fogSession.LastOrbitUtc = lungeNow.AddMilliseconds(3500);
+        fogSession.AttacksSinceLastStrafe = 0;
+        var preLungeRuns = UnifiedCombatService.TryPlanWolfFogPerimeterOrbit(
+            preLungeSnap, fogCenter, [nearbyAdd], Array.Empty<GroundHazard>(), [nearbyAdd.Grid],
+            nearestMobDist: 14f, hazardMargin: 3f, fogSession, lungeNow.AddMilliseconds(3600), out var preLungePlan);
+        Assert(preLungeRuns && !preLungePlan.UseRoll,
+            $"Within 650ms of 4.0s WolfFogLunge cadence, perimeter orbit must keep running without pausing to cast, got planned={preLungeRuns} roll={preLungePlan.UseRoll}");
+
+        var geonorUiMilestones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(
+            null,
+            "G1_15",
+            geonorUiMilestones,
+            [new Poe2Live.QuestEntry("ui_quest_7", "返回皆伐營地並和黑衣幽魂交談", "", 1, false)]);
+        Assert(geonorUiMilestones.Contains("a1_geonor"),
+            "CampaignProgressReconciler must recognize live UI quest '返回皆伐營地並和黑衣幽魂交談' as a1_geonor completed");
+
+        var manorDoor = MakeEntity(
+            id: 615, grid: new Vector2(500f, 500f), category: Poe2Live.EntityCategory.Object,
+            metadata: "Metadata/Terrain/Gallows/Act1/1_15/Objects/ManorDoor");
+        Assert(!Modules.NavigatorService.IsAccidentalInteractRisk(manorDoor),
+            "Regular walkable/openable Door must not be treated as accidental-interact deflection hitbox");
+
+        var fullBagOcc = new bool[60];
+        var fullBagItems = new List<MemoryItemSnapshot>();
+        for (int c = 0; c < 11; c++)
+        {
+            fullBagItems.Add(new MemoryItemSnapshot(0x1000 + c, 1, c, 0, 1, 5, "Metadata/Items/Flasks/FourFlaskLife3", "Flask", "FourFlaskLife3", 1, MemoryItemRarity.Normal, true, 15, 10, 0, MemoryItemFlags.None, Array.Empty<MemoryItemMod>(), Array.Empty<MemoryItemMod>()));
+            for (int r = 0; r < 5; r++)
+                fullBagOcc[r * 12 + c] = true;
+        }
+        var fullPinv = new PersistentInventorySnapshot(
+            HasData: true,
+            BagWidth: 12,
+            BagHeight: 5,
+            OccupiedBagCells: 55,
+            TotalBagCells: 60,
+            BagOccupancy: fullBagOcc,
+            BackpackItems: fullBagItems,
+            EquippedItems: new Dictionary<string, MemoryItemSnapshot>(),
+            FlaskItems: Array.Empty<MemoryItemSnapshot>(),
+            CursorItem: null,
+            EquippedSkillGems: Array.Empty<MemoryItemSnapshot>());
+        var fullSnap = snapFloor1 with { AreaCode = "G1_14", PersistentInventory = fullPinv };
+        var bagInput = new TestRecordingInput();
+        var bagClock = new VirtualClock(new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc));
+        var bagRt = new MockClipboardRuntime(bagInput, bagClock) { CurrentSnapshot = fullSnap };
+        var bagApi = new ScriptHostApi(bagRt, new ScriptStorage(Path.Combine(Path.GetTempPath(), "poe2_bag_test_" + Guid.NewGuid().ToString("N")[..6])), _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+        Assert(bagApi.Mission.VerifyBackpackActuallyFullBeforePortal("test_full_bag") && bagInput.Actions.Count == 0,
+            $"VerifyBackpackActuallyFullBeforePortal must confirm full bag directly via PersistentInventory without opening UI (actions={bagInput.Actions.Count})");
+
+        var benchChest = MakeEntity(
+            id: 616, grid: new Vector2(120f, 120f), category: Poe2Live.EntityCategory.Chest,
+            metadata: "Metadata/Chests/Manor/BenchChest01");
+        Assert(PerceptionProjection.ClassifyInteractable(benchChest, "G1_15", out var benchOk) == InteractableKind.ValuableChest && benchOk,
+            "Metadata/Chests/Manor/BenchChest01 must classify as ValuableChest rather than being dropped by CraftingBench decor filter");
+
+        var hangSaw = MakeEntity(
+            id: 618, grid: new Vector2(121f, 120f), category: Poe2Live.EntityCategory.Chest,
+            metadata: "Metadata/Chests/HangSaw01");
+        Assert(PerceptionProjection.ClassifyInteractable(hangSaw, "G1_15", out var sawOk) == InteractableKind.CommonChest && sawOk,
+            "Non-chest /Chests/HangSaw01 prop must classify as CommonChest rather than matching /Chests/ folder prefix as ValuableChest");
+
+        var cargoCrate = MakeEntity(
+            id: 617, grid: new Vector2(122f, 120f), category: Poe2Live.EntityCategory.Object,
+            metadata: "Metadata/MiscellaneousObjects/CargoCrate01");
+        Assert(PerceptionProjection.ClassifyInteractable(cargoCrate, "G1_15", out var crateOk) == InteractableKind.ValuableChest && crateOk,
+            "Targetable CargoCrate01 object must classify as ValuableChest for automatic crate opening");
+        var supplyObj = MakeEntity(
+            id: 619, grid: new Vector2(123f, 120f), category: Poe2Live.EntityCategory.Object,
+            metadata: "Metadata/MiscellaneousObjects/SupplyCrate01");
+        Assert(PerceptionProjection.ClassifyInteractable(supplyObj, "G1_15", out var supObjOk) == InteractableKind.QuestOrPoiObject && supObjOk,
+            "Targetable SupplyCrate01 object must classify as QuestOrPoiObject for automatic opening");
+        Assert(!Poe2Live.IsBreakableProp("Metadata/Chests/BarrelCrate01"),
+            "Crate metadata containing Barrel must not be filtered out as a breakable prop");
+        Assert(NavApi.IsMatchingChestLabel("貨箱", "", "ManorChest4")
+            && NavApi.IsMatchingChestLabel("寶箱", "", "BenchChest01")
+            && !NavApi.IsMatchingChestLabel("宅第壁壘", "Metadata/MiscellaneousObjects/AreaTransition_Animate", "ManorChest4"),
+            "Chest label matcher must accept 貨箱/寶箱 and reject unrelated nearby AreaTransition labels");
+
+        var urnOther = MakeEntity(
+            id: 620, grid: new Vector2(124f, 120f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/Chests/Manor/Urn2");
+        Assert(PerceptionProjection.ClassifyInteractable(urnOther, "G1_15", out var urnOk) == InteractableKind.None && !urnOk,
+            "Breakable prop Urn2 categorized as Other under /Chests/ must never re-enter ValuableChest via StandaloneContainerObjectKeywords");
+
+        var gateSnap = snapFloor1 with
+        {
+            PlayerGrid = new Vector2(490f, 500f),
+            Entities = [manorDoor],
+        };
+        Assert(NavApi.FindBlockingDoorNearGate(gateSnap, (500, 500)) is { Id: 615 },
+            "FindBlockingDoorNearGate must detect closed interior ManorDoor right on the gate bridge");
+
+        var floorWalk = new byte[120 * 120];
+        for (int y = 5; y < 38; y++)
+            for (int x = 10; x < 110; x++)
+                floorWalk[y * 120 + x] = 3;
+        for (int y = 85; y < 115; y++)
+            for (int x = 10; x < 110; x++)
+                floorWalk[y * 120 + x] = 3;
+        var floorTerrain = new Poe2Live.TerrainData(floorWalk, 120, 120, Revision: 1);
+        var multiFloorSnap = snapFloor1 with
+        {
+            PlayerGrid = new Vector2(20f, 20f),
+            Terrain = floorTerrain,
+            Landmarks =
+            [
+                new Poe2Live.Landmark("Stairs Up", "Metadata/Terrain/Manor/StairsUp_01.tdt", new Vector2(40f, 20f), 1),
+                new Poe2Live.Landmark("Stairs Down", "Metadata/Terrain/Manor/StairsDown_01.tdt", new Vector2(90f, 20f), 1),
+                new Poe2Live.Landmark("Stairs Down", "Metadata/Terrain/Manor/StairsDown_02.tdt", new Vector2(30f, 100f), 1),
+            ],
+        };
+        var pickedDown = MissionApi.FindReachableDescentLandmark(multiFloorSnap);
+        Assert(pickedDown is { Center: { X: 90f, Y: 20f } },
+            $"FindReachableDescentLandmark must pick current-floor reachable Stairs Down (90,20) over Stairs Up or other-floor stairs, got {pickedDown}");
+
+        var deadEndSnap = multiFloorSnap with { PlayerGrid = new Vector2(30f, 34f) };
+        var deadEndInput = new TestRecordingInput();
+        var deadEndClock = new VirtualClock(new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc));
+        var deadEndRt = new MockClipboardRuntime(deadEndInput, deadEndClock) { CurrentSnapshot = deadEndSnap };
+        var deadEndApi = new ScriptHostApi(deadEndRt, new ScriptStorage(Path.Combine(Path.GetTempPath(), "poe2_deadend_test_" + Guid.NewGuid().ToString("N")[..6])), _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+        var deadEndRes = deadEndApi.Nav.moveTo(30.0, 100.0, new Dictionary<string, object?> { ["timeoutMs"] = 5000, ["arriveDist"] = 12.0 });
+        var deadEndReason = deadEndRes.GetType().GetProperty("reason")?.GetValue(deadEndRes)?.ToString();
+        Assert(deadEndReason == "unreachable_deadend",
+            $"NavApi.moveTo must abort with unreachable_deadend instead of clicking a walled bedroom corner until timeout, got {deadEndReason}");
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);

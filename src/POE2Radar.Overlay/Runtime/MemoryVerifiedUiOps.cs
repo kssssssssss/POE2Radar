@@ -283,6 +283,15 @@ public sealed class MemoryVerifiedUiOps
             var prevEquippedAddr = snap.PersistentInventory?.EquippedItems.TryGetValue(slotName, out var prevEq) == true
                 ? prevEq.EntityAddress
                 : 0;
+            var partnerRingSlot = string.Equals(slotName, "Ring1", StringComparison.OrdinalIgnoreCase)
+                ? "Ring2"
+                : string.Equals(slotName, "Ring2", StringComparison.OrdinalIgnoreCase)
+                    ? "Ring1"
+                    : "";
+            var prevPartnerRingAddr = !string.IsNullOrEmpty(partnerRingSlot)
+                && snap.PersistentInventory?.EquippedItems.TryGetValue(partnerRingSlot, out var prevPr) == true
+                ? prevPr.EntityAddress
+                : 0;
             var prevFlaskAddrs = new HashSet<nint>(
                 (snap.PersistentInventory?.FlaskItems ?? Array.Empty<MemoryItemSnapshot>()).Select(f => f.EntityAddress));
 
@@ -303,6 +312,14 @@ public sealed class MemoryVerifiedUiOps
                     && MatchesItemIdentity(eqNow, bagItem))
                 {
                     actualSlot = slotName;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(partnerRingSlot)
+                    && p.EquippedItems.TryGetValue(partnerRingSlot, out var prNow)
+                    && prNow.EntityAddress != prevPartnerRingAddr
+                    && MatchesItemIdentity(prNow, bagItem))
+                {
+                    actualSlot = partnerRingSlot;
                     return true;
                 }
                 if (string.Equals(slotName, "OffHand", StringComparison.OrdinalIgnoreCase)
@@ -663,7 +680,7 @@ public sealed class MemoryVerifiedUiOps
             var visSock = ScrollSkillsPanelUntilRectVisible(panel =>
                 panel?.Rows.FirstOrDefault(r => r.RowIndex == rowIdx)?
                     .SupportSockets.FirstOrDefault(s => s.SocketIndex == sockIdx)?.Rect);
-            if (visSock is not { IsValid: true } sockRect || sockRect.AbsY < 200f || sockRect.AbsY > 1260f)
+            if (visSock is not { IsValid: true } sockRect || sockRect.AbsY < 248f || sockRect.AbsY > 1220f)
                 return Fail("support_socket_offscreen", $"Support socket on \"{targetRow.Title}\" stayed outside viewport (AbsY={visSock?.AbsY ?? -1f:F0})", sw);
 
             snap = _runtime.GetSnapshot();
@@ -1109,23 +1126,25 @@ public sealed class MemoryVerifiedUiOps
             var rect = resolveRect(sp);
             if (rect is not { IsValid: true })
                 return null;
-            if (rect.Value.AbsY >= 210f && rect.Value.AbsY <= 1240f)
+            if (rect.Value.AbsY >= 248f && rect.Value.AbsY <= 1220f)
                 return rect.Value;
             if (!_isLiveNativeInput)
                 return rect.Value;
 
             var ch = sp.CanvasHeight > 100f ? sp.CanvasHeight : 1600f;
             var prevY = rect.Value.AbsY;
-            var scrollDown = prevY > 1240f;
+            var scrollDown = prevY > 1220f;
             var (scx, scy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(340f, 650f, 120f, 120f), ch);
             _arbiter.ExecuteDetailed(InputPriority.Dialog, inp => inp.MouseMove(scx, scy), _ct, requiresMouse: true);
             Sleep(25);
-            SendInputNative.MouseWheel(scrollDown ? -480 : 480);
+            SendInputNative.MouseWheel(scrollDown ? -240 : 240);
+            Sleep(35);
+            SendInputNative.MouseWheel(scrollDown ? -240 : 240);
             var moved = WaitUntil(s =>
             {
                 var next = resolveRect(s.ProgressionUi?.SkillsPanel);
                 return next is { IsValid: true } n && MathF.Abs(n.AbsY - prevY) >= 4f;
-            }, 160);
+            }, 220);
 
             if (!moved)
             {
@@ -1315,6 +1334,7 @@ public sealed class MemoryVerifiedUiOps
         }
         _arbiter.ExecuteDetailed(InputPriority.Dialog, inp =>
         {
+            SendInputNative.ReleaseStuckModifiersIfNotHeldByBot();
             inp.MouseMove(x, y);
             Sleep(20);
             inp.MouseClick(x, y, button, holdMs, _ct);

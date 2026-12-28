@@ -150,15 +150,22 @@ public sealed record AgentFrame(
 
 public static class PerceptionProjection
 {
+    private static readonly string[] ChestPropClutterKeywords =
+    [
+        "Manor/Bottle", "Manor/Jug", "Empty", "SmashableProps"
+    ];
+
     private static readonly string[] NonInteractableDecorKeywords =
     [
         "Checkpoint", "Waypoint", "HealingWell",
-        "Blocker", "Bench", "ZombieCorpse", "Decoration",
+        "Blocker", "CraftingBench", "SalvageBench", "ReforgingBench", "Bench", "ZombieCorpse", "Decoration",
         "Posting", "Noticeboard", "Lore", "Glyph", "Signpost", "Roadsign",
         "Gravestone", "Headstone", "Tombstone", "Plaque", "Monument",
         "TreeOfSoulsRoots", "TreeOfSoulsBodies", "GrimTangleRoots",
         "BossMedallion", "NormalMedallion",
         "SummonAllyVarek", "VarekCrafting",
+        "Monolith",
+        "Manor/Bottle", "Manor/Jug", "SmashableProps",
         "RitualRuneObject", "RitualRuneLight", "BloodPool", "BossRitualForceField", "ForceField"
     ];
 
@@ -173,10 +180,17 @@ public static class PerceptionProjection
 
     private static readonly string[] ValuableChestKeywords =
     [
-        "Suppl", "Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Stash",
+        "Suppl", "Supply", "Supplies", "Cache", "Strongbox", "Chest", "Crate", "Cargo", "Trunk", "Stash",
         "Casket", "Coffer", "Coffin", "Sack", "Box", "Lockbox", "Reliquary", "Cairn",
         "Armour", "Weapon", "Basket", "Urn", "Barrel",
-        "Corpse", "Stump", "Sarcophagus"
+        "Corpse", "Stump", "Sarcophagus",
+        "貨箱", "寶箱", "货箱", "宝箱", "木箱"
+    ];
+
+    private static readonly string[] StandaloneContainerObjectKeywords =
+    [
+        "Crate", "Cargo", "Chest", "Strongbox", "Coffer", "Lockbox", "Supply", "Supplies", "Cache", "Trunk",
+        "貨箱", "寶箱", "货箱", "宝箱"
     ];
 
     public static bool IsTownArea(string? areaCode)
@@ -211,7 +225,10 @@ public static class PerceptionProjection
             return InteractableKind.Transition;
 
         if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player or Poe2Live.EntityCategory.Loot)
+        {
+            isInteractableNow = false;
             return InteractableKind.None;
+        }
 
         if (meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase))
             return InteractableKind.Waypoint;
@@ -226,6 +243,21 @@ public static class PerceptionProjection
             || string.Equals(meta, "Stash", StringComparison.OrdinalIgnoreCase))
             return InteractableKind.Stash;
 
+        if (e.Category == Poe2Live.EntityCategory.Chest)
+        {
+            if (ContainsAny(meta, ChestPropClutterKeywords))
+            {
+                isInteractableNow = false;
+                return InteractableKind.None;
+            }
+            var chestSubpath = StripChestsRootPrefix(meta);
+            var isValuable = e.Poi || e.IsLarge
+                || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
+                || ContainsAny(chestSubpath, ValuableChestKeywords)
+                || ContainsAny(chestSubpath, QuestObjectKeywords);
+            return isValuable ? InteractableKind.ValuableChest : InteractableKind.CommonChest;
+        }
+
         if (ContainsAny(meta, NonInteractableDecorKeywords))
         {
             isInteractableNow = false;
@@ -238,21 +270,18 @@ public static class PerceptionProjection
             return isFieldQuestNpc ? InteractableKind.FieldQuestNpc : InteractableKind.TownNpc;
         }
 
-        if (e.Category == Poe2Live.EntityCategory.Chest)
-        {
-            var isValuable = e.Poi || e.IsLarge
-                || e.Rarity is Poe2Live.Rarity.Magic or Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique
-                || ContainsAny(meta, ValuableChestKeywords)
-                || ContainsAny(meta, QuestObjectKeywords);
-            return isValuable ? InteractableKind.ValuableChest : InteractableKind.CommonChest;
-        }
-
         var isPoiObject = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other && e.Poi;
         var isNamedQuestObj = e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other
             && ContainsAny(meta, QuestObjectKeywords);
         if (isPoiObject || isNamedQuestObj)
             return InteractableKind.QuestOrPoiObject;
 
+        if (e.Category is Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other
+            && !meta.Contains("/Chests", StringComparison.OrdinalIgnoreCase)
+            && ContainsAny(meta, StandaloneContainerObjectKeywords))
+            return InteractableKind.ValuableChest;
+
+        isInteractableNow = false;
         return InteractableKind.None;
     }
 
@@ -477,8 +506,8 @@ public static class PerceptionProjection
             IsLifeFlaskActive: characterMemory is { HasData: true, IsLifeFlaskActive: true },
             IsManaFlaskActive: characterMemory is { HasData: true, IsManaFlaskActive: true },
             HasDangerousAilment: characterMemory is { HasData: true, HasDangerousAilment: true },
-            HasUsableLifeFlask: !hasPersistentInv || persistentInventory!.FlaskItems.Count == 0 || persistentInventory.HasUsableLifeFlask,
-            HasUsableManaFlask: !hasPersistentInv || persistentInventory!.FlaskItems.Count == 0 || persistentInventory.HasUsableManaFlask,
+            HasUsableLifeFlask: !hasPersistentInv || !persistentInventory!.FlaskItems.Any(f => f.IsLifeFlask) || persistentInventory.HasUsableLifeFlask,
+            HasUsableManaFlask: !hasPersistentInv || !persistentInventory!.FlaskItems.Any(f => f.IsManaFlask) || persistentInventory.HasUsableManaFlask,
             LifeFlaskUsesRemaining: hasPersistentInv ? persistentInventory!.LifeFlaskUsesRemaining : 0,
             DeployedObjectCount: characterMemory is { HasData: true } ? characterMemory.DeployedObjectCount : 0);
     }
@@ -631,6 +660,13 @@ public static class PerceptionProjection
                 return true;
         }
         return false;
+    }
+
+    private static string StripChestsRootPrefix(string meta)
+    {
+        const string prefix = "/Chests/";
+        var idx = meta.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        return idx >= 0 ? meta[(idx + prefix.Length)..] : meta;
     }
 
     private static string ExtractShortName(string? meta)

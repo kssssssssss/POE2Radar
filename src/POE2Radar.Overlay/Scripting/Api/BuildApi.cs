@@ -281,9 +281,11 @@ public sealed class BuildApi
         // If live HUD skill bar has bound active slots, synchronize rules to the ACTUAL bound keys
         // so combat never presses empty/unbound slots.
         var (stage, _) = ResolveStage(profile, ch.Level, ch.AreaCode);
-        var liveBar = _ctx.Snap().ProgressionUi?.SkillBar;
+        var progSnap = _ctx.Snap().ProgressionUi;
+        var liveBar = progSnap?.SkillBar;
+        var livePanel = progSnap?.SkillsPanel;
         var liveRules = liveBar is { Slots.Count: > 0 }
-            ? CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch.Level, liveBar)
+            ? CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch.Level, liveBar, livePanel)
             : null;
         var effectiveRotation = liveRules is { Count: > 0 }
             ? liveRules
@@ -291,7 +293,7 @@ public sealed class BuildApi
 
         if (liveRules is { Count: > 0 })
         {
-            var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar);
+            var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar, livePanel);
             _ctx.CombatSession.LiveSkillBarRotation = liveRules;
             _ctx.CombatHub.SetLiveSkillBarRotation(liveRules, sig);
             _lastSyncedSkillBarSignature = sig;
@@ -311,8 +313,10 @@ public sealed class BuildApi
     /// </summary>
     internal bool SyncLiveSkillBarRotationIfChanged(bool force = false)
     {
-        var liveBar = _ctx.Snap().ProgressionUi?.SkillBar;
-        var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar);
+        var progSnap = _ctx.Snap().ProgressionUi;
+        var liveBar = progSnap?.SkillBar;
+        var livePanel = progSnap?.SkillsPanel;
+        var sig = CombatPrepPlanner.ComputeSkillBarSignature(liveBar, livePanel);
         if (string.IsNullOrEmpty(sig))
             return false;
         if (!force
@@ -326,7 +330,7 @@ public sealed class BuildApi
         if (profile is not null && ch is not null)
             (stage, _) = ResolveStage(profile, ch.Level, ch.AreaCode);
 
-        var liveRules = CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch?.Level ?? _player.level(), liveBar);
+        var liveRules = CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, stage, ch?.Level ?? _player.level(), liveBar, livePanel);
         if (liveRules.Count == 0)
             return false;
 

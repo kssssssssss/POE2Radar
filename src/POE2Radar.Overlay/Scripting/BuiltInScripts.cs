@@ -56,12 +56,13 @@ const ACT1_MISSION = [
   { zone: "G1_12", action: "EnterZone", target: "HuntingGrounds|Hunting Grounds|G1_11|獵場|狩獵場|狩猎场", landmark: "Hunting Grounds" },
   { zone: "G1_13_1|G1_13", action: "EnterZone", target: "OghamVillage|Ogham Village|RoadVillage|G1_13_2|奧格姆村|奥格姆村", landmark: "Ogham Village" },
   { zone: "G1_13_2", action: "KillBoss",  target: "Executioner|劊子手|刽子手", landmark: "Executioner's Block|VillageArena", milestone: "a1_executioner" },
-  { zone: "G1_13_2", action: "Interact",  target: "Leitis|Cage|Guillotine|蕾提絲|蕾提丝", landmark: "Executioner's Block", milestone: "a1_leitis_freed", optional: true },
+  { zone: "G1_13_2", action: "Interact",  target: "TortureDevice|ExecutionerFemaleNPC|Leitis|Cage|蕾提絲|蕾提丝|囚犯", landmark: "Executioner's Block", milestone: "a1_leitis_freed", optional: true },
   { zone: "G1_13_2", action: "EnterZone", target: "ManorRamparts|Ramparts|G1_14|宅第壁壘|莊園城牆|庄园城墙", landmark: "The Manor Ramparts|Ramparts|Executioner's Block" },
   { zone: "G1_14", action: "EnterZone", target: "OghamManor|Oghams Manor|Manor|GrandEntrance|G1_15|奧格姆莊園|奥格姆庄园|奧格姆宅第", landmark: "Oghams Manor|Ogham Manor" },
-  { zone: "G1_15", action: "KillBoss",  target: "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", landmark: "Throne of the Wolf|ArenaTop", milestone: "a1_geonor" },
-  { zone: "G1_15", action: "TalkTo",    target: "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂", require: "a1_geonor", milestone: "a1_geonor_turnin" },
-  { zone: "G1_15", action: "SellInTown", returnToField: false, require: "a1_geonor_turnin", skipIf: "a1_travel_act2" },
+  { zone: "G1_15", action: "KillBoss",   target: "Geonor|IronCount|PutridWolf|BaronBossHumanForm|BaronBossCorruptedWolfForm|WolfBoss|CountGeonor|ManorBoss|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", landmark: "Throne of the Wolf|ArenaTop", milestone: "a1_geonor" },
+  { zone: "G1_15", action: "LootNearby", require: "a1_geonor", milestone: "a1_geonor_loot", radius: 95 },
+  { zone: "G1_15", action: "EnterZone",  target: "MultiplexPortal|Portal|Clearfell|G1_town|皆伐營地", require: "a1_geonor", skipIf: "a1_travel_act2" },
+  { zone: "G1_15", action: "SellInTown", returnToField: false, require: "a1_geonor", skipIf: "a1_travel_act2" },
 ];
 EnsureLoggedIn(150000);
 RunMission(ACT1_MISSION, { autoPassivesInTown: true });

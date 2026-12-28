@@ -479,7 +479,7 @@ public sealed class RadarApp : IDisposable
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState, _areaCode);
                 _progressionUi = _live.ReadProgressionUi(inGameState);
-                SyncLiveSkillBarToCombatHub(_progressionUi.SkillBar, 1);
+                SyncLiveSkillBarToCombatHub(_progressionUi.SkillBar, _progressionUi.SkillsPanel, Math.Max(1, _charLevel));
                 _inventoryUi = _live.ReadInventoryUi(inGameState);
                 _persistentInventory = _live.ReadPersistentInventory(areaInstance);
                 _characterMemory = _live.ReadCharacterMemory(localPlayer);
@@ -1155,9 +1155,9 @@ public sealed class RadarApp : IDisposable
     }
 
     private string _lastHubSkillBarSig = "";
-    private void SyncLiveSkillBarToCombatHub(Poe2Live.SkillBarUiInfo? skillBar, int playerLevel)
+    private void SyncLiveSkillBarToCombatHub(Poe2Live.SkillBarUiInfo? skillBar, Poe2Live.SkillsPanelUiInfo? skillsPanel, int playerLevel)
     {
-        var sig = POE2Radar.Core.BuildEngine.CombatPrepPlanner.ComputeSkillBarSignature(skillBar);
+        var sig = POE2Radar.Core.BuildEngine.CombatPrepPlanner.ComputeSkillBarSignature(skillBar, skillsPanel);
         if (string.IsNullOrEmpty(sig) || string.Equals(sig, _lastHubSkillBarSig, StringComparison.Ordinal))
             return;
 
@@ -1165,7 +1165,7 @@ public sealed class RadarApp : IDisposable
         var profile = !string.IsNullOrWhiteSpace(profileId)
             ? _combatHub.Builds.GetProfile(profileId)
             : _combatHub.Builds.ListProfiles().FirstOrDefault();
-        var rules = POE2Radar.Core.BuildEngine.CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, null, Math.Max(1, playerLevel), skillBar);
+        var rules = POE2Radar.Core.BuildEngine.CombatPrepPlanner.BuildLiveSyncedCombatRotation(profile, null, Math.Max(1, playerLevel), skillBar, skillsPanel);
         if (rules.Count == 0)
             return;
 
@@ -1344,7 +1344,10 @@ public sealed class RadarApp : IDisposable
                     SendInputNative.FocusWindow(_gameHwnd);
                 return GetForegroundWindow() == _gameHwnd;
             },
-            onSkillBarChanged: () => SyncLiveSkillBarToCombatHub(_scriptSnapshot.ProgressionUi?.SkillBar, Math.Max(1, _charLevel)));
+            onSkillBarChanged: () => SyncLiveSkillBarToCombatHub(
+                _scriptSnapshot.ProgressionUi?.SkillBar,
+                _scriptSnapshot.ProgressionUi?.SkillsPanel,
+                Math.Max(1, _charLevel)));
 
         return opName.ToLowerInvariant() switch
         {

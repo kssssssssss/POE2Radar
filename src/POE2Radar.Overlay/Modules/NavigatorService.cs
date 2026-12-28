@@ -991,9 +991,10 @@ public sealed class NavigatorService
                 var isTransition = e.Category == Poe2Live.EntityCategory.Transition
                     || (e.Metadata?.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase) ?? false);
                 var isHighRiskModal = IsModalTriggerInteractable(e);
-                var rw = isTransition ? transHalfW : (isHighRiskModal ? modalHalfW : halfW);
-                var rt = isTransition ? transTopPad : (isHighRiskModal ? modalTopPad : topPad);
-                var rb = isTransition ? transBotPad : (isHighRiskModal ? modalBotPad : botPad);
+                var isMinorChestOrLoot = e.Category is Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Loot;
+                var rw = isTransition ? transHalfW : (isHighRiskModal ? modalHalfW : (isMinorChestOrLoot ? (int)MathF.Round(24f * hScale) : halfW));
+                var rt = isTransition ? transTopPad : (isHighRiskModal ? modalTopPad : (isMinorChestOrLoot ? (int)MathF.Round(36f * hScale) : topPad));
+                var rb = isTransition ? transBotPad : (isHighRiskModal ? modalBotPad : (isMinorChestOrLoot ? (int)MathF.Round(12f * hScale) : botPad));
 
                 rects.Add(new ScreenRect(
                     ep.ClientX - rw,
@@ -1026,36 +1027,28 @@ public sealed class NavigatorService
             or Poe2Live.EntityCategory.Loot)
             return e.IsTargetable && !e.Opened;
 
-        // Live PoE2 categorizes Metadata/MiscellaneousObjects/Checkpoint (and Waypoint/Portal props)
-        // under EntityCategory.Other because their path does not contain "/Terrain/".
-        // Guard BOTH Object and Other categories against accidental LMB interact triggers.
         if (e.Category is not (Poe2Live.EntityCategory.Object or Poe2Live.EntityCategory.Other))
             return false;
 
-        var m = e.Metadata;
-        if (string.IsNullOrEmpty(m)) return false;
-
-        if (m.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Portal", StringComparison.OrdinalIgnoreCase))
+        if (IsModalTriggerInteractable(e))
             return true;
 
         if (!e.IsTargetable)
             return false;
 
-        if (m.Contains("BossRootDoor", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("BossForceFieldDoor", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("BossDoor", StringComparison.OrdinalIgnoreCase))
-            return false;
+        var m = e.Metadata;
+        if (string.IsNullOrEmpty(m)) return false;
 
-        return m.Contains("Transition", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("HealingWell", StringComparison.OrdinalIgnoreCase)
+        return m.Contains("HealingWell", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Altar", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Shrine", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Stash", StringComparison.OrdinalIgnoreCase)
             || m.Contains("Bench", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Lever", StringComparison.OrdinalIgnoreCase)
-            || m.Contains("Door", StringComparison.OrdinalIgnoreCase);
+            || m.Contains("PrisonerCartDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("CaravanDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("WagonDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("CartDoor", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("Lever", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool HitsAnyRect(List<ScreenRect> rects, int x, int y)

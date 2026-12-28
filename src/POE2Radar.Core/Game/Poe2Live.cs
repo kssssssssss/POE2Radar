@@ -356,7 +356,8 @@ public sealed partial class Poe2Live
         UiRect? PlusButtonRect,
         UiRect? MinusButtonRect,
         UiRect MainGemSocketRect,
-        IReadOnlyList<SupportSocketUiInfo> SupportSockets);
+        IReadOnlyList<SupportSocketUiInfo> SupportSockets,
+        UiRect? HeaderIconRect = null);
 
     public sealed record SkillsPanelUiInfo(
         bool IsOpen,
@@ -3022,6 +3023,9 @@ public sealed partial class Poe2Live
             var c201 = k20[1];
             var c201x = c20x + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosX);
             var c201y = c20y + ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.PosY);
+            var scrollOffsetY = ReadFiniteFloat(c201 + Poe2.UiElementTextAndRect.ScrollOffsetY);
+            if (scrollOffsetY > 0f || scrollOffsetY < -20000f)
+                scrollOffsetY = 0f;
             var k201 = ReadUiChildPtrs(c201, 6);
             if (k201.Count > 2 && IsVisible(k201[2]))
             {
@@ -3042,7 +3046,7 @@ public sealed partial class Poe2Live
             {
                 var c2011 = k201[1];
                 var c2011x = c201x + ReadFiniteFloat(c2011 + Poe2.UiElementTextAndRect.PosX);
-                var c2011y = c201y + ReadFiniteFloat(c2011 + Poe2.UiElementTextAndRect.PosY);
+                var c2011y = c201y + scrollOffsetY + ReadFiniteFloat(c2011 + Poe2.UiElementTextAndRect.PosY);
                 var k2011 = ReadUiChildPtrs(c2011, 4);
                 if (k2011.Count > 0)
                 {
@@ -3105,7 +3109,6 @@ public sealed partial class Poe2Live
                         var mainKids = ReadUiChildPtrs(mainSocketEl, 8);
                         var isItemGranted = mainKids.Count < 6 || (mainKids.Count > 3 && IsVisible(mainKids[3]));
 
-                        // Persistent minion Spirit +/- bar at row.0.9 (.2 = count text, .3 = '+' btn, .4 = '-' btn)
                         bool isMinionRow = false;
                         int minionCount = 0;
                         UiRect? plusRect = null;
@@ -3116,17 +3119,31 @@ public sealed partial class Poe2Live
                             var bx = hx + ReadFiniteFloat(barEl + Poe2.UiElementTextAndRect.PosX);
                             var by = hy + ReadFiniteFloat(barEl + Poe2.UiElementTextAndRect.PosY);
                             var bKids = ReadUiChildPtrs(barEl, 8);
-                            if (bKids.Count > 4 && IsVisible(bKids[3]))
+                            if (bKids.Count > 4 && (IsVisible(bKids[3]) || IsVisible(bKids[4])))
                             {
                                 isMinionRow = true;
-                                plusRect = ReadUiElementRect(bKids[3], bx, by);
-                                if (IsVisible(bKids[4]))
-                                    minusRect = ReadUiElementRect(bKids[4], bx, by);
+                                var r3 = IsVisible(bKids[3]) ? ReadUiElementRect(bKids[3], bx, by) : default;
+                                var r4 = IsVisible(bKids[4]) ? ReadUiElementRect(bKids[4], bx, by) : default;
+                                if (r3.IsValid && r4.IsValid)
+                                {
+                                    minusRect = r3.AbsX <= r4.AbsX ? r3 : r4;
+                                    plusRect = r3.AbsX <= r4.AbsX ? r4 : r3;
+                                }
+                                else if (r3.IsValid)
+                                {
+                                    plusRect = r3;
+                                }
+                                else if (r4.IsValid)
+                                {
+                                    plusRect = r4;
+                                }
                                 var cntTxt = ReadUiStdWString(bKids[2] + Poe2.UiElementTextAndRect.TextStdWString).Trim();
                                 if (int.TryParse(cntTxt, out var parsedCnt))
                                     minionCount = parsedCnt;
                             }
                         }
+
+                        var headerIconRect = new UiRect(hx + 76f, hy + 8f, 64f, 64f);
 
                         // Support Gem sockets at row.2..6 (unlocked sockets are visible; occupied sockets add item child / visible overlay)
                         var supports = new List<SupportSocketUiInfo>();
@@ -3162,7 +3179,8 @@ public sealed partial class Poe2Live
                             PlusButtonRect: plusRect,
                             MinusButtonRect: minusRect,
                             MainGemSocketRect: mainSocketRect,
-                            SupportSockets: supports));
+                            SupportSockets: supports,
+                            HeaderIconRect: headerIconRect));
                     }
                 }
             }
@@ -4912,7 +4930,14 @@ public sealed partial class Poe2Live
 
     public static bool IsBreakableProp(string meta)
     {
-        if (meta.Contains("Suppl", StringComparison.OrdinalIgnoreCase)
+        var slash = meta.LastIndexOf('/');
+        var leaf = slash >= 0 ? meta[(slash + 1)..] : meta;
+        if (leaf.Contains("Chest", StringComparison.OrdinalIgnoreCase)
+            || leaf.Contains("Crate", StringComparison.OrdinalIgnoreCase)
+            || leaf.Contains("Cargo", StringComparison.OrdinalIgnoreCase)
+            || leaf.Contains("Box", StringComparison.OrdinalIgnoreCase)
+            || leaf.Contains("Trunk", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Suppl", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("Cache", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("Stash", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("Strongbox", StringComparison.OrdinalIgnoreCase)

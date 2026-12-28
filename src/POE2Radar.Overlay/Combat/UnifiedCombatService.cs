@@ -187,6 +187,10 @@ public sealed class CombatSessionState
     internal NumVec2? LastWalkEscapeOriginGrid { get; set; }
     internal DateTime LastWalkEscapeUtc { get; set; } = DateTime.MinValue;
     internal DateTime LastChilledGroundStepOffUtc { get; set; } = DateTime.MinValue;
+    internal HashSet<uint> SeenWolfFogLungeIds { get; } = new();
+    internal HashSet<uint> RolledWolfFogLungeIds { get; } = new();
+    internal List<(uint Id, NumVec2 Origin, NumVec2 Direction, DateTime SpawnUtc)> ActiveWolfFogLunges { get; } = new();
+    internal DateTime LastWolfFogLungeSpawnUtc { get; set; } = DateTime.MinValue;
     internal BossSafeArenaMap? SafeArenaMap { get; set; }
     internal int ConsecutiveStalledWalkEscapes { get; set; }
     public int RollInFlightDedupSkips { get; set; }
@@ -470,6 +474,10 @@ public sealed class CombatSessionState
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
         LastChilledGroundStepOffUtc = DateTime.MinValue;
+        SeenWolfFogLungeIds.Clear();
+        RolledWolfFogLungeIds.Clear();
+        ActiveWolfFogLunges.Clear();
+        LastWolfFogLungeSpawnUtc = DateTime.MinValue;
         SafeArenaMap = null;
         ConsecutiveStalledWalkEscapes = 0;
         RollInFlightDedupSkips = 0;
@@ -537,6 +545,10 @@ public sealed class CombatSessionState
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
         LastChilledGroundStepOffUtc = DateTime.MinValue;
+        SeenWolfFogLungeIds.Clear();
+        RolledWolfFogLungeIds.Clear();
+        ActiveWolfFogLunges.Clear();
+        LastWolfFogLungeSpawnUtc = DateTime.MinValue;
         SafeArenaMap = null;
         ConsecutiveStalledWalkEscapes = 0;
         KiteHysteresisActive = false;
@@ -1313,11 +1325,38 @@ public sealed class UnifiedCombatService
         var esPct = snap.Vitals?.EsPct ?? 0f;
         var playerHpCur = snap.Vitals?.HpCur ?? 0;
 
+        // Live-verified on Count Geonor Phase 2 (inc_20261227_203429_984 & 214055_558):
+        // 1) BaronBossCorruptedWolfFogDaemon marks the center of the safe clearing (~28 cells radius).
+        // 2) Once BaronBossCorruptedWolfForm is alive, Phase 1 BaronBossHumanForm stays alive & targetable
+        //    as an invulnerable shell on the rim — strip it from hostileMonsters so PrioritizeAdds never shoots it!
+        NumVec2? wolfFogCenter = null;
+        var hasActiveBaronWolfPhase = false;
+        if (spec.IsBossEncounter && snap.Entities is { Count: > 0 })
+        {
+            for (var fi = 0; fi < snap.Entities.Count; fi++)
+            {
+                var fe = snap.Entities[fi];
+                if (!fe.IsAlive || string.IsNullOrEmpty(fe.Metadata))
+                    continue;
+                if (wolfFogCenter is null
+                    && fe.Metadata.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase))
+                {
+                    wolfFogCenter = fe.Grid;
+                }
+                else if (!hasActiveBaronWolfPhase
+                    && fe.Metadata.Contains("BaronBossCorruptedWolfForm", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasActiveBaronWolfPhase = true;
+                }
+            }
+        }
+
         var hostileScanRadius = spec.IsBossEncounter
             ? MathF.Max(spec.EngageRadius, 52f)
             : MathF.Max(spec.EngageRadius + 16f, 64f);
         var hostileMonsters = world.FindHostileMonsters(hostileScanRadius)
-            .Where(m => !session.IsTargetBlacklisted(m.Id, now))
+            .Where(m => !session.IsTargetBlacklisted(m.Id, now)
+                && (!hasActiveBaronWolfPhase || !(m.Metadata ?? "").Contains("BaronBossHumanForm", StringComparison.OrdinalIgnoreCase)))
             .ToList();
         var monsterCoords = hostileMonsters.Select(m => m.Grid).ToArray();
         var wideHostiles = spec.IsBossEncounter ? world.FindHostileMonsters(135f) : Array.Empty<Poe2Live.EntityDot>();
@@ -1343,6 +1382,18 @@ public sealed class UnifiedCombatService
         var synthesized = WorldModel.SynthesizeActionAndVelocityHazards(
             baseHazards, snap.Entities, snap.PlayerGrid, session.Velocity, latencyBudgetMs);
         var hazards = FilterCatalogOwnedSynthesizedHazards(synthesized, snap);
+        NumVec2? urgentWolfFogLungeRollTarget = null;
+        uint urgentWolfFogLungeId = 0;
+        if (wolfFogCenter is { } fcLunge)
+        {
+            hazards = TrackAndSynthesizeWolfFogLunges(
+                snap, fcLunge, monsterCoords, hazards, effHazardMargin, session, now,
+                out urgentWolfFogLungeRollTarget, out urgentWolfFogLungeId);
+        }
+        else if (session.ActiveWolfFogLunges.Count > 0)
+        {
+            session.ActiveWolfFogLunges.Clear();
+        }
 
         GroundHazard triggerHazard = default;
         var canStepOffChilledGround = session.LastChilledGroundStepOffUtc == DateTime.MinValue
@@ -1702,13 +1753,43 @@ public sealed class UnifiedCombatService
             ? NumVec2.Distance(snap.PlayerGrid, rOrigin)
             : float.MaxValue;
         var rollStillInFlight = rollDispSinceOrigin < 5.0f;
+        var postRollElapsedMs = session.LastRollEscapeUtc != DateTime.MinValue
+            ? (now - session.LastRollEscapeUtc).TotalMilliseconds
+            : double.MaxValue;
         var suppressPostRollWalk = !IsOfflineSimulator(runtime)
-            && inHazard
-            && !canRoll
-            && rollStillInFlight
-            && triggerHazard.EntityId != 0
-            && triggerHazard.EntityId == session.LastRollEscapeHazardId
-            && (now - session.LastRollEscapeUtc).TotalMilliseconds < 280;
+            && ((wolfFogCenter.HasValue && postRollElapsedMs < 330.0)
+                || (inHazard
+                    && !canRoll
+                    && rollStillInFlight
+                    && triggerHazard.EntityId != 0
+                    && triggerHazard.EntityId == session.LastRollEscapeHazardId
+                    && postRollElapsedMs < 280.0));
+
+        if (urgentWolfFogLungeRollTarget is { } lungeRollGoal && canRoll)
+        {
+            session.HazardsDodgeRequested++;
+            var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, lungeRollGoal.X, lungeRollGoal.Y);
+            var actId = ++session.ActionSeq;
+            var lungeIntent = new StrictActionIntent(actId, null, "wolf_fog_lunge_roll", null, "wolf_fog_lunge_roll", $"lunge#{urgentWolfFogLungeId}");
+            var dRes = DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, lx, ly, DodgeRollVk, 40, lungeIntent, intentSink, ensureFocused, dryRun, $"wolf_fog_lunge_roll:{urgentWolfFogLungeId}", ct, actId);
+            candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, "Space", "WolfFogLunge", $"perp_roll_lunge#{urgentWolfFogLungeId}", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+            if (dRes.Accepted)
+            {
+                session.HazardsDodgeDispatched++;
+                session.RolledWolfFogLungeIds.Add(urgentWolfFogLungeId);
+                session.LastHazardDodgeUtc = now;
+                session.LastRollEscapeHazardId = urgentWolfFogLungeId;
+                session.LastRollEscapeUtc = now;
+                session.LastRollEscapeOriginGrid = snap.PlayerGrid;
+                session.LastOrbitUtc = now;
+                session.LastStutterStrafeUtc = now;
+                session.AttacksSinceLastStrafe = 0;
+                TrackMoveCommandForWatchdog(session, snap, now, lungeRollGoal);
+                return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "Space",
+                    $"wolf_fog_lunge_perp_roll(#{urgentWolfFogLungeId},to={lungeRollGoal.X:F0},{lungeRollGoal.Y:F0})", "wolf_fog_lunge_roll", null, "WolfFogLunge", 0f, dRes,
+                    $"in_hazard:WolfFogLunge#{urgentWolfFogLungeId}", sleepMs: 30, moved: true, dodged: true);
+            }
+        }
 
         if (suppressPostRollWalk)
         {
@@ -1805,9 +1886,52 @@ public sealed class UnifiedCombatService
             }
             else
             {
-                var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, escape.TargetGrid.X, escape.TargetGrid.Y);
+                var escapeGoal = escape.TargetGrid;
+                var forceRollIceBreath = false;
+                // Live-verified on Geonor Phase 2 (inc_20261227_214055): BaronBossIceBreath sprays a dense cone of
+                // 30+ projectiles; NEVER let walk_escape dive into minMob=4 in front of the wolf and get frozen solid!
+                // Instead, roll/step perpendicularly away from the wolf out of the breath cone.
+                if (!wolfFogCenter.HasValue
+                    && !string.IsNullOrEmpty(triggerHazard.ShortName)
+                    && triggerHazard.ShortName.Contains("BaronBossIceBreath", StringComparison.OrdinalIgnoreCase)
+                    && bossAnchorGrid is { } iceWolfPos
+                    && NumVec2.Distance(escapeGoal, iceWolfPos) < 18f)
+                {
+                    var away = snap.PlayerGrid - iceWolfPos;
+                    var awayLen = away.Length();
+                    var awayDir = awayLen > 0.5f ? away / awayLen : new NumVec2(-1f, 0f);
+                    var perpA = new NumVec2(-awayDir.Y, awayDir.X);
+                    var perpB = new NumVec2(awayDir.Y, -awayDir.X);
+                    var candA = snap.PlayerGrid + NumVec2.Normalize(perpA * 0.85f + awayDir * 0.52f) * 18f;
+                    var candB = snap.PlayerGrid + NumVec2.Normalize(perpB * 0.85f + awayDir * 0.52f) * 18f;
+                    var walkA = snap.Terrain is null || snap.Terrain.IsWalkable((int)MathF.Round(candA.X), (int)MathF.Round(candA.Y));
+                    var walkB = snap.Terrain is null || snap.Terrain.IsWalkable((int)MathF.Round(candB.X), (int)MathF.Round(candB.Y));
+                    escapeGoal = (walkA && (!walkB || session.OrbitSign >= 0)) ? candA : (walkB ? candB : snap.PlayerGrid + awayDir * 16f);
+                    forceRollIceBreath = escapeCanRoll;
+                }
+                var forceRollFogCharge = false;
+                if (wolfFogCenter is { } fcHaz)
+                {
+                    escapeGoal = ResolveWolfFogSafePoint(
+                        snap.PlayerGrid, escapeGoal, fcHaz,
+                        maxSafeRadius: WolfFogPerimeterMaxSafeRadius,
+                        orbitRadius: WolfFogPerimeterTargetRadius,
+                        snap.Terrain, hazards, monsterCoords, session.OrbitSign, effHazardMargin);
+                    var isFogBurstCharge = !isChilledGroundStepOff
+                        && (triggerHazard.ThreatWeight >= 1.5f
+                            || triggerHazard.TimeToImpactMs is > 0f and <= 450f
+                            || triggerHazard.ShortName.Contains("Boss", StringComparison.OrdinalIgnoreCase)
+                            || triggerHazard.ShortName.Contains("Effect", StringComparison.OrdinalIgnoreCase)
+                            || triggerHazard.ShortName.Contains("Wolf", StringComparison.OrdinalIgnoreCase)
+                            || triggerHazard.ShortName.Contains("Dash", StringComparison.OrdinalIgnoreCase)
+                            || triggerHazard.ShortName.Contains("Slam", StringComparison.OrdinalIgnoreCase)
+                            || triggerHazard.ShortName.Contains("Wave", StringComparison.OrdinalIgnoreCase));
+                    if (isFogBurstCharge && escapeCanRoll)
+                        forceRollFogCharge = true;
+                }
+                var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, escapeGoal.X, escapeGoal.Y);
                 var actionId = ++session.ActionSeq;
-                var isRollEscape = escape.Kind == PositioningMoveKind.RollEscape && !isChilledGroundStepOff;
+                var isRollEscape = (escape.Kind == PositioningMoveKind.RollEscape || forceRollIceBreath || forceRollFogCharge) && !isChilledGroundStepOff;
                 var moveInit = isRollEscape ? "hazard_roll" : (isChilledGroundStepOff ? "chilled_ground_step_off" : "hazard_walk");
                 var intent = new StrictActionIntent(actionId, null, moveInit, null, moveInit, escape.Reason);
 
@@ -1822,7 +1946,7 @@ public sealed class UnifiedCombatService
                 if (dRes.Accepted)
                 {
                     session.HazardsDodgeDispatched++;
-                    TrackMoveCommandForWatchdog(session, snap, now, escape.TargetGrid);
+                    TrackMoveCommandForWatchdog(session, snap, now, escapeGoal);
                     if (isRollEscape)
                     {
                         session.LastHazardDodgeUtc = now;
@@ -1862,6 +1986,42 @@ public sealed class UnifiedCombatService
                 }
                 return Finish(false, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "",
                     $"hazard_dodge_rejected:{dRes.Reason}", "none", null, triggerHazard.ShortName, 0f, dRes, hazardState, sleepMs: IsOfflineSimulator(runtime) ? 60 : 35);
+            }
+        }
+
+        if (wolfFogCenter is { } activeFogCenter
+            && TryPlanWolfFogPerimeterOrbit(
+                snap, activeFogCenter, hostileMonsters, hazards, monsterCoords,
+                nearestMobDist, effHazardMargin, session, now, out var fogPlan))
+        {
+            session.OrbitSign = fogPlan.OrbitSign;
+            var (rx, ry) = NavigatorService.ComputeSafeScreenPoint(snap, fogPlan.TargetGrid.X, fogPlan.TargetGrid.Y);
+            var actId = ++session.ActionSeq;
+            var preemptedFog = false;
+            var fogIntent = new StrictActionIntent(actId, null, fogPlan.Tag, null, fogPlan.Tag);
+            var doFogRoll = fogPlan.UseRoll && canRoll;
+            var dRes = doFogRoll
+                ? DispatchAimAndTapAtomic(arbiter, InputPriority.Survival, rx, ry, DodgeRollVk, 40, fogIntent, intentSink, ensureFocused, dryRun, $"{fogPlan.Tag}_roll", ct, actId)
+                : DispatchPreemptibleMoveClick(arbiter, InputPriority.Survival, rx, ry, WolfFogOrbitClickHoldMs, fogIntent, intentSink, ensureFocused, dryRun, fogPlan.Tag, ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out preemptedFog);
+            var fogKey = doFogRoll ? "Space" : "LMB";
+            candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.OrbitStrafe, fogKey, "WolfFogRing",
+                $"{fogPlan.Tag}(d={fogPlan.DistFromCenter:F1},blk={fogPlan.BlockerOnRing})", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+            if (dRes.Accepted)
+            {
+                if (doFogRoll)
+                {
+                    session.LastHazardDodgeUtc = now;
+                    session.LastRollEscapeUtc = now;
+                    session.LastRollEscapeOriginGrid = snap.PlayerGrid;
+                }
+                session.LastOrbitUtc = now;
+                session.LastStutterStrafeUtc = now;
+                session.AttacksSinceLastStrafe = 0;
+                TrackMoveCommandForWatchdog(session, snap, now, fogPlan.TargetGrid);
+                return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, fogKey,
+                    $"{fogPlan.Tag}(d={fogPlan.DistFromCenter:F1}->{WolfFogPerimeterTargetRadius:F1})", fogPlan.Tag, null, "WolfFogRing", fogPlan.DistFromCenter,
+                    dRes, hazardState, preemptedFog ? 16 : 25, moved: true, dodged: doFogRoll);
             }
         }
 
@@ -2365,6 +2525,7 @@ public sealed class UnifiedCombatService
             session.KiteHysteresisActive = false;
 
         var needsSafeZoneRelocate = !IsOfflineSimulator(runtime)
+            && !wolfFogCenter.HasValue
             && spec.IsBossEncounter
             && isRangedArchetype
             && !bossInRecovery
@@ -2414,32 +2575,40 @@ public sealed class UnifiedCombatService
             && kitePlan.Kind is PositioningMoveKind.WalkKite or PositioningMoveKind.RollEscape
             && (now - session.LastKiteUtc).TotalMilliseconds >= effKiteCooldownMs)
         {
-            var (kx, ky) = NavigatorService.ComputeSafeScreenPoint(snap, kitePlan.TargetGrid.X, kitePlan.TargetGrid.Y);
+            var kiteTarget = kitePlan.TargetGrid;
+            if (wolfFogCenter is { } fcKite)
+            {
+                kiteTarget = ResolveWolfFogSafePoint(
+                    snap.PlayerGrid, kiteTarget, fcKite, maxSafeRadius: WolfFogPerimeterMaxSafeRadius, orbitRadius: WolfFogPerimeterTargetRadius,
+                    snap.Terrain, hazards, monsterCoords, session.OrbitSign, effHazardMargin);
+            }
+            var (kx, ky) = NavigatorService.ComputeSafeScreenPoint(snap, kiteTarget.X, kiteTarget.Y);
             var actId = ++session.ActionSeq;
-            var initName = kitePlan.Kind == PositioningMoveKind.RollEscape ? "kite_roll" : "kite_walk";
+            var useKiteRoll = kitePlan.Kind == PositioningMoveKind.RollEscape && !wolfFogCenter.HasValue;
+            var initName = useKiteRoll ? "kite_roll" : "kite_walk";
             var intent = new StrictActionIntent(actId, primary.Id, initName, null, initName, kitePlan.Reason);
             var preemptedKite = false;
-            ActionDispatchResult dRes = kitePlan.Kind == PositioningMoveKind.RollEscape
+            ActionDispatchResult dRes = useKiteRoll
                 ? DispatchAimAndTapAtomic(arbiter, InputPriority.Combat, kx, ky, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, "kite_roll", ct, actId)
                 : DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, kx, ky, kiteWalkHoldMs, intent, intentSink, ensureFocused, dryRun, "kite_walk", ct, actId,
                     runtime, world, session, effHazardMargin, playerHpCur, 0, out preemptedKite);
 
-            candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, kitePlan.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB", primaryName, kitePlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+            candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, useKiteRoll ? "Space" : "LMB", primaryName, kitePlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
             if (dRes.Accepted)
             {
                 session.LastKiteUtc = now;
-                TrackMoveCommandForWatchdog(session, snap, now, kitePlan.TargetGrid);
-                if (kitePlan.Kind == PositioningMoveKind.RollEscape)
+                TrackMoveCommandForWatchdog(session, snap, now, kiteTarget);
+                if (useKiteRoll)
                 {
                     session.LastHazardDodgeUtc = now;
                     session.LastKiteRollUtc = now;
                     session.LastKiteRollOriginGrid = snap.PlayerGrid;
                 }
-                if (IsNearTerrainWall(snap.Terrain, kitePlan.TargetGrid)
-                    && (session.SafeArenaMap is null || session.SafeArenaMap.GetWallClearance(kitePlan.TargetGrid) < 5f))
+                if (IsNearTerrainWall(snap.Terrain, kiteTarget)
+                    && (session.SafeArenaMap is null || session.SafeArenaMap.GetWallClearance(kiteTarget) < 5f))
                     session.OrbitSign = -session.OrbitSign;
                 return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
-                    kitePlan.Kind == PositioningMoveKind.RollEscape ? "Space" : "LMB",
+                    useKiteRoll ? "Space" : "LMB",
                     kitePlan.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedKite ? 16 : 45, moved: true);
             }
         }
@@ -2646,11 +2815,17 @@ public sealed class UnifiedCombatService
             && primaryDist <= 74f
             && (!hasReadyHighValueBurstSkill || primaryDist <= effMaxRange + 2f);
 
-        if ((primaryDist > effMaxRange
+        var suppressApproachForWolfFog = wolfFogCenter is { } fcApp
+            && NumVec2.Distance(primary.Grid, fcApp) > 34f;
+        var approachTriggerDist = isRangedArchetype && primaryIsBossLike
+            ? MathF.Max(effMaxRange, MathF.Min(maxUsableSkillRange, 52f))
+            : effMaxRange;
+        if ((primaryDist > approachTriggerDist
                 && !hasReadyInRangeOffensiveSkill
                 && !suppressApproachForFullArenaKite
+                && !suppressApproachForWolfFog
                 && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(effMaxRange + 10f, 54f)))
-            || losUnblockNeedsApproach)
+            || (losUnblockNeedsApproach && !suppressApproachForWolfFog))
         {
             if (!spec.AllowChase)
             {
@@ -2781,7 +2956,14 @@ public sealed class UnifiedCombatService
             }
             if (contOrb.Kind == PositioningMoveKind.OrbitStrafe)
             {
-                var (cx, cy) = NavigatorService.ComputeSafeScreenPoint(snap, contOrb.TargetGrid.X, contOrb.TargetGrid.Y);
+                var orbitTarget = contOrb.TargetGrid;
+                if (wolfFogCenter is { } fcOrb)
+                {
+                    orbitTarget = ResolveWolfFogSafePoint(
+                        snap.PlayerGrid, orbitTarget, fcOrb, maxSafeRadius: 20f, orbitRadius: 15f,
+                        snap.Terrain, hazards, monsterCoords, session.OrbitSign, effHazardMargin);
+                }
+                var (cx, cy) = NavigatorService.ComputeSafeScreenPoint(snap, orbitTarget.X, orbitTarget.Y);
                 var actId = ++session.ActionSeq;
                 var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, cx, cy, 185,
                     new StrictActionIntent(actId, primary.Id, "continuous_arena_kite", null, "continuous_arena_kite", contOrb.Reason),
@@ -2791,11 +2973,11 @@ public sealed class UnifiedCombatService
                     $"continuous_arena_kite({contOrb.Reason})", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
                 {
-                    TrackMoveCommandForWatchdog(session, snap, now, contOrb.TargetGrid);
+                    TrackMoveCommandForWatchdog(session, snap, now, orbitTarget);
                     session.LastOrbitUtc = now;
                     session.LastStutterStrafeUtc = now;
                     return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
-                        $"continuous_arena_kite({contOrb.Reason},to={contOrb.TargetGrid.X:F0},{contOrb.TargetGrid.Y:F0})", "continuous_arena_kite", primary.Id, primaryName, primaryDist,
+                        $"continuous_arena_kite({contOrb.Reason},to={orbitTarget.X:F0},{orbitTarget.Y:F0})", "continuous_arena_kite", primary.Id, primaryName, primaryDist,
                         dRes, hazardState, preemptedCont ? 16 : 30, moved: true);
                 }
             }
@@ -2838,7 +3020,14 @@ public sealed class UnifiedCombatService
             }
             if (orb.Kind == PositioningMoveKind.OrbitStrafe)
             {
-                var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, orb.TargetGrid.X, orb.TargetGrid.Y);
+                var bossOrbTarget = orb.TargetGrid;
+                if (wolfFogCenter is { } fcBossOrb)
+                {
+                    bossOrbTarget = ResolveWolfFogSafePoint(
+                        snap.PlayerGrid, bossOrbTarget, fcBossOrb, maxSafeRadius: 20f, orbitRadius: 15f,
+                        snap.Terrain, hazards, monsterCoords, session.OrbitSign, effHazardMargin);
+                }
+                var (ox, oy) = NavigatorService.ComputeSafeScreenPoint(snap, bossOrbTarget.X, bossOrbTarget.Y);
                 var actId = ++session.ActionSeq;
                 var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ox, oy, 95,
                     new StrictActionIntent(actId, primary.Id, "boss_orbit", null, "boss_orbit", orb.Reason),
@@ -2847,7 +3036,7 @@ public sealed class UnifiedCombatService
                 candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.OrbitStrafe, "LMB", primaryName, orb.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
                 if (dRes.Accepted)
                 {
-                    TrackMoveCommandForWatchdog(session, snap, now, orb.TargetGrid);
+                    TrackMoveCommandForWatchdog(session, snap, now, bossOrbTarget);
                     session.LastOrbitUtc = now;
                     if (liveMinimalWeave)
                     {
@@ -3084,7 +3273,7 @@ public sealed class UnifiedCombatService
                 && (hpPct < effKiteHp || nearestMobDist < 14f)
                 && primaryDist <= MathF.Max(readyOutOfRangeRange + 6f, 52f);
 
-            if (needApproachForReadySkill && !holdMinionBackline)
+            if (needApproachForReadySkill && !holdMinionBackline && !suppressApproachForWolfFog)
             {
                 if (!spec.AllowChase)
                 {
@@ -3116,6 +3305,30 @@ public sealed class UnifiedCombatService
                     return Finish(true, CombatDecisionKind.Approach, CombatEncounterOutcome.InProgress, "LMB",
                         $"approach_to_range({primaryDist:F1})", "approach_to_range", primary.Id, primaryName, primaryDist, dRes, hazardState,
                         preemptedReach ? 16 : 45, moved: true);
+                }
+            }
+
+            if (wolfFogCenter is { } idleFogCenter)
+            {
+                var (idleRingGoal, _, idleSign) = ResolveSafeRingPerimeterStep(
+                    snap.PlayerGrid, idleFogCenter, targetRadius: WolfFogPerimeterTargetRadius, maxSafeRadius: WolfFogPerimeterMaxSafeRadius,
+                    snap.Terrain, hazards, monsterCoords, session.OrbitSign, effHazardMargin);
+                session.OrbitSign = idleSign;
+                var (ix, iy) = NavigatorService.ComputeSafeScreenPoint(snap, idleRingGoal.X, idleRingGoal.Y);
+                var actId = ++session.ActionSeq;
+                var idleIntent = new StrictActionIntent(actId, primary.Id, "fog_idle_perimeter_orbit", null, "fog_idle_perimeter_orbit");
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ix, iy, WolfFogOrbitClickHoldMs, idleIntent,
+                    intentSink, ensureFocused, dryRun, "fog_idle_perimeter_orbit", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedIdle);
+                if (dRes.Accepted)
+                {
+                    session.LastOrbitUtc = now;
+                    session.LastStutterStrafeUtc = now;
+                    session.AttacksSinceLastStrafe = 0;
+                    TrackMoveCommandForWatchdog(session, snap, now, idleRingGoal);
+                    return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                        "fog_idle_perimeter_orbit", "fog_idle_perimeter_orbit", primary.Id, primaryName, primaryDist,
+                        dRes, hazardState, preemptedIdle ? 16 : 30, moved: true);
                 }
             }
 
@@ -3304,7 +3517,7 @@ public sealed class UnifiedCombatService
             (aimSx, aimSy, onScreen) = ProjectGridToScreen(snap, primary.Grid, aimWorldZ);
         if (!onScreen)
         {
-            if (spec.AllowChase && primaryDist > effMinRange + 2f)
+            if (spec.AllowChase && primaryDist > effMinRange + 2f && !suppressApproachForWolfFog)
             {
                 var scrStop = MathF.Max(effMinRange + 2f, primaryDist - 8f);
                 var scrStep = MathF.Min(12f, MathF.Max(4f, primaryDist - scrStop));
@@ -4376,10 +4589,511 @@ public sealed class UnifiedCombatService
 
     private enum BossLookupState { NeverFound, Alive, ConfirmedDead, TemporarilyMissing }
 
+    private const float WolfFogInnerDeadzoneRadius = 5.0f;
+    private const float WolfFogPerimeterTargetRadius = 14.5f;
+    private const float WolfFogPerimeterMaxSafeRadius = 18.0f;
+    private const float WolfFogPerimeterOuterBandRadius = 22.5f;
+    private const float WolfFogWeaveAddMaxRange = 34.0f;
+    private const double WolfFogOrbitStepIntervalMs = 300.0;
+    private const double WolfFogBriefWeaveWindowMs = 300.0;
+    private const int WolfFogOrbitClickHoldMs = 110;
+
+    internal readonly record struct WolfFogOrbitPlan(
+        NumVec2 TargetGrid,
+        bool BlockerOnRing,
+        int OrbitSign,
+        bool UseRoll,
+        string Tag,
+        float DistFromCenter);
+
+    private static NumVec2? TryFindActiveWolfFogCenter(ScriptGameSnapshot snap)
+    {
+        if (snap.Entities is not { Count: > 0 })
+            return null;
+        for (var i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (e.IsAlive
+                && !string.IsNullOrEmpty(e.Metadata)
+                && e.Metadata.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase))
+            {
+                return e.Grid;
+            }
+        }
+        return null;
+    }
+
+    internal static List<GroundHazard> TrackAndSynthesizeWolfFogLunges(
+        ScriptGameSnapshot snap,
+        NumVec2 fogCenter,
+        ReadOnlySpan<NumVec2> monsterCoords,
+        IReadOnlyList<GroundHazard> existingHazards,
+        float hazardMargin,
+        CombatSessionState session,
+        DateTime now,
+        out NumVec2? urgentRollTarget,
+        out uint urgentLungeId)
+    {
+        urgentRollTarget = null;
+        urgentLungeId = 0;
+
+        for (var i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (string.IsNullOrEmpty(e.Metadata)
+                || !e.Metadata.Contains("SleepableServerEffect", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var distFromCenter = NumVec2.Distance(e.Grid, fogCenter);
+            if (distFromCenter < 35f || distFromCenter > 68f)
+                continue;
+            if (!session.SeenWolfFogLungeIds.Add(e.Id))
+                continue;
+
+            var toPlayer = snap.PlayerGrid - e.Grid;
+            var dir = toPlayer.LengthSquared() > 1f
+                ? NumVec2.Normalize(toPlayer)
+                : NumVec2.Normalize(fogCenter - e.Grid);
+            session.ActiveWolfFogLunges.Add((e.Id, e.Grid, dir, now));
+            session.LastWolfFogLungeSpawnUtc = now;
+        }
+
+        for (var i = session.ActiveWolfFogLunges.Count - 1; i >= 0; i--)
+        {
+            if ((now - session.ActiveWolfFogLunges[i].SpawnUtc).TotalMilliseconds > 650.0)
+                session.ActiveWolfFogLunges.RemoveAt(i);
+        }
+
+        if (session.ActiveWolfFogLunges.Count == 0)
+            return existingHazards as List<GroundHazard> ?? [.. existingHazards];
+
+        var merged = new List<GroundHazard>(existingHazards.Count + session.ActiveWolfFogLunges.Count);
+        merged.AddRange(existingHazards);
+
+        for (var i = 0; i < session.ActiveWolfFogLunges.Count; i++)
+        {
+            var lunge = session.ActiveWolfFogLunges[i];
+            if (session.RolledWolfFogLungeIds.Contains(lunge.Id))
+                continue;
+
+            var ageMs = (float)(now - lunge.SpawnUtc).TotalMilliseconds;
+            var distOrigin = NumVec2.Distance(snap.PlayerGrid, lunge.Origin);
+            merged.Add(new GroundHazard(
+                EntityId: lunge.Id,
+                Metadata: "Metadata/Effects/SleepableServerEffect",
+                ShortName: "WolfFogLunge",
+                Grid: lunge.Origin,
+                Radius: 8.0f,
+                ThreatWeight: 4.5f,
+                DistanceFromPlayer: distOrigin,
+                Shape: HazardShapeKind.Line,
+                Direction: lunge.Direction,
+                Length: 115f,
+                TimeToImpactMs: MathF.Max(80f, 350f - ageMs)));
+
+            if (urgentRollTarget is not null)
+                continue;
+
+            var relPlayer = snap.PlayerGrid - lunge.Origin;
+            var along = NumVec2.Dot(relPlayer, lunge.Direction);
+            var perpDist = MathF.Abs(relPlayer.X * lunge.Direction.Y - relPlayer.Y * lunge.Direction.X);
+            if (along < -2f || along > 110f || perpDist > 11.5f)
+                continue;
+
+            var perpL = new NumVec2(-lunge.Direction.Y, lunge.Direction.X);
+            var perpR = new NumVec2(lunge.Direction.Y, -lunge.Direction.X);
+            var toCenter = fogCenter - snap.PlayerGrid;
+            var inwardDir = toCenter.LengthSquared() > 1f ? NumVec2.Normalize(toCenter) : NumVec2.Zero;
+            var bestScore = float.NegativeInfinity;
+            var bestPt = fogCenter;
+            ReadOnlySpan<NumVec2> dirs = [
+                perpL,
+                perpR,
+                NumVec2.Normalize(perpL + inwardDir * 0.60f),
+                NumVec2.Normalize(perpR + inwardDir * 0.60f),
+                NumVec2.Normalize(perpL + inwardDir * 1.00f),
+                NumVec2.Normalize(perpR + inwardDir * 1.00f),
+            ];
+            ReadOnlySpan<float> dists = [14.5f, 12.0f, 17.0f];
+
+            for (var dIdx = 0; dIdx < dirs.Length; dIdx++)
+            {
+                for (var rIdx = 0; rIdx < dists.Length; rIdx++)
+                {
+                    var cand = snap.PlayerGrid + dirs[dIdx] * dists[rIdx];
+                    var candFogDist = NumVec2.Distance(cand, fogCenter);
+                    if (candFogDist > WolfFogPerimeterMaxSafeRadius + 0.5f)
+                    {
+                        var inward = fogCenter - cand;
+                        if (inward.LengthSquared() > 0.01f)
+                            cand = fogCenter - NumVec2.Normalize(inward) * (WolfFogPerimeterTargetRadius + 0.5f);
+                    }
+                    if (snap.Terrain is not null && !snap.Terrain.IsWalkable((int)MathF.Round(cand.X), (int)MathF.Round(cand.Y)))
+                        continue;
+
+                    var relCand = cand - lunge.Origin;
+                    var candPerp = MathF.Abs(relCand.X * lunge.Direction.Y - relCand.Y * lunge.Direction.X);
+                    var minMob = 30f;
+                    for (var m = 0; m < monsterCoords.Length; m++)
+                    {
+                        var md = NumVec2.Distance(cand, monsterCoords[m]);
+                        if (md < minMob) minMob = md;
+                    }
+                    var otherHazCl = ComputeSegmentHazardClearance(snap.PlayerGrid, cand, existingHazards, hazardMargin);
+                    var score = candPerp * 12f
+                        + MathF.Min(18f, minMob) * 2.0f
+                        + (otherHazCl < 2.0f ? -200f : 0f)
+                        - MathF.Max(0f, NumVec2.Distance(cand, fogCenter) - WolfFogPerimeterMaxSafeRadius) * 40f;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestPt = cand;
+                    }
+                }
+            }
+
+            urgentRollTarget = bestPt;
+            urgentLungeId = lunge.Id;
+        }
+
+        return merged;
+    }
+
+    internal static bool TryPlanWolfFogPerimeterOrbit(
+        ScriptGameSnapshot snap,
+        NumVec2 fogCenter,
+        List<Poe2Live.EntityDot> hostileMonsters,
+        IReadOnlyList<GroundHazard> hazards,
+        ReadOnlySpan<NumVec2> monsterCoords,
+        float nearestMobDist,
+        float hazardMargin,
+        CombatSessionState session,
+        DateTime now,
+        out WolfFogOrbitPlan plan)
+    {
+        plan = default;
+        var distFromCenter = NumVec2.Distance(snap.PlayerGrid, fogCenter);
+        var elapsedSinceOrbitMs = (now - session.LastOrbitUtc).TotalMilliseconds;
+        var hasActiveLunge = session.ActiveWolfFogLunges.Count > 0;
+        var lungeImminent = session.LastWolfFogLungeSpawnUtc != DateTime.MinValue
+            && (now - session.LastWolfFogLungeSpawnUtc).TotalMilliseconds is >= 3350.0 and <= 4450.0;
+        var hasNearbyAddToWeave = !hasActiveLunge && !lungeImminent && hostileMonsters.Any(m =>
+            !(m.Metadata ?? "").Contains("BaronBoss", StringComparison.OrdinalIgnoreCase)
+            && (m.Grid - snap.PlayerGrid).Length() <= WolfFogWeaveAddMaxRange);
+
+        if (distFromCenter > WolfFogPerimeterOuterBandRadius)
+        {
+            var toCenter = fogCenter - snap.PlayerGrid;
+            var inwardDir = toCenter.LengthSquared() > 0.01f ? NumVec2.Normalize(toCenter) : new NumVec2(1f, 0f);
+            var perpIn = new NumVec2(-inwardDir.Y, inwardDir.X);
+            var stepDist = MathF.Min(distFromCenter, 15.0f);
+            var bestReturn = snap.PlayerGrid + inwardDir * stepDist;
+            var bestReturnScore = float.NegativeInfinity;
+            ReadOnlySpan<float> lateralWeights = [0.0f, 0.35f, -0.35f];
+            for (var li = 0; li < lateralWeights.Length; li++)
+            {
+                var dir = NumVec2.Normalize(inwardDir + perpIn * lateralWeights[li]);
+                var cand = snap.PlayerGrid + dir * stepDist;
+                if (snap.Terrain is not null && !snap.Terrain.IsWalkable((int)MathF.Round(cand.X), (int)MathF.Round(cand.Y)))
+                    continue;
+                var newFogDist = NumVec2.Distance(cand, fogCenter);
+                if (newFogDist >= distFromCenter - 4.0f)
+                    continue;
+                var minMob = 24f;
+                for (var m = 0; m < monsterCoords.Length; m++)
+                {
+                    var md = NumVec2.Distance(cand, monsterCoords[m]);
+                    if (md < minMob) minMob = md;
+                }
+                var hazCl = ComputeSegmentHazardClearance(snap.PlayerGrid, cand, hazards, hazardMargin);
+                var score = (distFromCenter - newFogDist) * 10f
+                    + MathF.Min(16f, minMob) * 1.8f
+                    + (hazCl < 2.0f ? -260f + hazCl * 18f : 0f)
+                    - MathF.Abs(lateralWeights[li]) * 12f;
+                if (score > bestReturnScore)
+                {
+                    bestReturnScore = score;
+                    bestReturn = cand;
+                }
+            }
+            if (snap.Terrain is not null && !snap.Terrain.IsWalkable((int)MathF.Round(bestReturn.X), (int)MathF.Round(bestReturn.Y)))
+                bestReturn = fogCenter;
+            var bodyBlockedOut = session.LastMoveCommandOriginGrid is { } prevOutOrig
+                && NumVec2.Distance(snap.PlayerGrid, prevOutOrig) < 1.5f
+                && nearestMobDist < 10.5f;
+            plan = new WolfFogOrbitPlan(bestReturn, bodyBlockedOut, session.OrbitSign >= 0 ? 1 : -1, UseRoll: bodyBlockedOut, "fog_safe_circle_return", distFromCenter);
+            return true;
+        }
+
+        var allowCastWindow = hasNearbyAddToWeave
+            && session.AttacksSinceLastStrafe == 0
+            && nearestMobDist >= 8.5f;
+        if (allowCastWindow
+            || (!lungeImminent
+                && distFromCenter >= WolfFogInnerDeadzoneRadius
+                && elapsedSinceOrbitMs < WolfFogOrbitStepIntervalMs
+                && nearestMobDist >= 8.5f))
+        {
+            return false;
+        }
+
+        var preferredSign = session.OrbitSign >= 0 ? 1 : -1;
+        var fogStalled = session.LastMoveCommandOriginGrid is { } prevMoveOrig
+            && NumVec2.Distance(snap.PlayerGrid, prevMoveOrig) < 1.5f;
+        if (fogStalled)
+            preferredSign = -preferredSign;
+
+        var (targetGrid, blockerOnRing, newOrbitSign) = ResolveSafeRingPerimeterStep(
+            snap.PlayerGrid, fogCenter, WolfFogPerimeterTargetRadius, WolfFogPerimeterMaxSafeRadius,
+            snap.Terrain, hazards, monsterCoords, preferredSign, hazardMargin);
+        var shouldYieldToKillBlocker = (blockerOnRing || fogStalled)
+            && hasNearbyAddToWeave
+            && session.AttacksSinceLastStrafe == 0;
+        if (shouldYieldToKillBlocker)
+            return false;
+
+        plan = new WolfFogOrbitPlan(targetGrid, blockerOnRing, newOrbitSign, UseRoll: false, "fog_perimeter_orbit", distFromCenter);
+        return true;
+    }
+
+    private static float ComputeSegmentHazardClearance(
+        NumVec2 start,
+        NumVec2 end,
+        IReadOnlyList<GroundHazard> hazards,
+        float hazardMargin)
+    {
+        var minClearance = 12f;
+        if (hazards.Count == 0)
+            return minClearance;
+        ReadOnlySpan<float> fracs = [0.35f, 0.65f, 1.0f];
+        for (var h = 0; h < hazards.Count; h++)
+        {
+            var haz = hazards[h];
+            for (var fi = 0; fi < fracs.Length; fi++)
+            {
+                var sample = start + (end - start) * fracs[fi];
+                var cl = WorldModel.ComputeHazardClearance(sample, haz) - hazardMargin;
+                if (cl < minClearance)
+                    minClearance = cl;
+            }
+        }
+        return minClearance;
+    }
+
+    internal static (NumVec2 TargetGrid, bool BlockerOnPath, int ChosenOrbitSign) ResolveSafeRingPerimeterStep(
+        NumVec2 playerGrid,
+        NumVec2 ringCenter,
+        float targetRadius,
+        float maxSafeRadius,
+        Poe2Live.TerrainData? terrain,
+        IReadOnlyList<GroundHazard> hazards,
+        ReadOnlySpan<NumVec2> monsterCoords,
+        int orbitSign,
+        float hazardMargin)
+    {
+        var fromCenter = playerGrid - ringCenter;
+        var curDist = fromCenter.Length();
+        var baseAngle = curDist > 1f ? MathF.Atan2(fromCenter.Y, fromCenter.X) : 0f;
+        var prefSign = orbitSign >= 0 ? 1 : -1;
+        var recoveringFromOutside = curDist > maxSafeRadius;
+
+        var bestPoint = recoveringFromOutside
+            ? ringCenter + (curDist > 1f ? (fromCenter / curDist) * MathF.Min(targetRadius, maxSafeRadius - 2f) : NumVec2.Zero)
+            : ringCenter + new NumVec2(MathF.Cos(baseAngle + prefSign * 0.55f) * targetRadius, MathF.Sin(baseAngle + prefSign * 0.55f) * targetRadius);
+        var bestScore = float.NegativeInfinity;
+        var bestBlocker = false;
+        var bestSign = prefSign;
+
+        ReadOnlySpan<int> signs = [prefSign, -prefSign];
+        ReadOnlySpan<float> arcStepsRad = recoveringFromOutside
+            ? [0.0f, 0.35f, 0.65f]
+            : [0.45f, 0.68f, 0.90f];
+        ReadOnlySpan<float> radii = recoveringFromOutside
+            ? [MathF.Max(11.5f, targetRadius - 2.0f), targetRadius, MathF.Max(9.5f, targetRadius - 4.5f)]
+            : [targetRadius, MathF.Min(maxSafeRadius, targetRadius + 1.8f), MathF.Max(12.0f, targetRadius - 2.2f)];
+        var maxStepDist = recoveringFromOutside ? 42f : 22f;
+
+        for (var sIdx = 0; sIdx < signs.Length; sIdx++)
+        {
+            var sgn = signs[sIdx];
+            for (var aIdx = 0; aIdx < arcStepsRad.Length; aIdx++)
+            {
+                if (sIdx > 0 && arcStepsRad[aIdx] == 0f)
+                    continue;
+                for (var rIdx = 0; rIdx < radii.Length; rIdx++)
+                {
+                    var ang = baseAngle + sgn * arcStepsRad[aIdx];
+                    var rad = radii[rIdx];
+                    var pt = ringCenter + new NumVec2(MathF.Cos(ang) * rad, MathF.Sin(ang) * rad);
+                    if (terrain is not null && !terrain.IsWalkable((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y)))
+                        continue;
+
+                    var moveVec = pt - playerGrid;
+                    var moveDist = moveVec.Length();
+                    if (moveDist < 6.5f || moveDist > maxStepDist)
+                        continue;
+
+                    var moveDir = moveVec / moveDist;
+                    var midPt = (playerGrid + pt) * 0.5f;
+                    var minMobDist = 30f;
+                    var minPathMobDist = 30f;
+                    var blocker = false;
+                    for (var m = 0; m < monsterCoords.Length; m++)
+                    {
+                        var md = NumVec2.Distance(pt, monsterCoords[m]);
+                        if (md < minMobDist) minMobDist = md;
+                        var pmd = NumVec2.Distance(midPt, monsterCoords[m]);
+                        if (pmd < minPathMobDist) minPathMobDist = pmd;
+                        var relM = monsterCoords[m] - playerGrid;
+                        var mLen = relM.Length();
+                        if (mLen <= 10.5f && mLen > 0.1f && NumVec2.Dot(relM / mLen, moveDir) >= 0.45f)
+                            blocker = true;
+                    }
+
+                    var minHazClearance = ComputeSegmentHazardClearance(playerGrid, pt, hazards, hazardMargin);
+                    var midDistFromCenter = NumVec2.Distance(midPt, ringCenter);
+                    var centerCutPenalty = !recoveringFromOutside && midDistFromCenter < 10.0f ? (10.0f - midDistFromCenter) * 4.5f : 0f;
+                    var outerOvershootPenalty = midDistFromCenter > maxSafeRadius ? (midDistFromCenter - maxSafeRadius) * 24f : 0f;
+                    var ringBandBonus = MathF.Abs(rad - targetRadius) <= 1.0f ? 4.0f : 0f;
+                    var continuityBonus = sgn == prefSign ? 6.5f : 0f;
+                    var hazardTerm = minHazClearance < 2.5f
+                        ? -260f + minHazClearance * 18f
+                        : MathF.Min(8f, minHazClearance) * 1.5f;
+                    var score = MathF.Min(20f, minMobDist) * 2.2f
+                        + (minPathMobDist < 6.5f ? (minPathMobDist - 6.5f) * 14f : MathF.Min(10f, minPathMobDist) * 0.9f)
+                        + hazardTerm
+                        + ringBandBonus
+                        + continuityBonus
+                        - centerCutPenalty
+                        - outerOvershootPenalty;
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestPoint = pt;
+                        bestBlocker = blocker;
+                        bestSign = sgn;
+                    }
+                }
+            }
+        }
+
+        return (bestPoint, bestBlocker, bestSign);
+    }
+
+    internal static NumVec2 ResolveWolfFogSafePoint(
+        NumVec2 playerGrid,
+        NumVec2 desiredTarget,
+        NumVec2 fogCenter,
+        float maxSafeRadius,
+        float orbitRadius,
+        Poe2Live.TerrainData? terrain,
+        IReadOnlyList<GroundHazard> hazards,
+        ReadOnlySpan<NumVec2> monsterCoords,
+        int orbitSign,
+        float hazardMargin)
+    {
+        var desiredDistFromFog = NumVec2.Distance(desiredTarget, fogCenter);
+        var desiredStepDist = NumVec2.Distance(desiredTarget, playerGrid);
+        var desiredSegClearance = ComputeSegmentHazardClearance(playerGrid, desiredTarget, hazards, hazardMargin);
+        if (desiredDistFromFog <= maxSafeRadius && desiredStepDist >= 5f && desiredSegClearance >= 2.0f)
+            return desiredTarget;
+
+        var fromCenter = playerGrid - fogCenter;
+        var baseAngle = fromCenter.LengthSquared() > 1f ? MathF.Atan2(fromCenter.Y, fromCenter.X) : 0f;
+        var intentVec = desiredTarget - playerGrid;
+        var intentLen = intentVec.Length();
+        var intentDir = intentLen > 0.5f ? intentVec / intentLen : NumVec2.Zero;
+        var sign = orbitSign >= 0 ? 1f : -1f;
+
+        Span<NumVec2> cands = stackalloc NumVec2[11];
+        for (var i = 0; i < 8; i++)
+        {
+            var ang = baseAngle + sign * ((i + 1) * (MathF.PI * 0.25f));
+            cands[i] = fogCenter + new NumVec2(MathF.Cos(ang) * orbitRadius, MathF.Sin(ang) * orbitRadius);
+        }
+        cands[8] = fogCenter + new NumVec2(MathF.Cos(baseAngle + sign * 1.05f) * (orbitRadius * 0.72f), MathF.Sin(baseAngle + sign * 1.05f) * (orbitRadius * 0.72f));
+        cands[9] = fogCenter + new NumVec2(MathF.Cos(baseAngle - sign * 1.05f) * (orbitRadius * 0.72f), MathF.Sin(baseAngle - sign * 1.05f) * (orbitRadius * 0.72f));
+        cands[10] = fogCenter;
+
+        var bestPoint = fogCenter;
+        var bestScore = float.NegativeInfinity;
+        for (var i = 0; i < cands.Length; i++)
+        {
+            var pt = cands[i];
+            if (terrain is not null && !terrain.IsWalkable((int)MathF.Round(pt.X), (int)MathF.Round(pt.Y)))
+                continue;
+            var moveDist = NumVec2.Distance(pt, playerGrid);
+            if (moveDist < 6.5f)
+                continue;
+
+            var midPt = (playerGrid + pt) * 0.5f;
+            var minMobDist = 30f;
+            var minPathMobDist = 30f;
+            for (var m = 0; m < monsterCoords.Length; m++)
+            {
+                var md = NumVec2.Distance(pt, monsterCoords[m]);
+                if (md < minMobDist) minMobDist = md;
+                var pmd = NumVec2.Distance(midPt, monsterCoords[m]);
+                if (pmd < minPathMobDist) minPathMobDist = pmd;
+            }
+
+            var minHazClearance = ComputeSegmentHazardClearance(playerGrid, pt, hazards, hazardMargin);
+            var hazardTerm = minHazClearance < 2.0f
+                ? -260f + minHazClearance * 18f
+                : MathF.Min(8f, minHazClearance) * 1.5f;
+
+            var score = MathF.Min(22f, minMobDist) * 2.6f
+                + (minPathMobDist < 6.0f ? (minPathMobDist - 6.0f) * 14.0f : MathF.Min(10f, minPathMobDist) * 0.8f)
+                + hazardTerm;
+            if (intentDir.LengthSquared() > 0.1f)
+            {
+                var stepDir = (pt - playerGrid) / moveDist;
+                score += NumVec2.Dot(stepDir, intentDir) * 6.0f;
+            }
+            if (i <= 2) score += 2.5f;
+            if (moveDist > 26f) score -= (moveDist - 26f) * 0.4f;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestPoint = pt;
+            }
+        }
+        return bestPoint;
+    }
+
+    private static Poe2Live.EntityDot? FindActiveBaronWolfPhaseBoss(ScriptGameSnapshot snap, NumVec2? preferNear)
+    {
+        Poe2Live.EntityDot? best = null;
+        var bestScore = float.PositiveInfinity;
+        var anchor = preferNear ?? snap.PlayerGrid;
+        for (int i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Monster || e.IsFriendly || !e.IsAlive)
+                continue;
+            if (string.IsNullOrEmpty(e.Metadata)
+                || !e.Metadata.Contains("BaronBossCorruptedWolfForm", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var d = NumVec2.Distance(e.Grid, anchor) + (e.IsTargetable ? 0f : 40f);
+            if (d < bestScore)
+            {
+                bestScore = d;
+                best = e;
+            }
+        }
+        return best;
+    }
+
     private static (BossLookupState State, Poe2Live.EntityDot? Entity) ResolveBossEntity(
         ScriptGameSnapshot snap, WorldModel world, CombatEngagementSpec spec, CombatSessionState session)
     {
-        var trackedId = spec.LockedTargetId ?? session.TrackedTargetId;
+        // Live-verified on Count Geonor (G1_15): Phase 1 BaronBossHumanForm stays Alive & Targetable at ~48% HP
+        // frozen on the arena rim after transforming into Phase 2 BaronBossCorruptedWolfForm (11832 HP)!
+        // Always hand off to the active Phase 2 Wolf Form as soon as it is alive, and keep tracking any alive clone.
+        var activeWolfBoss = FindActiveBaronWolfPhaseBoss(snap, snap.PlayerGrid);
+
+        var trackedId = session.TrackedTargetId ?? spec.LockedTargetId;
         if (trackedId is { } tid)
         {
             for (int i = 0; i < snap.Entities.Count; i++)
@@ -4387,8 +5101,22 @@ public sealed class UnifiedCombatService
                 var e = snap.Entities[i];
                 if (e.Id == tid && e.Category == Poe2Live.EntityCategory.Monster && !e.IsFriendly)
                 {
+                    if (activeWolfBoss is { } wolfPhase
+                        && (e.Metadata ?? "").Contains("BaronBossHumanForm", StringComparison.OrdinalIgnoreCase))
+                    {
+                        session.TrackedTargetId = wolfPhase.Id;
+                        session.TrackedTargetName = ExtractShortName(wolfPhase.Metadata);
+                        return (BossLookupState.Alive, wolfPhase);
+                    }
                     if (!e.IsAlive)
                     {
+                        if (activeWolfBoss is { } otherAliveWolf
+                            && (e.Metadata ?? "").Contains("BaronBossCorruptedWolfForm", StringComparison.OrdinalIgnoreCase))
+                        {
+                            session.TrackedTargetId = otherAliveWolf.Id;
+                            session.TrackedTargetName = ExtractShortName(otherAliveWolf.Metadata);
+                            return (BossLookupState.Alive, otherAliveWolf);
+                        }
                         if (session.ConfirmedDeadEnemyIds.Add(tid))
                         {
                             session.ConsecutiveEmptyLifeFlaskUses = 0;
@@ -4399,9 +5127,23 @@ public sealed class UnifiedCombatService
                     return (BossLookupState.Alive, e);
                 }
             }
+            if (activeWolfBoss is { } fallbackWolf)
+            {
+                session.TrackedTargetId = fallbackWolf.Id;
+                session.TrackedTargetName = ExtractShortName(fallbackWolf.Metadata);
+                return (BossLookupState.Alive, fallbackWolf);
+            }
             if (session.ConfirmedDeadEnemyIds.Contains(tid))
                 return (BossLookupState.ConfirmedDead, null);
             return (BossLookupState.TemporarilyMissing, null);
+        }
+
+        if (activeWolfBoss is { } freshWolf
+            && (string.IsNullOrWhiteSpace(spec.TargetPattern)
+                || ScriptHostContext.MatchesPattern(freshWolf.Metadata, spec.TargetPattern)
+                || ScriptHostContext.MatchesPattern(ExtractShortName(freshWolf.Metadata), spec.TargetPattern)))
+        {
+            return (BossLookupState.Alive, freshWolf);
         }
 
         var bosses = world.FindBosses(spec.SearchRadius, includeDormant: true);
@@ -4812,6 +5554,22 @@ public sealed class UnifiedCombatService
             return true;
         if (prevHpCur > 0 && fresh.Vitals is { } fv && fv.HpCur < prevHpCur - 2)
             return true;
+
+        if (TryFindActiveWolfFogCenter(fresh) is { } fogCenter)
+        {
+            for (var i = 0; i < fresh.Entities.Count; i++)
+            {
+                var e = fresh.Entities[i];
+                if (session.SeenWolfFogLungeIds.Contains(e.Id))
+                    continue;
+                if (string.IsNullOrEmpty(e.Metadata)
+                    || !e.Metadata.Contains("SleepableServerEffect", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var rimDist = NumVec2.Distance(e.Grid, fogCenter);
+                if (rimDist >= 35f && rimDist <= 68f)
+                    return true;
+            }
+        }
 
         var baseHaz = world.FindGroundHazards(48f);
         var synth = WorldModel.SynthesizeActionAndVelocityHazards(

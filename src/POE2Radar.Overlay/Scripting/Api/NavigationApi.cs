@@ -39,6 +39,7 @@ public sealed class NavApi
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private int _cachedTerrainRev = -1;
     private bool _cachedPathIsGateBridge;
+    private bool _cachedPathReachedGoal;
     private List<(int X, int Y)>? _cachedPoints;
     private int _cachedPathIdx;
 
@@ -239,6 +240,8 @@ public sealed class NavApi
         int stuckRecoveries = 0;
         int terrainRefreshRetries = 0;
         int consecutiveClearLoops = 0;
+        int gateApproachAttempts = 0;
+        int deadEndHits = 0;
 
         // Pre-plan the full global route upfront on the known memory map so the user sees the entire
         // planned navigation line immediately and Regulated Pure Pursuit tracks it monotonically.
@@ -287,22 +290,28 @@ public sealed class NavApi
                 return new { arrived = true, reason = "arrived", dist = Math.Round(dist, 1), steps };
             }
 
-            // If following a Gate-Bridge route toward a closed dynamic barricade/door, stop cleanly
-            // at the gate approach so the caller can clear ambush mobs, interact with nearby switches/doors,
-            // and trigger a live TerrainData refresh before crossing through.
-            if (_cachedPathIsGateBridge && _cachedPoints is { Count: > 0 })
+            var endpointAction = TryHandleGateBridgeOrDeadEnd(
+                s, startAreaHash, destX, destY, arriveDist, onEnRouteTick,
+                ref gateApproachAttempts, ref deadEndHits);
+            if (endpointAction == PathEndpointAction.Continue)
             {
-                var gatePt = _cachedPoints[^1];
-                var distGate = (new NumVec2(gatePt.X, gatePt.Y) - s.PlayerGrid).Length();
-                if (distGate <= Math.Max(arriveDist, 18.0))
-                {
-                    _ctx.Log($"[NAV] 已抵达动态门/路障前 ({gatePt.X},{gatePt.Y})，尝试交互与刷新地形");
-                    onEnRouteTick?.Invoke();
-                    _ctx.Runtime.RequestTerrainRefresh();
-                    InvalidateCache();
-                    _ctx.Sleep(240);
-                    return new { arrived = false, reason = "gate_approach_reached", dist = Math.Round(dist, 1), steps };
-                }
+                var postSnap = _ctx.Snap();
+                lastProgressAt = _ctx.Clock.UtcNow;
+                lastPos = postSnap.PlayerGrid;
+                netAnchorPos = postSnap.PlayerGrid;
+                netAnchorAt = _ctx.Clock.UtcNow;
+                netAnchorRemArc = ComputeRemainingArcLength(postSnap.PlayerGrid);
+                continue;
+            }
+            if (endpointAction == PathEndpointAction.AbortGateApproach)
+            {
+                _ctx.Sleep(240);
+                return new { arrived = false, reason = "gate_approach_reached", dist = Math.Round(dist, 1), steps };
+            }
+            if (endpointAction == PathEndpointAction.AbortDeadEnd)
+            {
+                clearHighlight();
+                return new { arrived = false, reason = "unreachable_deadend", dist = Math.Round(dist, 1), steps };
             }
 
             if (combatRadius > 0)
@@ -498,7 +507,12 @@ public sealed class NavApi
         var startHash = _ctx.Snap().AreaHash;
         var lastProgressPos = _ctx.Snap().PlayerGrid;
         var lastProgressUtc = _ctx.Clock.UtcNow;
+        var netAnchorPos = lastProgressPos;
+        var netAnchorUtc = lastProgressUtc;
         int stuckRecoveries = 0;
+        int circleRecoveries = 0;
+        int gateApproachAttempts = 0;
+        int deadEndHits = 0;
         int steps = 0;
         int entityClearLoops = 0;
 
@@ -536,11 +550,86 @@ public sealed class NavApi
                 return new { arrived = true, reason = "arrived", entity = target };
             }
 
+            var entEndpointAction = TryHandleGateBridgeOrDeadEnd(
+                s, startHash, target.x, target.y, arriveDist, onEnRouteTick: null,
+                ref gateApproachAttempts, ref deadEndHits);
+            if (entEndpointAction == PathEndpointAction.Continue)
+            {
+                var postSnap = _ctx.Snap();
+                lastProgressPos = postSnap.PlayerGrid;
+                lastProgressUtc = _ctx.Clock.UtcNow;
+                netAnchorPos = postSnap.PlayerGrid;
+                netAnchorUtc = _ctx.Clock.UtcNow;
+                continue;
+            }
+            if (entEndpointAction == PathEndpointAction.AbortGateApproach)
+            {
+                clearHighlight();
+                return new { arrived = false, reason = "gate_approach_reached", entity = target };
+            }
+            if (entEndpointAction == PathEndpointAction.AbortDeadEnd)
+            {
+                clearHighlight();
+                return new { arrived = false, reason = "unreachable_deadend", entity = target };
+            }
+
+            if (!_ctx.DryRun)
+            {
+                var netDisp = (s.PlayerGrid - netAnchorPos).Length();
+                if (netDisp >= 24f)
+                {
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorUtc = _ctx.Clock.UtcNow;
+                    circleRecoveries = 0;
+                }
+                else if (
+                    ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
+                        || ReferenceEquals(_ctx.EffectiveInput.Capabilities, InputCapabilities.Virtual))
+                        && !s.IsFocused)
+                    || _ctx.LastPauseEndedUtc > netAnchorUtc
+                    || (_ctx.IsLiveNativeInput
+                        && _ctx.EffectiveInput.Capabilities.OccupiesPhysicalMouse
+                        && SendInputNative.IsUserMouseYielding(_ctx.Clock.UtcNow)))
+                {
+                    netAnchorUtc = _ctx.Clock.UtcNow;
+                }
+                else if ((_ctx.Clock.UtcNow - netAnchorUtc).TotalMilliseconds >= 7000.0)
+                {
+                    circleRecoveries++;
+                    _ctx.Log($"[NAV][ENTITY][ANTI-CIRCLE] 接近 {target.shortName} 原地打转 (#{circleRecoveries}/3: 7s 净位移={netDisp:F1}格)，标记动态障碍并脱困");
+                    if (circleRecoveries > 3)
+                    {
+                        clearHighlight();
+                        return new { arrived = false, reason = "circling_aborted", entity = target };
+                    }
+                    MarkDynamicObstacleAhead(s, target.x, target.y, radius: 5);
+                    _ctx.Runtime.RequestTerrainRefresh();
+                    PerformCornerUnstuck(s, target.x, target.y, circleRecoveries + 1);
+                    InvalidateCache();
+                    netAnchorPos = _ctx.Snap().PlayerGrid;
+                    netAnchorUtc = _ctx.Clock.UtcNow;
+                    lastProgressUtc = _ctx.Clock.UtcNow;
+                    _ctx.Sleep(180);
+                    continue;
+                }
+            }
+
             if ((s.PlayerGrid - lastProgressPos).Length() >= 2.0f)
             {
                 lastProgressPos = s.PlayerGrid;
                 lastProgressUtc = _ctx.Clock.UtcNow;
                 stuckRecoveries = 0;
+            }
+            else if (!_ctx.DryRun && (
+                ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
+                    || ReferenceEquals(_ctx.EffectiveInput.Capabilities, InputCapabilities.Virtual))
+                    && !s.IsFocused)
+                || _ctx.LastPauseEndedUtc > lastProgressUtc
+                || (_ctx.IsLiveNativeInput
+                    && _ctx.EffectiveInput.Capabilities.OccupiesPhysicalMouse
+                    && SendInputNative.IsUserMouseYielding(_ctx.Clock.UtcNow))))
+            {
+                lastProgressUtc = _ctx.Clock.UtcNow;
             }
             else if (!_ctx.DryRun && (_ctx.Clock.UtcNow - lastProgressUtc).TotalMilliseconds >= stuckMs)
             {
@@ -550,6 +639,8 @@ public sealed class NavApi
                     clearHighlight();
                     return new { arrived = false, reason = "stuck", entity = target };
                 }
+                _ctx.Log($"[NAV][ENTITY] 接近 {target.shortName} 墙角卡位 (#{stuckRecoveries}/{maxStuckRecoveries})，标记动态障碍并脱困");
+                MarkDynamicObstacleAhead(s, target.x, target.y);
                 PerformCornerUnstuck(s, target.x, target.y, stuckRecoveries);
                 InvalidateCache();
                 lastProgressUtc = _ctx.Clock.UtcNow;
@@ -827,16 +918,30 @@ public sealed class NavApi
             ["moveKey"] = ScriptHostContext.OptString(opts, "moveKey", "LMB"),
         };
 
-        // In PoE2, Town Portals and Area Transitions already on screen within ~28 grid cells are directly clickable
-        // (the game automatically walks up and enters); skipping tight pedestal approach avoids getting stuck on props.
+        var isChestEntity = string.Equals(initialEntity.category, "Chest", StringComparison.OrdinalIgnoreCase);
         var initialSp = _world.entityToScreen(initialEntity);
-        var directClickDist = Math.Max(arriveDist, isTownPortal ? 28.0 : 22.0);
-        if (!initialSp.onScreen || initialEntity.dist > directClickDist)
+        var directClickDist = isChestEntity ? arriveDist : Math.Max(arriveDist, isTownPortal ? 28.0 : 22.0);
+        var hasDirectLos = true;
+        if (isChestEntity && _ctx.Snap() is { Terrain: { } initT } initS)
+        {
+            hasDirectLos = AStarPathfinder.HasLineOfSight(
+                initT.Walkable, initT.Width, initT.Height,
+                Math.Clamp((int)MathF.Round(initS.PlayerGrid.X), 0, initT.Width - 1),
+                Math.Clamp((int)MathF.Round(initS.PlayerGrid.Y), 0, initT.Height - 1),
+                Math.Clamp((int)MathF.Round((float)initialEntity.x), 0, initT.Width - 1),
+                Math.Clamp((int)MathF.Round((float)initialEntity.y), 0, initT.Height - 1));
+        }
+        if (!initialSp.onScreen || initialEntity.dist > directClickDist || !hasDirectLos)
             moveToEntity(patternOrFilter, moveOpts);
+
+        if (_player.isDead() || _ui.isResurrectOpen())
+            return new { ok = false, reason = "player_died", zoneChanged = false, portalUnavailable = false, entity = (ScriptEntity?)null };
 
         var entity = _world.findNearest(patternOrFilter);
         if (entity == null)
             return new { ok = false, reason = isTownPortal ? "portal_collapsed_or_expired" : "not_found", zoneChanged = false, portalUnavailable = isTownPortal, entity = (ScriptEntity?)null };
+        if (!_ctx.DryRun && !isTownPortal && entity.dist > Math.Max(arriveDist + 14.0, 28.0))
+            return new { ok = false, reason = "too_far_after_approach", zoneChanged = false, portalUnavailable = false, entity };
 
         var beforeHash = _ctx.Snap().AreaHash;
         var totalAttempts = isTownPortal
@@ -846,6 +951,8 @@ public sealed class NavApi
         for (int i = 0; i < totalAttempts; i++)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
+            if (_player.isDead() || _ui.isResurrectOpen())
+                return new { ok = false, reason = "player_died", zoneChanged = false, portalUnavailable = false, entity };
             entity = _world.findNearest(patternOrFilter);
             if (entity == null)
             {
@@ -903,6 +1010,7 @@ public sealed class NavApi
             // 2) Hover for 2-3 game frames (~55ms) before pressing LMB so PoE2 registers HoveredEntity instead of ground-walk!
             if (!_ctx.DryRun)
             {
+                SendInputNative.ReleaseStuckModifiersIfNotHeldByBot();
                 _input.moveMouse(clickX, clickY);
                 _ctx.Sleep(55);
             }
@@ -935,8 +1043,22 @@ public sealed class NavApi
                     || (entity.metadata ?? "").Contains("Obelisk", StringComparison.OrdinalIgnoreCase)
                     || (entity.metadata ?? "").Contains("Altar", StringComparison.OrdinalIgnoreCase)
                     || (entity.metadata ?? "").Contains("Ritual", StringComparison.OrdinalIgnoreCase);
-                _ctx.Sleep(isSummonObj ? 620 : 350);
-                var afterClick = _world.findNearest(patternOrFilter);
+                ScriptEntity? afterClick = null;
+                if (isChestEntity && !isSummonObj)
+                {
+                    for (int poll = 0; poll < 7; poll++)
+                    {
+                        _ctx.Sleep(100);
+                        afterClick = _world.findNearest(patternOrFilter);
+                        if (afterClick is null || afterClick.opened || !afterClick.targetable || afterClick.iconComplete)
+                            break;
+                    }
+                }
+                else
+                {
+                    _ctx.Sleep(isSummonObj ? 620 : 350);
+                    afterClick = _world.findNearest(patternOrFilter);
+                }
                 var afterSnap = _ctx.Snap();
                 var triggeredSummonDaemon = isSummonObj && afterSnap.Entities.Any(e =>
                     (e.Metadata ?? "").Contains("QuestChestDaemon", StringComparison.OrdinalIgnoreCase)
@@ -952,7 +1074,7 @@ public sealed class NavApi
                     && afterClick is not null
                     && afterClick.targetable && !afterClick.opened && !afterClick.iconComplete)
                 {
-                    continue; // Retry elevated body offsets (entity_body_mid / entity_body_high) on tall 3D doors/caravans
+                    continue;
                 }
                 return new { ok = true, reason = "clicked", zoneChanged = afterSnap.AreaHash != beforeHash, portalUnavailable = false, entity = afterClick ?? entity };
             }
@@ -1023,6 +1145,17 @@ public sealed class NavApi
             return (ClampX(sp.screenX + dx), ClampY(sp.screenY + dy), tag);
         }
 
+        if (string.Equals(entity.category, "Chest", StringComparison.OrdinalIgnoreCase))
+        {
+            var (cdx, cdy, ctag) = (attempt % 3) switch
+            {
+                0 => (0, 0, "chest_anchor"),
+                1 => (0, -(int)Math.Round(18 * hScale), "chest_body_low"),
+                _ => (0, -(int)Math.Round(34 * hScale), "chest_body_mid"),
+            };
+            return (ClampX(sp.screenX + cdx), ClampY(sp.screenY + cdy), ctag);
+        }
+
         var (ndx, ndy, ntag) = (attempt % 3) switch
         {
             0 => (0, 0, "entity_anchor"),
@@ -1062,6 +1195,9 @@ public sealed class NavApi
             if (meta.Contains("/Items/", StringComparison.OrdinalIgnoreCase)
                 || meta.Contains("WorldItem", StringComparison.OrdinalIgnoreCase)
                 || meta.Contains("Gold", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (string.Equals(entity.category, "Chest", StringComparison.OrdinalIgnoreCase)
+                && !IsMatchingChestLabel(lb.Text, meta, entity.shortName))
                 continue;
 
             // Uniform height scaling verified on live PoE2 (virtual height 1600 -> WindowHeight)
@@ -1182,6 +1318,7 @@ public sealed class NavApi
             _cachedAreaHash = s.AreaHash;
             _cachedTerrainRev = t.Revision;
             _cachedPathIsGateBridge = pr.IsGateBridge;
+            _cachedPathReachedGoal = pr.ReachedGoal;
             _cachedDest = destVec;
             _cachedAtUtc = now;
             projectedPos = new NumVec2(simplified[0].X, simplified[0].Y);
@@ -1535,12 +1672,218 @@ public sealed class NavApi
         }
     }
 
+    internal static Poe2Live.EntityDot? FindBlockingDoorNearGate(ScriptGameSnapshot s, (int X, int Y) gatePt)
+    {
+        var gateVec = new NumVec2(gatePt.X, gatePt.Y);
+        Poe2Live.EntityDot? best = null;
+        var bestDist = float.MaxValue;
+        for (int i = 0; i < s.Entities.Count; i++)
+        {
+            var e = s.Entities[i];
+            if (!e.HasTargetableComponent || !e.IsTargetable || e.Opened || e.IsLocked)
+                continue;
+            if (e.Category is Poe2Live.EntityCategory.Monster or Poe2Live.EntityCategory.Player or Poe2Live.EntityCategory.Loot or Poe2Live.EntityCategory.Transition)
+                continue;
+            var meta = e.Metadata ?? "";
+            if (meta.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("BossForceFieldDoor", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("BossRootDoor", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var isDoorOrGate = meta.Contains("Door", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Gate", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Portcullis", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Barricade", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Lever", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("Switch", StringComparison.OrdinalIgnoreCase);
+            if (!isDoorOrGate)
+                continue;
+            var dGate = (e.Grid - gateVec).Length();
+            var dPlayer = (e.Grid - s.PlayerGrid).Length();
+            if (dGate > 30f && dPlayer > 28f)
+                continue;
+            if (dGate < bestDist)
+            {
+                bestDist = dGate;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    internal static bool IsMatchingChestLabel(string text, string meta, string? shortName)
+    {
+        if (!string.IsNullOrWhiteSpace(shortName)
+            && (text.Contains(shortName, StringComparison.OrdinalIgnoreCase)
+                || meta.Contains(shortName, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return text.Contains('箱') || text.Contains('匣') || text.Contains('櫃') || text.Contains('柜')
+            || text.Contains("補給", StringComparison.Ordinal) || text.Contains("补给", StringComparison.Ordinal)
+            || text.Contains("Chest", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Crate", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Box", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Cache", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Coffer", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Strongbox", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Stash", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Suppl", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("/Chests", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Crate", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ClearDynamicBlockedNear(ScriptGameSnapshot s, (int X, int Y) center, int radius)
+    {
+        if (s.Terrain is not { } t || _dynamicBlocked.Count == 0)
+            return;
+        for (int dy = -radius; dy <= radius; dy++)
+        {
+            var ny = center.Y + dy;
+            if ((uint)ny >= (uint)t.Height) continue;
+            var row = ny * t.Width;
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                var nx = center.X + dx;
+                if ((uint)nx >= (uint)t.Width) continue;
+                _dynamicBlocked.Remove(row + nx);
+            }
+        }
+    }
+
+    private enum PathEndpointAction { None, Continue, AbortGateApproach, AbortDeadEnd }
+
+    private PathEndpointAction TryHandleGateBridgeOrDeadEnd(
+        ScriptGameSnapshot s,
+        uint startAreaHash,
+        double destX,
+        double destY,
+        double arriveDist,
+        Func<bool>? onEnRouteTick,
+        ref int gateApproachAttempts,
+        ref int deadEndHits)
+    {
+        if (_cachedPoints is not { Count: > 0 })
+            return PathEndpointAction.None;
+
+        var tip = _cachedPoints[^1];
+        var distTip = (new NumVec2(tip.X, tip.Y) - s.PlayerGrid).Length();
+
+        if (_cachedPathIsGateBridge)
+        {
+            if (distTip > Math.Max(arriveDist, 18.0))
+                return PathEndpointAction.None;
+
+            _ctx.Log($"[NAV] 已抵达动态门/路障前 ({tip.X},{tip.Y})，尝试开门、刷新地形并直行通过");
+            var prevRev = s.Terrain?.Revision ?? -1;
+            var blockingDoor = FindBlockingDoorNearGate(s, tip);
+            var doorOpened = false;
+            if (!_ctx.DryRun && blockingDoor is { } door)
+            {
+                interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)door.Id },
+                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["arriveDist"] = 14.0,
+                        ["expectZoneChange"] = false,
+                        ["retries"] = 2,
+                        ["timeoutMs"] = 5000,
+                    });
+            }
+            onEnRouteTick?.Invoke();
+            ClearDynamicBlockedNear(s, tip, radius: 14);
+            _ctx.Runtime.RequestTerrainRefresh();
+
+            var terrainRefreshed = false;
+            var gateCleared = false;
+            if (!_ctx.DryRun)
+            {
+                var waitEnd = _ctx.Clock.UtcNow.AddMilliseconds(900);
+                var secondRefreshSent = false;
+                var waitStart = _ctx.Clock.UtcNow;
+                while (_ctx.Clock.UtcNow < waitEnd)
+                {
+                    _ctx.Sleep(100);
+                    var cur = _ctx.Snap();
+                    if (!cur.InGame || cur.AreaHash != startAreaHash)
+                        break;
+                    if (!secondRefreshSent && (_ctx.Clock.UtcNow - waitStart).TotalMilliseconds >= 380)
+                    {
+                        secondRefreshSent = true;
+                        _ctx.Runtime.RequestTerrainRefresh();
+                    }
+                    if (blockingDoor is { } bd && !doorOpened)
+                    {
+                        var updated = cur.Entities.FirstOrDefault(e => e.Id == bd.Id);
+                        if (updated.Id == 0 || !updated.IsTargetable || updated.Opened)
+                        {
+                            doorOpened = true;
+                            _ctx.Runtime.RequestTerrainRefresh();
+                        }
+                    }
+                    if (cur.Terrain is { } ct && ct.Revision != prevRev)
+                    {
+                        terrainRefreshed = true;
+                        var probe = AStarPathfinder.FindGlobalPath(
+                            ct.Walkable, ct.Width, ct.Height,
+                            (int)MathF.Round(cur.PlayerGrid.X), (int)MathF.Round(cur.PlayerGrid.Y),
+                            (int)MathF.Round((float)destX), (int)MathF.Round((float)destY),
+                            maxNodes: 200_000);
+                        if (probe is { IsGateBridge: false })
+                        {
+                            gateCleared = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            InvalidateCache();
+            if (!_ctx.DryRun && (doorOpened || terrainRefreshed || gateCleared) && ++gateApproachAttempts <= 2)
+            {
+                var afterDoorSnap = _ctx.Snap();
+                if (doorOpened && !gateCleared && blockingDoor is { } bd)
+                {
+                    var thruDir = bd.Grid - afterDoorSnap.PlayerGrid;
+                    var thruLen = thruDir.Length();
+                    if (thruLen > 0.5f)
+                    {
+                        var thruPt = bd.Grid + (thruDir / thruLen) * 14f;
+                        var (tsx, tsy) = ComputeSafeMoveScreenPoint(afterDoorSnap, thruPt.X, thruPt.Y);
+                        if (_ctx.EnsureInputReady($"doorWalkThrough -> ({thruPt.X:F0},{thruPt.Y:F0})", needsMouse: true))
+                            _ctx.EffectiveInput.MouseClick(tsx, tsy, MouseButton.Left, 240, _ctx.CancellationToken);
+                        _ctx.Sleep(180);
+                    }
+                }
+                return PathEndpointAction.Continue;
+            }
+            return PathEndpointAction.AbortGateApproach;
+        }
+
+        if (!_cachedPathReachedGoal && distTip <= 14.0)
+        {
+            var destDist = (new NumVec2((float)destX, (float)destY) - s.PlayerGrid).Length();
+            if (destDist > arriveDist)
+            {
+                deadEndHits++;
+                _ctx.Log($"[NAV] 局部路径止于墙角/死路 ({tip.X},{tip.Y})，目标 ({destX:F0},{destY:F0}) 隔墙不可达 (#{deadEndHits}/2)，标记动态障碍并刷新地形");
+                MarkDynamicObstacleAhead(s, destX, destY, radius: 6);
+                _ctx.Runtime.RequestTerrainRefresh();
+                InvalidateCache();
+                if (_ctx.DryRun || deadEndHits >= 2)
+                    return PathEndpointAction.AbortDeadEnd;
+                PerformCornerUnstuck(s, destX, destY, deadEndHits);
+                _ctx.Sleep(180);
+                return PathEndpointAction.Continue;
+            }
+        }
+
+        return PathEndpointAction.None;
+    }
+
     private void InvalidateCache()
     {
         _cachedPoints = null;
         _cachedPathIdx = 0;
         _cachedTerrainRev = -1;
         _cachedPathIsGateBridge = false;
+        _cachedPathReachedGoal = false;
         _cachedAtUtc = DateTime.MinValue;
     }
 

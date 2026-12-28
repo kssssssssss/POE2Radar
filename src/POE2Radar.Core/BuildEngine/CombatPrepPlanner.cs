@@ -17,13 +17,20 @@ public sealed record PlannedGemCut(
     IReadOnlyList<string> MatchAliases,
     string PanelKind, // "Skill" | "Support" | "Spirit"
     bool IsUpgrade,
-    string ReasonZh);
+    string ReasonZh,
+    IReadOnlyList<string>? FallbackTargetNames = null);
 
 public sealed record PlannedSkillEquip(
     int BagIndex,
     string GemName,
     Poe2Live.UiRect TargetEmptySlotRect,
     string ReasonZh);
+
+public sealed record PlannedSupportCandidate(
+    int RowIndex,
+    string SkillTitle,
+    int SocketIndex,
+    Poe2Live.UiRect SocketRect);
 
 public sealed record PlannedSupportSocket(
     int BagIndex,
@@ -32,7 +39,8 @@ public sealed record PlannedSupportSocket(
     string TargetSkillTitle,
     int TargetSocketIndex,
     Poe2Live.UiRect TargetSocketRect,
-    string ReasonZh);
+    string ReasonZh,
+    IReadOnlyList<PlannedSupportCandidate>? FallbackTargets = null);
 
 public sealed record PlannedSpiritIncrease(
     int RowIndex,
@@ -47,6 +55,14 @@ public sealed record PlannedSpiritDecrease(
     string SkillTitle,
     int CurrentCount,
     Poe2Live.UiRect MinusButtonRect,
+    string ReasonZh);
+
+public sealed record PlannedSpiritBuffToggle(
+    int RowIndex,
+    string SkillTitle,
+    string GemId,
+    string BuffNameHint,
+    Poe2Live.UiRect IconRect,
     string ReasonZh);
 
 public sealed record PlannedSkillBarBinding(
@@ -259,7 +275,7 @@ public static class SkillAliasCatalog
         new("arcane_tempo_1", "Arcane Tempo", "support",
             ["Arcane Tempo", "奧術節奏", "奥术节奏"], []),
         new("minion_damage_1", "Feeding Frenzy / Minion Damage I", "support",
-            ["Minion Damage", "Feeding Frenzy", "召喚物傷害", "召唤物伤害", "狂噬", "嗜血狂熱", "嗜血狂热"], []),
+            ["Minion Damage", "Feeding Frenzy", "進食狂熱", "进食狂热", "狂熱進食", "召喚物傷害", "召唤物伤害", "狂噬", "嗜血狂熱", "嗜血狂热"], []),
         new("martial_tempo_1", "Martial Tempo", "support",
             ["Martial Tempo", "武藝節奏", "武艺节奏"], []),
         new("meat_shield_1", "Meat Shield", "support",
@@ -775,7 +791,19 @@ public static class CombatPrepPlanner
             }
             else if (bg.Parsed.GemKind == Poe2GemKind.UncutSupport)
             {
-                GemSpec? pick = null;
+                var candidates = new List<GemSpec>();
+                var seenSupIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                void TryAddSupportCandidate(GemSpec? sup, int maxLv)
+                {
+                    if (sup is null || sup.Kind != GemKind.Support) return;
+                    if (sup.UnlockLevel > maxLv) return;
+                    if (plannedSkillIds.Contains(sup.Id) || AlreadyInBagCut(sup) || !seenSupIds.Add(sup.Id)) return;
+                    if (!HasSupportAttributeCapacity(skillsPanel, sup.BaseRequirements.Strength, sup.BaseRequirements.Dexterity, sup.BaseRequirements.Intelligence))
+                        return;
+                    candidates.Add(sup);
+                }
+
+                int setupMaxLv = Math.Max(charLevel, bg.Parsed.GemLevel * 12);
                 foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
                 {
                     var parentSpec = profile.FindGem(setup.SkillId);
@@ -784,41 +812,24 @@ public static class CombatPrepPlanner
                         continue;
 
                     foreach (var supId in setup.SupportOrder)
-                    {
-                        var sup = profile.FindGem(supId);
-                        if (sup is null || sup.Kind != GemKind.Support) continue;
-                        if (sup.UnlockLevel > Math.Max(charLevel, bg.Parsed.GemLevel * 12)) continue;
-                        if (plannedSkillIds.Contains(sup.Id) || AlreadyInBagCut(sup)) continue;
-                        if (!HasSupportAttributeCapacity(skillsPanel, sup.BaseRequirements.Strength, sup.BaseRequirements.Dexterity, sup.BaseRequirements.Intelligence))
-                            continue;
-                        pick = sup;
-                        break;
-                    }
-                    if (pick is not null) break;
+                        TryAddSupportCandidate(profile.FindGem(supId), setupMaxLv);
                 }
 
-                // Fallback: any unlocked stage/profile support if active setups had empty SupportOrder
-                if (pick is null)
-                {
-                    foreach (var sup in profile.Gems.Where(g => g.Kind == GemKind.Support).OrderBy(g => g.UpgradePriority))
-                    {
-                        if (sup.UnlockLevel > Math.Max(charLevel, 4)) continue;
-                        if (plannedSkillIds.Contains(sup.Id) || AlreadyInBagCut(sup)) continue;
-                        if (!HasSupportAttributeCapacity(skillsPanel, sup.BaseRequirements.Strength, sup.BaseRequirements.Dexterity, sup.BaseRequirements.Intelligence))
-                            continue;
-                        pick = sup;
-                        break;
-                    }
-                }
+                int fallbackMaxLv = Math.Max(charLevel, 4);
+                foreach (var sup in profile.Gems.Where(g => g.Kind == GemKind.Support).OrderBy(g => g.UpgradePriority))
+                    TryAddSupportCandidate(sup, fallbackMaxLv);
 
-                if (pick is not null)
+                if (candidates.Count > 0)
                 {
+                    var pick = candidates[0];
+                    var fallbacks = candidates.Skip(1).Take(5).Select(c => c.Name).ToArray();
                     plannedSkillIds.Add(pick.Id);
                     plan.Add(new PlannedGemCut(
                         bg.BagIndex, pick.Id, pick.Name, pick.NameZh,
                         SkillAliasCatalog.CollectAliases(pick, pick.Id),
                         "Support", IsUpgrade: false,
-                        $"铭刻推荐辅助宝石 {pick.NameZh} ({pick.Name})"));
+                        $"铭刻推荐辅助宝石 {pick.NameZh} ({pick.Name})",
+                        fallbacks));
                 }
             }
         }
@@ -886,7 +897,8 @@ public static class CombatPrepPlanner
         BuildProfile profile,
         BuildStage stage,
         Poe2Live.SkillsPanelUiInfo? skillsPanel,
-        IReadOnlyList<BagGemCandidate> bagGems)
+        IReadOnlyList<BagGemCandidate> bagGems,
+        IReadOnlySet<(string SupportName, int RowIndex)>? rejectedPairs = null)
     {
         var plan = new List<PlannedSupportSocket>();
         if (skillsPanel is null || skillsPanel.Rows.Count == 0 || bagGems.Count == 0)
@@ -902,14 +914,23 @@ public static class CombatPrepPlanner
         {
             if (bg.Parsed.GemKind != Poe2GemKind.CutSupport) continue;
 
-            // Check remaining attribute support capacity if attribute is known
             var (attrKind, hasCap) = CheckAndIdentifySupportAttr(bg.Parsed, profile, strRem, dexRem, intRem);
             if (!hasCap) continue;
 
-            Poe2Live.SkillPanelRowInfo? targetRow = null;
-            Poe2Live.SupportSocketUiInfo? targetSock = null;
+            var normSupName = bg.Parsed.Name.Trim().ToLowerInvariant();
+            var candidates = new List<PlannedSupportCandidate>();
+            var seenRows = new HashSet<int>();
 
-            // 1) Exact match against stage SkillSetups SupportOrder
+            void TryAddRow(Poe2Live.SkillPanelRowInfo? row)
+            {
+                if (row is null || !seenRows.Add(row.RowIndex)) return;
+                if (rejectedPairs is not null && rejectedPairs.Contains((normSupName, row.RowIndex))) return;
+                var openSock = row.SupportSockets.FirstOrDefault(s =>
+                    !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
+                if (openSock is not null)
+                    candidates.Add(new PlannedSupportCandidate(row.RowIndex, row.Title, openSock.SocketIndex, openSock.Rect));
+            }
+
             var supAlias = SkillAliasCatalog.FindByLocalizedName(bg.Parsed.Name);
             foreach (var setup in stage.SkillSetups.OrderBy(s => s.Priority))
             {
@@ -920,55 +941,31 @@ public static class CombatPrepPlanner
 
                 var row = skillsPanel.Rows.FirstOrDefault(r =>
                     SkillAliasCatalog.NameMatchesSpec(r.Title, profile.FindGem(setup.SkillId), setup.SkillId));
-                var openSock = row?.SupportSockets.FirstOrDefault(s => !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
-                if (row is not null && openSock is not null)
-                {
-                    targetRow = row;
-                    targetSock = openSock;
-                    break;
-                }
+                TryAddRow(row);
             }
 
-            // 2) Minion-tagged support -> prefer core ranged persistent minion rows (Arsonist/Sniper/Spectre) BEFORE melee Warrior!
-            if (targetRow is null && IsMinionTaggedSupport(bg.Parsed))
+            if (IsMinionTaggedSupport(bg.Parsed))
             {
                 var orderedMinionRows = skillsPanel.Rows
                     .Where(r => r.IsMinionRow)
                     .OrderBy(r => r.IsItemGranted ? 2 : (r.Title.Contains("縱火", StringComparison.Ordinal) || r.Title.Contains("纵火", StringComparison.Ordinal) || r.Title.Contains("Arsonist", StringComparison.OrdinalIgnoreCase) ? 0 : 1));
                 foreach (var row in orderedMinionRows)
-                {
-                    var openSock = row.SupportSockets.FirstOrDefault(s => !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
-                    if (openSock is not null)
-                    {
-                        targetRow = row;
-                        targetSock = openSock;
-                        break;
-                    }
-                }
+                    TryAddRow(row);
             }
 
-            // 3) General fallback -> prioritize core ranged minions & real gem skills BEFORE item-granted basic weapon attacks!
-            if (targetRow is null)
-            {
-                var orderedFallbackRows = skillsPanel.Rows
-                    .OrderBy(r => r.IsItemGranted ? 3
-                        : (r.Title.Contains("縱火", StringComparison.Ordinal) || r.Title.Contains("纵火", StringComparison.Ordinal) || r.Title.Contains("Arsonist", StringComparison.OrdinalIgnoreCase) ? 0
-                        : (r.Title.Contains("狙擊", StringComparison.Ordinal) || r.Title.Contains("狙击", StringComparison.Ordinal) || r.Title.Contains("Sniper", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("烈焰", StringComparison.Ordinal) || r.Title.Contains("Flame", StringComparison.OrdinalIgnoreCase) ? 1 : 2)));
-                foreach (var row in orderedFallbackRows)
-                {
-                    var openSock = row.SupportSockets.FirstOrDefault(s => !s.IsOccupied && !usedSockets.Contains((row.RowIndex, s.SocketIndex)));
-                    if (openSock is not null)
-                    {
-                        targetRow = row;
-                        targetSock = openSock;
-                        break;
-                    }
-                }
-            }
+            var orderedFallbackRows = skillsPanel.Rows
+                .OrderBy(r => r.IsItemGranted ? 4
+                    : (r.Title.Contains("靈魂吸取", StringComparison.Ordinal) || r.Title.Contains("精华吸取", StringComparison.Ordinal) || r.Title.Contains("Essence Drain", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("縱火", StringComparison.Ordinal) || r.Title.Contains("纵火", StringComparison.Ordinal) || r.Title.Contains("Arsonist", StringComparison.OrdinalIgnoreCase) ? 0
+                    : (r.Title.Contains("憤怒狂靈", StringComparison.Ordinal) || r.Title.Contains("愤怒狂灵", StringComparison.Ordinal) || r.Title.Contains("Raging Spirits", StringComparison.OrdinalIgnoreCase) || r.Title.Contains("烈焰", StringComparison.Ordinal) || r.Title.Contains("Flame", StringComparison.OrdinalIgnoreCase) ? 1
+                    : (r.Title.Contains("狙擊", StringComparison.Ordinal) || r.Title.Contains("狙击", StringComparison.Ordinal) || r.Title.Contains("Sniper", StringComparison.OrdinalIgnoreCase) ? 2 : 3))));
+            foreach (var row in orderedFallbackRows)
+                TryAddRow(row);
 
-            if (targetRow is not null && targetSock is not null)
+            if (candidates.Count > 0)
             {
-                usedSockets.Add((targetRow.RowIndex, targetSock.SocketIndex));
+                var primary = candidates[0];
+                var fallbacks = candidates.Count > 1 ? candidates.Skip(1).ToList() : null;
+                usedSockets.Add((primary.RowIndex, primary.SocketIndex));
                 if (attrKind == AttributeKind.Strength && strRem < int.MaxValue) strRem--;
                 else if (attrKind == AttributeKind.Dexterity && dexRem < int.MaxValue) dexRem--;
                 else if (attrKind == AttributeKind.Intelligence && intRem < int.MaxValue) intRem--;
@@ -976,11 +973,12 @@ public static class CombatPrepPlanner
                 plan.Add(new PlannedSupportSocket(
                     bg.BagIndex,
                     bg.Parsed.Name,
-                    targetRow.RowIndex,
-                    targetRow.Title,
-                    targetSock.SocketIndex,
-                    targetSock.Rect,
-                    $"将辅助宝石 \"{bg.Parsed.Name}\" 嵌入技能 \"{targetRow.Title}\" 第 {targetSock.SocketIndex + 1} 辅助孔"));
+                    primary.RowIndex,
+                    primary.SkillTitle,
+                    primary.SocketIndex,
+                    primary.SocketRect,
+                    $"将辅助宝石 \"{bg.Parsed.Name}\" 嵌入技能 \"{primary.SkillTitle}\" 第 {primary.SocketIndex + 1} 辅助孔",
+                    fallbacks));
             }
         }
 
@@ -1107,11 +1105,64 @@ public static class CombatPrepPlanner
         return plan;
     }
 
-    /// <summary>
-    /// Plans skill-bar bindings onto <c>Q/W/E/R/T/RMB</c> so every usable equipped active/command skill is bound
-    /// and ready for combat. Strictly NEVER overwrites <c>LMB</c> (Move Only), and stays idempotent when
-    /// skills are already bound on the bar.
-    /// </summary>
+    private static readonly (string GemId, string BuffHint, int MinSpirit)[] PersistentSpiritBuffSpecs =
+    [
+        ("raging_spirits", "raging_spirits", 30),
+        ("grim_feast", "grim_feast", 30),
+        ("withering_presence", "withering_presence", 30),
+        ("arctic_armour", "arctic_armour", 30),
+        ("herald_of_ash", "herald_of_ash", 30),
+        ("herald_of_ice", "herald_of_ice", 30),
+        ("herald_of_thunder", "herald_of_thunder", 30),
+        ("wind_dancer", "wind_dancer", 30),
+        ("ghost_dance", "ghost_dance", 30),
+        ("blasphemy", "blasphemy", 60),
+    ];
+
+    public static IReadOnlyList<PlannedSpiritBuffToggle> PlanSpiritBuffActivations(
+        BuildProfile profile,
+        BuildStage stage,
+        Poe2Live.SkillsPanelUiInfo? skillsPanel,
+        IReadOnlyList<MemoryBuffSnapshot>? activeBuffs)
+    {
+        var plan = new List<PlannedSpiritBuffToggle>();
+        if (skillsPanel is null || skillsPanel.Rows.Count == 0 || skillsPanel.SpiritAvailable < 30)
+            return plan;
+
+        var remainingSpirit = skillsPanel.SpiritAvailable;
+        var addedRows = new HashSet<int>();
+
+        foreach (var (gemId, buffHint, minSpirit) in PersistentSpiritBuffSpecs)
+        {
+            if (remainingSpirit < minSpirit)
+                continue;
+            var spec = profile.FindGem(gemId);
+            var row = skillsPanel.Rows.FirstOrDefault(r =>
+                !r.IsMinionRow
+                && r.HeaderIconRect is { IsValid: true }
+                && !addedRows.Contains(r.RowIndex)
+                && SkillAliasCatalog.NameMatchesSpec(r.Title, spec, gemId));
+            if (row is null)
+                continue;
+
+            var alreadyActive = activeBuffs is { Count: > 0 }
+                && activeBuffs.Any(b => b.Name.Contains(buffHint, StringComparison.OrdinalIgnoreCase));
+            if (alreadyActive)
+                continue;
+
+            addedRows.Add(row.RowIndex);
+            remainingSpirit -= minSpirit;
+            plan.Add(new PlannedSpiritBuffToggle(
+                row.RowIndex,
+                row.Title,
+                gemId,
+                buffHint,
+                row.HeaderIconRect!.Value,
+                $"右键开启常驻精魂增益 \"{row.Title}\" (剩余精魂 {skillsPanel.SpiritAvailable}/{skillsPanel.SpiritMax})"));
+        }
+
+        return plan;
+    }
     public static IReadOnlyList<PlannedSkillBarBinding> PlanSkillBarBindings(
         BuildProfile profile,
         BuildStage stage,
@@ -1350,10 +1401,12 @@ public static class CombatPrepPlanner
         return null;
     }
 
-    public static string ComputeSkillBarSignature(Poe2Live.SkillBarUiInfo? skillBar)
+    public static string ComputeSkillBarSignature(
+        Poe2Live.SkillBarUiInfo? skillBar,
+        Poe2Live.SkillsPanelUiInfo? skillsPanel = null)
     {
         if (skillBar is null || skillBar.Slots.Count == 0) return "";
-        var parts = new List<string>(6);
+        var parts = new List<string>(8);
         string[] scanOrder = ["RMB", "Q", "W", "E", "R", "T"];
         for (int i = 0; i < scanOrder.Length; i++)
         {
@@ -1364,18 +1417,43 @@ public static class CombatPrepPlanner
             if (!string.IsNullOrEmpty(stem))
                 parts.Add($"{key}:{stem}");
         }
+        if (skillsPanel is { Rows.Count: > 0 })
+        {
+            for (int i = 0; i < skillsPanel.Rows.Count; i++)
+            {
+                var r = skillsPanel.Rows[i];
+                if (r.IsMinionRow)
+                    parts.Add($"m{r.RowIndex}:{r.MinionCount}");
+            }
+        }
         return string.Join("|", parts);
     }
 
-    /// <summary>
-    /// Builds a live-synchronized <see cref="CombatSkillRule"/> rotation directly from the ACTUAL bound
-    /// <c>RMB/Q/W/E/R/T</c> slots on the player's HUD skill bar so combat NEVER presses empty/unbound keys.
-    /// </summary>
+    private static bool IsZeroCountMinionCommand(SkillAliasCatalog.SkillAliasEntry? alias, Poe2Live.SkillsPanelUiInfo? skillsPanel)
+    {
+        if (alias is null || !alias.IsCommandSkill || skillsPanel is not { Rows.Count: > 0 })
+            return false;
+        for (int i = 0; i < skillsPanel.Rows.Count; i++)
+        {
+            var row = skillsPanel.Rows[i];
+            if (!row.IsMinionRow)
+                continue;
+            if (SkillAliasCatalog.NameMatchesSpec(row.Title, null, alias.SkillId)
+                || (!string.IsNullOrEmpty(row.CommandSubSkillTitle)
+                    && SkillAliasCatalog.NameMatchesSpec(row.CommandSubSkillTitle, null, alias.SkillId)))
+            {
+                return row.MinionCount <= 0;
+            }
+        }
+        return false;
+    }
+
     public static List<CombatSkillRule> BuildLiveSyncedCombatRotation(
         BuildProfile? profile,
         BuildStage? stage,
         int charLevel,
-        Poe2Live.SkillBarUiInfo? skillBar)
+        Poe2Live.SkillBarUiInfo? skillBar,
+        Poe2Live.SkillsPanelUiInfo? skillsPanel = null)
     {
         _ = stage;
         _ = charLevel;
@@ -1410,7 +1488,8 @@ public static class CombatPrepPlanner
             var al = SkillAliasCatalog.FindByIconPath(sl.IconPath);
             if (string.Equals(al?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase))
                 hasFlameWallOnBar = true;
-            else if (string.Equals(al?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(al?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase)
+                && !IsZeroCountMinionCommand(al, skillsPanel))
                 hasSniperCommandOnBar = true;
         }
         var hasFlameGasSynergy = hasFlameWallOnBar && hasSniperCommandOnBar;
@@ -1433,6 +1512,8 @@ public static class CombatPrepPlanner
                 continue;
 
             var alias = SkillAliasCatalog.FindByIconPath(slot.IconPath);
+            if (IsZeroCountMinionCommand(alias, skillsPanel))
+                continue;
             var gemSpec = alias is not null ? profile?.FindGem(alias.SkillId) : null;
             var displayName = gemSpec?.Name ?? alias?.CanonicalName ?? stem;
             var role = alias?.Role ?? (key == "RMB" ? "clear" : "combo");
@@ -1440,6 +1521,7 @@ public static class CombatPrepPlanner
 
             var isCommand = alias?.IsCommandSkill == true;
             var isSniperCommand = string.Equals(alias?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase);
+            var isArsonistCommand = string.Equals(alias?.SkillId, "skeletal_arsonist", StringComparison.OrdinalIgnoreCase);
             var isUnearth = string.Equals(alias?.SkillId, "unearth", StringComparison.OrdinalIgnoreCase);
             var isFlameWall = string.Equals(alias?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase);
             var isEssenceDrain = string.Equals(alias?.SkillId, "essence_drain", StringComparison.OrdinalIgnoreCase);
@@ -1458,13 +1540,14 @@ public static class CombatPrepPlanner
                 Name = displayName,
                 Key = key,
                 Role = isDefaultBasic ? "clear" : role,
-                CooldownMs = isFlameWall ? 2800
+                CooldownMs = isFlameWall ? 1250
+                    : isArsonistCommand ? 6500
                     : isCommand ? 2200
                     : isOffering ? 5500
-                    : isEssenceDrain ? 3500
-                    : isContagion ? 5000
+                    : isEssenceDrain ? 1800
+                    : isContagion ? 2800
                     : isCurse ? 5000
-                    : isUnearth ? 2600
+                    : isUnearth ? 2200
                     : role switch
                     {
                         "buff" => 6000,
@@ -1478,16 +1561,18 @@ public static class CombatPrepPlanner
                 // (36..54f) to ignite Snipers' Gas Arrows & Chaos Bolts without ever walking into Boss chilled ground!
                 MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 54f) : defaultRange,
                 HoldMs = 80,
-                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles)
-                // > Command: Gas Arrow (88, Trigger: fires into Flame Wall & detonates across 2 Sniper charges!)
-                // > Curse (84) > Essence Drain (82) > Contagion (74) > Chaos Bolt clear filler (55) > Unearth (32).
+                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles + spawns Raging Spirits)
+                // > Command: Gas Arrow (88, Sniper only) > Curse (84) > Essence Drain (82) > Contagion (74)
+                // > Unearth (68, raises Bone Constructs from add corpses to body-block & AoE!) > Chaos Bolt clear filler (55)
+                // > Command: Explosive Demise (26, Arsonist only detonates low-HP minions).
                 Priority = isOffering ? 92
                     : isFlameWall ? 90
+                    : isArsonistCommand ? 26
                     : isCommand ? 88
                     : isCurse ? 84
                     : isEssenceDrain ? 82
                     : isContagion ? 74
-                    : isUnearth ? 32
+                    : isUnearth ? 68
                     : role switch
                     {
                         "burst" => 80,

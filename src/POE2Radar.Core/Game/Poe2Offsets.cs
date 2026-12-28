@@ -454,6 +454,7 @@ public static class Poe2
         public const int TextStdWString         = 0x358; // ✓ live validated on labels, chat, menu buttons
         public const int PosX                   = 0x100; // ✓ live validated (screen pixels relative to parent)
         public const int PosY                   = 0x104; // ✓ live validated
+        public const int ScrollOffsetY          = 0x10C;
         public const int Width                  = 0x270; // ✓ live validated (screen pixels)
         public const int Height                 = 0x274; // ✓ live validated
         public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
@@ -506,8 +507,8 @@ public static class Poe2
         public const int OffHand = 4;
         public const int Helm = 5;
         public const int Amulet = 6;
-        public const int Ring1 = 7;
-        public const int Ring2 = 8;
+        public const int Ring1 = 8;
+        public const int Ring2 = 7;
         public const int Gloves = 9;
         public const int Boots = 10;
         public const int Belt = 11;

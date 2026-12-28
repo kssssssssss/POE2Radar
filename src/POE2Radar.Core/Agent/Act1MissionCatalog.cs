@@ -42,10 +42,10 @@ public static class Act1MissionCatalog
         new("G1_12", "EnterZone", TargetPattern: "HuntingGrounds|Hunting Grounds|G1_11|獵場|狩獵場|狩猎场", LandmarkPattern: "Hunting Grounds"),
         new("G1_13_1|G1_13", "EnterZone", TargetPattern: "OghamVillage|Ogham Village|RoadVillage|G1_13_2|奧格姆村|奥格姆村", LandmarkPattern: "Ogham Village"),
         new("G1_13_2", "KillBoss", TargetPattern: "Executioner|劊子手|刽子手", LandmarkPattern: "Executioner's Block|VillageArena", Milestone: "a1_executioner"),
-        new("G1_13_2", "Interact", TargetPattern: "Leitis|Cage|Guillotine|蕾提絲|蕾提丝", LandmarkPattern: "Executioner's Block", Milestone: "a1_leitis_freed", Optional: true),
+        new("G1_13_2", "Interact", TargetPattern: "TortureDevice|ExecutionerFemaleNPC|Leitis|Cage|蕾提絲|蕾提丝|囚犯", LandmarkPattern: "Executioner's Block", Milestone: "a1_leitis_freed", Optional: true),
         new("G1_13_2", "EnterZone", TargetPattern: "ManorRamparts|Ramparts|G1_14|宅第壁壘|莊園城牆|庄园城墙", LandmarkPattern: "The Manor Ramparts|Ramparts|Executioner's Block"),
         new("G1_14", "EnterZone", TargetPattern: "OghamManor|Oghams Manor|Manor|GrandEntrance|G1_15|奧格姆莊園|奥格姆庄园|奧格姆宅第", LandmarkPattern: "Oghams Manor|Ogham Manor"),
-        new("G1_15", "KillBoss", TargetPattern: "Geonor|IronCount|PutridWolf|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", LandmarkPattern: "Throne of the Wolf|ArenaTop", Milestone: "a1_geonor"),
+        new("G1_15", "KillBoss", TargetPattern: "Geonor|IronCount|PutridWolf|BaronBossHumanForm|BaronBossCorruptedWolfForm|WolfBoss|CountGeonor|ManorBoss|傑諾爾|杰诺尔|鐵伯爵|铁伯爵|吉奧諾|吉奥诺", LandmarkPattern: "Throne of the Wolf|ArenaTop", Milestone: "a1_geonor"),
         new("G1_15", "TalkTo", TargetPattern: "HoodedMentor|HoodedOne|The Hooded One|兜帽人|黑衣幽魂", RequireCsv: "a1_geonor", Milestone: "a1_geonor_turnin"),
         new("G1_15", "SellInTown", RequireCsv: "a1_geonor_turnin", SkipIfCsv: "a1_travel_act2"),
     ];
