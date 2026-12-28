@@ -3880,13 +3880,24 @@ public sealed class MissionApi
                 return false;
             }
             var (profile, _) = _build.GetActiveBuildContext();
-            var preferUnaFirst = profile is null
+            var preferCasterFirst = profile is null
                 || profile.ClassName.Equals("Witch", StringComparison.OrdinalIgnoreCase)
                 || profile.ClassName.Equals("Sorceress", StringComparison.OrdinalIgnoreCase);
-            var firstVendor = preferUnaFirst ? "Una|烏娜|乌娜" : "Renly|倫利|伦利";
-            var secondVendor = preferUnaFirst ? "Renly|倫利|伦利" : "Una|烏娜|乌娜";
+            var isAct2Town = startArea.StartsWith("G2", StringComparison.OrdinalIgnoreCase)
+                || startArea.StartsWith("C_G2", StringComparison.OrdinalIgnoreCase);
+            var casterVendor = isAct2Town
+                ? "MarakethMystic|Zarka|札卡|扎卡"
+                : "Una|烏娜|乌娜|MarakethMystic|Zarka|札卡|扎卡|Servi";
+            var martialVendor = isAct2Town
+                ? "MarakethTrader|Shambrin|夏布林|沙姆布林"
+                : "Renly|倫利|伦利|MarakethTrader|Shambrin|夏布林|沙姆布林|Oswald";
+            var firstVendor = preferCasterFirst ? casterVendor : martialVendor;
+            var secondVendor = preferCasterFirst ? martialVendor : casterVendor;
+            var pairLabel = isAct2Town
+                ? (preferCasterFirst ? "札卡+夏布林" : "夏布林+札卡")
+                : (preferCasterFirst ? "乌娜+伦利" : "伦利+乌娜");
 
-            _ctx.Log($"[MISSION][LVL-SHOP] 检测到角色升级刷新商店 (Lv{lastRefreshed} -> Lv{curLevel}, caller={caller})，自动回城依次扫货 {(preferUnaFirst ? "乌娜+伦利" : "伦利+乌娜")}");
+            _ctx.Log($"[MISSION][LVL-SHOP] 检测到角色升级刷新商店 (Lv{lastRefreshed} -> Lv{curLevel}, caller={caller})，自动回城依次扫货 {pairLabel}");
 
             var r1 = sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -3903,6 +3914,16 @@ public sealed class MissionApi
             {
                 reason = ReadStringProp(r1, "reason");
                 return false;
+            }
+
+            // Re-resolve Act 2 vendor names once actually inside town (field -> G2_town transition).
+            var townAreaNow = _game.areaCode();
+            if (!isAct2Town && (townAreaNow.StartsWith("G2", StringComparison.OrdinalIgnoreCase)
+                || townAreaNow.StartsWith("C_G2", StringComparison.OrdinalIgnoreCase)))
+            {
+                secondVendor = preferCasterFirst
+                    ? "MarakethTrader|Shambrin|夏布林|沙姆布林"
+                    : "MarakethMystic|Zarka|札卡|扎卡";
             }
 
             _ctx.Storage.SetState(VendorRefreshLevelStateKey, curLevel);
@@ -5595,12 +5616,15 @@ public sealed class MissionApi
                             if (!_player.isDead() && _ctx.Snap().InGame)
                             {
                                 _ctx.Log($"[MISSION][POWER-UP] 首领战连续阵亡 {consecutiveStepFails} 次，自动回城整理背包/选购本职业武器/铭刻技能辅助宝石后再战");
-                                sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                                if (!TryRefreshVendorsOnLevelUp(returnToField: true, caller: "RunMission.PostBossDeathPowerUp", force: true))
                                 {
-                                    ["returnToField"] = true,
-                                    ["buyUpgrades"] = true,
-                                    ["prepareCombat"] = true,
-                                });
+                                    sellInTown(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                                    {
+                                        ["returnToField"] = true,
+                                        ["buyUpgrades"] = true,
+                                        ["prepareCombat"] = true,
+                                    });
+                                }
                             }
                         }
                         if (consecutiveStepFails >= maxAllowedFails)
