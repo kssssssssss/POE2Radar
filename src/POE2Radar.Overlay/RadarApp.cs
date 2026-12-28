@@ -506,6 +506,7 @@ public sealed class RadarApp : IDisposable
             _persistentInventory = PersistentInventorySnapshot.Empty;
             _characterMemory = CharacterMemorySnapshot.Empty;
             _worldMap = WorldMapSnapshot.Empty;
+            _floorGraph.Reset();
             _liveMinions = null;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();

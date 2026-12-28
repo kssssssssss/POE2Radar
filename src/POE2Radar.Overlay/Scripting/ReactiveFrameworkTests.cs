@@ -2554,6 +2554,16 @@ internal static class ReactiveFrameworkTests
         Assert(f3Picked is { Id: 555u },
             $"On Floor 3 with empty excludeIds, FindInZoneBossArenaTransition must reject return stairs #734 and pick BossElevatorTransitionDown #555, got {f3Picked?.Id}");
 
+        var f3Excluded = MissionApi.FindInZoneBossArenaTransition(
+            f3Snap,
+            maxDist: 260f,
+            includeInZoneStairs: true,
+            excludeIds: new HashSet<uint> { 555u },
+            excludeLandingZones: null,
+            goalFloorId: f4BossId);
+        Assert(f3Excluded is null,
+            $"FindInZoneBossArenaTransition must honor excludeIds even when PlanNextTransition selects #555, got {f3Excluded?.Id}");
+
         var f3OnlyUpSnap = f3Snap with { Entities = [tF3Up] };
         var f3OnlyUpPicked = MissionApi.FindInZoneBossArenaTransition(f3OnlyUpSnap, maxDist: 260f, includeInZoneStairs: true, excludeIds: null, excludeLandingZones: null, goalFloorId: f4BossId);
         Assert(f3OnlyUpPicked is null,
@@ -2561,15 +2571,68 @@ internal static class ReactiveFrameworkTests
 
         _ = tracker.Observe(0x1515u, "G1_15", new Vector2(100f, 48f), manorTerrain, [tF3Up, tF3Elev], manorLandmarks);
         var fg4Boss = tracker.Observe(0x1515u, "G1_15", new Vector2(218f, 48f), manorTerrain, [tArenaUp], manorLandmarks);
+        _ = tracker.Observe(0x1515u, "G1_15", new Vector2(290f, 48f), manorTerrain, [tArenaUp], manorLandmarks);
         var fgBackF1 = tracker.Observe(0x1515u, "G1_15", new Vector2(40f, 272f), manorTerrain, [tF1Down], manorLandmarks);
+        var edge95 = fgBackF1.Edges.FirstOrDefault(e => e.TransitionId == 95u);
+        Assert(edge95 is not null && edge95.PairedReturnId == 945u && edge95.ToFloorId == f2Id,
+            $"Checkpoint jump back to Floor 1 must not corrupt downward edge #95, got paired={edge95?.PairedReturnId} to={edge95?.ToFloorId}");
+
         var bfsPlan = fgBackF1.PlanNextTransition(f4BossId, new Vector2(40f, 272f));
         Assert(bfsPlan.ShouldTakeTransition && bfsPlan.TransitionId == 95u && bfsPlan.Reason == "known_graph_shortest_path",
             $"After learning F1->F2->F3->BossArena, BFS from F1 must directly choose #95, got {bfsPlan}");
 
-        var f2SnapForLm = f3Snap with { PlayerGrid = new Vector2(40f, 160f), FloorGraph = fg2 };
+        var manorWalkRev2 = (byte[])manorWalk.Clone();
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                manorWalkRev2[y * manorW + x] = 3;
+        var manorTerrainRev2 = new Poe2Live.TerrainData(manorWalkRev2, manorW, manorH, Revision: 2);
+        var fgRev2 = tracker.Observe(0x1515u, "G1_15", new Vector2(40f, 272f), manorTerrainRev2, [tF1Down], manorLandmarks);
+        var rev2F3Id = fgRev2.GetFloorId(new Vector2(36f, 48f));
+        var rev2F2Id = fgRev2.GetFloorId(new Vector2(40f, 160f));
+        var rev2BossId = fgRev2.GetFloorId(new Vector2(248f, 48f));
+        var edge734Rev2 = fgRev2.Edges.FirstOrDefault(e => e.TransitionId == 734u);
+        Assert(edge734Rev2 is not null && edge734Rev2.ToFloorId == rev2F2Id && fgRev2.IsFloorVisited(rev2F2Id)
+            && fgRev2.IsReturnOrBacktrackTransition(734u, tF3Up.Grid, rev2F3Id, rev2BossId),
+            $"Terrain revision renumber must remap delayed return edge #734 ToFloorId to {rev2F2Id}, got {edge734Rev2?.ToFloorId}");
+
+        var sameAreaPortalDir = ZoneFloorGraphTracker.ClassifyTransitionDirection(
+            "Metadata/Terrain/Gallows/PortalToArena@G1_15|奧格姆宅第",
+            new Vector2(100f, 48f),
+            "G1_15",
+            manorLandmarks);
+        Assert(sameAreaPortalDir != FloorTransitionDirection.ExitZone,
+            $"Same-area @G1_15 portal transition must not be classified as ExitZone, got {sameAreaPortalDir}");
+
+        var f2LandmarksTwo = new List<Poe2Live.Landmark>(manorLandmarks)
+        {
+            new("Stairs Down", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_StairsDown_Cc_01.tdt", new Vector2(114f, 184f), 9),
+        };
+        var f2SnapForLm = f3Snap with { PlayerGrid = new Vector2(40f, 160f), Landmarks = f2LandmarksTwo, FloorGraph = fg2 };
         var f2DownLm = MissionApi.FindReachableDescentLandmark(f2SnapForLm);
         Assert(f2DownLm is { Center: { X: 100f, Y: 160f } },
-            $"FindReachableDescentLandmark via FloorGraph must pick Floor 2 Stairs Down (100,160) in O(1), got {f2DownLm}");
+            $"FindReachableDescentLandmark via FloorGraph must pick Floor 2 Stairs Down (100,160), got {f2DownLm}");
+
+        var f2DownLmAlt = MissionApi.FindReachableDescentLandmark(
+            f2SnapForLm,
+            excludeLandingZones: [new Vector2(100f, 160f)],
+            visitedLandmarks: null);
+        Assert(f2DownLmAlt is null,
+            $"Excluding (100,160) with 160-cell radius excludes close (114,184) too, got {f2DownLmAlt}");
+
+        var f2DownLmTwoFar = f2SnapForLm with
+        {
+            Landmarks =
+            [
+                new("Stairs Down", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_StairsDown_Cc_01.tdt", new Vector2(60f, 132f), 9),
+                new("Stairs Down", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_StairsDown_Cc_01.tdt", new Vector2(118f, 188f), 9),
+            ],
+        };
+        var f2DownLmSecond = MissionApi.FindReachableDescentLandmark(
+            f2DownLmTwoFar,
+            excludeLandingZones: [new Vector2(0f, 0f)],
+            visitedLandmarks: null);
+        Assert(f2DownLmSecond is { Center: { X: 118f, Y: 188f } },
+            $"FindReachableDescentLandmark must skip excluded first landmark (60,132) and return second same-floor landmark (118,188), got {f2DownLmSecond}");
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);

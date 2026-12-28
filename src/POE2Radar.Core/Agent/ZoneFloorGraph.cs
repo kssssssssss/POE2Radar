@@ -34,7 +34,8 @@ public sealed record FloorArrivalPoint(
     int FloorId,
     int FromFloorId,
     uint OutgoingTransitionId,
-    Vector2 ArrivalGrid);
+    Vector2 ArrivalGrid,
+    Vector2 FromGrid = default);
 
 public sealed record FloorNavigationAdvice(
     bool ShouldTakeTransition,
@@ -93,29 +94,7 @@ public sealed class ZoneFloorGraphSnapshot
     {
         if (!HasFloorPartition)
             return -1;
-        var cx = Math.Clamp((int)MathF.Floor(grid.X / CoarseStep), 0, CoarseWidth - 1);
-        var cy = Math.Clamp((int)MathF.Floor(grid.Y / CoarseStep), 0, CoarseHeight - 1);
-        var direct = _coarseFloorIds[cy * CoarseWidth + cx];
-        if (direct >= 0)
-            return direct;
-
-        for (int r = 1; r <= 3; r++)
-        {
-            var minX = Math.Max(0, cx - r);
-            var maxX = Math.Min(CoarseWidth - 1, cx + r);
-            var minY = Math.Max(0, cy - r);
-            var maxY = Math.Min(CoarseHeight - 1, cy + r);
-            for (int y = minY; y <= maxY; y++)
-            {
-                for (int x = minX; x <= maxX; x++)
-                {
-                    var id = _coarseFloorIds[y * CoarseWidth + x];
-                    if (id >= 0)
-                        return id;
-                }
-            }
-        }
-        return -1;
+        return ZoneFloorGraphTracker.LookupFloorId(_coarseFloorIds, CoarseWidth, CoarseHeight, CoarseStep, grid);
     }
 
     public bool IsSameFloor(Vector2 a, Vector2 b)
@@ -168,15 +147,16 @@ public sealed class ZoneFloorGraphSnapshot
                 return true;
             if (e.ToFloorId >= 0 && e.ToFloorId != goalFloorId && IsFloorVisited(e.ToFloorId))
                 return true;
-            if (e.PairedReturnId != 0 && e.ToFloorId >= 0 && IsFloorVisited(e.ToFloorId))
-                return true;
             break;
         }
 
         return IsNearArrivalLanding(currentFloorId, transitionGrid, 60f);
     }
 
-    public FloorTransitionEdgeSnapshot? FindShortestPathFirstEdge(int startFloorId, int goalFloorId)
+    public FloorTransitionEdgeSnapshot? FindShortestPathFirstEdge(
+        int startFloorId,
+        int goalFloorId,
+        IReadOnlySet<uint>? excludeTransitionIds = null)
     {
         if (startFloorId < 0 || goalFloorId < 0 || startFloorId == goalFloorId || Edges.Count == 0)
             return null;
@@ -194,6 +174,8 @@ public sealed class ZoneFloorGraphSnapshot
                 var e = Edges[i];
                 if (e.FromFloorId != cur || e.ToFloorId < 0 || e.Direction == FloorTransitionDirection.ExitZone)
                     continue;
+                if (cur == startFloorId && excludeTransitionIds is not null && excludeTransitionIds.Contains(e.TransitionId))
+                    continue;
                 if (!seen.Add(e.ToFloorId))
                     continue;
                 var first = cur == startFloorId ? e : firstEdgeByFloor[cur];
@@ -206,7 +188,13 @@ public sealed class ZoneFloorGraphSnapshot
         return null;
     }
 
-    public FloorNavigationAdvice PlanNextTransition(int goalFloorId, Vector2 playerGrid, float maxDist = float.MaxValue)
+    public FloorNavigationAdvice PlanNextTransition(
+        int goalFloorId,
+        Vector2 playerGrid,
+        float maxDist = float.MaxValue,
+        IReadOnlySet<uint>? excludeTransitionIds = null,
+        IReadOnlyList<Vector2>? excludeLandingZones = null,
+        float excludeLandingRadius = 110f)
     {
         var curFloor = CurrentFloorId >= 0 ? CurrentFloorId : GetFloorId(playerGrid);
         if (goalFloorId >= 0 && curFloor >= 0 && curFloor == goalFloorId)
@@ -214,7 +202,7 @@ public sealed class ZoneFloorGraphSnapshot
 
         if (goalFloorId >= 0 && curFloor >= 0)
         {
-            var bfsEdge = FindShortestPathFirstEdge(curFloor, goalFloorId);
+            var bfsEdge = FindShortestPathFirstEdge(curFloor, goalFloorId, excludeTransitionIds);
             if (bfsEdge is not null && Vector2.Distance(bfsEdge.EntryGrid, playerGrid) <= maxDist)
             {
                 return new FloorNavigationAdvice(
@@ -231,12 +219,18 @@ public sealed class ZoneFloorGraphSnapshot
             var e = Edges[i];
             if (curFloor >= 0 && e.FromFloorId >= 0 && e.FromFloorId != curFloor)
                 continue;
+            if (excludeTransitionIds is not null && excludeTransitionIds.Contains(e.TransitionId))
+                continue;
             if (e.Direction is FloorTransitionDirection.ExitZone or FloorTransitionDirection.Up)
                 continue;
             if (e.ToFloorId >= 0 && e.ToFloorId != goalFloorId && IsFloorVisited(e.ToFloorId))
                 continue;
             if (e.Direction != FloorTransitionDirection.BossArena
                 && IsNearArrivalLanding(curFloor, e.EntryGrid, 60f))
+                continue;
+            if (e.Direction != FloorTransitionDirection.BossArena
+                && excludeLandingZones is { Count: > 0 }
+                && excludeLandingZones.Any(z => Vector2.Distance(z, e.EntryGrid) <= excludeLandingRadius))
                 continue;
 
             var dist = Vector2.Distance(e.EntryGrid, playerGrid);
@@ -265,7 +259,9 @@ public sealed class ZoneFloorGraphSnapshot
     public Poe2Live.Landmark? FindCurrentFloorDescentLandmark(
         IReadOnlyList<Poe2Live.Landmark> landmarks,
         Vector2 playerGrid,
-        IReadOnlyList<Vector2>? visitedLandmarks = null)
+        IReadOnlyList<Vector2>? visitedLandmarks = null,
+        IReadOnlyList<Vector2>? excludeLandingZones = null,
+        float excludeLandingRadius = 160f)
     {
         if (!HasFloorPartition || landmarks.Count == 0)
             return null;
@@ -279,22 +275,14 @@ public sealed class ZoneFloorGraphSnapshot
         for (int i = 0; i < landmarks.Count; i++)
         {
             var lm = landmarks[i];
-            var name = lm.Name ?? "";
-            var path = lm.Path ?? "";
-            var isDown = name.Contains("Stairs Down", StringComparison.OrdinalIgnoreCase)
-                || path.Contains("StairsDown", StringComparison.OrdinalIgnoreCase)
-                || path.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
-                || path.Contains("ElevatorDown", StringComparison.OrdinalIgnoreCase);
-            if (!isDown
-                || name.Contains("Stairs Up", StringComparison.OrdinalIgnoreCase)
-                || path.Contains("StairsUp", StringComparison.OrdinalIgnoreCase))
-            {
+            if (!ZoneFloorGraphTracker.IsDescentLandmark(lm))
                 continue;
-            }
 
             if (GetFloorId(lm.Center) != curFloor)
                 continue;
             if (IsNearArrivalLanding(curFloor, lm.Center, 55f))
+                continue;
+            if (excludeLandingZones is { Count: > 0 } && excludeLandingZones.Any(z => Vector2.Distance(z, lm.Center) <= excludeLandingRadius))
                 continue;
             if (visitedLandmarks is { Count: > 0 } && visitedLandmarks.Any(v => Vector2.Distance(v, lm.Center) <= 45f))
                 continue;
@@ -327,6 +315,7 @@ public sealed class ZoneFloorGraphTracker
     private Vector2 _prevPos;
     private int _prevFloorId = -1;
     private int _currentFloorId = -1;
+    private bool _dirty = true;
     private ZoneFloorGraphSnapshot _snapshot = ZoneFloorGraphSnapshot.Empty;
 
     private sealed class MutableFloorNode
@@ -334,6 +323,7 @@ public sealed class ZoneFloorGraphTracker
         public int FloorId;
         public int CoarseCells;
         public Vector2 Centroid;
+        public Vector2 SampleWalkableGrid;
         public bool Visited;
         public int VisitOrder;
     }
@@ -387,18 +377,32 @@ public sealed class ZoneFloorGraphTracker
             }
 
             if (areaHash != _areaHash)
+            {
                 ResetUnsafe(areaHash, areaCode);
-            else if (!string.IsNullOrEmpty(areaCode))
+                _dirty = true;
+            }
+            else if (!string.IsNullOrEmpty(areaCode) && !string.Equals(_areaCode, areaCode, StringComparison.Ordinal))
+            {
                 _areaCode = areaCode;
+                _dirty = true;
+            }
 
             if (terrain is not null && (terrain.Revision != _terrainRevision || _coarseFloorIds.Length == 0))
+            {
                 RebuildFloorPartitionUnsafe(terrain);
+                _dirty = true;
+            }
 
             var curFloor = LookupFloorIdUnsafe(playerGrid);
-            if (curFloor >= 0 && _floors.TryGetValue(curFloor, out var curNode) && !curNode.Visited)
+            if (curFloor >= 0 && _floors.TryGetValue(curFloor, out var curNode))
             {
-                curNode.Visited = true;
-                curNode.VisitOrder = ++_visitCounter;
+                curNode.SampleWalkableGrid = playerGrid;
+                if (!curNode.Visited)
+                {
+                    curNode.Visited = true;
+                    curNode.VisitOrder = ++_visitCounter;
+                    _dirty = true;
+                }
             }
 
             if (entities is { Count: > 0 })
@@ -413,16 +417,32 @@ public sealed class ZoneFloorGraphTracker
                     {
                         edge = new MutableEdge { TransitionId = e.Id };
                         _edges[e.Id] = edge;
+                        _dirty = true;
                     }
-                    edge.Metadata = e.Metadata;
-                    edge.EntryGrid = e.Grid;
+                    if (!string.Equals(edge.Metadata, e.Metadata, StringComparison.Ordinal))
+                    {
+                        edge.Metadata = e.Metadata;
+                        _dirty = true;
+                    }
+                    if (Vector2.DistanceSquared(edge.EntryGrid, e.Grid) > 0.25f)
+                    {
+                        edge.EntryGrid = e.Grid;
+                        _dirty = true;
+                    }
                     var ef = LookupFloorIdUnsafe(e.Grid);
-                    if (ef >= 0)
+                    if (ef >= 0 && edge.FromFloorId != ef)
+                    {
                         edge.FromFloorId = ef;
+                        _dirty = true;
+                    }
 
                     var classified = ClassifyTransitionDirection(e.Metadata, e.Grid, _areaCode, landmarks);
-                    if (edge.Direction == FloorTransitionDirection.Unknown || classified is FloorTransitionDirection.ExitZone or FloorTransitionDirection.BossArena)
+                    if ((edge.Direction == FloorTransitionDirection.Unknown || classified is FloorTransitionDirection.ExitZone or FloorTransitionDirection.BossArena)
+                        && edge.Direction != classified)
+                    {
                         edge.Direction = classified;
+                        _dirty = true;
+                    }
                 }
             }
 
@@ -430,18 +450,25 @@ public sealed class ZoneFloorGraphTracker
             {
                 var jumpDist = Vector2.Distance(playerGrid, _prevPos);
                 var changedFloor = curFloor >= 0 && _prevFloorId >= 0 && curFloor != _prevFloorId;
-                if (jumpDist >= 110f && (changedFloor || curFloor < 0 || _prevFloorId < 0))
+                if ((changedFloor && jumpDist >= 45f) || (jumpDist >= 110f && (curFloor < 0 || _prevFloorId < 0)))
                     RecordFloorJumpUnsafe(_prevFloorId, _prevPos, curFloor, playerGrid);
             }
 
             BindPendingArrivalReturnEdgesUnsafe();
+
+            if (_currentFloorId != curFloor)
+                _dirty = true;
 
             _hasPrevPos = true;
             _prevPos = playerGrid;
             _prevFloorId = curFloor;
             _currentFloorId = curFloor;
 
-            _snapshot = BuildSnapshotUnsafe();
+            if (_dirty)
+            {
+                _snapshot = BuildSnapshotUnsafe();
+                _dirty = false;
+            }
             return _snapshot;
         }
     }
@@ -462,6 +489,7 @@ public sealed class ZoneFloorGraphTracker
         _prevPos = Vector2.Zero;
         _prevFloorId = -1;
         _currentFloorId = -1;
+        _dirty = true;
     }
 
     private void RebuildFloorPartitionUnsafe(Poe2Live.TerrainData terrain)
@@ -483,14 +511,15 @@ public sealed class ZoneFloorGraphTracker
             }
         }
 
-        var oldVisitedCentroids = _floors.Values
+        var oldVisitedAnchors = _floors.Values
             .Where(f => f.Visited)
-            .Select(f => (f.Centroid, f.VisitOrder))
+            .Select(f => (f.SampleWalkableGrid != Vector2.Zero ? f.SampleWalkableGrid : f.Centroid, f.VisitOrder))
             .ToList();
 
         var labels = new int[cw * ch];
         Array.Fill(labels, -1);
         var queue = new Queue<int>();
+        var smallIsland = new int[4];
         var nextId = 0;
         var newFloors = new Dictionary<int, MutableFloorNode>();
 
@@ -505,6 +534,7 @@ public sealed class ZoneFloorGraphTracker
             double sumX = 0;
             double sumY = 0;
             var count = 0;
+            var firstCellCenter = new Vector2(((idx % cw) + 0.5f) * DefaultCoarseStep, ((idx / cw) + 0.5f) * DefaultCoarseStep);
 
             while (queue.Count > 0)
             {
@@ -513,6 +543,8 @@ public sealed class ZoneFloorGraphTracker
                 var cy = cur / cw;
                 sumX += (cx + 0.5) * DefaultCoarseStep;
                 sumY += (cy + 0.5) * DefaultCoarseStep;
+                if (count < smallIsland.Length)
+                    smallIsland[count] = cur;
                 count++;
 
                 if (cx > 0)
@@ -539,11 +571,8 @@ public sealed class ZoneFloorGraphTracker
 
             if (count < 4)
             {
-                for (int k = 0; k < labels.Length; k++)
-                {
-                    if (labels[k] == floorId)
-                        labels[k] = -1;
-                }
+                for (int k = 0; k < count; k++)
+                    labels[smallIsland[k]] = -1;
                 nextId--;
                 continue;
             }
@@ -553,6 +582,7 @@ public sealed class ZoneFloorGraphTracker
                 FloorId = floorId,
                 CoarseCells = count,
                 Centroid = new Vector2((float)(sumX / count), (float)(sumY / count)),
+                SampleWalkableGrid = firstCellCenter,
             };
         }
 
@@ -563,13 +593,14 @@ public sealed class ZoneFloorGraphTracker
         foreach (var kv in newFloors)
             _floors[kv.Key] = kv.Value;
 
-        foreach (var (oldC, order) in oldVisitedCentroids)
+        foreach (var (anchor, order) in oldVisitedAnchors)
         {
-            var remapped = LookupFloorIdUnsafe(oldC);
+            var remapped = LookupFloorIdUnsafe(anchor);
             if (remapped >= 0 && _floors.TryGetValue(remapped, out var fn) && !fn.Visited)
             {
                 fn.Visited = true;
                 fn.VisitOrder = order;
+                fn.SampleWalkableGrid = anchor;
             }
         }
 
@@ -588,15 +619,28 @@ public sealed class ZoneFloorGraphTracker
         {
             var a = _arrivals[i];
             var nf = LookupFloorIdUnsafe(a.ArrivalGrid);
-            if (nf >= 0 && nf != a.FloorId)
-                _arrivals[i] = a with { FloorId = nf };
+            var nFrom = a.FromGrid != Vector2.Zero ? LookupFloorIdUnsafe(a.FromGrid) : a.FromFloorId;
+            if ((nf >= 0 && nf != a.FloorId) || (nFrom >= 0 && nFrom != a.FromFloorId))
+            {
+                _arrivals[i] = a with
+                {
+                    FloorId = nf >= 0 ? nf : a.FloorId,
+                    FromFloorId = nFrom >= 0 ? nFrom : a.FromFloorId,
+                };
+            }
+        }
+
+        if (_hasPrevPos)
+        {
+            _prevFloorId = LookupFloorIdUnsafe(_prevPos);
+            _currentFloorId = _prevFloorId;
         }
     }
 
     private void RecordFloorJumpUnsafe(int fromFloorId, Vector2 fromPos, int toFloorId, Vector2 toPos)
     {
         MutableEdge? outEdge = null;
-        var bestOutDist = 180f;
+        var bestOutDist = 70f;
         foreach (var e in _edges.Values)
         {
             if (e.Direction == FloorTransitionDirection.ExitZone)
@@ -611,18 +655,19 @@ public sealed class ZoneFloorGraphTracker
             }
         }
 
-        if (outEdge is not null)
-        {
-            if (fromFloorId >= 0) outEdge.FromFloorId = fromFloorId;
-            if (toFloorId >= 0) outEdge.ToFloorId = toFloorId;
-            outEdge.ArrivalGrid = toPos;
-            outEdge.Traversed = true;
-        }
+        if (outEdge is null)
+            return;
+
+        if (fromFloorId >= 0) outEdge.FromFloorId = fromFloorId;
+        if (toFloorId >= 0) outEdge.ToFloorId = toFloorId;
+        outEdge.ArrivalGrid = toPos;
+        outEdge.Traversed = true;
+        _dirty = true;
 
         var hasSimilarArrival = _arrivals.Any(a =>
             a.FloorId == toFloorId && Vector2.Distance(a.ArrivalGrid, toPos) <= 45f);
         if (!hasSimilarArrival)
-            _arrivals.Add(new FloorArrivalPoint(toFloorId, fromFloorId, outEdge?.TransitionId ?? 0, toPos));
+            _arrivals.Add(new FloorArrivalPoint(toFloorId, fromFloorId, outEdge.TransitionId, toPos, outEdge.EntryGrid));
     }
 
     private void BindPendingArrivalReturnEdgesUnsafe()
@@ -633,13 +678,23 @@ public sealed class ZoneFloorGraphTracker
             if (arrival.FromFloorId < 0)
                 continue;
 
+            MutableEdge? outEdge = null;
+            if (arrival.OutgoingTransitionId != 0)
+                _edges.TryGetValue(arrival.OutgoingTransitionId, out outEdge);
+
             MutableEdge? retEdge = null;
-            var bestDist = 95f;
+            var bestDist = 60f;
             foreach (var e in _edges.Values)
             {
-                if (e.Direction == FloorTransitionDirection.ExitZone)
+                if (e.Direction is FloorTransitionDirection.ExitZone
+                    or FloorTransitionDirection.Down
+                    or FloorTransitionDirection.BossArena)
                     continue;
                 if (e.TransitionId == arrival.OutgoingTransitionId)
+                    continue;
+                if (e.Traversed || (e.ToFloorId >= 0 && e.ToFloorId != arrival.FromFloorId))
+                    continue;
+                if (outEdge is not null && outEdge.PairedReturnId != 0 && outEdge.PairedReturnId != e.TransitionId)
                     continue;
                 if (arrival.FloorId >= 0 && e.FromFloorId >= 0 && e.FromFloorId != arrival.FloorId)
                     continue;
@@ -655,17 +710,34 @@ public sealed class ZoneFloorGraphTracker
                 continue;
 
             if (retEdge.ToFloorId < 0)
+            {
                 retEdge.ToFloorId = arrival.FromFloorId;
+                _dirty = true;
+            }
+            if (retEdge.ArrivalGrid == Vector2.Zero && arrival.FromGrid != Vector2.Zero)
+            {
+                retEdge.ArrivalGrid = arrival.FromGrid;
+                _dirty = true;
+            }
             if (arrival.OutgoingTransitionId != 0)
             {
-                retEdge.PairedReturnId = arrival.OutgoingTransitionId;
-                if (_edges.TryGetValue(arrival.OutgoingTransitionId, out var outEdge))
+                if (retEdge.PairedReturnId != arrival.OutgoingTransitionId)
                 {
-                    outEdge.PairedReturnId = retEdge.TransitionId;
+                    retEdge.PairedReturnId = arrival.OutgoingTransitionId;
+                    _dirty = true;
+                }
+                if (outEdge is not null)
+                {
+                    if (outEdge.PairedReturnId != retEdge.TransitionId)
+                    {
+                        outEdge.PairedReturnId = retEdge.TransitionId;
+                        _dirty = true;
+                    }
                     if (retEdge.Direction == FloorTransitionDirection.Unknown
                         && outEdge.Direction is FloorTransitionDirection.Down or FloorTransitionDirection.BossArena)
                     {
                         retEdge.Direction = FloorTransitionDirection.Up;
+                        _dirty = true;
                     }
                 }
             }
@@ -673,47 +745,78 @@ public sealed class ZoneFloorGraphTracker
     }
 
     private int LookupFloorIdUnsafe(Vector2 grid)
+        => LookupFloorId(_coarseFloorIds, _coarseWidth, _coarseHeight, DefaultCoarseStep, grid);
+
+    internal static int LookupFloorId(int[] coarseFloorIds, int coarseWidth, int coarseHeight, int coarseStep, Vector2 grid)
     {
-        if (_coarseWidth <= 0 || _coarseHeight <= 0 || _coarseFloorIds.Length != _coarseWidth * _coarseHeight)
+        if (coarseWidth <= 0 || coarseHeight <= 0 || coarseFloorIds.Length != coarseWidth * coarseHeight)
             return -1;
-        var cx = Math.Clamp((int)MathF.Floor(grid.X / DefaultCoarseStep), 0, _coarseWidth - 1);
-        var cy = Math.Clamp((int)MathF.Floor(grid.Y / DefaultCoarseStep), 0, _coarseHeight - 1);
-        var direct = _coarseFloorIds[cy * _coarseWidth + cx];
+        var cx = Math.Clamp((int)MathF.Floor(grid.X / coarseStep), 0, coarseWidth - 1);
+        var cy = Math.Clamp((int)MathF.Floor(grid.Y / coarseStep), 0, coarseHeight - 1);
+        var direct = coarseFloorIds[cy * coarseWidth + cx];
         if (direct >= 0)
             return direct;
-        for (int r = 1; r <= 3; r++)
+
+        var bestId = -1;
+        var bestDistSq = int.MaxValue;
+        var minX = Math.Max(0, cx - 3);
+        var maxX = Math.Min(coarseWidth - 1, cx + 3);
+        var minY = Math.Max(0, cy - 3);
+        var maxY = Math.Min(coarseHeight - 1, cy + 3);
+        for (int y = minY; y <= maxY; y++)
         {
-            var minX = Math.Max(0, cx - r);
-            var maxX = Math.Min(_coarseWidth - 1, cx + r);
-            var minY = Math.Max(0, cy - r);
-            var maxY = Math.Min(_coarseHeight - 1, cy + r);
-            for (int y = minY; y <= maxY; y++)
+            var dy = y - cy;
+            var rowOff = y * coarseWidth;
+            for (int x = minX; x <= maxX; x++)
             {
-                for (int x = minX; x <= maxX; x++)
+                var id = coarseFloorIds[rowOff + x];
+                if (id < 0)
+                    continue;
+                var dx = x - cx;
+                var dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq)
                 {
-                    var id = _coarseFloorIds[y * _coarseWidth + x];
-                    if (id >= 0)
-                        return id;
+                    bestDistSq = dSq;
+                    bestId = id;
                 }
             }
         }
-        return -1;
+        return bestId;
     }
 
-    internal static FloorTransitionDirection ClassifyTransitionDirection(
+    public static bool IsDedicatedBossDownMetadata(string? metadata)
+    {
+        if (string.IsNullOrEmpty(metadata))
+            return false;
+        return metadata.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
+            || metadata.Contains("BossArenaTransition", StringComparison.OrdinalIgnoreCase)
+            || metadata.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsDescentLandmark(Poe2Live.Landmark lm)
+    {
+        var name = lm.Name ?? "";
+        var path = lm.Path ?? "";
+        var isDown = name.Contains("Stairs Down", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("StairsDown", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("ElevatorDown", StringComparison.OrdinalIgnoreCase);
+        return isDown
+            && !name.Contains("Stairs Up", StringComparison.OrdinalIgnoreCase)
+            && !path.Contains("StairsUp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static FloorTransitionDirection ClassifyTransitionDirection(
         string metadata,
         Vector2 grid,
         string areaCode,
         IReadOnlyList<Poe2Live.Landmark>? landmarks)
     {
-        if (metadata.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
-            || metadata.Contains("BossArenaTransition", StringComparison.OrdinalIgnoreCase)
-            || metadata.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase))
-        {
+        if (IsDedicatedBossDownMetadata(metadata))
             return FloorTransitionDirection.BossArena;
-        }
 
         if (metadata.Contains("BossElevatorTransitionUp", StringComparison.OrdinalIgnoreCase)
+            || metadata.Contains("ElevatorUp", StringComparison.OrdinalIgnoreCase)
             || metadata.Contains("StairsUp", StringComparison.OrdinalIgnoreCase))
         {
             return FloorTransitionDirection.Up;
@@ -722,18 +825,24 @@ public sealed class ZoneFloorGraphTracker
         if (metadata.Contains("StairsDown", StringComparison.OrdinalIgnoreCase))
             return FloorTransitionDirection.Down;
 
+        var hasSameAreaTag = false;
         var atIdx = metadata.IndexOf('@');
         if (atIdx >= 0)
         {
             var tail = metadata.AsSpan(atIdx + 1);
             var pipeIdx = tail.IndexOf('|');
             var destCode = pipeIdx >= 0 ? tail[..pipeIdx] : tail;
-            if (!string.IsNullOrEmpty(areaCode) && !destCode.Equals(areaCode.AsSpan(), StringComparison.OrdinalIgnoreCase))
-                return FloorTransitionDirection.ExitZone;
+            if (!string.IsNullOrEmpty(areaCode))
+            {
+                if (!destCode.Equals(areaCode.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    return FloorTransitionDirection.ExitZone;
+                hasSameAreaTag = true;
+            }
         }
 
-        if (metadata.Contains("Portal", StringComparison.OrdinalIgnoreCase)
-            || metadata.Contains("Town", StringComparison.OrdinalIgnoreCase))
+        if (!hasSameAreaTag
+            && (metadata.Contains("Portal", StringComparison.OrdinalIgnoreCase)
+                || metadata.Contains("Town", StringComparison.OrdinalIgnoreCase)))
         {
             return FloorTransitionDirection.ExitZone;
         }

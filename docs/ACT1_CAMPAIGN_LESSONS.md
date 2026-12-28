@@ -60,7 +60,7 @@
    - 第二个根因是 `MoveToInternal` 与 `moveToEntity` 各自维护一套门桥逻辑，开门后没有等待 `Terrain.Revision` 刷新并向前跨过门槛，导致角色站在门框边缘立刻回头，走进卧室墙角死胡同时路径只走到墙尖却持续循环重试。修复后统一抽取 `NavigationApi.TryHandleGateBridgeOrDeadEnd` 供两套移动共用，开门后清除 14 格内动态障碍、轮询最多 900 ms 等门与地形更新并跨过门槛，检测到部分路径停在死胡同墙尖时明确返回 `unreachable_deadend`，同时给 `moveToEntity` 补上前方动态障碍标记与 7 秒 `ANTI-CIRCLE` 看门狗。
 3. **多层迷宫地标聚类与跨楼层拓扑图（`ZoneFloorGraph`）**。
    - 第一个根因是 `Poe2Live.ScanLandmarks` 原先按 `.tdt` 路径字符串直接求全局均值。奥格姆庄园一层与二层共用 `ThickWall_StairsDown_Cc_01.tdt`，两层楼梯被平均成一个落在不可通行黑雾中的假坐标 `(954.5, 2254)`，导致每层都找不到真实下层楼梯。修复后新增 `Poe2Live.ClusterLandmarkTiles`（92 格单链空间聚类），按独立空间簇分别输出每层的 `Stairs Down` 与 `Stairs Up` 真实坐标。
-   - 第二个根因是缺少常驻跨楼层连接图。原先仅靠 `MissionApi` 内部临时集合 `_usedInZoneTransitions` 排重，脚本重启或由外部切层后立刻失效，导致角色到达三层后把落地处 41 格内的返程上楼入口（`#734`）误当成下层入口点回二层。修复后在 `src/POE2Radar.Core/Agent/ZoneFloorGraph.cs` 建立 `ZoneFloorGraphTracker` 与 `ZoneFloorGraphSnapshot`，以 8 格粗网格连通分量 `O(1)` 划分楼层（自动跨过 1 至 6 格室内关门而严格隔离跨层虚空），由 `RadarApp` 每帧常驻观测同图传送边、自动配对往返入口（含落地后延迟刷出的返程入口），并为 `MissionApi` 提供最短路径 BFS、严格禁回头与同层 `O(1)` 下楼地标筛选，同时通过 `world.floorGraph()` 与 `GET /api/floor-graph` 对外暴露拓扑状态。
+   - 第二个根因是缺少常驻跨楼层连接图。原先仅靠 `MissionApi` 内部临时集合 `_usedInZoneTransitions` 排重，脚本重启或由外部切层后立刻失效，实机在三层落地 `(578.5, 494.5)` 附近 `17.5` 格处即出现无方向标注的返程入口 `#734` `(561, 495)`，用户反馈跑图中甚至走回上一层。修复后在 `src/POE2Radar.Core/Agent/ZoneFloorGraph.cs` 建立 `ZoneFloorGraphTracker` 与 `ZoneFloorGraphSnapshot`，构建时按 8 格粗网格做 `O(W*H)` 连通分量划分（跨过常规室内门缝并隔离跨层大块虚空），运行时提供常数时间 `GetFloorId` 查表；由 `RadarApp` 每帧常驻观测同图传送边、自动配对往返入口（含落地后延迟刷出的返程入口并在地形修订重编号时同步重映射），为 `MissionApi` 提供最短路径 BFS、严格禁回头与同层下楼地标筛选，并通过 `world.floorGraph()` 与 `GET /api/floor-graph` 对外暴露拓扑状态。
 
 ## 5. 回城整理、构筑成长与战备门禁
 

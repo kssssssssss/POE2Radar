@@ -347,7 +347,7 @@ public sealed class WorldApi
         var s = _ctx.Snap();
         var fg = s.FloorGraph;
         if (fg is null || !fg.HasFloorPartition)
-            return new { hasData = false, currentFloorId = -1, floorCount = 0, floors = Array.Empty<object>(), edges = Array.Empty<object>() };
+            return new { hasData = false, currentFloorId = -1, floorCount = 0, floors = Array.Empty<object>(), edges = Array.Empty<object>(), arrivals = Array.Empty<object>() };
 
         var goalFloorId = goalX.HasValue && goalY.HasValue
             ? fg.GetFloorId(new System.Numerics.Vector2((float)goalX.Value, (float)goalY.Value))
@@ -377,10 +377,20 @@ public sealed class WorldApi
                 toFloor = e.ToFloorId,
                 x = Math.Round(e.EntryGrid.X, 1),
                 y = Math.Round(e.EntryGrid.Y, 1),
+                arrivalX = Math.Round(e.ArrivalGrid.X, 1),
+                arrivalY = Math.Round(e.ArrivalGrid.Y, 1),
                 pairedReturnId = e.PairedReturnId,
                 direction = e.Direction.ToString(),
                 traversed = e.Traversed,
                 metadata = e.Metadata,
+            }).ToArray(),
+            arrivals = fg.Arrivals.Select(a => new
+            {
+                floorId = a.FloorId,
+                fromFloorId = a.FromFloorId,
+                outgoingTransitionId = a.OutgoingTransitionId,
+                x = Math.Round(a.ArrivalGrid.X, 1),
+                y = Math.Round(a.ArrivalGrid.Y, 1),
             }).ToArray(),
             nextTransition = advice.ShouldTakeTransition
                 ? new { id = advice.TransitionId, toFloor = advice.TargetFloorId, x = Math.Round(advice.EntryGrid.X, 1), y = Math.Round(advice.EntryGrid.Y, 1), reason = advice.Reason }
