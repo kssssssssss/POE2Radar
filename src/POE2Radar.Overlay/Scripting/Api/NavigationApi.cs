@@ -379,12 +379,16 @@ public sealed class NavApi
                 var arcGain = (float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
                     ? (netAnchorRemArc - curRemArc)
                     : 0f;
-                if (arcGain >= 22f || (!float.IsFinite(netAnchorRemArc) && netDisp >= 34f))
+                if (arcGain >= 22f)
                 {
                     netAnchorPos = s.PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
                     netAnchorRemArc = curRemArc;
                     circleRecoveries = 0;
+                }
+                else if (!float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
+                {
+                    netAnchorRemArc = curRemArc;
                 }
                 else if (netDisp >= 34f)
                 {
@@ -420,7 +424,7 @@ public sealed class NavApi
                     InvalidateCache();
                     netAnchorPos = _ctx.Snap().PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
-                    netAnchorRemArc = ComputeRemainingArcLength(netAnchorPos);
+                    netAnchorRemArc = curRemArc;
                     lastProgressAt = _ctx.Clock.UtcNow;
                     _ctx.Sleep(180);
                     continue;
@@ -1538,7 +1542,7 @@ public sealed class NavApi
             var v2 = new NumVec2(points[i + 1].X, points[i + 1].Y) - pCur;
             var l1 = v1.Length();
             var l2 = v2.Length();
-            if (l1 > 1f && l2 > 1f)
+            if (l1 >= 10f && l2 >= 10f)
             {
                 var cos = Math.Clamp(NumVec2.Dot(v1, v2) / (l1 * l2), -1f, 1f);
                 if (cos < 0.65f)

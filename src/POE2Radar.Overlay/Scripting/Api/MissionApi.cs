@@ -2964,7 +2964,10 @@ public sealed class MissionApi
                 _ctx.Sleep(180);
         }
 
-        _ctx.Log($"[MISSION][STASH] 自动存仓完成: 已存入 {stashed}/{stashTargets.Count} 件物品");
+        if (stashed == 0 && stashTargets.Count > 0)
+            _ctx.Log($"[MISSION][STASH] 自动存仓完成: 已存入 0/{stashTargets.Count} 件物品（当前仓库页可能为专用页或只读/已满）");
+        else
+            _ctx.Log($"[MISSION][STASH] 自动存仓完成: 已存入 {stashed}/{stashTargets.Count} 件物品");
         return stashed;
     }
 
@@ -5685,6 +5688,8 @@ public sealed class MissionApi
                 }
                 if (ReadBoolProp(sellRes, "ok"))
                     didAction = true;
+                if ((_ctx.Snap().AreaCode ?? "").Contains("town", StringComparison.OrdinalIgnoreCase))
+                    return didAction;
             }
         }
 
