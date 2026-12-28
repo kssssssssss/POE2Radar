@@ -32,6 +32,9 @@ public sealed class NavApi
     private uint _dynamicBlockedAreaHash;
     private int _dynamicBlockedTerrainRev = -1;
     private readonly Dictionary<int, DateTime> _dynamicBlocked = new();
+    private readonly Dictionary<uint, int> _gateDoorAttempts = new();
+    private uint _gateDoorAreaHash;
+    private bool _inGateDoorInteract;
     private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
     private readonly FrontierCommitmentController _frontier = new();
     private NumVec2 _lastStepTarget;
@@ -2121,20 +2124,46 @@ public sealed class NavApi
             if (distTip > Math.Max(arriveDist, 18.0))
                 return PathEndpointAction.None;
 
+            if (_inGateDoorInteract)
+                return PathEndpointAction.None;
+
+            if (_gateDoorAreaHash != startAreaHash)
+            {
+                _gateDoorAreaHash = startAreaHash;
+                _gateDoorAttempts.Clear();
+            }
+
             _ctx.Log($"[NAV] 已抵达动态门/路障前 ({tip.X},{tip.Y})，尝试开门、刷新地形并直行通过");
             var prevRev = s.Terrain?.Revision ?? -1;
             var blockingDoor = FindBlockingDoorNearGate(s, tip);
             var doorOpened = false;
             if (!_ctx.DryRun && blockingDoor is { } door)
             {
-                interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)door.Id },
-                    new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                _gateDoorAttempts.TryGetValue(door.Id, out var prevTries);
+                if (prevTries < 2)
+                {
+                    _gateDoorAttempts[door.Id] = prevTries + 1;
+                    _inGateDoorInteract = true;
+                    try
                     {
-                        ["arriveDist"] = 14.0,
-                        ["expectZoneChange"] = false,
-                        ["retries"] = 2,
-                        ["timeoutMs"] = 5000,
-                    });
+                        interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = (int)door.Id },
+                            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["arriveDist"] = 19.0,
+                                ["expectZoneChange"] = false,
+                                ["retries"] = 2,
+                                ["timeoutMs"] = 5000,
+                            });
+                    }
+                    finally
+                    {
+                        _inGateDoorInteract = false;
+                    }
+                }
+                else
+                {
+                    _ctx.Log($"[NAV] 动态门 {door.Id} 已尝试 {prevTries} 次，跳过重复点击直接刷新地形");
+                }
             }
             onEnRouteTick?.Invoke();
             ClearDynamicBlockedNear(s, tip, radius: 14);
