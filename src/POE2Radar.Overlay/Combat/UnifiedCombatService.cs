@@ -499,8 +499,8 @@ public sealed class CombatSessionState
         ZeroDamageStartHp = 0;
         ZeroDamageAttacks = 0;
         ZeroDamageFirstUtc = DateTime.MinValue;
-        lock (_sessionBlacklistedTargets)
-            _sessionBlacklistedTargets.Clear();
+        // Keep _sessionBlacklistedTargets across encounters within the same zone so
+        // WorldQueryApi.findMonsters and RunEncounterLoop stop re-engaging unawakened targets.
         _unknownVisualTelemetry.Clear();
         _unknownVisualTelemetryLastMs.Clear();
     }
@@ -564,6 +564,8 @@ public sealed class CombatSessionState
         SafeArenaMap = null;
         ConsecutiveStalledWalkEscapes = 0;
         KiteHysteresisActive = false;
+        lock (_sessionBlacklistedTargets)
+            _sessionBlacklistedTargets.Clear();
     }
 }
 
