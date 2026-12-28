@@ -2768,6 +2768,29 @@ internal static class ReactiveFrameworkTests
             && CampaignProgressReconciler.ShortestHopDistance("C_G2_1", "G2_10_2") == 3
             && CampaignProgressReconciler.ShortestHopDistance("G2_12", "G2_town") == 1,
             "Act 2 adjacency must link G1_town<->G2_1 and normalize C_G2_* and G2_12 aliases across G2_town hub");
+
+        // 2b) Hairpin-corner PurePursuit lookahead must stop at the corner vertex instead of cutting across a chasm
+        var hairpinW = 60;
+        var hairpinH = 60;
+        var hairpinWalk = new byte[hairpinW * hairpinH];
+        // Build an L/hairpin bridge: (10,20) -> (22,20) -> (14,32) with empty chasm inside the bend
+        for (int x = 10; x <= 24; x++)
+            for (int y = 19; y <= 21; y++)
+                hairpinWalk[y * hairpinW + x] = 5;
+        for (int s = 0; s <= 12; s++)
+        {
+            int bx = (int)MathF.Round(22 - s * (8f / 12f));
+            int by = 20 + s;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    hairpinWalk[(by + dy) * hairpinW + (bx + dx)] = 5;
+        }
+        var hairpinTerrain = new Poe2Live.TerrainData(hairpinWalk, hairpinW, hairpinH, Revision: 1);
+        var hairpinPts = new List<(int X, int Y)> { (10, 20), (22, 20), (14, 32) };
+        var cornerPick = NavApi.SelectPurePursuitLookahead(
+            hairpinTerrain, hairpinPts, 0, new System.Numerics.Vector2(10, 20), new System.Numerics.Vector2(10, 20), 22f, out _);
+        Assert(cornerPick.X == 22 && cornerPick.Y == 20,
+            $"SelectPurePursuitLookahead must stop at sharp hairpin corner (22,20) instead of cutting across chasm, got ({cornerPick.X},{cornerPick.Y})");
         Assert(a2Wm.FindActTab(1)?.Label == "第 2 章",
             "WorldMapSnapshot.FindActTab must locate Act 2 tab metadata");
 

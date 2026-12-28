@@ -1250,6 +1250,9 @@ public sealed class MissionApi
     {
         _ctx.SetStep($"[Mission] 切换区域: {transitionPattern}");
         var startHash = _ctx.Snap().AreaHash;
+        if (!_ctx.DryRun && string.Equals(_game.areaCode(), "G2_town", StringComparison.OrdinalIgnoreCase)
+            && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+            return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
         var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["category"] = "Transition",
@@ -1276,6 +1279,10 @@ public sealed class MissionApi
                     || ScriptHostContext.MatchesPattern(t.shortName, transitionPattern)));
             if (visibleMatch is null)
             {
+                // Act 2 Ardura Caravan (G2_town) keeps ExitTransition entities marked non-targetable with stale
+                // static destination metadata (@G2_1/@G3_1), while live UiRoot[8] ground labels carry the real exit!
+                if (!_ctx.DryRun && TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
+                    return new { ok = true, zoneChanged = true, reason = "zone_changed_ground_label" };
                 var availDesc = available.Length == 0
                     ? "none"
                     : string.Join(", ", available.Take(6).Select(t => $"{t.metadata}@({t.x:F0},{t.y:F0})"));
@@ -1302,6 +1309,40 @@ public sealed class MissionApi
 
         var changed = ReadBoolProp(ir, "zoneChanged") || (_ctx.Snap().AreaHash != startHash && startHash != 0);
         return new { ok = changed || ReadBoolProp(ir, "ok"), zoneChanged = changed, reason = ReadStringProp(ir, "reason") };
+    }
+
+    private bool TryClickDynamicGroundLabelTransition(string transitionPattern, uint startHash)
+    {
+        var snap = _ctx.Snap();
+        if (snap.GroundLabels is not { Count: > 0 } labels)
+            return false;
+        var match = labels.FirstOrDefault(lb =>
+            (lb.Metadata.Contains("ExitTransition", StringComparison.OrdinalIgnoreCase)
+                || lb.Metadata.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase))
+            && lb.Width > 5f && lb.Height > 5f
+            && ScriptHostContext.MatchesPattern(lb.Text, transitionPattern));
+        if (match is null)
+            return false;
+        var (px, py) = Poe2Live.UiRectToClientPixel(
+            new Poe2Live.UiRect(match.X, match.Y, match.Width, match.Height),
+            snap.WindowWidth, snap.WindowHeight, match.CanvasHeight);
+        var sx = snap.WindowX + px;
+        var sy = snap.WindowY + py;
+        if (!_ctx.EnsureInputReady($"mission.enterZone.groundLabel({match.Text})", needsMouse: true))
+            return false;
+        _ctx.Log($"[MISSION][ENTER-ZONE] 通过实时地面标签点击动态出口 \"{match.Text}\" -> ({sx},{sy})");
+        _ctx.EffectiveInput.MouseMove(sx, sy);
+        _ctx.Sleep(80);
+        _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 55, _ctx.CancellationToken);
+        var waitUntil = _ctx.Clock.UtcNow.AddMilliseconds(4500);
+        while (_ctx.Clock.UtcNow < waitUntil)
+        {
+            _ctx.Sleep(150);
+            var cur = _ctx.Snap();
+            if (cur.InGame && cur.AreaHash != 0 && cur.AreaHash != startHash)
+                return true;
+        }
+        return false;
     }
 
     public object lootNearby(IDictionary<string, object?>? opts = null)

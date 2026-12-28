@@ -204,7 +204,18 @@ public sealed class ScriptStorage
         {
             var path = Path.Combine(_scriptsDir, name);
             if (!File.Exists(path))
+            {
                 File.WriteAllText(path, code);
+                continue;
+            }
+            if (name is "00_act1_mission.js" or "00_act2_mission.js")
+            {
+                var existing = File.ReadAllText(path, Encoding.UTF8);
+                var isCatalogManaged = existing.StartsWith("// 第一章正式版声明式主线脚本", StringComparison.Ordinal)
+                    || existing.StartsWith("// 第二章正式版声明式主线脚本", StringComparison.Ordinal);
+                if (isCatalogManaged && !string.Equals(existing, code, StringComparison.Ordinal))
+                    File.WriteAllText(path, code, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
         }
 
         const string resourceMarker = ".Scripting.BuiltInScripts.";

@@ -12,7 +12,7 @@ public sealed class NavApi
     private const float CacheDestTolerance = 12f;
     private const float CrossTrackReplanThreshold = 36f;
     private const double CacheMaxAgeMs = 120_000.0;
-    private const int DynamicBlockedTtlSec = 25;
+    private const int DynamicBlockedTtlSec = 12;
 
     private readonly ScriptHostContext _ctx;
     private readonly GameApi _game;
@@ -37,6 +37,7 @@ public sealed class NavApi
     private NumVec2 _lastStepTarget;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
+    private DateTime _lastBlindReplanUtc = DateTime.MinValue;
     private int _cachedTerrainRev = -1;
     private bool _cachedPathIsGateBridge;
     private bool _cachedPathReachedGoal;
@@ -134,11 +135,12 @@ public sealed class NavApi
                 var remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
                 _ctx.Runtime.SetScriptPathHighlight(remaining, label);
 
-        var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out var hadVisibleLookahead);
-                if (!hadVisibleLookahead)
+                var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out var hadVisibleLookahead);
+                if (!hadVisibleLookahead && (_ctx.Clock.UtcNow - _lastBlindReplanUtc).TotalMilliseconds >= 2500.0)
                 {
                     // Cached route vertex was behind a wall/cliff (e.g. U-turn corridor or client knockback);
-                    // invalidate cache and replan cleanly from current live position so we never click into walls!
+                    // throttle replans so narrow bridges/catwalks never trigger full-map A* storms every tick.
+                    _lastBlindReplanUtc = _ctx.Clock.UtcNow;
                     InvalidateCache();
                     var freshPts = GetOrComputePath(s, t, destVec, out var freshIdx, out var freshProj);
                     if (freshPts != null && freshPts.Count > 1)
@@ -377,12 +379,20 @@ public sealed class NavApi
                 var arcGain = (float.IsFinite(netAnchorRemArc) && float.IsFinite(curRemArc))
                     ? (netAnchorRemArc - curRemArc)
                     : 0f;
-                if (netDisp >= 34f || arcGain >= 22f)
+                if (arcGain >= 22f || (!float.IsFinite(netAnchorRemArc) && netDisp >= 34f))
                 {
                     netAnchorPos = s.PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
                     netAnchorRemArc = curRemArc;
                     circleRecoveries = 0;
+                }
+                else if (netDisp >= 34f)
+                {
+                    // Displaced laterally/backwards (e.g. cornerUnstuck kick) without approaching the goal:
+                    // move the anchor window forward without clearing circleRecoveries so ping-pong aborts cleanly.
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorAt = _ctx.Clock.UtcNow;
+                    netAnchorRemArc = curRemArc;
                 }
                 else if (
                     ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
@@ -404,7 +414,7 @@ public sealed class NavApi
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", dist = Math.Round(dist, 1), steps };
                     }
-                    MarkDynamicObstacleAhead(s, destX, destY, radius: 5);
+                    MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
                     _ctx.Runtime.RequestTerrainRefresh();
                     PerformCornerUnstuck(s, destX, destY, circleRecoveries + 1);
                     InvalidateCache();
@@ -1450,6 +1460,24 @@ public sealed class NavApi
         var expireAt = _ctx.Clock.UtcNow.AddSeconds(DynamicBlockedTtlSec);
         var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * 6f);
         var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * 6f);
+        // Never stamp a dynamic obstacle across a narrow bridge/catwalk/doorway choke point
+        // (would block the sole forward path and bounce the character backward).
+        int probeTotal = 0, probeWalkable = 0;
+        for (int pdy = -3; pdy <= 3; pdy++)
+        {
+            var py = cy + pdy;
+            if ((uint)py >= (uint)t.Height) continue;
+            var prow = py * t.Width;
+            for (int pdx = -3; pdx <= 3; pdx++)
+            {
+                var px = cx + pdx;
+                if ((uint)px >= (uint)t.Width) continue;
+                probeTotal++;
+                if (t.Walkable[prow + px] != 0) probeWalkable++;
+            }
+        }
+        if (probeTotal > 0 && probeWalkable / (float)probeTotal < 0.55f)
+            return;
         for (int dy = -radius; dy <= radius; dy++)
         {
             var ny = cy + dy;
@@ -1470,7 +1498,7 @@ public sealed class NavApi
     /// prefers 1-cell wall-clearance LOS, and refuses degenerate self-feet clicks (&lt; 6 cells) unless
     /// at the final destination.
     /// </summary>
-    private static (int X, int Y) SelectPurePursuitLookahead(
+    internal static (int X, int Y) SelectPurePursuitLookahead(
         Poe2Live.TerrainData t,
         List<(int X, int Y)> points,
         int startIdx,
@@ -1488,19 +1516,38 @@ public sealed class NavApi
         var distToGoal = (new NumVec2(goalPt.X, goalPt.Y) - playerGrid).Length();
         var minLookahead = distToGoal <= 9f ? 2.0f : 6.0f;
 
-        // Curvature regulation: tighten lookahead slightly before sharp turns (> 45 deg) so we never clip corners
+        // Curvature regulation: never cut straight across a sharp corner/hairpin (> ~50 deg),
+        // because on elevated bridges/catwalks that projects the click into the chasm/railing inside the turn.
         var desiredLookahead = Math.Clamp(stepGrid, 14f, 28f);
-        if (start + 2 < points.Count)
+        var hasSharpCornerStop = false;
+        var cornerStopIdx = points.Count - 1;
+        var accumForCorner = 0f;
+        var cornerCursor = projectedPos;
+        for (int i = start + 1; i < points.Count - 1 && accumForCorner <= desiredLookahead + 6f; i++)
         {
-            var v1 = new NumVec2(points[start + 1].X - points[start].X, points[start + 1].Y - points[start].Y);
-            var v2 = new NumVec2(points[start + 2].X - points[start + 1].X, points[start + 2].Y - points[start + 1].Y);
+            var pCur = new NumVec2(points[i].X, points[i].Y);
+            var segLen = (pCur - cornerCursor).Length();
+            accumForCorner += segLen;
+            cornerCursor = pCur;
+
+            var dPlayerCorner = (pCur - playerGrid).Length();
+            if (dPlayerCorner < 7.0f)
+                continue;
+
+            var v1 = pCur - new NumVec2(points[i - 1].X, points[i - 1].Y);
+            var v2 = new NumVec2(points[i + 1].X, points[i + 1].Y) - pCur;
             var l1 = v1.Length();
             var l2 = v2.Length();
             if (l1 > 1f && l2 > 1f)
             {
                 var cos = Math.Clamp(NumVec2.Dot(v1, v2) / (l1 * l2), -1f, 1f);
-                if (cos < 0.7f) // sharper than ~45 degrees
-                    desiredLookahead = Math.Min(desiredLookahead, Math.Max(13f, stepGrid * 0.68f));
+                if (cos < 0.65f)
+                {
+                    hasSharpCornerStop = true;
+                    cornerStopIdx = i;
+                    desiredLookahead = Math.Min(desiredLookahead, Math.Max(minLookahead, accumForCorner));
+                    break;
+                }
             }
         }
 
@@ -1508,7 +1555,8 @@ public sealed class NavApi
         var candidates = new List<(int X, int Y, float Dist)>(16);
         var curPos = projectedPos;
         var accumArc = 0f;
-        for (int i = start + 1; i < points.Count && accumArc <= desiredLookahead + 6f; i++)
+        var maxSegIdx = hasSharpCornerStop ? cornerStopIdx : points.Count - 1;
+        for (int i = start + 1; i <= maxSegIdx && accumArc <= desiredLookahead + 6f; i++)
         {
             var nextPos = new NumVec2(points[i].X, points[i].Y);
             var seg = nextPos - curPos;
@@ -1526,7 +1574,7 @@ public sealed class NavApi
                 if (t.Walkable[gy * t.Width + gx] == 0)
                     (gx, gy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, gx, gy, minValue: 2, maxRadius: 4);
                 var dPlayer = (new NumVec2(gx, gy) - playerGrid).Length();
-                if (dPlayer >= minLookahead || (i == points.Count - 1 && s == subSteps))
+                if (dPlayer >= minLookahead || (i == maxSegIdx && s == subSteps))
                     candidates.Add((gx, gy, dPlayer));
                 if (stepArc >= desiredLookahead)
                     break;
@@ -1534,6 +1582,8 @@ public sealed class NavApi
 
             accumArc += segLen;
             curPos = nextPos;
+            if (hasSharpCornerStop && i == cornerStopIdx)
+                break;
         }
 
         // 1) Prefer farthest candidate with 1-cell clearance LOS (regulated pure pursuit carrot)
@@ -1560,16 +1610,27 @@ public sealed class NavApi
             }
         }
 
-        // 3) Corner-pinched fallback: pick first forward route vertex at least minLookahead away (never click own feet!)
-        for (int i = start + 1; i < points.Count; i++)
+        // 3) Corner-pinched/narrow-bridge fallback: honor sharp-corner stop if set; otherwise walk
+        //    forward ~14 cells along the catwalk rather than clicking our own feet/hitbox.
+        if (hasSharpCornerStop)
+            return points[cornerStopIdx];
+
+        var bridgeMinLookahead = distToGoal <= 16f ? minLookahead : Math.Max(minLookahead, 14f);
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            var c = candidates[i];
+            if (c.Dist >= bridgeMinLookahead && c.Dist <= desiredLookahead + 4f)
+                return (c.X, c.Y);
+        }
+        for (int i = start + 1; i <= maxSegIdx; i++)
         {
             var pt = points[i];
             var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
-            if (d >= minLookahead || i == points.Count - 1)
+            if (d >= bridgeMinLookahead || i == maxSegIdx)
                 return pt;
         }
 
-        return points[^1];
+        return points[maxSegIdx];
     }
 
     private void PerformCornerUnstuck(ScriptGameSnapshot s, double destX, double destY, int attempt)
@@ -1642,11 +1703,32 @@ public sealed class NavApi
 
         if (foundOpen)
         {
+            var onNarrowChoke = false;
+            if (s.Terrain is { } ct)
+            {
+                int total = 0, walk = 0;
+                var cpx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, ct.Width - 1);
+                var cpy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, ct.Height - 1);
+                for (int dy = -3; dy <= 3; dy++)
+                {
+                    var ny = cpy + dy;
+                    if ((uint)ny >= (uint)ct.Height) continue;
+                    var row = ny * ct.Width;
+                    for (int dx = -3; dx <= 3; dx++)
+                    {
+                        var nx = cpx + dx;
+                        if ((uint)nx >= (uint)ct.Width) continue;
+                        total++;
+                        if (ct.Walkable[row + nx] != 0) walk++;
+                    }
+                }
+                onNarrowChoke = total > 0 && walk / (float)total < 0.60f;
+            }
             var (sx, sy) = ComputeSafeMoveScreenPoint(s, escapeX, escapeY);
             if (_ctx.EnsureInputReady($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})", needsMouse: true))
             {
                 _ctx.EffectiveInput.MouseMove(sx, sy);
-                if (attempt >= 2)
+                if (attempt >= 2 && !onNarrowChoke)
                 {
                     _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken); // Space roll toward open floor
                     _ctx.Sleep(120);

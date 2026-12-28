@@ -4,7 +4,7 @@ namespace POE2Radar.Core.Agent;
 
 public static class Act2MissionCatalog
 {
-    public const string FormalScriptVersion = "1.0.0";
+    public const string FormalScriptVersion = "1.1.0";
 
     // 已实机验证区域:
     //   - G2_1 瓦斯提里郊區: 獲得通行許可 (擊敗撕裂者 / 和札卡交談 / 進入阿杜拉車隊);
