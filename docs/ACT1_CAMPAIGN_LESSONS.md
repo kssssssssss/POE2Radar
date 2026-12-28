@@ -58,7 +58,9 @@
 2. **门边有箱子来回拉扯、开门后回头与死胡同原地导航**。
    - 第一个根因是 `NavigatorService.IsAccidentalInteractRisk` 把通用 `Door` 当作防误点碰撞盒，同时把宝箱和掉落物的偏转矩形设得过大，角色走近门框时点击坐标被强行弹开。修复后移除通用 `Door`（仅保留任务囚车门类），将箱子与掉落物偏转框缩小至 `48x48`。
    - 第二个根因是 `MoveToInternal` 与 `moveToEntity` 各自维护一套门桥逻辑，开门后没有等待 `Terrain.Revision` 刷新并向前跨过门槛，导致角色站在门框边缘立刻回头，走进卧室墙角死胡同时路径只走到墙尖却持续循环重试。修复后统一抽取 `NavigationApi.TryHandleGateBridgeOrDeadEnd` 供两套移动共用，开门后清除 14 格内动态障碍、轮询最多 900 ms 等门与地形更新并跨过门槛，检测到部分路径停在死胡同墙尖时明确返回 `unreachable_deadend`，同时给 `moveToEntity` 补上前方动态障碍标记与 7 秒 `ANTI-CIRCLE` 看门狗。
-3. **多层迷宫快速下楼**。奥格姆庄园三层直奔杰诺尔时，如果目标首领处于另一楼层，`MissionApi.FindReachableDescentLandmark` 优先导航至当前楼层可达的下楼楼梯或升降梯（含 `BossElevatorTransitionDown`），并允许穿过关着的室内门。
+3. **多层迷宫地标聚类与跨楼层拓扑图（`ZoneFloorGraph`）**。
+   - 第一个根因是 `Poe2Live.ScanLandmarks` 原先按 `.tdt` 路径字符串直接求全局均值。奥格姆庄园一层与二层共用 `ThickWall_StairsDown_Cc_01.tdt`，两层楼梯被平均成一个落在不可通行黑雾中的假坐标 `(954.5, 2254)`，导致每层都找不到真实下层楼梯。修复后新增 `Poe2Live.ClusterLandmarkTiles`（92 格单链空间聚类），按独立空间簇分别输出每层的 `Stairs Down` 与 `Stairs Up` 真实坐标。
+   - 第二个根因是缺少常驻跨楼层连接图。原先仅靠 `MissionApi` 内部临时集合 `_usedInZoneTransitions` 排重，脚本重启或由外部切层后立刻失效，导致角色到达三层后把落地处 41 格内的返程上楼入口（`#734`）误当成下层入口点回二层。修复后在 `src/POE2Radar.Core/Agent/ZoneFloorGraph.cs` 建立 `ZoneFloorGraphTracker` 与 `ZoneFloorGraphSnapshot`，以 8 格粗网格连通分量 `O(1)` 划分楼层（自动跨过 1 至 6 格室内关门而严格隔离跨层虚空），由 `RadarApp` 每帧常驻观测同图传送边、自动配对往返入口（含落地后延迟刷出的返程入口），并为 `MissionApi` 提供最短路径 BFS、严格禁回头与同层 `O(1)` 下楼地标筛选，同时通过 `world.floorGraph()` 与 `GET /api/floor-graph` 对外暴露拓扑状态。
 
 ## 5. 回城整理、构筑成长与战备门禁
 

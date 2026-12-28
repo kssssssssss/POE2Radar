@@ -1624,9 +1624,7 @@ public sealed partial class Poe2Live
 
         var ac = AreaCode(areaInstance);
         var pathCache = new Dictionary<nint, string?>();
-        var sumX = new Dictionary<string, double>();
-        var sumY = new Dictionary<string, double>();
-        var num = new Dictionary<string, int>();
+        var tilePointsByPath = new Dictionary<string, List<(int X, int Y)>>();
         var customLabels = new Dictionary<string, string>();
 
         for (long i = 0; i < totalTiles; i++)
@@ -1642,29 +1640,80 @@ public sealed partial class Poe2Live
             }
             if (p is null) continue;
 
-            var gx = (i % tilesX) * Poe2.Terrain.TileGridCells;
-            var gy = (i / tilesX) * Poe2.Terrain.TileGridCells;
-            sumX[p] = sumX.GetValueOrDefault(p) + gx;
-            sumY[p] = sumY.GetValueOrDefault(p) + gy;
-            num[p] = num.GetValueOrDefault(p) + 1;
-
             if (!customLabels.ContainsKey(p))
             {
                 var label = CustomLandmarkData.TryMatch(ac, p);
                 if (label != null) customLabels[p] = label;
             }
+            if (!customLabels.ContainsKey(p) && !IsInterestingLandmark(p))
+                continue;
+
+            var gx = (int)((i % tilesX) * Poe2.Terrain.TileGridCells);
+            var gy = (int)((i / tilesX) * Poe2.Terrain.TileGridCells);
+            if (!tilePointsByPath.TryGetValue(p, out var pts))
+            {
+                pts = new List<(int X, int Y)>(16);
+                tilePointsByPath[p] = pts;
+            }
+            pts.Add((gx, gy));
         }
 
-        foreach (var (path, n) in num)
+        foreach (var (path, pts) in tilePointsByPath)
         {
-            var hasCustom = customLabels.TryGetValue(path, out var custom);
-            if (!hasCustom && !IsInterestingLandmark(path))
-                continue;
-            var name = hasCustom ? custom! : LandmarkName(path);
-            result.Add(new Landmark(name, path,
-                new System.Numerics.Vector2((float)(sumX[path] / n), (float)(sumY[path] / n)), n));
+            var name = customLabels.TryGetValue(path, out var custom) ? custom : LandmarkName(path);
+            var clusters = ClusterLandmarkTiles(pts, maxNeighborDist: 92f);
+            for (int c = 0; c < clusters.Count; c++)
+                result.Add(new Landmark(name, path, clusters[c].Centroid, clusters[c].TileCount));
         }
         return result;
+    }
+
+    public static List<(System.Numerics.Vector2 Centroid, int TileCount)> ClusterLandmarkTiles(
+        IReadOnlyList<(int X, int Y)> points,
+        float maxNeighborDist = 92f)
+    {
+        var clusters = new List<(System.Numerics.Vector2 Centroid, int TileCount)>();
+        if (points.Count == 0)
+            return clusters;
+
+        var visited = new bool[points.Count];
+        var maxDistSq = maxNeighborDist * maxNeighborDist;
+        var queue = new Queue<int>();
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            if (visited[i]) continue;
+            visited[i] = true;
+            queue.Enqueue(i);
+            double sumX = 0;
+            double sumY = 0;
+            var count = 0;
+
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                var p = points[cur];
+                sumX += p.X;
+                sumY += p.Y;
+                count++;
+
+                for (int j = 0; j < points.Count; j++)
+                {
+                    if (visited[j]) continue;
+                    var q = points[j];
+                    var dx = (float)(p.X - q.X);
+                    var dy = (float)(p.Y - q.Y);
+                    if (dx * dx + dy * dy <= maxDistSq)
+                    {
+                        visited[j] = true;
+                        queue.Enqueue(j);
+                    }
+                }
+            }
+
+            clusters.Add((new System.Numerics.Vector2((float)(sumX / count), (float)(sumY / count)), count));
+        }
+        return clusters;
     }
 
     private static readonly string[] _interestingKeywords = [

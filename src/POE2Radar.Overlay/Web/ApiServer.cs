@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
@@ -428,6 +429,51 @@ public sealed class ApiServer : IDisposable
             {
                 var wm = s.WorldMap ?? WorldMapSnapshot.Empty;
                 WriteBuildJson(ctx, FormatWorldMapJson(wm, includeOk: true));
+                break;
+            }
+
+            case "/api/floor-graph":
+            {
+                var fg = s.FloorGraph ?? ZoneFloorGraphSnapshot.Empty;
+                WriteBuildJson(ctx, new
+                {
+                    ok = true,
+                    hasFloorPartition = fg.HasFloorPartition,
+                    areaCode = fg.AreaCode,
+                    areaHash = fg.AreaHash,
+                    currentFloorId = fg.CurrentFloorId,
+                    floors = fg.Floors.Select(f => new
+                    {
+                        floorId = f.FloorId,
+                        cells = f.CoarseCells,
+                        x = Math.Round(f.Centroid.X, 1),
+                        y = Math.Round(f.Centroid.Y, 1),
+                        visited = f.Visited,
+                        visitOrder = f.VisitOrder,
+                    }).ToArray(),
+                    edges = fg.Edges.Select(e => new
+                    {
+                        id = e.TransitionId,
+                        fromFloor = e.FromFloorId,
+                        toFloor = e.ToFloorId,
+                        x = Math.Round(e.EntryGrid.X, 1),
+                        y = Math.Round(e.EntryGrid.Y, 1),
+                        arrivalX = Math.Round(e.ArrivalGrid.X, 1),
+                        arrivalY = Math.Round(e.ArrivalGrid.Y, 1),
+                        pairedReturnId = e.PairedReturnId,
+                        direction = e.Direction.ToString(),
+                        traversed = e.Traversed,
+                        metadata = e.Metadata,
+                    }).ToArray(),
+                    arrivals = fg.Arrivals.Select(a => new
+                    {
+                        floorId = a.FloorId,
+                        fromFloorId = a.FromFloorId,
+                        outgoingTransitionId = a.OutgoingTransitionId,
+                        x = Math.Round(a.ArrivalGrid.X, 1),
+                        y = Math.Round(a.ArrivalGrid.Y, 1),
+                    }).ToArray(),
+                });
                 break;
             }
 
@@ -5153,7 +5199,8 @@ public sealed record RadarState(
     IReadOnlyList<Poe2Live.QuestEntry>? Quests = null,
     PersistentInventorySnapshot? PersistentInventory = null,
     CharacterMemorySnapshot? CharacterMemory = null,
-    WorldMapSnapshot? WorldMap = null)
+    WorldMapSnapshot? WorldMap = null,
+    ZoneFloorGraphSnapshot? FloorGraph = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.Cheats;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
@@ -104,6 +105,7 @@ public sealed class RadarApp : IDisposable
     private (int X, int Y)? _manualPathGridTarget;
     private readonly List<(float ScreenX, float ScreenY, string Metadata)> _entityScreenPos = new();
     private readonly ExplorationTracker _exploration = new();
+    private readonly ZoneFloorGraphTracker _floorGraph = new();
     private string? _inspectedEntity;
     private string? _inspectedMeta;
     private DateTime _inspectedAt;
@@ -475,6 +477,7 @@ public sealed class RadarApp : IDisposable
                 _entities = _live.Entities(areaInstance);
                 _landmarks = _live.Landmarks(areaInstance);
                 _tilePaths = _live.TilePaths(areaInstance);
+                _floorGraph.Observe(_areaHash, _areaCode, player, _terrain, _entities, _landmarks);
                 _npcDialog = _live.ReadNpcDialog(inGameState);
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState, _areaCode);
@@ -547,7 +550,8 @@ public sealed class RadarApp : IDisposable
             InventoryUi: _inventoryUi,
             PersistentInventory: _persistentInventory,
             CharacterMemory: _characterMemory,
-            WorldMap: _worldMap);
+            WorldMap: _worldMap,
+            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty);
 
         if (!_strategy.IsRunning)
         {
@@ -572,7 +576,8 @@ public sealed class RadarApp : IDisposable
         _state = new RadarState(inGame, _areaHash, areaLevel, map.IsVisible, map.Zoom, player, _entities, _landmarks,
             _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
             EsPct: _esPct, ExploredCount: expRef.ExploredCount, NpcDialog: _npcDialog, Quests: _quests,
-            PersistentInventory: _persistentInventory, CharacterMemory: _characterMemory, WorldMap: _worldMap);
+            PersistentInventory: _persistentInventory, CharacterMemory: _characterMemory, WorldMap: _worldMap,
+            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty);
 
         var scriptRunning = _scripts.IsRunning;
         var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;

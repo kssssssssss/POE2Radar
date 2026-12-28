@@ -2475,6 +2475,101 @@ internal static class ReactiveFrameworkTests
         var deadEndReason = deadEndRes.GetType().GetProperty("reason")?.GetValue(deadEndRes)?.ToString();
         Assert(deadEndReason == "unreachable_deadend",
             $"NavApi.moveTo must abort with unreachable_deadend instead of clicking a walled bedroom corner until timeout, got {deadEndReason}");
+
+        var stairTilePts = new List<(int X, int Y)>();
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                stairTilePts.Add((1380 + dx * 23, 2852 + dy * 23));
+                stairTilePts.Add((573 + dx * 23, 1724 + dy * 23));
+            }
+        var clusteredStairs = Poe2Live.ClusterLandmarkTiles(stairTilePts, maxNeighborDist: 92f);
+        Assert(clusteredStairs.Count == 2
+            && clusteredStairs.Any(c => Vector2.Distance(c.Centroid, new Vector2(1380f, 2852f)) < 5f && c.TileCount == 9)
+            && clusteredStairs.Any(c => Vector2.Distance(c.Centroid, new Vector2(573f, 1724f)) < 5f && c.TileCount == 9),
+            $"ClusterLandmarkTiles must keep Floor 1 (1380,2852) and Floor 2 (573,1724) stairs separate instead of averaging into void, got count={clusteredStairs.Count}");
+
+        var manorW = 320;
+        var manorH = 320;
+        var manorWalk = new byte[manorW * manorH];
+        void FillRect(int x0, int y0, int x1, int y1)
+        {
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                    manorWalk[y * manorW + x] = 3;
+        }
+        FillRect(16, 240, 120, 304);
+        FillRect(16, 128, 120, 192);
+        FillRect(16, 16, 62, 80);
+        FillRect(64, 16, 120, 80);
+        FillRect(200, 16, 296, 80);
+        var manorTerrain = new Poe2Live.TerrainData(manorWalk, manorW, manorH, Revision: 1);
+
+        var manorLandmarks = new List<Poe2Live.Landmark>
+        {
+            new("Stairs Down", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_StairsDown_Cc_01.tdt", new Vector2(100f, 272f), 9),
+            new("Stairs Up", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_AreaTransition_01.tdt", new Vector2(32f, 160f), 4),
+            new("Stairs Down", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_StairsDown_Cc_01.tdt", new Vector2(100f, 160f), 9),
+            new("Stairs Up", "Metadata/Terrain/Woods/Manor/Interior/Features/ThickWall_AreaTransition_01.tdt", new Vector2(32f, 48f), 4),
+            new("Throne of the Wolf", "Metadata/Terrain/Woods/Manor/Features/ArenaTop_01.tdt", new Vector2(100f, 48f), 90),
+            new("ArenaBottom_01", "Metadata/Terrain/Woods/Manor/Features/ArenaBottom_01.tdt", new Vector2(248f, 48f), 169),
+        };
+        var tF1Down = MakeEntity(95, new Vector2(100f, 272f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        var tF2Up = MakeEntity(945, new Vector2(32f, 160f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        var tF2Down = MakeEntity(1053, new Vector2(100f, 160f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        var tF3Up = MakeEntity(734, new Vector2(32f, 48f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        var tF3Elev = MakeEntity(555, new Vector2(100f, 48f), Poe2Live.EntityCategory.Transition, "Metadata/Terrain/Gallows/Act1/1_15/Objects/BossElevatorTransitionDown");
+        var tArenaUp = MakeEntity(604, new Vector2(216f, 48f), Poe2Live.EntityCategory.Transition, "Metadata/Terrain/Gallows/Act1/1_15/Objects/BossElevatorTransitionUp@G1_15|奧格姆宅第");
+
+        var tracker = new ZoneFloorGraphTracker();
+        var fg1 = tracker.Observe(0x1515u, "G1_15", new Vector2(96f, 272f), manorTerrain, [tF1Down], manorLandmarks);
+        var f1Id = fg1.GetFloorId(new Vector2(40f, 272f));
+        var f2Id = fg1.GetFloorId(new Vector2(40f, 160f));
+        var f3LeftId = fg1.GetFloorId(new Vector2(32f, 48f));
+        var f3RightId = fg1.GetFloorId(new Vector2(100f, 48f));
+        var f4BossId = fg1.GetFloorId(new Vector2(248f, 48f));
+        Assert(fg1.Floors.Count == 4 && f1Id >= 0 && f2Id >= 0 && f3LeftId >= 0 && f4BossId >= 0
+            && f3LeftId == f3RightId && f1Id != f2Id && f2Id != f3LeftId && f3LeftId != f4BossId,
+            $"ZoneFloorGraph must partition 4 floors and bridge 2-cell closed door on Floor 3, got floors={fg1.Floors.Count} ids=({f1Id},{f2Id},{f3LeftId}/{f3RightId},{f4BossId})");
+
+        var fg2 = tracker.Observe(0x1515u, "G1_15", new Vector2(34f, 160f), manorTerrain, [tF2Up, tF2Down], manorLandmarks);
+        var fg2AtDown = tracker.Observe(0x1515u, "G1_15", new Vector2(98f, 160f), manorTerrain, [tF2Up, tF2Down], manorLandmarks);
+        var fg3Land = tracker.Observe(0x1515u, "G1_15", new Vector2(34f, 48f), manorTerrain, Array.Empty<Poe2Live.EntityDot>(), manorLandmarks);
+        var fg3Streamed = tracker.Observe(0x1515u, "G1_15", new Vector2(36f, 48f), manorTerrain, [tF3Up, tF3Elev], manorLandmarks);
+
+        Assert(fg3Streamed.IsReturnOrBacktrackTransition(734u, tF3Up.Grid, f3LeftId, f4BossId),
+            "Delayed-streamed return stairs #734 at Floor 3 landing must be classified as return/backtrack transition");
+
+        var f3Snap = snapFloor1 with
+        {
+            AreaCode = "G1_15",
+            AreaHash = 0x1515u,
+            PlayerGrid = new Vector2(36f, 48f),
+            Terrain = manorTerrain,
+            Entities = [tF3Up, tF3Elev],
+            Landmarks = manorLandmarks,
+            FloorGraph = fg3Streamed,
+        };
+        var f3Picked = MissionApi.FindInZoneBossArenaTransition(f3Snap, maxDist: 260f, includeInZoneStairs: true, excludeIds: null, excludeLandingZones: null, goalFloorId: f4BossId);
+        Assert(f3Picked is { Id: 555u },
+            $"On Floor 3 with empty excludeIds, FindInZoneBossArenaTransition must reject return stairs #734 and pick BossElevatorTransitionDown #555, got {f3Picked?.Id}");
+
+        var f3OnlyUpSnap = f3Snap with { Entities = [tF3Up] };
+        var f3OnlyUpPicked = MissionApi.FindInZoneBossArenaTransition(f3OnlyUpSnap, maxDist: 260f, includeInZoneStairs: true, excludeIds: null, excludeLandingZones: null, goalFloorId: f4BossId);
+        Assert(f3OnlyUpPicked is null,
+            $"On Floor 3 with only return stairs #734 visible, must return null instead of walking back up to Floor 2, got {f3OnlyUpPicked?.Id}");
+
+        _ = tracker.Observe(0x1515u, "G1_15", new Vector2(100f, 48f), manorTerrain, [tF3Up, tF3Elev], manorLandmarks);
+        var fg4Boss = tracker.Observe(0x1515u, "G1_15", new Vector2(218f, 48f), manorTerrain, [tArenaUp], manorLandmarks);
+        var fgBackF1 = tracker.Observe(0x1515u, "G1_15", new Vector2(40f, 272f), manorTerrain, [tF1Down], manorLandmarks);
+        var bfsPlan = fgBackF1.PlanNextTransition(f4BossId, new Vector2(40f, 272f));
+        Assert(bfsPlan.ShouldTakeTransition && bfsPlan.TransitionId == 95u && bfsPlan.Reason == "known_graph_shortest_path",
+            $"After learning F1->F2->F3->BossArena, BFS from F1 must directly choose #95, got {bfsPlan}");
+
+        var f2SnapForLm = f3Snap with { PlayerGrid = new Vector2(40f, 160f), FloorGraph = fg2 };
+        var f2DownLm = MissionApi.FindReachableDescentLandmark(f2SnapForLm);
+        Assert(f2DownLm is { Center: { X: 100f, Y: 160f } },
+            $"FindReachableDescentLandmark via FloorGraph must pick Floor 2 Stairs Down (100,160) in O(1), got {f2DownLm}");
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);

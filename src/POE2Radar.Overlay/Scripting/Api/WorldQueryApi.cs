@@ -341,4 +341,50 @@ public sealed class WorldApi
         }
         return new ScriptScreenPoint(0, 0, 0, 0, false);
     }
+
+    public object floorGraph(double? goalX = null, double? goalY = null)
+    {
+        var s = _ctx.Snap();
+        var fg = s.FloorGraph;
+        if (fg is null || !fg.HasFloorPartition)
+            return new { hasData = false, currentFloorId = -1, floorCount = 0, floors = Array.Empty<object>(), edges = Array.Empty<object>() };
+
+        var goalFloorId = goalX.HasValue && goalY.HasValue
+            ? fg.GetFloorId(new System.Numerics.Vector2((float)goalX.Value, (float)goalY.Value))
+            : -1;
+        var advice = fg.PlanNextTransition(goalFloorId, s.PlayerGrid);
+        return new
+        {
+            hasData = true,
+            areaCode = fg.AreaCode,
+            areaHash = fg.AreaHash,
+            currentFloorId = fg.CurrentFloorId,
+            goalFloorId,
+            floorCount = fg.Floors.Count,
+            floors = fg.Floors.Select(f => new
+            {
+                floorId = f.FloorId,
+                cells = f.CoarseCells,
+                x = Math.Round(f.Centroid.X, 1),
+                y = Math.Round(f.Centroid.Y, 1),
+                visited = f.Visited,
+                visitOrder = f.VisitOrder,
+            }).ToArray(),
+            edges = fg.Edges.Select(e => new
+            {
+                id = e.TransitionId,
+                fromFloor = e.FromFloorId,
+                toFloor = e.ToFloorId,
+                x = Math.Round(e.EntryGrid.X, 1),
+                y = Math.Round(e.EntryGrid.Y, 1),
+                pairedReturnId = e.PairedReturnId,
+                direction = e.Direction.ToString(),
+                traversed = e.Traversed,
+                metadata = e.Metadata,
+            }).ToArray(),
+            nextTransition = advice.ShouldTakeTransition
+                ? new { id = advice.TransitionId, toFloor = advice.TargetFloorId, x = Math.Round(advice.EntryGrid.X, 1), y = Math.Round(advice.EntryGrid.Y, 1), reason = advice.Reason }
+                : null,
+        };
+    }
 }

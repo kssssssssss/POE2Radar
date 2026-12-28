@@ -1,4 +1,5 @@
 using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.Game;
 using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Input;
@@ -60,7 +61,8 @@ public sealed record ScriptGameSnapshot(
     Poe2Live.InventoryUiInfo? InventoryUi = null,
     PersistentInventorySnapshot? PersistentInventory = null,
     CharacterMemorySnapshot? CharacterMemory = null,
-    WorldMapSnapshot? WorldMap = null);
+    WorldMapSnapshot? WorldMap = null,
+    ZoneFloorGraphSnapshot? FloorGraph = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production

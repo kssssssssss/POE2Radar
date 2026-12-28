@@ -207,7 +207,27 @@ public sealed class MissionApi
                 _usedInZoneLandingZones.Clear();
             }
 
-            if (!string.IsNullOrWhiteSpace(landmarkPattern)
+            var goalFloorId = -1;
+            var fg = s.FloorGraph;
+            if (fg is { HasFloorPartition: true })
+            {
+                if (!string.IsNullOrWhiteSpace(landmarkPattern))
+                {
+                    var checkLm = _world.nearestLandmark(landmarkPattern);
+                    if (checkLm is not null)
+                        goalFloorId = fg.GetFloorId(new System.Numerics.Vector2((float)checkLm.x, (float)checkLm.y));
+                }
+                if (goalFloorId < 0)
+                {
+                    var anyBoss = FindMatchingBoss(bossPattern, 4000.0);
+                    if (anyBoss is not null)
+                        goalFloorId = fg.GetFloorId(new System.Numerics.Vector2((float)anyBoss.x, (float)anyBoss.y));
+                }
+                goalOnAnotherFloor = goalFloorId >= 0 && fg.CurrentFloorId >= 0 && fg.CurrentFloorId != goalFloorId;
+                if (!goalOnAnotherFloor)
+                    loggedOtherFloor = false;
+            }
+            else if (!string.IsNullOrWhiteSpace(landmarkPattern)
                 && (float.IsNaN(lastFloorCheckPos.X) || (s.PlayerGrid - lastFloorCheckPos).Length() >= 100f))
             {
                 lastFloorCheckPos = s.PlayerGrid;
@@ -215,7 +235,7 @@ public sealed class MissionApi
                 if (checkLm is not null && s.Terrain is not null)
                 {
                     var fp = _nav.findPath(checkLm.x, checkLm.y, 400_000);
-                    goalOnAnotherFloor = !ReadBoolProp(fp, "reachedGoal");
+                    goalOnAnotherFloor = !ReadBoolProp(fp, "reachedGoal") && !ReadBoolProp(fp, "isGateBridge");
                     if (!goalOnAnotherFloor)
                         loggedOtherFloor = false;
                 }
@@ -225,7 +245,6 @@ public sealed class MissionApi
                 }
             }
 
-            // 1) Check if target Boss is already in live AOI
             var boss = FindMatchingBoss(bossPattern, searchRadius);
             if (boss is not null)
             {
@@ -319,7 +338,8 @@ public sealed class MissionApi
                     maxDist: goalOnAnotherFloor ? 260f : 180f,
                     includeInZoneStairs: goalOnAnotherFloor,
                     excludeIds: _usedInZoneTransitions,
-                    excludeLandingZones: _usedInZoneLandingZones) is { } bossTrans)
+                    excludeLandingZones: _usedInZoneLandingZones,
+                    goalFloorId: goalFloorId) is { } bossTrans)
             {
                 var prePos = s.PlayerGrid;
                 var btDist = (bossTrans.Grid - prePos).Length();
@@ -453,7 +473,7 @@ public sealed class MissionApi
                             ["label"] = $"StairsDown:{downLm.Name}",
                         },
                         shouldAbortEarly: () => IsBossReadyForEngage()
-                            || FindInZoneBossArenaTransition(_ctx.Snap(), 260f, includeInZoneStairs: true, _usedInZoneTransitions, _usedInZoneLandingZones) is not null,
+                            || FindInZoneBossArenaTransition(_ctx.Snap(), 260f, includeInZoneStairs: true, _usedInZoneTransitions, _usedInZoneLandingZones, goalFloorId) is not null,
                         onAfterCombat: () => TryEnRouteLootAndInteract("KillBoss.Stairs", autoLoot, autoInteractPoi, combatRadius, forceLoot: true),
                         onEnRouteTick: () => TryEnRouteLootAndInteract("KillBoss.Stairs", autoLoot, autoInteractPoi, combatRadius, forceLoot: false));
                     if (_ctx.DryRun)
@@ -5891,6 +5911,19 @@ public sealed class MissionApi
         IReadOnlyList<System.Numerics.Vector2>? excludeLandingZones = null,
         IReadOnlyList<System.Numerics.Vector2>? visitedLandmarks = null)
     {
+        if (snap.FloorGraph is { HasFloorPartition: true } fg && snap.Landmarks is { Count: > 0 })
+        {
+            var graphLm = fg.FindCurrentFloorDescentLandmark(snap.Landmarks, snap.PlayerGrid, visitedLandmarks);
+            if (graphLm is { } gl
+                && (excludeLandingZones is not { Count: > 0 }
+                    || !excludeLandingZones.Any(z => (gl.Center - z).Length() <= 160f)))
+            {
+                return gl;
+            }
+            if (fg.CurrentFloorId >= 0)
+                return null;
+        }
+
         if (snap.Terrain is not { } t || snap.Landmarks is not { Count: > 0 })
             return null;
 
@@ -5937,8 +5970,33 @@ public sealed class MissionApi
         float maxDist = 180f,
         bool includeInZoneStairs = false,
         IReadOnlySet<uint>? excludeIds = null,
-        IReadOnlyList<System.Numerics.Vector2>? excludeLandingZones = null)
+        IReadOnlyList<System.Numerics.Vector2>? excludeLandingZones = null,
+        int goalFloorId = -1)
     {
+        var fg = snap.FloorGraph;
+        var curFloorId = fg is { HasFloorPartition: true }
+            ? (fg.CurrentFloorId >= 0 ? fg.CurrentFloorId : fg.GetFloorId(snap.PlayerGrid))
+            : -1;
+
+        if (fg is { HasFloorPartition: true } && includeInZoneStairs)
+        {
+            var advice = fg.PlanNextTransition(goalFloorId, snap.PlayerGrid, maxDist);
+            if (advice.ShouldTakeTransition && advice.TransitionId != 0)
+            {
+                for (int i = 0; i < snap.Entities.Count; i++)
+                {
+                    var e = snap.Entities[i];
+                    if (e.Id == advice.TransitionId
+                        && e.Category == Poe2Live.EntityCategory.Transition
+                        && e.IsTargetable
+                        && (e.Grid - snap.PlayerGrid).Length() <= maxDist)
+                    {
+                        return e;
+                    }
+                }
+            }
+        }
+
         Poe2Live.EntityDot? bestDedicated = null;
         float bestDedicatedDist = maxDist;
         Poe2Live.EntityDot? bestStairs = null;
@@ -5960,6 +6018,8 @@ public sealed class MissionApi
                 || meta.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase);
             if (isDedicatedBossDown)
             {
+                if (curFloorId >= 0 && fg is not null && fg.GetFloorId(e.Grid) is >= 0 and var ef && ef != curFloorId)
+                    continue;
                 if (d < bestDedicatedDist)
                 {
                     bestDedicatedDist = d;
@@ -5973,6 +6033,16 @@ public sealed class MissionApi
             if (excludeIds is not null && excludeIds.Contains(e.Id))
                 continue;
             if (excludeLandingZones is not null && excludeLandingZones.Any(lz => (e.Grid - lz).Length() <= 110f))
+                continue;
+            if (fg is { HasFloorPartition: true })
+            {
+                var ef = fg.GetFloorId(e.Grid);
+                if (curFloorId >= 0 && ef >= 0 && ef != curFloorId)
+                    continue;
+                if (fg.IsReturnOrBacktrackTransition(e.Id, e.Grid, curFloorId, goalFloorId))
+                    continue;
+            }
+            if (IsNearStairsUpLandmark(snap.Landmarks, e.Grid))
                 continue;
 
             var atIdx = meta.IndexOf('@');
@@ -5997,6 +6067,25 @@ public sealed class MissionApi
             }
         }
         return bestDedicated ?? bestStairs;
+    }
+
+    private static bool IsNearStairsUpLandmark(IReadOnlyList<Poe2Live.Landmark>? landmarks, System.Numerics.Vector2 grid)
+    {
+        if (landmarks is not { Count: > 0 })
+            return false;
+        for (int i = 0; i < landmarks.Count; i++)
+        {
+            var lm = landmarks[i];
+            var name = lm.Name ?? "";
+            var path = lm.Path ?? "";
+            if ((name.Contains("Stairs Up", StringComparison.OrdinalIgnoreCase)
+                    || path.Contains("StairsUp", StringComparison.OrdinalIgnoreCase))
+                && (lm.Center - grid).Length() <= 65f)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Poe2Live.EntityDot? FindBossCheckpointEntity(
