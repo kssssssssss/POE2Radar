@@ -5302,12 +5302,7 @@ public sealed class MissionApi
             _ctx.CancellationToken.ThrowIfCancellationRequested();
             if (!_ctx.Snap().InGame && !_ctx.DryRun)
             {
-                if (!_game.waitInGame(2500) && _ctx.HasAutoLogin)
-                {
-                    _ctx.Log("[MISSION][AUTO-LOGIN] 检测到角色已离线/退回登录界面，自动执行登录...");
-                    _game.ensureLoggedIn(150_000);
-                }
-                if (!_ctx.Snap().InGame)
+                if (!WaitInGameOrAutoLogin("RunMission", allowWaitWhenNoAutoLogin: true))
                 {
                     _ctx.Sleep(1000);
                     continue;
@@ -6522,16 +6517,30 @@ public sealed class MissionApi
         }
     }
 
+    private const int AutoLoginOfflineGraceMs = 8000;
+
+    private bool WaitInGameOrAutoLogin(string caller, bool allowWaitWhenNoAutoLogin)
+    {
+        if (_ctx.Snap().InGame) return true;
+        if (_ctx.DryRun) return false;
+        if (!allowWaitWhenNoAutoLogin && !_ctx.HasAutoLogin) return false;
+
+        if (_game.waitInGame(AutoLoginOfflineGraceMs))
+            return true;
+        if (!_ctx.Snap().InGame && _ctx.HasAutoLogin)
+        {
+            _ctx.Log($"[MISSION][AUTO-LOGIN] 连续 {AutoLoginOfflineGraceMs / 1000}s 未在游戏内 ({caller})，自动触发登录流程...");
+            _game.ensureLoggedIn(150_000);
+        }
+        return _ctx.Snap().InGame;
+    }
+
     private bool EnsureAliveAndCleanModal(string caller)
     {
         if (!_ctx.Snap().InGame && !_ctx.DryRun && _ctx.HasAutoLogin)
         {
-            if (!_game.waitInGame(2500))
-            {
-                _ctx.Log($"[MISSION][AUTO-LOGIN] 检测到掉线/退出登录界面 ({caller})，自动触发自动登录...");
-                _game.ensureLoggedIn(150_000);
-            }
-            if (!_ctx.Snap().InGame) return false;
+            if (!WaitInGameOrAutoLogin(caller, allowWaitWhenNoAutoLogin: false))
+                return false;
         }
         if (_player.isDead() || _ui.isResurrectOpen())
         {

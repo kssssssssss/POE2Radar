@@ -859,11 +859,13 @@ public sealed class MemoryVerifiedUiOps
                 }
             }
 
+            var triedQueries = new List<string>();
             if (gc is { IsOpen: true, SearchBoxRect: { IsValid: true } searchRect }
                 && (card is null || card.Rect.AbsY < 205f || card.Rect.AbsY + card.Rect.Height > 1330f))
             {
                 var preferCjk = gc.Cards.Any(c => HasCjk(c.Name));
                 var queries = BuildSearchQueries(card, aliases, preferCjk);
+                triedQueries.AddRange(queries);
                 var (qx, qy) = CanvasRectToScreenPixel(gcSnap, searchRect, gc.CanvasHeight);
                 var clearRect = new Poe2Live.UiRect(searchRect.AbsX + MathF.Max(0f, searchRect.Width - 26f), searchRect.AbsY, 22f, searchRect.Height);
                 var (qClearX, qClearY) = CanvasRectToScreenPixel(gcSnap, clearRect, gc.CanvasHeight);
@@ -893,9 +895,15 @@ public sealed class MemoryVerifiedUiOps
 
             if (gc is not { IsOpen: true } || card is null)
             {
+                var cardCount = gc?.Cards.Count ?? 0;
+                var sampleCards = gc is { Cards.Count: > 0 }
+                    ? string.Join(", ", gc.Cards.Take(6).Select(c => c.Name))
+                    : "";
+                var triedDesc = triedQueries.Count > 0 ? string.Join("/", triedQueries) : "(none)";
+                var panelOpen = gc?.IsOpen == true;
                 if (_runtime.GetSnapshot().ProgressionUi?.GemCutting?.IsOpen == true)
                     TapKey(EscapeVk, 35);
-                return Fail("gemcut_card_not_found", $"Target gem card \"{targetGemQuery}\" not found in GemCutting panel", sw);
+                return Fail("gemcut_card_not_found", $"Target gem card \"{targetGemQuery}\" not found (open={panelOpen}, tried=[{triedDesc}], cards={cardCount}, sample=[{sampleCards}])", sw);
             }
 
             var (cx, cy) = CanvasRectToScreenPixel(gcSnap, card.Rect, gc.CanvasHeight);
