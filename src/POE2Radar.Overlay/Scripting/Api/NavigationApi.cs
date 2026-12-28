@@ -122,7 +122,8 @@ public sealed class NavApi
         double destY,
         IDictionary<string, object?>? opts,
         bool holdDragMode,
-        ref bool holdingLmb)
+        ref bool holdingLmb,
+        bool allowApproachTarget = false)
     {
         var s = _ctx.Snap();
         var moveKey = ScriptHostContext.OptString(opts, "moveKey", "LMB");
@@ -187,7 +188,11 @@ public sealed class NavApi
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
         if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
             holdMs = Math.Max(holdMs, 300);
-        var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(s, nextX, nextY);
+        var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(
+            s, nextX, nextY,
+            holdingMoveDrag: holdingLmb,
+            skipAvoidNearGx: allowApproachTarget ? destX : double.NaN,
+            skipAvoidNearGy: allowApproachTarget ? destY : double.NaN);
         var needPreRelease = holdingLmb && (
             !s.IsFocused
             || s.ModalOverlay is { IsOpen: true }
@@ -626,6 +631,7 @@ public sealed class NavApi
         var lastDialogEscUtc = DateTime.MinValue;
         var netAnchorPos = lastProgressPos;
         var netAnchorUtc = lastProgressUtc;
+        var bestRemArc = float.NaN;
         int stuckRecoveries = 0;
         int circleRecoveries = 0;
         int gateApproachAttempts = 0;
@@ -715,12 +721,27 @@ public sealed class NavApi
 
             if (!_ctx.DryRun)
             {
+                var curRemArc = ComputeRemainingArcLength(s.PlayerGrid);
                 var netDisp = (s.PlayerGrid - netAnchorPos).Length();
-                if (netDisp >= 24f)
+                var improvedBestArc = float.IsFinite(curRemArc)
+                    && (!float.IsFinite(bestRemArc) || curRemArc <= bestRemArc - 10f);
+                if (improvedBestArc)
+                {
+                    bestRemArc = curRemArc;
+                    netAnchorPos = s.PlayerGrid;
+                    netAnchorUtc = _ctx.Clock.UtcNow;
+                    circleRecoveries = 0;
+                }
+                else if (netDisp >= 24f && !float.IsFinite(curRemArc))
                 {
                     netAnchorPos = s.PlayerGrid;
                     netAnchorUtc = _ctx.Clock.UtcNow;
                     circleRecoveries = 0;
+                }
+                else if (netDisp >= 24f)
+                {
+                    // Oscillation guard: move anchor forward without clearing circleRecoveries.
+                    netAnchorPos = s.PlayerGrid;
                 }
                 else if (
                     ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
@@ -818,7 +839,7 @@ public sealed class NavApi
                 }
             }
 
-            var stepRes = StepTowardCore(target.x, target.y, opts, useHoldDrag, ref holdingLmb);
+            var stepRes = StepTowardCore(target.x, target.y, opts, useHoldDrag, ref holdingLmb, allowApproachTarget: true);
             if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
             {
                 ReleaseHeldLmb();
@@ -2215,6 +2236,12 @@ public sealed class NavApi
         _cachedAtUtc = DateTime.MinValue;
     }
 
-    private (int screenX, int screenY) ComputeSafeMoveScreenPoint(ScriptGameSnapshot s, double targetGx, double targetGy)
-        => Modules.NavigatorService.ComputeSafeScreenPoint(s, targetGx, targetGy);
+    private (int screenX, int screenY) ComputeSafeMoveScreenPoint(
+        ScriptGameSnapshot s,
+        double targetGx,
+        double targetGy,
+        bool holdingMoveDrag = false,
+        double skipAvoidNearGx = double.NaN,
+        double skipAvoidNearGy = double.NaN)
+        => Modules.NavigatorService.ComputeSafeScreenPoint(s, targetGx, targetGy, holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
 }

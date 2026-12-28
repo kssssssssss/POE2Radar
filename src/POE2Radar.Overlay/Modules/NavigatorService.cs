@@ -810,7 +810,13 @@ public sealed class NavigatorService
         public bool Contains(int x, int y) => x >= Left && x <= Right && y >= Top && y <= Bottom;
     }
 
-    internal static (int ScreenX, int ScreenY) ComputeSafeScreenPoint(ScriptGameSnapshot snap, double targetGx, double targetGy)
+    internal static (int ScreenX, int ScreenY) ComputeSafeScreenPoint(
+        ScriptGameSnapshot snap,
+        double targetGx,
+        double targetGy,
+        bool holdingMoveDrag = false,
+        double skipAvoidNearGx = double.NaN,
+        double skipAvoidNearGy = double.NaN)
     {
         var w = Math.Max(800, snap.WindowWidth);
         var h = Math.Max(600, snap.WindowHeight);
@@ -848,7 +854,9 @@ public sealed class NavigatorService
         cx = Math.Clamp(cx, minX, maxX);
         cy = Math.Clamp(cy, minY, maxY);
 
-        (cx, cy) = AvoidInteractableScreenHitboxes(snap, w, h, minX, maxX, minY, maxY, cx, cy);
+        (cx, cy) = AvoidInteractableScreenHitboxes(
+            snap, w, h, minX, maxX, minY, maxY, cx, cy,
+            holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
         return (snap.WindowX + cx, snap.WindowY + cy);
     }
 
@@ -865,9 +873,12 @@ public sealed class NavigatorService
         int minY,
         int maxY,
         int cx,
-        int cy)
+        int cy,
+        bool holdingMoveDrag = false,
+        double skipAvoidNearGx = double.NaN,
+        double skipAvoidNearGy = double.NaN)
     {
-        var forbidden = CollectInteractableScreenRects(snap, w, h);
+        var forbidden = CollectInteractableScreenRects(snap, w, h, holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
         if (forbidden.Count == 0 || !HitsAnyRect(forbidden, cx, cy))
             return (cx, cy);
 
@@ -912,8 +923,9 @@ public sealed class NavigatorService
                 return (tx, ty);
         }
 
-        // 2) Try symmetric small angular deflections around the intended movement ray.
-        ReadOnlySpan<float> angleOffsetsDeg = [18f, -18f, 36f, -36f, 54f, -54f, 75f, -75f, 100f, -100f];
+        // 2) Try symmetric forward angular deflections only (never steer >=75 deg sideways/backwards
+        //    on dense town decks like G2_town, which causes ping-pong oscillation).
+        ReadOnlySpan<float> angleOffsetsDeg = [18f, -18f, 36f, -36f, 54f, -54f];
         ReadOnlySpan<float> radialScales = [1.0f, 0.72f, 0.50f, 1.25f];
         for (int rIdx = 0; rIdx < radialScales.Length; rIdx++)
         {
@@ -931,10 +943,31 @@ public sealed class NavigatorService
         return (cx, cy);
     }
 
-    private static List<ScreenRect> CollectInteractableScreenRects(ScriptGameSnapshot snap, int w, int h)
+    private static List<ScreenRect> CollectInteractableScreenRects(
+        ScriptGameSnapshot snap,
+        int w,
+        int h,
+        bool holdingMoveDrag = false,
+        double skipAvoidNearGx = double.NaN,
+        double skipAvoidNearGy = double.NaN)
     {
         var rects = new List<ScreenRect>();
         var hScale = h / 1080f;
+        var hasSkipTarget = double.IsFinite(skipAvoidNearGx) && double.IsFinite(skipAvoidNearGy);
+        int skipClientX = 0, skipClientY = 0;
+        var hasSkipScreen = false;
+        if (hasSkipTarget && snap.CameraMatrix is { Length: >= 16 })
+        {
+            var sp = CameraProjection.GridToScreen(
+                skipAvoidNearGx, skipAvoidNearGy, snap.PlayerWorld.Z,
+                snap.CameraMatrix, snap.WindowX, snap.WindowY, snap.WindowWidth, snap.WindowHeight);
+            if (sp.OnScreen)
+            {
+                skipClientX = sp.ClientX;
+                skipClientY = sp.ClientY;
+                hasSkipScreen = true;
+            }
+        }
 
         if (snap.GroundLabels is { Count: > 0 } labels)
         {
@@ -944,10 +977,13 @@ public sealed class NavigatorService
             {
                 var lb = labels[i];
                 var meta = lb.Metadata ?? "";
-                var isHighRiskLabel = meta.Contains("Transition", StringComparison.OrdinalIgnoreCase)
-                    || meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
-                    || meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+                var isTransitionLabel = meta.Contains("Transition", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Portal", StringComparison.OrdinalIgnoreCase);
+                if (holdingMoveDrag && !isTransitionLabel)
+                    continue;
+                var isHighRiskLabel = isTransitionLabel
+                    || meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase);
                 var pad = isHighRiskLabel ? modalPad : basePad;
                 var scale = h / Math.Max(1.0, lb.CanvasHeight > 0 ? lb.CanvasHeight : 1600.0);
                 var left = (int)Math.Round(lb.X * scale) - pad;
@@ -955,6 +991,8 @@ public sealed class NavigatorService
                 var right = (int)Math.Round((lb.X + lb.Width) * scale) + pad;
                 var bottom = (int)Math.Round((lb.Y + lb.Height) * scale) + pad;
                 if (right < 0 || left > w || bottom < 0 || top > h) continue;
+                if (hasSkipScreen && skipClientX >= left && skipClientX <= right && skipClientY >= top && skipClientY <= bottom)
+                    continue;
                 rects.Add(new ScreenRect(left, top, right, bottom));
             }
         }
@@ -975,6 +1013,15 @@ public sealed class NavigatorService
             {
                 var e = entities[i];
                 if (!IsAccidentalInteractRisk(e)) continue;
+                var isTransition = e.Category == Poe2Live.EntityCategory.Transition
+                    || (e.Metadata?.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase) ?? false);
+                if (holdingMoveDrag && !isTransition) continue;
+                if (hasSkipTarget)
+                {
+                    var sdx = e.Grid.X - skipAvoidNearGx;
+                    var sdy = e.Grid.Y - skipAvoidNearGy;
+                    if (sdx * sdx + sdy * sdy <= 100.0) continue;
+                }
                 if ((e.Grid - snap.PlayerGrid).LengthSquared() > 95f * 95f) continue;
 
                 var ep = CameraProjection.GridToScreen(
@@ -988,8 +1035,6 @@ public sealed class NavigatorService
                     snap.WindowHeight);
                 if (!ep.OnScreen) continue;
 
-                var isTransition = e.Category == Poe2Live.EntityCategory.Transition
-                    || (e.Metadata?.Contains("AreaTransition", StringComparison.OrdinalIgnoreCase) ?? false);
                 var isHighRiskModal = IsModalTriggerInteractable(e);
                 var isMinorChestOrLoot = e.Category is Poe2Live.EntityCategory.Chest or Poe2Live.EntityCategory.Loot;
                 var rw = isTransition ? transHalfW : (isHighRiskModal ? modalHalfW : (isMinorChestOrLoot ? (int)MathF.Round(24f * hScale) : halfW));
