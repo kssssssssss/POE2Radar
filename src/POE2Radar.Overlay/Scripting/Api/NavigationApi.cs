@@ -137,6 +137,13 @@ public sealed class NavApi
         if (dist <= arriveDist)
             return new { moved = false, arrived = true, unreachable = false, dist = Math.Round(dist, 1), nextX = destX, nextY = destY, screenX = 0, screenY = 0 };
 
+        var isCaravanTown = IsCaravanTown(s.AreaCode);
+        if (isCaravanTown)
+        {
+            // Look further down Ardura Caravan gangplanks so fresh LMB holds land past deck guards/NPCs.
+            stepGrid = dist > 30f ? Math.Max(stepGrid, 38.0) : Math.Max(stepGrid, 24.0);
+        }
+
         double nextX = destX, nextY = destY;
         if (s.Terrain is { } t)
         {
@@ -186,7 +193,6 @@ public sealed class NavApi
         }
 
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
-        var isCaravanTown = IsCaravanTown(s.AreaCode);
         var onNarrowChoke = !isCaravanTown
             && s.Terrain is { } ht
             && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.62f);
@@ -194,7 +200,7 @@ public sealed class NavApi
         {
             // G2_town (Ardura Caravan) gangplanks pause/snap PlayerGrid on rapid cursor re-targeting;
             // steady fixed-cursor LMB holds (no 95ms MouseMove jitter) cross seams cleanly.
-            holdMs = dist > 30f ? Math.Max(holdMs, 850) : Math.Max(holdMs, 420);
+            holdMs = dist > 30f ? Math.Max(holdMs, 950) : Math.Max(holdMs, 450);
         }
         else if (onNarrowChoke)
         {

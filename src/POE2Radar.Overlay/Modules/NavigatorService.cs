@@ -949,6 +949,31 @@ public sealed class NavigatorService
             }
         }
 
+        // 3) Last-resort fallback: if every forward ray hit a crowded NPC/object deck, try shorter
+        //    same-ray steps or +-72 deg deflections so we never click dead-center onto an NPC hitbox.
+        ReadOnlySpan<float> fallbackShortScales = [0.28f, 0.20f];
+        for (int i = 0; i < fallbackShortScales.Length; i++)
+        {
+            var tx = Math.Clamp((int)MathF.Round(originX + vx * fallbackShortScales[i]), minX, maxX);
+            var ty = Math.Clamp((int)MathF.Round(originY + vy * fallbackShortScales[i]), minY, maxY);
+            if (!HitsAnyRect(forbidden, tx, ty))
+                return (tx, ty);
+        }
+        ReadOnlySpan<float> fallbackAnglesDeg = [72f, -72f];
+        ReadOnlySpan<float> fallbackRadScales = [1.0f, 0.72f, 0.45f];
+        for (int rIdx = 0; rIdx < fallbackRadScales.Length; rIdx++)
+        {
+            var rad = MathF.Max(64f, dist * fallbackRadScales[rIdx]);
+            for (int aIdx = 0; aIdx < fallbackAnglesDeg.Length; aIdx++)
+            {
+                var ang = baseAngle + fallbackAnglesDeg[aIdx] * (MathF.PI / 180f);
+                var tx = Math.Clamp((int)MathF.Round(originX + MathF.Cos(ang) * rad), minX, maxX);
+                var ty = Math.Clamp((int)MathF.Round(originY + MathF.Sin(ang) * rad), minY, maxY);
+                if (!HitsAnyRect(forbidden, tx, ty))
+                    return (tx, ty);
+            }
+        }
+
         return (cx, cy);
     }
 

@@ -6866,7 +6866,13 @@ public sealed class MissionApi
                 }
             }
 
-            if (pin.CenterX < 80f || pin.CenterX > wm.CanvasWidth - 80f)
+            bool needPanX = pin.CenterX < 100f || pin.CenterX > wm.CanvasWidth - 100f;
+            bool needPanY = pin.CenterY < 180f || pin.CenterY > wm.CanvasHeight - 360f;
+            // Act 2 bottom-center league tray covers roughly x=[0.36..0.64]*W, y=[0.80..1.0]*H
+            bool underBottomTray = pin.CenterY > wm.CanvasHeight - 320f
+                && pin.CenterX > wm.CanvasWidth * 0.36f
+                && pin.CenterX < wm.CanvasWidth * 0.64f;
+            if (needPanX || needPanY || underBottomTray)
             {
                 TryPanWorldMapTowardPin(curSnap, wm, pin);
                 curSnap = _ctx.Snap();
@@ -7333,30 +7339,60 @@ public sealed class MissionApi
     {
         if (!_ctx.EnsureInputReady("mission.waypoint_tp.pan", needsMouse: true, allowModalOverlay: true))
             return;
-        float deltaCanvasX = (wm.CanvasWidth * 0.5f) - pin.CenterX;
-        double scale = snap.WindowHeight / Math.Max(1.0, wm.CanvasHeight > 100f ? wm.CanvasHeight : 1600.0);
-        int dragDx = Math.Clamp((int)Math.Round(deltaCanvasX * scale), -snap.WindowWidth / 3, snap.WindowWidth / 3);
-        int startX = snap.WindowX + snap.WindowWidth / 2;
-        int startY = snap.WindowY + snap.WindowHeight / 2;
-        int endX = Math.Clamp(startX + dragDx, snap.WindowX + 80, snap.WindowX + snap.WindowWidth - 80);
 
-        _ctx.EffectiveInput.MouseMove(startX, startY);
-        _ctx.Sleep(40);
-        _ctx.EffectiveInput.MouseDown(MouseButton.Left);
-        try
+        void PerformDrag(int dragDx, int dragDy)
         {
-            for (int step = 1; step <= 6; step++)
+            if (Math.Abs(dragDx) < 8 && Math.Abs(dragDy) < 8) return;
+            int startX = snap.WindowX + snap.WindowWidth / 2;
+            int startY = snap.WindowY + snap.WindowHeight / 2;
+            int endX = Math.Clamp(startX + dragDx, snap.WindowX + 80, snap.WindowX + snap.WindowWidth - 80);
+            int endY = Math.Clamp(startY + dragDy, snap.WindowY + 110, snap.WindowY + snap.WindowHeight - 160);
+
+            _ctx.EffectiveInput.MouseMove(startX, startY);
+            _ctx.Sleep(40);
+            _ctx.EffectiveInput.MouseDown(MouseButton.Left);
+            try
             {
-                int mx = startX + (endX - startX) * step / 6;
-                _ctx.EffectiveInput.MouseMove(mx, startY);
-                _ctx.Sleep(25);
+                for (int step = 1; step <= 8; step++)
+                {
+                    int mx = startX + (endX - startX) * step / 8;
+                    int my = startY + (endY - startY) * step / 8;
+                    _ctx.EffectiveInput.MouseMove(mx, my);
+                    _ctx.Sleep(25);
+                }
             }
+            finally
+            {
+                _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            }
+            _ctx.Sleep(220);
         }
-        finally
+
+        double scale = snap.WindowHeight / Math.Max(1.0, wm.CanvasHeight > 100f ? wm.CanvasHeight : 1600.0);
+        float deltaCanvasX = (pin.CenterX < 100f || pin.CenterX > wm.CanvasWidth - 100f)
+            ? (wm.CanvasWidth * 0.5f) - pin.CenterX
+            : 0f;
+        float deltaCanvasY = (pin.CenterY < 180f || pin.CenterY > wm.CanvasHeight - 360f)
+            ? (wm.CanvasHeight * 0.50f) - pin.CenterY
+            : 0f;
+        int dragDx = Math.Clamp((int)Math.Round(deltaCanvasX * scale), -snap.WindowWidth / 3, snap.WindowWidth / 3);
+        int dragDy = Math.Clamp((int)Math.Round(deltaCanvasY * scale), -snap.WindowHeight / 3, snap.WindowHeight / 3);
+        PerformDrag(dragDx, dragDy);
+
+        // If vertical pan hit the map's clamp and the pin still overlaps the bottom-center league tray
+        // (e.g. G2_10_2 Mawdun Mine in Act 2), slide the map right so the pin clears the tray.
+        var after = _ctx.Snap();
+        var afterWm = after.WorldMap;
+        var afterPin = afterWm?.FindPin(pin.AreaCode);
+        if (afterWm is { IsWorldScreenOpen: true } && afterPin is not null
+            && afterPin.CenterY > afterWm.CanvasHeight - 320f
+            && afterPin.CenterX > afterWm.CanvasWidth * 0.36f
+            && afterPin.CenterX < afterWm.CanvasWidth * 0.64f)
         {
-            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            float slideCanvasX = (afterWm.CanvasWidth * 0.68f) - afterPin.CenterX;
+            int slideDx = Math.Clamp((int)Math.Round(Math.Max(slideCanvasX, 240f) * scale), 120, snap.WindowWidth / 3);
+            PerformDrag(slideDx, 0);
         }
-        _ctx.Sleep(180);
     }
 
     private static Poe2Live.EntityDot? FindNearestWaypointEntity(ScriptGameSnapshot s, double maxDist)
