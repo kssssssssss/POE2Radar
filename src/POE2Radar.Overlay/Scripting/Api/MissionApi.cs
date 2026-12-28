@@ -349,9 +349,7 @@ public sealed class MissionApi
             {
                 var prePos = s.PlayerGrid;
                 var btDist = (bossTrans.Grid - prePos).Length();
-                var isDedicatedBossDown = bossTrans.Metadata.Contains("BossElevatorTransitionDown", StringComparison.OrdinalIgnoreCase)
-                    || bossTrans.Metadata.Contains("BossArenaTransition", StringComparison.OrdinalIgnoreCase)
-                    || bossTrans.Metadata.Contains("BossTransitionDown", StringComparison.OrdinalIgnoreCase);
+                var isDedicatedBossDown = ZoneFloorGraphTracker.IsDedicatedBossDownMetadata(bossTrans.Metadata);
                 _ctx.Log($"[MISSION] 发现同图战区/跨层入口 {ScriptHostContext.ShortName(bossTrans.Metadata)} (#{bossTrans.Id}, d={btDist:F0}格)，进入下一层");
                 _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["id"] = bossTrans.Id },
                     new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -372,7 +370,8 @@ public sealed class MissionApi
                     }
                     _ctx.Sleep(150);
                 }
-                if (!isDedicatedBossDown)
+                var hasFloorGraph = _ctx.Snap().FloorGraph is { HasFloorPartition: true };
+                if (!isDedicatedBossDown && (!jumped || !hasFloorGraph))
                 {
                     _usedInZoneTransitions.Add(bossTrans.Id);
                     if (jumped)
@@ -1218,6 +1217,8 @@ public sealed class MissionApi
             _enRouteInteractedIds.Clear();
             _enRoutePoiCooldowns.Clear();
             _lastKnownBossByArea.Clear();
+            _usedInZoneTransitions.Clear();
+            _usedInZoneLandingZones.Clear();
             _ctx.Sleep(700);
             _ctx.Log("[MISSION][CHECKPOINT-RESET] 已在记录点重生并重置首领/区域进度");
         }
@@ -5995,10 +5996,8 @@ public sealed class MissionApi
                     {
                         continue;
                     }
-                    if (excludeIds is not null && excludeIds.Contains(e.Id))
-                        continue;
                     var dir = ZoneFloorGraphTracker.ClassifyTransitionDirection(e.Metadata ?? "", e.Grid, snap.AreaCode, snap.Landmarks);
-                    if (!isKnownShortestPath && dir is FloorTransitionDirection.Up or FloorTransitionDirection.ExitZone)
+                    if (dir == FloorTransitionDirection.ExitZone || (!isKnownShortestPath && dir == FloorTransitionDirection.Up))
                         continue;
                     return e;
                 }
@@ -6327,6 +6326,8 @@ public sealed class MissionApi
             _enRouteInteractedIds.Clear();
             _enRoutePoiCooldowns.Clear();
             _visitedBossCheckpoints.Clear();
+            _usedInZoneTransitions.Clear();
+            _usedInZoneLandingZones.Clear();
             _ui.clickResurrect();
             if (!_ctx.DryRun)
             {

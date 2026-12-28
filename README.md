@@ -116,7 +116,17 @@ Output: `Overlay.exe` (self-contained, no runtime needed).
 | `POE2Radar.Research` | Dev-time offset discovery and validation tools |
 | `mcp-server` | Node.js MCP server exposing live game data & controls to AI clients |
 
-For detailed usage of every tool, HTTP REST API endpoints, MCP tools, and Core C# APIs, see [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
+## Documentation
+
+| Document | Scope |
+|---|---|
+| [docs/ACT1_CAMPAIGN_LESSONS.md](docs/ACT1_CAMPAIGN_LESSONS.md) | Formal Act 1 declarative script (`00_act1_mission.js` v2.0.0), single-source catalog, read-only memory & `ZoneFloorGraph` multi-floor topology, boss lessons, release packaging, and verification checklist |
+| [docs/ACT1_BOSS_MOVES.md](docs/ACT1_BOSS_MOVES.md) | Act 1 boss move database (`act1_boss_moves.json`), forecast pipeline, and offline refresh scripts |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Project boundaries, runtime dataflow, strategy scheduler, `POE2Radar.Core/Agent`, and offline simulation/replay |
+| [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) | Build and publish commands, HTTP REST API (`/api/floor-graph`, `/api/memory/*`, `/api/ops/*`, `/api/build/*`, `/api/tree/*`, `/api/modes/*`), MCP tools, and Core C# API reference |
+| [docs/BUILD_ENGINE.md](docs/BUILD_ENGINE.md) | Offline data-driven build engine and JSON profile specification |
+| [docs/PASSIVE_TREE_SIMULATOR.md](docs/PASSIVE_TREE_SIMULATOR.md) | Offline official GGG 1.0.0 passive tree simulator (`/passive-tree`) |
+| [docs/MODES_AND_RUN_PROFILES.md](docs/MODES_AND_RUN_PROFILES.md) | Offline mode and league mechanic run-profile engine (`/modes`) |
 
 ## Credits
 

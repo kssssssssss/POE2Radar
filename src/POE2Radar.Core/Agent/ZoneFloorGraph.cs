@@ -606,13 +606,9 @@ public sealed class ZoneFloorGraphTracker
 
         foreach (var edge in _edges.Values)
         {
-            var ff = LookupFloorIdUnsafe(edge.EntryGrid);
-            if (ff >= 0) edge.FromFloorId = ff;
+            edge.FromFloorId = LookupFloorIdUnsafe(edge.EntryGrid);
             if (edge.ArrivalGrid != Vector2.Zero)
-            {
-                var tf = LookupFloorIdUnsafe(edge.ArrivalGrid);
-                if (tf >= 0) edge.ToFloorId = tf;
-            }
+                edge.ToFloorId = LookupFloorIdUnsafe(edge.ArrivalGrid);
         }
 
         for (int i = 0; i < _arrivals.Count; i++)
@@ -620,12 +616,12 @@ public sealed class ZoneFloorGraphTracker
             var a = _arrivals[i];
             var nf = LookupFloorIdUnsafe(a.ArrivalGrid);
             var nFrom = a.FromGrid != Vector2.Zero ? LookupFloorIdUnsafe(a.FromGrid) : a.FromFloorId;
-            if ((nf >= 0 && nf != a.FloorId) || (nFrom >= 0 && nFrom != a.FromFloorId))
+            if (nf != a.FloorId || nFrom != a.FromFloorId)
             {
                 _arrivals[i] = a with
                 {
-                    FloorId = nf >= 0 ? nf : a.FloorId,
-                    FromFloorId = nFrom >= 0 ? nFrom : a.FromFloorId,
+                    FloorId = nf,
+                    FromFloorId = nFrom,
                 };
             }
         }
@@ -657,6 +653,14 @@ public sealed class ZoneFloorGraphTracker
 
         if (outEdge is null)
             return;
+
+        if ((outEdge.PairedReturnId != 0 || outEdge.Traversed)
+            && outEdge.ToFloorId >= 0
+            && toFloorId >= 0
+            && outEdge.ToFloorId != toFloorId)
+        {
+            return;
+        }
 
         if (fromFloorId >= 0) outEdge.FromFloorId = fromFloorId;
         if (toFloorId >= 0) outEdge.ToFloorId = toFloorId;
@@ -693,6 +697,8 @@ public sealed class ZoneFloorGraphTracker
                 if (e.TransitionId == arrival.OutgoingTransitionId)
                     continue;
                 if (e.Traversed || (e.ToFloorId >= 0 && e.ToFloorId != arrival.FromFloorId))
+                    continue;
+                if (e.PairedReturnId != 0 && e.PairedReturnId != arrival.OutgoingTransitionId)
                     continue;
                 if (outEdge is not null && outEdge.PairedReturnId != 0 && outEdge.PairedReturnId != e.TransitionId)
                     continue;

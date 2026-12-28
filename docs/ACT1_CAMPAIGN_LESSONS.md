@@ -1,6 +1,12 @@
 # Path of Exile 2 第一章自动化通关脚本规范与工程经验总结
 
-本文面向维护 `POE2Radar` 剧情脚本、战斗引擎与只读内存层的开发者，说明第一章正式版脚本的单一数据源结构，并复盘从零实机通关 Act 1 抵达 Act 2（`G2_1` 瓦斯蒂里郊外）过程中定位的根因与结构化修复。
+本文面向维护 `POE2Radar` 剧情脚本、战斗引擎与只读内存层的开发者，说明第一章正式版脚本的单一数据源结构、发布打包与实机核验方式，并复盘从零实机通关 Act 1 抵达 Act 2（`G2_1` 瓦斯蒂里郊外）过程中定位的根因与结构化修复。
+
+关联文档如下。
+
+- [ACT1_BOSS_MOVES.md](ACT1_BOSS_MOVES.md)：第一章首领招式数据库、预判规则与离线刷库命令。
+- [ARCHITECTURE.md](ARCHITECTURE.md)：三项目分层边界、运行时数据流与只读内存架构。
+- [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)：编译打包、HTTP REST API、MCP 工具与离线模式用法。
 
 ## 1. 正式版 Act 1 脚本结构与单一数据源
 
@@ -96,7 +102,12 @@ Lv19 女巫角色（最大生命 278、最大护盾 159、冰抗 40%、7 口良�
 
 ## 7. 固化回归测试与复验命令
 
-上述 Act 1 经验已全部编码进离线测试 82（`src/POE2Radar.Overlay/Scripting/ReactiveFrameworkTests.cs`），包含宝箱与货箱分类、路牌与陶罐排除、世界地图传送点规划、门对象防偏转、`PersistentInventory` 满包判定、狼王迷雾 `SleepableServerEffect #2129` 实机回放、已翻滚冲锋不再重复派发 `walk_escape`、4.0 秒冲锋前窗禁施法、实时 UI 任务「返回皆伐營地並和黑衣幽魂交談」里程碑对账，以及 `Act1MissionCatalog.RenderDeclarativeScript()` 正式脚本语法与关键步骤校验。
+上述 Act 1 经验已全部编码进离线测试 82（`src/POE2Radar.Overlay/Scripting/ReactiveFrameworkTests.cs`），包含以下回归断言。
+
+- 宝箱与货箱分类、路牌与陶罐排除、世界地图传送点规划、门对象防偏转与 `PersistentInventory` 满包判定。
+- 多层地标 `Poe2Live.ClusterLandmarkTiles` 92 格空间聚类与 `ZoneFloorGraph` 四层庄园拓扑（延迟刷出返程入口 `#734` 拦截、`excludeIds` 尊重、近距检查点复活不覆盖已配对边、双向配对对称守卫、地形修订重编号与缩减至 `-1` 重映射、同区 `@G1_15` Portal 分类、`ExitZone` 始终拦截与备选同层下楼地标回退）。
+- 狼王迷雾 `SleepableServerEffect #2129` 实机回放、已翻滚冲锋不再重复派发 `walk_escape` 与 4.0 秒冲锋前窗禁施法。
+- 实时 UI 任务「返回皆伐營地並和黑衣幽魂交談」里程碑对账，以及 `Act1MissionCatalog.RenderDeclarativeScript()` 正式脚本语法与关键步骤校验。
 
 使用以下命令在纯离线环境复验构建与回归测试（PowerShell 5.1）。
 
@@ -105,6 +116,7 @@ $dn = 'C:\Users\hpcq4\AppData\Local\POE2Radar.Build\dotnet-10.0.405\dotnet.exe'
 & $dn build src/POE2Radar.Overlay/POE2Radar.Overlay.csproj -c Release -v minimal
 & $dn build src/POE2Radar.Research/POE2Radar.Research.csproj -c Release -v minimal
 & $dn 'src\POE2Radar.Overlay\bin\Release\net10.0-windows\Overlay.dll' --selftest-offline --filter=82
+& $dn 'src\POE2Radar.Overlay\bin\Release\net10.0-windows\Overlay.dll' --selftest-offline --filter=81
 ```
 
 运行全量离线测试套件使用以下命令。
@@ -114,3 +126,22 @@ $dn = 'C:\Users\hpcq4\AppData\Local\POE2Radar.Build\dotnet-10.0.405\dotnet.exe'
 ```
 
 在提交 `5011ef9` 的独立干净 worktree 上，`POE2Radar.Overlay` 与 `POE2Radar.Research` 均为 0 警告 0 错误，全量离线测试为 75 通过、6 失败、1 跳过（`Test 14` 为离线模式跳过项；`Test 59` 因 `publish/` 未纳入 git 在干净 worktree 缺 `publish/config/scripts/campaign_act1.js`；`Test 76`、`Test 78` 与 `Test 57`、`Test 60`、`Test 74` 属于既有或非迷雾模拟路径失败项，未作为本次全部绿灯宣称）。
+
+
+## 8. 正式版发布打包与实机核验清单
+
+1. **构建运行目录与单文件发布包**。确认旧 `Overlay` 进程已退出，依次执行 Release 编译与单文件发布，保持 `publish/config/scripts/` 无临时调试脚本，并核对 `00_act1_mission.js` 与 `Act1MissionCatalog.RenderDeclarativeScript()` 一致。
+
+```powershell
+$dn = 'C:\Users\hpcq4\AppData\Local\POE2Radar.Build\dotnet-10.0.405\dotnet.exe'
+& $dn build src/POE2Radar.Overlay/POE2Radar.Overlay.csproj -c Release -v minimal
+& $dn build src/POE2Radar.Research/POE2Radar.Research.csproj -c Release -v minimal
+& $dn publish src/POE2Radar.Overlay/POE2Radar.Overlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+```
+
+2. **启动正式版程序**。进入游戏场景后，运行 `publish/Overlay.exe` 或 `dotnet .\Overlay.dll --no-relaunch`，在 Web 控制台 `http://localhost:7777` 选择或直接按 `F6` 启动 `00_act1_mission.js`（v2.0.0）。
+3. **实机健康检查**。启动后按顺序抽检以下本地只读接口，确认内存快照与多层拓扑全部就绪。
+   - `GET /state` 确认 `inGame=true` 且当前 `areaCode`、`areaHash` 与角色坐标正常刷新。
+   - `GET /landmarks` 确认多层地图下楼地标按空间簇独立输出，未坍缩到黑雾假坐标。
+   - `GET /api/floor-graph` 确认 `hasFloorPartition=true` 且当前楼层 `currentFloorId` 与可见传送边方向分类正确。
+   - `GET /api/memory/worldmap` 与 `GET /api/ops/state` 确认世界地图任务图钉、持久背包与零剪贴板界面事务状态可读。

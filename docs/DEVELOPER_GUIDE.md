@@ -1,6 +1,6 @@
 # POE2Radar 开发文档（工具使用与接口参考）
 
-本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`--tree-server`、`--modes-server`、`--selftest-offline`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/build/*` 离线构筑引擎、`/passive-tree` / `/api/tree/*` 离线官方被动天赋树模拟器，以及 `/modes` / `/api/modes/*` 离线模式与运行方案引擎）、39 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)，离线被动天赋树模拟器完整设计见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)，离线模式、赛季玩法与运行方案完整规范见 [MODES_AND_RUN_PROFILES.md](MODES_AND_RUN_PROFILES.md)。
+本文档面向开发者与进阶用户，说明 POE2Radar 的构建方法、各工具（`Overlay`、`--tree-server`、`--modes-server`、`--selftest-offline`、`Research`、`mcp-server`、`publish.ps1`）的用法、本地 HTTP REST API（含 `/api/floor-graph`、`/api/memory/*`、`/api/ops/*`、`/api/combat/automation`、`/api/build/*` 离线构筑引擎、`/passive-tree` / `/api/tree/*` 离线官方被动天赋树模拟器，以及 `/modes` / `/api/modes/*` 离线模式与运行方案引擎）、39 个 MCP 工具、`POE2Radar.Core` C# 核心库接口、脚本模式、策略运行时（`StrategyRunner`）、离线仿真与快照回放。第一章正式版脚本规范与实机排障总结见 [ACT1_CAMPAIGN_LESSONS.md](ACT1_CAMPAIGN_LESSONS.md)，第一章首领招式库见 [ACT1_BOSS_MOVES.md](ACT1_BOSS_MOVES.md)，系统分层设计与内部并发机制见 [ARCHITECTURE.md](ARCHITECTURE.md)，构筑引擎设计与 JSON 流派配置规范见 [BUILD_ENGINE.md](BUILD_ENGINE.md)，离线被动天赋树模拟器完整设计见 [PASSIVE_TREE_SIMULATOR.md](PASSIVE_TREE_SIMULATOR.md)，离线模式、赛季玩法与运行方案完整规范见 [MODES_AND_RUN_PROFILES.md](MODES_AND_RUN_PROFILES.md)。
 
 ---
 
@@ -92,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version v1.1.0
 | `F3` | 开关 **InfiniteZoom**（解除镜头缩放上限） |
 | `F4` | 开关 **EnemyHealthBars**（强制显示敌人血条） |
 | `F5` | 开关 **PlayerLightRadius**（修改玩家光照半径，数值在 F9 窗口滑动条调节） |
-| `F6` | 启动 / 停止当前选中的脚本（默认 `01_campaign_auto.js`） |
+| `F6` | 启动 / 停止当前选中的脚本（默认 `00_act1_mission.js`） |
 | `F7` | 循环切换手动寻路目标（来源 `config/pathing_targets.json` 中已启用项） |
 | `Esc` | 清除手动寻路目标，恢复自动寻找最近目标 |
 | `F8` | 开关自动药剂 / 自动技能总开关（与 Web 控制台同步，仅游戏窗口前台聚焦时触发） |
@@ -249,13 +249,18 @@ npm install
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/` | 返回内置单页 Web Dashboard HTML |
+| `GET` | `/combat` | 返回战斗引擎自动化配置与零剪贴板内存事务控制页 |
 | `GET` | `/passive-tree` | 返回独立离线 PixiJS v8 被动天赋树模拟器单页 HTML（`PassiveTreeHtml`） |
 | `GET` | `/modes` | 返回独立离线模式、赛季玩法与运行方案工作台单页 HTML（`ModesHtml`，含主控制台快捷链接） |
 | `GET` | `/assets/pixi.min.js` | 返回本地打包的 MIT 许可 PixiJS v8.6.6 脚本（100% 离线，零 CDN 依赖） |
 | `GET` | `/health` | 健康检查与在局状态 |
 | `GET` | `/state` | 当前游戏快照（区域、HP/Mana/ES、探索计数、NPC 对话框、任务列表、实体统计） |
 | `GET` | `/entities` | 当前区域实体列表（支持过滤与排序） |
-| `GET` | `/landmarks` | 当前区域地形地标列表（按距离升序） |
+| `GET` | `/landmarks` | 当前区域空间聚类后的地形地标列表（按距离升序） |
+| `GET` | `/api/floor-graph` | 当前区域多层楼层连通分量、跨层传送边与返程落点拓扑图 |
+| `GET` | `/api/memory/snapshot` | 汇总持久背包、角色属性与技能、世界地图任务图钉的只读内存快照（另提供 `/api/memory/inventory`、`/api/memory/character`、`/api/memory/worldmap`） |
+| `GET` / `POST` | `/api/ops/*` | 零剪贴板内存校验 UI 事务状态（`/api/ops/state`）及换装、换技能槽、装宝石、嵌辅助与铭刻操作 |
+| `GET` / `POST` | `/api/combat/automation` | 读取或热更新战斗引擎 6 组自动化开关与拾取白名单黑名单 |
 | `GET` / `POST` / `PUT` / `DELETE` | `/api/watched` | 关注实体增删改查 |
 | `GET` | `/api/watched/export` | 导出 `watched_entities.json` 下载文件 |
 | `POST` | `/api/watched/import` | 批量导入合并关注实体 JSON 数组 |

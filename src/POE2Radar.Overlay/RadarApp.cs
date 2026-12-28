@@ -125,7 +125,7 @@ public sealed class RadarApp : IDisposable
     private int _charLevel;
     private float[]? _cameraMatrix;
     private bool _overlayVisible = true;
-    private string _lastScriptName = "01_campaign_auto.js";
+    private string _lastScriptName = "00_act1_mission.js";
 
     private DateTime _nextCheatKeyAt = DateTime.MinValue;
     private static readonly (int Vk, string Name)[] CheatKeys =

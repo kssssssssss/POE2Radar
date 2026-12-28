@@ -2571,8 +2571,17 @@ internal static class ReactiveFrameworkTests
 
         _ = tracker.Observe(0x1515u, "G1_15", new Vector2(100f, 48f), manorTerrain, [tF3Up, tF3Elev], manorLandmarks);
         var fg4Boss = tracker.Observe(0x1515u, "G1_15", new Vector2(218f, 48f), manorTerrain, [tArenaUp], manorLandmarks);
-        _ = tracker.Observe(0x1515u, "G1_15", new Vector2(290f, 48f), manorTerrain, [tArenaUp], manorLandmarks);
+        var edge604Before = fg4Boss.Edges.FirstOrDefault(e => e.TransitionId == 604u);
+        Assert(edge604Before is not null && edge604Before.PairedReturnId == 555u && edge604Before.ToFloorId == f3LeftId,
+            $"BossArena return elevator #604 must pair with #555 back to Floor 3 ({f3LeftId}), got paired={edge604Before?.PairedReturnId} to={edge604Before?.ToFloorId}");
+
+        var arrivalsBeforeCheckpoint = fg4Boss.Arrivals.Count;
         var fgBackF1 = tracker.Observe(0x1515u, "G1_15", new Vector2(40f, 272f), manorTerrain, [tF1Down], manorLandmarks);
+        var edge604After = fgBackF1.Edges.FirstOrDefault(e => e.TransitionId == 604u);
+        Assert(edge604After is not null && edge604After.PairedReturnId == 555u && edge604After.ToFloorId == f3LeftId
+            && fgBackF1.Arrivals.Count == arrivalsBeforeCheckpoint,
+            $"Near-transition checkpoint respawn from (218,48) to Floor 1 must not overwrite paired #604 or add bogus arrival, got to={edge604After?.ToFloorId} arrivals={fgBackF1.Arrivals.Count}/{arrivalsBeforeCheckpoint}");
+
         var edge95 = fgBackF1.Edges.FirstOrDefault(e => e.TransitionId == 95u);
         Assert(edge95 is not null && edge95.PairedReturnId == 945u && edge95.ToFloorId == f2Id,
             $"Checkpoint jump back to Floor 1 must not corrupt downward edge #95, got paired={edge95?.PairedReturnId} to={edge95?.ToFloorId}");
@@ -2580,6 +2589,14 @@ internal static class ReactiveFrameworkTests
         var bfsPlan = fgBackF1.PlanNextTransition(f4BossId, new Vector2(40f, 272f));
         Assert(bfsPlan.ShouldTakeTransition && bfsPlan.TransitionId == 95u && bfsPlan.Reason == "known_graph_shortest_path",
             $"After learning F1->F2->F3->BossArena, BFS from F1 must directly choose #95, got {bfsPlan}");
+
+        var tF1AltDown = MakeEntity(96, new Vector2(88f, 272f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate");
+        _ = tracker.Observe(0x1515u, "G1_15", new Vector2(88f, 272f), manorTerrain, [tF1Down, tF1AltDown], manorLandmarks);
+        var fgSymCheck = tracker.Observe(0x1515u, "G1_15", new Vector2(82f, 160f), manorTerrain, [tF2Up, tF2Down], manorLandmarks);
+        var edge945Sym = fgSymCheck.Edges.FirstOrDefault(e => e.TransitionId == 945u);
+        var edge96Sym = fgSymCheck.Edges.FirstOrDefault(e => e.TransitionId == 96u);
+        Assert(edge945Sym is not null && edge945Sym.PairedReturnId == 95u && edge96Sym is not null && edge96Sym.PairedReturnId == 0u,
+            $"Second outgoing edge #96 landing near already-paired return #945 must not break symmetric pairing with #95, got 945.paired={edge945Sym?.PairedReturnId} 96.paired={edge96Sym?.PairedReturnId}");
 
         var manorWalkRev2 = (byte[])manorWalk.Clone();
         for (int y = 0; y < 16; y++)
@@ -2594,6 +2611,28 @@ internal static class ReactiveFrameworkTests
         Assert(edge734Rev2 is not null && edge734Rev2.ToFloorId == rev2F2Id && fgRev2.IsFloorVisited(rev2F2Id)
             && fgRev2.IsReturnOrBacktrackTransition(734u, tF3Up.Grid, rev2F3Id, rev2BossId),
             $"Terrain revision renumber must remap delayed return edge #734 ToFloorId to {rev2F2Id}, got {edge734Rev2?.ToFloorId}");
+
+        var manorWalkRev3 = (byte[])manorWalkRev2.Clone();
+        for (int y = 16; y < 80; y++)
+            for (int x = 200; x < 296; x++)
+                manorWalkRev3[y * manorW + x] = 0;
+        var manorTerrainRev3 = new Poe2Live.TerrainData(manorWalkRev3, manorW, manorH, Revision: 3);
+        var fgRev3 = tracker.Observe(0x1515u, "G1_15", new Vector2(40f, 272f), manorTerrainRev3, [tF1Down], manorLandmarks);
+        var edge555Rev3 = fgRev3.Edges.FirstOrDefault(e => e.TransitionId == 555u);
+        var edge604Rev3 = fgRev3.Edges.FirstOrDefault(e => e.TransitionId == 604u);
+        Assert(edge555Rev3 is not null && edge555Rev3.ToFloorId == -1 && edge604Rev3 is not null && edge604Rev3.FromFloorId == -1,
+            $"Removing BossArena floor in Revision 3 must reset #555.ToFloorId and #604.FromFloorId to -1, got to={edge555Rev3?.ToFloorId} from={edge604Rev3?.FromFloorId}");
+
+        var tExitSameId = MakeEntity(95, new Vector2(100f, 272f), Poe2Live.EntityCategory.Transition, "Metadata/MiscellaneousObjects/AreaTransition_Animate@G1_14|宅第壁壘");
+        var f1ExitSnap = f3Snap with
+        {
+            PlayerGrid = new Vector2(40f, 272f),
+            Entities = [tExitSameId],
+            FloorGraph = fgBackF1,
+        };
+        var pickedExit = MissionApi.FindInZoneBossArenaTransition(f1ExitSnap, maxDist: 260f, includeInZoneStairs: true, excludeIds: null, excludeLandingZones: null, goalFloorId: f4BossId);
+        Assert(pickedExit is null,
+            $"FindInZoneBossArenaTransition must still reject ExitZone transition even if graph BFS points at its id, got {pickedExit?.Id}");
 
         var sameAreaPortalDir = ZoneFloorGraphTracker.ClassifyTransitionDirection(
             "Metadata/Terrain/Gallows/PortalToArena@G1_15|奧格姆宅第",
