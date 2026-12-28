@@ -186,8 +186,17 @@ public sealed class NavApi
         }
 
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
-        if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
+        var isCaravanTown = IsCaravanTown(s.AreaCode);
+        if (isCaravanTown)
+        {
+            // G2_town (Ardura Caravan) gangplanks pause/snap PlayerGrid on rapid cursor re-targeting;
+            // steady fixed-cursor LMB holds (no 95ms MouseMove jitter) cross seams cleanly.
+            holdMs = dist > 30f ? Math.Max(holdMs, 850) : Math.Max(holdMs, 420);
+        }
+        else if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
+        {
             holdMs = Math.Max(holdMs, 300);
+        }
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(
             s, nextX, nextY,
             holdingMoveDrag: holdingLmb,
@@ -285,6 +294,9 @@ public sealed class NavApi
 
         var startSnap = _ctx.Snap();
         var startAreaHash = startSnap.AreaHash;
+        var isCaravanTown = IsCaravanTown(startSnap.AreaCode);
+        if (isCaravanTown)
+            stuckMs = Math.Max(stuckMs, 2800);
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
         var lastProgressAt = _ctx.Clock.UtcNow;
         var lastEnRouteTickAt = DateTime.MinValue;
@@ -313,7 +325,7 @@ public sealed class NavApi
         var bestRemArc = netAnchorRemArc;
 
         var moveKeyOpt = ScriptHostContext.OptString(opts, "moveKey", "LMB");
-        var useHoldDrag = !_ctx.DryRun && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
+        var useHoldDrag = !_ctx.DryRun && !isCaravanTown && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
         var holdingLmb = false;
         void ReleaseHeldLmb()
         {
@@ -625,8 +637,12 @@ public sealed class NavApi
         var dodgeHazards = ScriptHostContext.OptBool(opts, "dodgeHazards", true);
         var autoResurrect = ScriptHostContext.OptBool(opts, "autoResurrect", true);
         var deadline = _ctx.Clock.UtcNow.AddMilliseconds(timeoutMs);
-        var startHash = _ctx.Snap().AreaHash;
-        var lastProgressPos = _ctx.Snap().PlayerGrid;
+        var startSnapEnt = _ctx.Snap();
+        var startHash = startSnapEnt.AreaHash;
+        var isCaravanTown = IsCaravanTown(startSnapEnt.AreaCode);
+        if (isCaravanTown)
+            stuckMs = Math.Max(stuckMs, 2800);
+        var lastProgressPos = startSnapEnt.PlayerGrid;
         var lastProgressUtc = _ctx.Clock.UtcNow;
         var lastDialogEscUtc = DateTime.MinValue;
         var netAnchorPos = lastProgressPos;
@@ -639,7 +655,7 @@ public sealed class NavApi
         int steps = 0;
         int entityClearLoops = 0;
         var moveKeyOpt = ScriptHostContext.OptString(opts, "moveKey", "LMB");
-        var useHoldDrag = !_ctx.DryRun && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
+        var useHoldDrag = !_ctx.DryRun && !isCaravanTown && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
         var holdingLmb = false;
         void ReleaseHeldLmb()
         {
@@ -2209,6 +2225,10 @@ public sealed class NavApi
         }
         return false;
     }
+
+    private static bool IsCaravanTown(string? areaCode)
+        => string.Equals(areaCode, "G2_town", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(areaCode, "C_G2_town", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsNarrowWalkableChoke(Poe2Live.TerrainData t, int cx, int cy, float maxRatio = 0.55f)
     {
