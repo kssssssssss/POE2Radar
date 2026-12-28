@@ -130,7 +130,10 @@ public static class Act1CombatBenchmark
         if (ps.TargetHitRatePct < 85.0)
             reasons.Add($"PairedSummary.TargetHitRatePct={ps.TargetHitRatePct}% (< 85.0%)");
         if (ps.MaxActionableIdleMs > 300)
-            reasons.Add($"PairedSummary.MaxActionableIdleMs={ps.MaxActionableIdleMs}ms (> 300ms)");
+        {
+            var worst = report.PairedSeedCases.OrderByDescending(c => c.Metrics.ActionableIdleMaxMs).FirstOrDefault();
+            reasons.Add($"PairedSummary.MaxActionableIdleMs={ps.MaxActionableIdleMs}ms (> 300ms, worst={worst?.CaseId}@{worst?.AreaCode} S{worst?.Seed} wait={worst?.Metrics.ActionableIdleMaxMs}ms)");
+        }
 
         return new BenchmarkAcceptanceResult(reasons.Count == 0, reasons);
     }

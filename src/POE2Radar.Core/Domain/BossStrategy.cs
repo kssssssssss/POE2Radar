@@ -152,9 +152,9 @@ public static class BossStrategyRegistry
 
         new("a1_geonor", "Count Geonor", "吉奥诺伯爵（狼王）", 1,
             ["Geonor", "WolfBoss", "Count", "IronCount", "PutridWolf", "BaronBossHumanForm", "BaronBossCorruptedWolfForm", "CountGeonor", "ManorBoss", "吉奧諾", "吉奥诺", "傑諾爾", "杰诺尔", "瘋狼", "疯狼"],
-            PreferredMinRange: 28f, PreferredMaxRange: 46f, KiteHpPct: 65f, HazardMarginBonus: 8.5f,
-            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 800, PrimaryElement: "Cold",
-            TacticalNoteZh: "实战黑盒最优：开启优先清狼（消除-781HP小怪围杀并补血瓶），保持22-40格与800ms高频侧移躲避冰剑/重刺/光束，冰抗堆至55-75%防冰爆秒杀。",
+            PreferredMinRange: 24f, PreferredMaxRange: 42f, KiteHpPct: 65f, HazardMarginBonus: 8.5f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1000, PrimaryElement: "Cold",
+            TacticalNoteZh: "实战黑盒最优：开启优先清狼（消除-781HP小怪围杀并补血瓶），保持24-42格与1000ms高频侧移躲避冰剑/重刺/光束，狼雾阶段独立520ms绕圈并翻滚脱困，冰抗堆至55-75%防冰爆秒杀。",
             GearTipZh: "强烈建议 Lv 15-17、冰霜抗性 55-75%（蓝玉戒指+蓝玉护符+解冻护符）、最大生命 350+（先杀庄园 Candlemass 拿+20永久生命）、高阶生命药剂与火/混沌核心输出。"),
 
         // ── Act 2 ──

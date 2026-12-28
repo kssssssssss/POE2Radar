@@ -217,12 +217,13 @@ public static class CombatReauditFixSuite
 
         // 2) Stale skill bar (> 5000ms old) on projectile target MUST also degrade to Unknown/Stale (lead=0.00s, never silently trust stale 68 speed!)
         var (staleProjMetrics, staleProjTraces) = RunC8Case(CreateC8Seed802(useFlight: true, hideSkillBar: false, staleMs: 12000), manualDeadeye: true);
-        var staleProjZeroLead = staleProjTraces.Any(t => t.ChosenKind == CombatDecisionKind.Attack)
-            && staleProjTraces.Where(t => t.ChosenKind == CombatDecisionKind.Attack).All(t => t.ChosenReason.Contains("lead=0.00s", StringComparison.Ordinal));
+        var staleProjBadTrace = staleProjTraces.FirstOrDefault(t => t.ChosenKind == CombatDecisionKind.Attack && !t.ChosenReason.Contains("lead=0.00s", StringComparison.Ordinal));
+        var staleProjAtkCount = staleProjTraces.Count(t => t.ChosenKind == CombatDecisionKind.Attack);
+        var staleProjZeroLead = staleProjAtkCount > 0 && staleProjBadTrace is null;
 
         var ok = staleInstOk && staleProjZeroLead;
         return new("F1-STALE", "Fix1-StaleSkillBar", ok,
-            $"Stale12s instant={staleInstMetrics.HitsDamaged}/{staleInstMetrics.AttackAttempts}(miss={staleInstMetrics.Misses}), staleProjZeroLead={staleProjZeroLead}(hits={staleProjMetrics.HitsDamaged}/{staleProjMetrics.AttackAttempts})",
+            $"Stale12s instant={staleInstMetrics.HitsDamaged}/{staleInstMetrics.AttackAttempts}(miss={staleInstMetrics.Misses}), staleProjZeroLead={staleProjZeroLead}(hits={staleProjMetrics.HitsDamaged}/{staleProjMetrics.AttackAttempts},atkTr={staleProjAtkCount},bad={staleProjBadTrace?.ChosenReason ?? "none"})",
             new Dictionary<string, object?>
             {
                 ["instHits"] = staleInstMetrics.HitsDamaged,

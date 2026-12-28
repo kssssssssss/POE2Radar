@@ -904,41 +904,45 @@ public sealed class WorldModel
                     continue;
                 }
 
+                // Live-verified on The Executioner (boss_probe_164903, inc_174131, inc_174333, inc_20261227_234842_804):
+                // ServerResumingEffect is the ~1.6-2.0s Guillotine Drop whose detonation one-shots (411 EHP -> 0)
+                // all the way out to dist=18.6. Keep full lethal radius (21.5f in boss fights, weight 5.2f so minor
+                // ground patches never push the player back inside its blast zone) even when velocityTracker is null.
+                var isServerResumingEffect = !string.IsNullOrEmpty(hazard.Metadata)
+                    && hazard.Metadata.EndsWith("/ServerResumingEffect", StringComparison.OrdinalIgnoreCase);
+                if (isServerResumingEffect)
+                {
+                    var vel = velocityTracker is not null && hazard.EntityId != 0
+                        ? velocityTracker.GetVelocity(hazard.EntityId)
+                        : Vector2.Zero;
+                    var speed = vel.Length();
+                    var resumeRadius = hasActiveBoss ? MathF.Max(hazard.Radius, 21.5f) : MathF.Max(hazard.Radius, 9.5f);
+                    var shiftGrid = speed >= 3f
+                        ? hazard.Grid + vel * MathF.Min(0.35f, MathF.Max(0.12f, effLatencyMs / 1000f))
+                        : hazard.Grid;
+                    result.Add(hazard with
+                    {
+                        ShortName = hasActiveBoss ? "Guillotine:ServerResumingEffect" : "ServerResumingEffect",
+                        Grid = shiftGrid,
+                        Radius = resumeRadius,
+                        ThreatWeight = MathF.Max(hazard.ThreatWeight, hasActiveBoss ? 5.2f : 4.2f),
+                        DistanceFromPlayer = Vector2.Distance(playerGrid, shiftGrid),
+                        TimeToImpactMs = hazard.TimeToImpactMs > 0f ? MathF.Min(hazard.TimeToImpactMs, 200f) : 200f,
+                        Velocity = vel,
+                    });
+                    continue;
+                }
+
                 if (velocityTracker is not null && hazard.EntityId != 0)
                 {
                     var isServerEffect = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase);
-                    var isServerResumingEffect = !string.IsNullOrEmpty(hazard.Metadata)
-                        && hazard.Metadata.EndsWith("/ServerResumingEffect", StringComparison.OrdinalIgnoreCase);
                     var isVisibleServerGroundEffect = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase);
                     var trackedAgeMs = velocityTracker.GetTrackedAgeMs(hazard.EntityId);
                     var movedCells = velocityTracker.GetMovedCells(hazard.EntityId);
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
-
-                    // Live-verified on The Executioner (boss_probe_164903, inc_174131, inc_174333, inc_20261227_234842_804):
-                    // ServerResumingEffect is the ~1.6-2.0s Guillotine Drop whose detonation one-shots (411 EHP -> 0)
-                    // all the way out to dist=18.6. Keep full lethal radius (21.5f in boss fights, weight 5.2f so minor
-                    // ground patches never push the player back inside its blast zone) and project along tracking velocity.
-                    if (isServerResumingEffect)
-                    {
-                        var resumeRadius = hasActiveBoss ? MathF.Max(hazard.Radius, 21.5f) : MathF.Max(hazard.Radius, 9.5f);
-                        var shiftGrid = speed >= 3f
-                            ? hazard.Grid + vel * MathF.Min(0.35f, MathF.Max(0.12f, effLatencyMs / 1000f))
-                            : hazard.Grid;
-                        result.Add(hazard with
-                        {
-                            ShortName = hasActiveBoss ? "Guillotine:ServerResumingEffect" : "ServerResumingEffect",
-                            Grid = shiftGrid,
-                            Radius = resumeRadius,
-                            ThreatWeight = MathF.Max(hazard.ThreatWeight, hasActiveBoss ? 5.2f : 4.2f),
-                            DistanceFromPlayer = Vector2.Distance(playerGrid, shiftGrid),
-                            TimeToImpactMs = hazard.TimeToImpactMs > 0f ? MathF.Min(hazard.TimeToImpactMs, 200f) : 200f,
-                            Velocity = vel,
-                        });
-                        continue;
-                    }
 
                     // Live-verified on King in the Mists (inc_20261227_070319_692 F123..F182):
                     // Blood/Ritual VisibleServerGroundEffect pools deal lethal continuous DoT (-257 HP across 32 ticks

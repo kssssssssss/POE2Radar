@@ -2969,7 +2969,7 @@ public sealed class UnifiedCombatService
             && hasAnyHighValueBurstInRotation
             && !hasReadyHighValueSkill
             && !safeToWeaveFiller
-            && (primaryDist <= effMaxRange || hasReadyInRangeOffensiveSkill)
+            && (primaryDist <= maxUsableSkillRange || hasReadyInRangeOffensiveSkill)
             && !bossInRecovery
             && primaryDist <= 74f
             && (now - session.LastOrbitUtc).TotalMilliseconds >= continuousKiteIntervalMs;

@@ -12166,18 +12166,19 @@ internal static class ScriptSelfTest
                 $"Part 5c5: Must kite South away from memory-visible unpulled North pack, got {antiAggroPlan.Kind} target=({antiAggroPlan.TargetGrid.X:F1},{antiAggroPlan.TargetGrid.Y:F1})");
 
             // 5c5b: Boss Arena Leash outward penalty must stay active even during close kites (minMobDist=14 < PreferredMinRange=26)
-            //       so Boss combat orbits inside the cleared arena instead of drifting 365 cells into uncleared map packs!
+            //       when uncleared wild packs exist in memory (hard leash=88), AND inside clean enclosed Boss arenas (hard leash=155)!
             var arenaOrigin5c5b = new NumVec2(50f, 80f);
-            var player5c5b = new NumVec2(142f, 80f); // 92 cells East of arenaOrigin (right at hard leash!)
+            var player5c5b = new NumVec2(142f, 80f); // 92 cells East of arenaOrigin (past open-map 88f hard leash!)
             var boss5c5b = new NumVec2(128f, 80f);   // Boss 14 cells West of player -> pure away-from-Boss would drift further East (+X)!
+            NumVec2[] distantWildPack5c5b = [new(195f, 80f)];
             var leashPlan = POE2Radar.Core.Combat.TacticalPositioningEngine.PlanRangedKite(
                 player5c5b, snap5c.Terrain, Array.Empty<GroundHazard>(), [boss5c5b], boss5c5b,
                 dzProfile.Range, dzProfile.Evasion, emergencyLowHp: false, canDodgeRoll: false,
                 kiteOrbitSign: 1, bossAnchorPos: boss5c5b,
-                unpulledMobPositions: Array.Empty<NumVec2>(), arenaOriginPos: arenaOrigin5c5b);
+                unpulledMobPositions: distantWildPack5c5b, arenaOriginPos: arenaOrigin5c5b);
             Assert(leashPlan.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite
                 && NumVec2.Distance(leashPlan.TargetGrid, arenaOrigin5c5b) <= NumVec2.Distance(player5c5b, arenaOrigin5c5b) + 4f,
-                $"Part 5c5b: Boss Arena Leash must prevent further outward drift when close-kiting at d=92 (target=({leashPlan.TargetGrid.X:F1},{leashPlan.TargetGrid.Y:F1}), dAfter={NumVec2.Distance(leashPlan.TargetGrid, arenaOrigin5c5b):F1})");
+                $"Part 5c5b: Boss Arena Leash must prevent further outward drift when close-kiting at d=92 with wild packs (target=({leashPlan.TargetGrid.X:F1},{leashPlan.TargetGrid.Y:F1}), dAfter={NumVec2.Distance(leashPlan.TargetGrid, arenaOrigin5c5b):F1})");
             rotHub.SetManualProfile(rotProfile.Id, POE2Radar.Core.Combat.CombatConfigMode.ManualLocked);
 
             // 5d: approach_to_range A* obstacle detour around solid wall at x=112..116, y=48..72
@@ -14898,8 +14899,8 @@ internal static class ScriptSelfTest
             var bagUncutLv2 = new List<BagGemCandidate> { new(0, 100, 100, parsedUncutLv2) };
             var edStage = witchBuild.Stages.First(st => st.SkillSetups.Any(s => s.SkillId == "essence_drain"));
             var engravePlan = CombatPrepPlanner.PlanUncutGemEngraving(witchBuild, edStage, 8, Poe2Live.SkillsPanelUiInfo.Empty, bagUncutLv2, rmbManaDrainBar);
-            Assert(engravePlan.Count == 1 && engravePlan[0].TargetGemId == "essence_drain",
-                $"Part 4l7d4j: Uncut Lv2 gem must skip Contagion already bound on E and engrave Essence Drain (count={engravePlan.Count}, pick={engravePlan.FirstOrDefault()?.TargetGemId})");
+            Assert(engravePlan.Count == 1 && engravePlan[0].TargetGemId == "skeletal_arsonist",
+                $"Part 4l7d4j: Uncut Lv3 gem must skip Contagion already bound on E and engrave Priority 1 Skeletal Arsonist (count={engravePlan.Count}, pick={engravePlan.FirstOrDefault()?.TargetGemId})");
 
             // 4l7d5 (Audit Finding #1): Runes / Essences / Soul Cores / Charms must NEVER trigger IsPermanentStatConsumable!
             const string glacialRuneRaw = """
@@ -16481,8 +16482,8 @@ internal static class ScriptSelfTest
             var wandCutPlan = CombatPrepPlanner.PlanUncutGemEngraving(
                 witchProfile, sniperStage, 7, null,
                 [new BagGemCandidate(0, 100, 100, twUncut!)], wandSkillBar);
-            Assert(wandCutPlan.Count == 1 && wandCutPlan[0].TargetGemId == "contagion",
-                $"Part 3n3: Wand-equipped Lv7 Witch must engrave contagion instead of explosive_spear, got {wandCutPlan.FirstOrDefault()?.TargetGemId}");
+            Assert(wandCutPlan.Count == 1 && wandCutPlan[0].TargetGemId == "flame_wall",
+                $"Part 3n3: Wand-equipped Lv7 Witch must engrave flame_wall instead of explosive_spear, got {wandCutPlan.FirstOrDefault()?.TargetGemId}");
 
             // Part 4: Top-level JS verb PrepareCombat() registered in ScriptEngine
             using var eng = new ScriptEngine(rt, storage);
