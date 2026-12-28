@@ -139,6 +139,8 @@ public sealed class CombatSessionState
     public string LastObservedOwnerCharacterId { get; set; } = "";
     public DateTime LastHazardDodgeUtc { get; set; } = DateTime.MinValue;
     public DateTime LastKiteUtc { get; set; } = DateTime.MinValue;
+    internal DateTime CastLockUntilUtc { get; set; } = DateTime.MinValue;
+    internal int ConsecutiveKitesWithoutCast { get; set; }
     public DateTime LastOrbitUtc { get; set; } = DateTime.MinValue;
     public DateTime LastStutterStrafeUtc { get; set; } = DateTime.MinValue;
     public int OrbitSign { get; set; } = 1;
@@ -463,6 +465,8 @@ public sealed class CombatSessionState
         PendingStutterSubSteps = 0;
         LastBossFightPlayerHp = -1;
         LastModalDismissUtc = DateTime.MinValue;
+        CastLockUntilUtc = DateTime.MinValue;
+        ConsecutiveKitesWithoutCast = 0;
         ModalDismissCount = 0;
         ConsecutiveModalDismissAttempts = 0;
         LastWatchdogEscUtc = DateTime.MinValue;
@@ -539,6 +543,8 @@ public sealed class CombatSessionState
         LastApproachTargetDist = float.PositiveInfinity;
         ConsecutiveStalledApproaches = 0;
         LastModalDismissUtc = DateTime.MinValue;
+        CastLockUntilUtc = DateTime.MinValue;
+        ConsecutiveKitesWithoutCast = 0;
         LastWatchdogEscUtc = DateTime.MinValue;
         ConsecutiveZeroMoveNearInteractable = 0;
         ZeroMoveStreakStartUtc = DateTime.MinValue;
@@ -1362,11 +1368,13 @@ public sealed class UnifiedCombatService
             : MathF.Max(spec.EngageRadius + 16f, 64f);
         var hostileMonsters = world.FindHostileMonsters(hostileScanRadius)
             .Where(m => !session.IsTargetBlacklisted(m.Id, now)
+                && !IsUnwalkableCliffMonster(snap.Terrain, m)
                 && (!hasActiveBaronWolfPhase || !(m.Metadata ?? "").Contains("BaronBossHumanForm", StringComparison.OrdinalIgnoreCase)))
             .ToList();
         var monsterCoords = hostileMonsters.Select(m => m.Grid).ToArray();
         var wideHostiles = spec.IsBossEncounter ? world.FindHostileMonsters(135f) : Array.Empty<Poe2Live.EntityDot>();
         var keepoutPoints = ExtractKeepoutPoints(snap, 55f);
+        var cliffTurrets = ExtractCliffTurretKeepoutZones(snap, 210f);
         var hasBossNearby = hostileMonsters.Any(m => m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique);
         var nearestMobDist = hostileMonsters.Count > 0 ? hostileMonsters.Min(m => (m.Grid - snap.PlayerGrid).Length()) : 999f;
 
@@ -1664,6 +1672,7 @@ public sealed class UnifiedCombatService
             var needRebuildSafeMap = session.SafeArenaMap is null
                 || session.SafeArenaMap.AreaHash != snap.AreaHash
                 || Math.Abs(session.SafeArenaMap.WildPackCountAtBuild - unpulledMapMobs.Length) >= 4
+                || Math.Abs(session.SafeArenaMap.CliffHazardCountAtBuild - cliffTurrets.Count) >= 1
                 || NumVec2.Distance(snap.PlayerGrid, session.SafeArenaMap.BuildSeedGrid) > 85f;
             if (needRebuildSafeMap)
             {
@@ -1679,7 +1688,8 @@ public sealed class UnifiedCombatService
                     .Select(e => e.Grid)
                     .ToArray();
                 session.SafeArenaMap = BossSafeArenaMap.Build(snap.AreaHash, snap.Terrain, seed, unpulledMapMobs,
-                    maxRadiusCells: 128, wildAggroExcludeRadius: 52f, anchorStride: 8, gateBlockers: gateBlockers);
+                    maxRadiusCells: 128, wildAggroExcludeRadius: 52f, anchorStride: 8, gateBlockers: gateBlockers,
+                    cliffHazardPoints: cliffTurrets, cliffExcludeRadius: 42f);
             }
             if (session.SafeArenaMap is { } activeSafeMap)
             {
@@ -1865,7 +1875,8 @@ public sealed class UnifiedCombatService
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                 preferredOrbitSign: session.OrbitSign,
                 safeZoneTarget: safeZoneGoal,
-                safeArenaMap: session.SafeArenaMap);
+                safeArenaMap: session.SafeArenaMap,
+                cliffHazardPoints: cliffTurrets);
 
             if (!isChilledGroundStepOff
                 && (escape.Kind == PositioningMoveKind.NoSafeEscape
@@ -1877,7 +1888,8 @@ public sealed class UnifiedCombatService
                 var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
                     profile.Range, evasionPolicy, escapeCanRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
-                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                    cliffHazardPoints: cliffTurrets);
                 if (cornerEscape.Kind == PositioningMoveKind.RollEscape
                     || (escape.Kind == PositioningMoveKind.NoSafeEscape && cornerEscape.Kind == PositioningMoveKind.WalkKite))
                     escape = cornerEscape;
@@ -2261,7 +2273,7 @@ public sealed class UnifiedCombatService
         // Respect Boss strategies that explicitly request LONGER spacing (>= 32f, e.g. Lachlann's chilled ground
         // at 36..54f) instead of clamping them down to the profile's shorter default 26f floor!
         var baseMinRange = !isOfflineSim && bossStrat is not null && isRangedArchetype && bossStrat.PreferredMinRange >= 20f
-            ? (bossStrat.PreferredMinRange >= 32f
+            ? ((bossStrat.PreferredMinRange >= 32f || (isMinionSummoner && bossStrat.PreferredMaxRange > 36f))
                 ? MathF.Max(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange)
                 : MathF.Min(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange))
             : MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
@@ -2342,7 +2354,8 @@ public sealed class UnifiedCombatService
             unpulledMobPositions: unpulledMapMobs,
             arenaOriginPos: arenaOriginGrid,
             safeZoneTarget: safeZoneGoal,
-            safeArenaMap: session.SafeArenaMap);
+            safeArenaMap: session.SafeArenaMap,
+            cliffHazardPoints: cliffTurrets);
 
         var isBossOrRare = primary.IsBoss || primary.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique;
         var hasLos = snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
@@ -2449,7 +2462,7 @@ public sealed class UnifiedCombatService
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                     session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                    safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                    safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
                 if (orb.Kind != PositioningMoveKind.OrbitStrafe)
                 {
                     session.OrbitSign = -session.OrbitSign;
@@ -2457,7 +2470,7 @@ public sealed class UnifiedCombatService
                         snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                         session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                         unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                        safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                        safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
                 }
                 if (orb.Kind == PositioningMoveKind.OrbitStrafe)
                 {
@@ -2492,7 +2505,8 @@ public sealed class UnifiedCombatService
             var breakout = TacticalPositioningEngine.PlanCornerBreakout(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                 effRangePolicy, profile.Evasion, allowBreakoutRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                cliffHazardPoints: cliffTurrets);
             if (breakout.Kind is PositioningMoveKind.RollEscape or PositioningMoveKind.WalkKite)
             {
                 var (bx, by) = NavigatorService.ComputeSafeScreenPoint(snap, breakout.TargetGrid.X, breakout.TargetGrid.Y);
@@ -2555,7 +2569,7 @@ public sealed class UnifiedCombatService
                         : Math.Max(400, effRangePolicy.KiteCooldownMs))));
         var kiteWalkHoldMs = criticallyCloseRanged ? 240 : (isMinionSummoner ? 185 : 130);
         var whiffPunishSafeFloor = isRangedArchetype && primaryIsBossLike
-            ? MathF.Min(effMinRange * 0.85f, 20f)
+            ? (effMinRange >= 26f ? MathF.Max(effMinRange - 2f, 26f) : MathF.Min(effMinRange * 0.85f, 20f))
             : MathF.Min(effMinRange * 0.72f, 14f);
         var suppressKiteForWhiffPunish = bossInRecovery
             && hpPct >= effKiteHp
@@ -2586,7 +2600,8 @@ public sealed class UnifiedCombatService
                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                 safeZoneTarget: szReloc.AnchorGrid,
-                safeArenaMap: session.SafeArenaMap);
+                safeArenaMap: session.SafeArenaMap,
+                cliffHazardPoints: cliffTurrets);
             if (szMove.Kind == PositioningMoveKind.OrbitStrafe)
             {
                 var (szx, szy) = NavigatorService.ComputeSafeScreenPoint(snap, szMove.TargetGrid.X, szMove.TargetGrid.Y);
@@ -2613,9 +2628,27 @@ public sealed class UnifiedCombatService
             && !primaryIsBossLike
             && hpPct >= effKiteHp
             && nearestMobDist >= 10f;
+        var bossDistForAddClear = bossEntity is { } beAdd
+            ? (beAdd.Grid - snap.PlayerGrid).Length()
+            : 999f;
+        var hasReadyAntiAddSkill = isMinionSummoner
+            && !primaryIsBossLike
+            && !inHazard
+            && evaluatedSkills.Any(s =>
+                s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
+                && (IsFlameWallSkill(s)
+                    || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
+                    || MatchesSkillToken(s, "arsonist", "sniper")));
+        // Prevent endless spacing kites from starving Flame Wall / Skeletal Arsonist casts while melee hyenas chase us.
+        var yieldKiteForAddClear = hasReadyAntiAddSkill
+            && spec.IsBossEncounter
+            && bossDistForAddClear >= 22f
+            && (hpPct >= 45f || session.ConsecutiveKitesWithoutCast >= 3)
+            && session.ConsecutiveKitesWithoutCast >= 2;
         var needsSpacingKite = session.KiteHysteresisActive
             && (primaryDist < kiteExitDist)
-            && !farOutsideBossArena;
+            && !farOutsideBossArena
+            && !yieldKiteForAddClear;
 
         if (!suppressKiteForWhiffPunish
             && needsSpacingKite
@@ -2644,6 +2677,7 @@ public sealed class UnifiedCombatService
             if (dRes.Accepted)
             {
                 session.LastKiteUtc = now;
+                session.ConsecutiveKitesWithoutCast++;
                 TrackMoveCommandForWatchdog(session, snap, now, kiteTarget);
                 if (useKiteRoll)
                 {
@@ -2663,7 +2697,7 @@ public sealed class UnifiedCombatService
         // ── BUCKET 7: LINE-OF-SIGHT UNBLOCK & RANGE APPROACH ──
         var minionsActivelyEngaging = snap.Minions is { OwnerVerified: true, MinionsActivelyAttacking: true }
             && !string.Equals(snap.Minions.ObservationState, "Unknown", StringComparison.OrdinalIgnoreCase)
-            && (snap.Minions.ActivePersistentCount + snap.Minions.ActiveTemporaryCount) > 0;
+            && snap.Minions.ActivePersistentCount > 0;
         var preferPillarSafeOrbitForLos = isMinionSummoner
             && spec.IsBossEncounter
             && (minionsActivelyEngaging || primaryDist < effMinRange + 6f);
@@ -2691,14 +2725,14 @@ public sealed class UnifiedCombatService
                     var pillarOrbit = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                         snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                         session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid, cliffHazardPoints: cliffTurrets);
                     if (pillarOrbit.Kind != PositioningMoveKind.OrbitStrafe)
                     {
                         session.OrbitSign = -session.OrbitSign;
                         pillarOrbit = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                             snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                             session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                            unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                            unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid, cliffHazardPoints: cliffTurrets);
                     }
 
                     if (pillarOrbit.Kind == PositioningMoveKind.OrbitStrafe)
@@ -2728,7 +2762,7 @@ public sealed class UnifiedCombatService
                     var safeLosPlan = TacticalPositioningEngine.PlanLosReposition(
                         snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                         effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
-                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid, cliffHazardPoints: cliffTurrets);
                     if (safeLosPlan.Kind == PositioningMoveKind.WalkKite
                         && NumVec2.Distance(safeLosPlan.TargetGrid, primary.Grid) >= effMinRange)
                     {
@@ -2763,7 +2797,7 @@ public sealed class UnifiedCombatService
                 var losPlan = TacticalPositioningEngine.PlanLosReposition(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                     effRangePolicy, profile.Evasion, session.LosSideSign, keepoutPoints,
-                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid, cliffHazardPoints: cliffTurrets);
                 if (losPlan.Kind == PositioningMoveKind.WalkKite)
                 {
                     var (lx, ly) = NavigatorService.ComputeSafeScreenPoint(snap, losPlan.TargetGrid.X, losPlan.TargetGrid.Y);
@@ -2801,7 +2835,7 @@ public sealed class UnifiedCombatService
                             snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                             session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                             unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                            safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                            safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
                         if (orbStall.Kind != PositioningMoveKind.OrbitStrafe)
                         {
                             session.OrbitSign = -session.OrbitSign;
@@ -2809,7 +2843,7 @@ public sealed class UnifiedCombatService
                                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                                safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                                safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
                         }
                         if (orbStall.Kind == PositioningMoveKind.OrbitStrafe)
                         {
@@ -2960,8 +2994,11 @@ public sealed class UnifiedCombatService
         var safeToWeaveFiller = !playerInHazard
             && primaryDist >= effMinRange + 3f
             && primaryDist <= maxUsableSkillRange
-            && session.AttacksSinceLastStrafe <= (primaryDist >= effMinRange + 5f ? 2 : 1);
-        var continuousKiteIntervalMs = playerInHazard || primaryDist < effMinRange + 3f ? 165 : 950;
+            && (!isMinionSummoner || !spec.IsBossEncounter || nearestMobDist >= effMinRange)
+            && session.AttacksSinceLastStrafe <= (isMinionSummoner && spec.IsBossEncounter ? 0 : (primaryDist >= effMinRange + 5f ? 2 : 1));
+        var continuousKiteIntervalMs = playerInHazard || primaryDist < effMinRange + 3f
+            ? 165
+            : (isMinionSummoner && spec.IsBossEncounter ? 550 : 950);
         var continuousArenaKiteActive = liveMinimalWeave
             && isMinionSummoner
             && spec.IsBossEncounter
@@ -2998,7 +3035,8 @@ public sealed class UnifiedCombatService
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                 safeZoneTarget: racetrackGoal,
                 safeArenaMap: session.SafeArenaMap,
-                continuousArenaKite: true);
+                continuousArenaKite: true,
+                cliffHazardPoints: cliffTurrets);
             if (contOrb.Kind != PositioningMoveKind.OrbitStrafe)
             {
                 session.OrbitSign = -session.OrbitSign;
@@ -3128,7 +3166,8 @@ public sealed class UnifiedCombatService
             var stutter = TacticalPositioningEngine.PlanPerpendicularStutterStep(
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid);
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                cliffHazardPoints: cliffTurrets);
             if (stutter.Kind == PositioningMoveKind.OrbitStrafe)
             {
                 var (sx, sy) = NavigatorService.ComputeSafeScreenPoint(snap, stutter.TargetGrid.X, stutter.TargetGrid.Y);
@@ -3198,8 +3237,17 @@ public sealed class UnifiedCombatService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var preferAntiAddAoeOverContagion = isMinionSummoner
+            && !primaryIsBossLike
+            && usableSkills.Any(s =>
+                IsFlameWallSkill(s)
+                || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
+                || MatchesSkillToken(s, "arsonist"));
+
         foreach (var grp in synergyGroups)
         {
+            if (preferAntiAddAoeOverContagion && string.Equals(grp, "witch_ed_contagion", StringComparison.OrdinalIgnoreCase))
+                continue;
             var setupSkill = usableSkills.FirstOrDefault(s =>
                 string.Equals(usableSynergies[s].Group, grp, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(usableSynergies[s].Role, "Setup", StringComparison.OrdinalIgnoreCase));
@@ -3257,7 +3305,12 @@ public sealed class UnifiedCombatService
             }
         }
 
-        foreach (var vs in evaluatedSkills.OrderByDescending(s => s.Rule.Priority))
+        foreach (var vs in evaluatedSkills.OrderByDescending(s =>
+            preferAntiAddAoeOverContagion && (IsFlameWallSkill(s)
+                || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
+                || MatchesSkillToken(s, "arsonist"))
+                ? s.Rule.Priority + 100
+                : s.Rule.Priority))
         {
             if (vs.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
             {
@@ -3406,6 +3459,14 @@ public sealed class UnifiedCombatService
         var rule = chosenSkill.Rule;
         var holdMs = spec.OverrideHoldMs ?? (rule.HoldMs > 0 ? rule.HoldMs : 80);
 
+        if (IsLiveGameRuntime(runtime, arbiter) && !dryRun && now < session.CastLockUntilUtc
+            && !(primaryIsBossLike && primaryDist < 26f))
+        {
+            var waitMs = Math.Clamp((int)(session.CastLockUntilUtc - now).TotalMilliseconds, 16, 65);
+            return Finish(true, CombatDecisionKind.WaitCooldownOrMana, CombatEncounterOutcome.InProgress, "",
+                $"cast_in_progress_wait({waitMs}ms)", "none", primary.Id, primaryName, primaryDist, null, hazardState, waitMs);
+        }
+
         var isTargetlessBuffDispatch = rule.Role.Equals("buff", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(rule.SkillCategory, "Curse", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase);
@@ -3476,7 +3537,7 @@ public sealed class UnifiedCombatService
                 snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                 session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                 unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
             if (sidestep.Kind != PositioningMoveKind.OrbitStrafe)
             {
                 session.OrbitSign = -session.OrbitSign;
@@ -3484,7 +3545,7 @@ public sealed class UnifiedCombatService
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                     session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                    safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap);
+                    safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
             }
             if (sidestep.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -3660,8 +3721,21 @@ public sealed class UnifiedCombatService
             if (bossInRecovery)
                 session.WhiffPunishAttacks++;
             session.ConsecutiveLosRepositions = 0;
+            session.ConsecutiveKitesWithoutCast = 0;
             session.AttacksSinceLastStrafe++;
             session.SkillLastUsedUtc[rule.Key] = now;
+            if (isLiveRuntime)
+            {
+                var castLockMs = ResolveCastLockMs(snap.CharacterMemory, chosenSkill, isFlameWallPlacement);
+                if (castLockMs > 0)
+                    session.CastLockUntilUtc = now.AddMilliseconds(castLockMs);
+            }
+            if (isLiveRuntime)
+            {
+                var castLockMs = ResolveCastLockMs(snap.CharacterMemory, chosenSkill, isFlameWallPlacement);
+                if (castLockMs > 0)
+                    session.CastLockUntilUtc = now.AddMilliseconds(castLockMs);
+            }
             if (!string.IsNullOrWhiteSpace(chosenSynergy.Group))
             {
                 if (string.Equals(chosenSynergy.Role, "Setup", StringComparison.OrdinalIgnoreCase))
@@ -3753,16 +3827,24 @@ public sealed class UnifiedCombatService
             bossStrat = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(b0.Metadata, s0.AreaCode);
             startBossHpPct = b0.HpMax > 0 ? Math.Round(b0.HpCur * 100.0 / b0.HpMax, 1) : 100.0;
             lastBossHpPct = startBossHpPct;
+            var activeProf = ResolveEffectiveProfile(session, out _, out _, out _);
             var hm = IsOfflineSimulator(runtime) || spec.OverrideBossProfile is not null
                 ? Math.Clamp(2.5f + bossStrat.HazardMarginBonus * 0.4f, 2.5f, 5.0f)
                 : Math.Clamp(1.8f + bossStrat.HazardMarginBonus * 0.18f, 1.8f, 3.4f);
+            if (activeProf.Archetype == CombatArchetype.MinionSummoner && activeProf.Evasion.BaseHazardMargin > hm)
+            {
+                // Cap live Boss hazard margin at 3.0f: 4.5f caused V5 Rathbreaker to panic-escape 34x in 17.6s into cliffside archers.
+                var maxHm = activeProf.Evasion.MaxHazardMargin > 0f ? activeProf.Evasion.MaxHazardMargin : 7.0f;
+                hm = Math.Clamp(activeProf.Evasion.BaseHazardMargin, hm, MathF.Min(maxHm, 3.0f));
+            }
             spec = spec with { OverrideHazardMargin = spec.OverrideHazardMargin ?? hm };
-            var activeProf = ResolveEffectiveProfile(session, out _, out _, out _);
             var isRangedLog = activeProf.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
             var logMinR = bossStrat.PreferredMaxRange <= 36f
                 ? bossStrat.PreferredMinRange
                 : isRangedLog && bossStrat.PreferredMinRange >= 20f
-                    ? MathF.Min(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+                    ? (activeProf.Archetype == CombatArchetype.MinionSummoner
+                        ? MathF.Max(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+                        : MathF.Min(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange))
                     : MathF.Max(activeProf.Range.PreferredMinRange, isRangedLog ? bossStrat.PreferredMinRange : 0f);
             if (activeProf.Archetype == CombatArchetype.MinionSummoner && bossStrat.PreferredMaxRange > 36f)
                 logMinR = MathF.Max(logMinR, 20f);
@@ -5436,6 +5518,66 @@ public sealed class UnifiedCombatService
         }
 
         return points;
+    }
+
+    internal static bool IsUnwalkableCliffMonster(Poe2Live.TerrainData? terrain, in Poe2Live.EntityDot entity)
+    {
+        if (terrain is null || entity.Category != Poe2Live.EntityCategory.Monster)
+            return false;
+        if (!entity.IsAlive || entity.IsFriendly || entity.IsBoss || entity.Rarity == Poe2Live.Rarity.Unique)
+            return false;
+        if (WorldModel.IsDestructibleWallMonster(entity))
+            return false;
+        return !terrain.IsWalkable((int)MathF.Round(entity.Grid.X), (int)MathF.Round(entity.Grid.Y));
+    }
+
+    internal static List<NumVec2> ExtractCliffTurretKeepoutZones(ScriptGameSnapshot snap, float maxDist = 140f)
+    {
+        var points = new List<NumVec2>();
+        if (snap.Terrain is null || snap.Entities is not { Count: > 0 } entities)
+            return points;
+
+        var maxDistSq = maxDist * maxDist;
+        const float DedupSq = 16f; // 4 cells: collapse PoE2 shared-HP duplicate IDs per archer
+        for (int i = 0; i < entities.Count; i++)
+        {
+            var e = entities[i];
+            if (!IsUnwalkableCliffMonster(snap.Terrain, e))
+                continue;
+            if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) > maxDistSq)
+                continue;
+
+            bool dup = false;
+            for (int j = 0; j < points.Count; j++)
+            {
+                if (NumVec2.DistanceSquared(e.Grid, points[j]) <= DedupSq)
+                {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+                points.Add(e.Grid);
+        }
+
+        return points;
+    }
+
+    private static int ResolveCastLockMs(CharacterMemorySnapshot? charMem, VerifiedSkillSlot skill, bool isFlameWallPlacement)
+    {
+        if (charMem is not null)
+        {
+            var compactName = skill.Rule.Name.Replace(" ", "", StringComparison.Ordinal);
+            var memSkill = charMem.FindSkillByName(compactName)
+                ?? (MatchesSkillToken(skill, "arsonist") ? charMem.FindSkillByName("Arsonist") : null)
+                ?? (MatchesSkillToken(skill, "sniper") ? charMem.FindSkillByName("Sniper") : null);
+            if (memSkill is { CastTimeMs: > 0 })
+                return Math.Clamp((int)MathF.Round(memSkill.CastTimeMs * 0.78f), 180, 620);
+        }
+
+        if (isFlameWallPlacement || MatchesSkillToken(skill, "contagion", "essence_drain", "essence drain", "chaos_bolt", "chaos bolt", "arsonist"))
+            return 400;
+        return 260;
     }
 
     private static bool HasBossInEntities(IReadOnlyList<Poe2Live.EntityDot>? entities)

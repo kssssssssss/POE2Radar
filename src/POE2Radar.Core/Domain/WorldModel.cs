@@ -1028,6 +1028,17 @@ public sealed class WorldModel
                         && speed < 4f && trackedAgeMs > 2500)
                         continue;
 
+                    // Live-verified on Rathbreaker (G2_1, inc_20261228_044447_327 & inc_20261228_045246_520):
+                    // Run 2 proved 146/154 HyenaCentaurSpearBallistic entities stay motionless (0 movement) for up to 14.8s
+                    // across the cliffside arena while fresh volleys spawn continuously; even a 1800ms cutoff still left
+                    // ~18 circles overlapping simultaneously (59/120 traces stuck in HazardEscape, Boss killed us via
+                    // BossEffect x10 = -746 HP while DPS collapsed to 0.24%/s). Only dodge actively moving spears or
+                    // brand-new spawns (<=450ms); ignore settled motionless spears immediately.
+                    if (!string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.Contains("HyenaCentaurSpearBallistic", StringComparison.OrdinalIgnoreCase)
+                        && speed < 3f && movedCells < 0.8f && trackedAgeMs > 450)
+                        continue;
+
                     if (isServerEffect && speed < 4f && trackedAgeMs >= 260)
                     {
                         var freshRadius = hasActiveBoss ? 12.5f : 8.8f;
@@ -1360,7 +1371,10 @@ public sealed class WorldModel
                 var h = result[i];
                 if (h.Shape != HazardShapeKind.Circle || h.Velocity.LengthSquared() >= 16f)
                     continue;
+                // HyenaCentaurSpearBallistic rains vertically from cliffside minions and embeds motionless in the ground;
+                // it is NOT an outward Boss volley (Draven CleaveBalls / Asinia SoulMortar), so never project a 36x9.6 Line corridor from the Boss.
                 if (string.IsNullOrEmpty(h.Metadata)
+                    || h.Metadata.Contains("HyenaCentaurSpearBallistic", StringComparison.OrdinalIgnoreCase)
                     || !ContainsAnyIgnoreCase(h.Metadata, ProjectileHazardKeywords)
                     || !ContainsAnyIgnoreCase(h.Metadata, BossOrHeavyProjectileKeywords))
                     continue;
@@ -1533,14 +1547,17 @@ public sealed class WorldModel
                     && toPlayerFromEff.LengthSquared() > 1f
                     && Vector2.Dot(effectVel / effectSpeed, Vector2.Normalize(toPlayerFromEff)) >= 0.45f;
 
+                var isRathbreakerBoss = !string.IsNullOrEmpty(nearestBoss.Metadata)
+                    && nearestBoss.Metadata.Contains("Rathbreaker", StringComparison.OrdinalIgnoreCase);
                 var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
-                // Live-verified on Asinia (G1_9): Boss-targeted delayed ground AoEs (1.95s Triple Ritual Circle,
-                // Lachlann/Geonor ground telegraphs) spawn directly on the player's feet (dist <= 5.5f) even when
-                // Boss.Action is null and distToBoss > 22f; player wand flashes spawn at dist >= 10.5f and < 250ms.
+                // Live-verified on Asinia (G1_9) & Rathbreaker V3/V5/V9: 60ms over-promoted transient spawn flashes
+                // into arena-wide BossEffect escapes. On Rathbreaker, 36 simultaneous scale=1 blood/spear decals
+                // tiled the floor with 12.5-cell circles (V9: 79 HazardEscape vs 2 Attack, 0.04%/s DPS).
                 var targetedAtPlayerFeet = velocityTracker is not null
                     && (bossCausalLink || effectAgeMs >= 140)
-                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, 6.5f);
-                var persistentDelayedAoE = velocityTracker is not null
+                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, isRathbreakerBoss ? 5.0f : 6.5f);
+                var persistentDelayedAoE = !isRathbreakerBoss
+                    && velocityTracker is not null
                     && effectAgeMs >= 350
                     && effectAgeMs <= 4500
                     && distToPlayer <= 14.5f;
@@ -1551,8 +1568,8 @@ public sealed class WorldModel
                 var rayAlign = bteLen > 1f && btpLen > 1f
                     ? Vector2.Dot(bossToEffect / bteLen, bossToPlayer / btpLen)
                     : -1f;
-                var directImpactZone = (distToPlayer <= 6.5f && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
-                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= 14f && effectAgeMs <= 2200;
+                var directImpactZone = (distToPlayer <= (isRathbreakerBoss ? 5.0f : 6.5f) && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
+                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= (isRathbreakerBoss ? 8.5f : 14f) && effectAgeMs <= (isRathbreakerBoss ? 900 : 2200);
                 var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
                 // Live-verified on Lachlann V4/V13/V14 (F121->F123 -142HP at bteLen=37.8, btpLen=50.0, d=12.7):
@@ -1561,7 +1578,8 @@ public sealed class WorldModel
                 // ranged kite band (btpLen<=62f); when idle, keep strict mid-ray IFF (bteLen<=22f, distToPlayer>6.5f)
                 // so static feet-targeted circles (r=12.5f) and distant idle effects are never misclassified!
                 var bossCastingNow = anyBossCasting || nearestBossCasting;
-                var freshBossRayWave = effectSpeed < 16f
+                var freshBossRayWave = !isRathbreakerBoss
+                    && effectSpeed < 16f
                     && effectAgeMs <= (bossCastingNow ? 1600 : 1200)
                     && !targetedAtPlayerFeet
                     && bteLen >= 2.5f
@@ -1570,7 +1588,8 @@ public sealed class WorldModel
                     && btpLen <= (bossCastingNow ? 62f : 46f)
                     && (bossCastingNow || distToPlayer > 6.5f)
                     && rayAlign >= 0.72f;
-                var incomingRayNodeClose = bossCastingNow
+                var incomingRayNodeClose = !isRathbreakerBoss
+                    && bossCastingNow
                     && effectSpeed < 16f
                     && effectAgeMs <= 1600
                     && !targetedAtPlayerFeet
@@ -1625,14 +1644,18 @@ public sealed class WorldModel
                     continue;
                 }
 
-                var circleRadius = Math.Clamp(8.0f * scale, 7.2f, 11.0f);
+                var circleRadius = isRathbreakerBoss
+                    ? Math.Clamp(5.2f * scale, 4.5f, 6.5f)
+                    : Math.Clamp(8.0f * scale, 7.2f, 11.0f);
                 // Live-verified on Lachlann (inc_20261227_014404 F81-F85): fresh (<=4.5s) static Boss cold eruptions
                 // detonate out to ~13 cells (-62 HP at d=13.0 after stopping dodge at d=10.8 > r=9.0).
-                if (targetedAtPlayerFeet || persistentDelayedAoE)
+                if (!isRathbreakerBoss && (targetedAtPlayerFeet || persistentDelayedAoE))
                     circleRadius = MathF.Max(circleRadius, 12.5f);
-                var threatWeight = (targetedAtPlayerFeet || persistentDelayedAoE)
-                    ? 4.4f
-                    : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f);
+                var threatWeight = isRathbreakerBoss
+                    ? 3.2f
+                    : ((targetedAtPlayerFeet || persistentDelayedAoE)
+                        ? 4.4f
+                        : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f));
 
                 if (freshBossRayWave || incomingRayNodeClose)
                 {
@@ -1891,8 +1914,9 @@ public sealed class WorldModel
             var isBossOrHeavyProjectile = ContainsAnyIgnoreCase(meta, BossOrHeavyProjectileKeywords);
             var isBaronGigaStab = meta.Contains("BaronGigaStab", StringComparison.OrdinalIgnoreCase);
             var isBaronIceBreath = meta.Contains("BaronBossIceBreath", StringComparison.OrdinalIgnoreCase);
-            baseRadius = isBaronGigaStab ? 7.0f : (isBaronIceBreath ? 7.5f : (isBossOrHeavyProjectile ? 4.5f : 3.2f));
-            threatWeight = isBaronGigaStab ? 4.2f : (isBaronIceBreath ? 4.6f : (isBossOrHeavyProjectile ? 3.5f : 1.5f));
+            var isHyenaSpear = meta.Contains("HyenaCentaurSpearBallistic", StringComparison.OrdinalIgnoreCase);
+            baseRadius = isBaronGigaStab ? 7.0f : (isBaronIceBreath ? 7.5f : (isHyenaSpear ? 2.2f : (isBossOrHeavyProjectile ? 4.5f : 3.2f)));
+            threatWeight = isBaronGigaStab ? 4.2f : (isBaronIceBreath ? 4.6f : (isHyenaSpear ? 1.2f : (isBossOrHeavyProjectile ? 3.5f : 1.5f)));
         }
         else if (isOther && meta.EndsWith("/SleepableServerBeamEffect", StringComparison.OrdinalIgnoreCase))
         {

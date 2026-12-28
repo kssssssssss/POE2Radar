@@ -1124,6 +1124,7 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
         var (canvasW, canvasH) = ReadUiCanvasSize(uiRoot);
         var quests = ReadWorldScreenQuests(ws);
         var (pins, activeActIdx) = ReadWorldScreenPins(ws);
+        var actTabs = ReadWorldScreenActTabs(ws);
 
         var snapshot = new WorldMapSnapshot(
             HasData: quests.Count > 0 || pins.Count > 0,
@@ -1132,13 +1133,53 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             CanvasWidth: canvasW,
             CanvasHeight: canvasH,
             Quests: quests,
-            Pins: pins);
+            Pins: pins,
+            ActTabs: actTabs);
 
         _cachedWorldScreen = ws;
         _cachedWorldMapQuestHash = _lastQuestFlagHash;
         _cachedWorldMapAt = nowUtc;
         _cachedWorldMap = snapshot;
         return snapshot;
+    }
+
+    private IReadOnlyList<WorldMapActTabSnapshot> ReadWorldScreenActTabs(nint worldScreen)
+    {
+        var header = GetUiChild(worldScreen, Poe2.WorldScreen.HeaderChildIdx);
+        var layout = IsValidMemoryPtr(header) ? GetUiChild(header, Poe2.WorldScreen.ActButtonsLayoutChildIdx) : 0;
+        if (!IsValidMemoryPtr(layout) || !string.Equals(GetCachedUiElementName(layout), "act_buttons_layout", StringComparison.OrdinalIgnoreCase))
+            layout = FindDescendantUiByName(worldScreen, "act_buttons_layout", maxDepth: 4);
+        if (!IsValidMemoryPtr(layout))
+            return Array.Empty<WorldMapActTabSnapshot>();
+
+        int count = Math.Min(GetUiChildCount(layout), 10);
+        if (count <= 0)
+            return Array.Empty<WorldMapActTabSnapshot>();
+
+        float baseX = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosX)
+            + (IsValidMemoryPtr(header) ? ReadSafeUiCoord(header + Poe2.UiElementTextAndRect.PosX) : 0f)
+            + ReadSafeUiCoord(layout + Poe2.UiElementTextAndRect.PosX);
+        float baseY = ReadSafeUiCoord(worldScreen + Poe2.UiElementTextAndRect.PosY)
+            + (IsValidMemoryPtr(header) ? ReadSafeUiCoord(header + Poe2.UiElementTextAndRect.PosY) : 0f)
+            + ReadSafeUiCoord(layout + Poe2.UiElementTextAndRect.PosY);
+
+        var result = new List<WorldMapActTabSnapshot>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var btn = GetUiChild(layout, i);
+            if (!IsValidMemoryPtr(btn) || !IsVisible(btn))
+                continue;
+            float w = ReadSafeUiCoord(btn + Poe2.UiElementTextAndRect.Width);
+            float h = ReadSafeUiCoord(btn + Poe2.UiElementTextAndRect.Height);
+            if (w <= 1f || h <= 1f)
+                continue;
+            float bx = baseX + ReadSafeUiCoord(btn + Poe2.UiElementTextAndRect.PosX);
+            float by = baseY + ReadSafeUiCoord(btn + Poe2.UiElementTextAndRect.PosY);
+            var labelEl = GetUiChild(btn, 0);
+            var label = IsValidMemoryPtr(labelEl) ? ReadStdWStringMemory(labelEl + Poe2.UiElementTextAndRect.TextStdWString).Trim() : "";
+            result.Add(new WorldMapActTabSnapshot(i, label, bx, by, w, h));
+        }
+        return result;
     }
 
     private IReadOnlyList<WorldMapQuestEntry> ReadWorldScreenQuests(nint worldScreen)

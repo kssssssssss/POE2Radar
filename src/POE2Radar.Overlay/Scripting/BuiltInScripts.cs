@@ -7,6 +7,7 @@ internal static class BuiltInScripts
     public static readonly (string Name, string Code)[] All =
     [
         ("00_act1_mission.js", Act1MissionCatalog.RenderDeclarativeScript()),
+        ("00_act2_mission.js", Act2MissionCatalog.RenderDeclarativeScript()),
         ("01_campaign_auto.js", CampaignAutoScript),
         ("02_combat_farm.js", CombatFarmScript),
         ("03_self_test.js", SelfTestScript),

@@ -36,6 +36,7 @@ internal static class ReactiveFrameworkTests
         TestCombatAutomationHttpApiAndLiveModeSync();
         TestPersistentMemoryAndExecutionReliability();
         TestChestsSuppliesAndWorldMapTeleport();
+        TestAct2LiveHardening();
     }
 
     private static void Assert(bool condition, string message)
@@ -2713,6 +2714,216 @@ internal static class ReactiveFrameworkTests
             visitedLandmarks: null);
         Assert(f2DownLmSecond is { Center: { X: 118f, Y: 188f } },
             $"FindReachableDescentLandmark must skip excluded first landmark (60,132) and return second same-floor landmark (118,188), got {f2DownLmSecond}");
+    }
+
+    private static void TestAct2LiveHardening()
+    {
+        // 1) Act2MissionCatalog single source renders valid declarative JS with live-verified G2_1 steps
+        var formalAct2Js = Act2MissionCatalog.RenderDeclarativeScript();
+        var act2Syntax = ScriptEngine.ValidateSyntax(formalAct2Js);
+        Assert(act2Syntax.Ok, $"Act2MissionCatalog.RenderDeclarativeScript must produce valid JS, got: {act2Syntax.Error}");
+        Assert(formalAct2Js.Contains("MarakethVastiriOutskirts", StringComparison.Ordinal)
+            && formalAct2Js.Contains("RathbreakerBoss", StringComparison.Ordinal)
+            && formalAct2Js.Contains("撕裂者", StringComparison.Ordinal)
+            && formalAct2Js.Contains("阿杜拉車隊", StringComparison.Ordinal)
+            && formalAct2Js.Contains("Raiders Cliffs", StringComparison.Ordinal),
+            "Formal Act 2 mission script must include live-verified G2_1 Zarka, Rathbreaker, Raiders Cliffs, and Ardura Caravan");
+
+        // 2) CampaignProgressReconciler supports G2_* adjacency, Traditional Chinese quest sync, and C_G2_* normalization
+        var a2Milestones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var a2Wm = new WorldMapSnapshot(
+            HasData: true,
+            IsWorldScreenOpen: true,
+            ActiveActIndex: 1,
+            CanvasWidth: 2560f,
+            CanvasHeight: 1600f,
+            Quests: [new WorldMapQuestEntry("獲得通行許可", "擊敗撕裂者", false)],
+            Pins:
+            [
+                new("G2_1", "瓦斯提里郊區", 2, false, true, true, true, 2105f, 1108f, 122f, 122f),
+                new("G2_town", "阿杜拉車隊", 2, true, true, false, true, 1952f, 1059f, 122f, 122f),
+            ],
+            ActTabs:
+            [
+                new(0, "第 1 章", 1310f, 87f, 104f, 37f),
+                new(1, "第 2 章", 1430f, 87f, 104f, 37f),
+            ]);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(
+            a2Wm,
+            "G2_1",
+            a2Milestones,
+            [new Poe2Live.QuestEntry("ui_quest_1", "擊敗撕裂者", "", 1, false)]);
+        Assert(a2Milestones.Contains("a2_outskirts_zarka") && !a2Milestones.Contains("a2_rathbreaker"),
+            "G2_1 active quest '擊敗撕裂者' must mark a2_outskirts_zarka done without prematurely marking a2_rathbreaker");
+        CampaignProgressReconciler.ReconcileCompletedMilestones(
+            a2Wm,
+            "G2_1",
+            a2Milestones,
+            [new Poe2Live.QuestEntry("ui_quest_1", "和札卡交談", "", 1, false)]);
+        Assert(a2Milestones.Contains("a2_rathbreaker") && !a2Milestones.Contains("a2_outskirts_zarka_turnin"),
+            "G2_1 active quest '和札卡交談' must mark a2_rathbreaker done while keeping a2_outskirts_zarka_turnin pending");
+        Assert(formalAct2Js.Contains("a2_outskirts_zarka_turnin", StringComparison.Ordinal),
+            "Formal Act 2 mission script must include Zarka turn-in step after defeating Rathbreaker");
+        Assert(CampaignProgressReconciler.ShortestHopDistance("G1_town", "G2_1") == 1
+            && CampaignProgressReconciler.ShortestHopDistance("C_G2_1", "G2_10_2") == 3
+            && CampaignProgressReconciler.ShortestHopDistance("G2_12", "G2_town") == 1,
+            "Act 2 adjacency must link G1_town<->G2_1 and normalize C_G2_* and G2_12 aliases across G2_town hub");
+        Assert(a2Wm.FindActTab(1)?.Label == "第 2 章",
+            "WorldMapSnapshot.FindActTab must locate Act 2 tab metadata");
+
+        // 3) BossStrategyRegistry matches live RathbreakerBoss metadata & keeps PrioritizeAdds=true for melee hyena swarms
+        var rbStrat = BossStrategyRegistry.Match("Metadata/Monsters/HyenaMonster/RathbreakerBoss@16", "G2_1");
+        Assert(rbStrat.Id == "a2_rathbreaker" && rbStrat.NameZh == "撕裂者" && rbStrat.PrioritizeAdds && rbStrat.PreferredMinRange >= 26f,
+            $"RathbreakerBoss must match a2_rathbreaker ('撕裂者') with PrioritizeAdds=true and minRange>=26, got {rbStrat.Id}/{rbStrat.NameZh}/adds={rbStrat.PrioritizeAdds}/min={rbStrat.PreferredMinRange}");
+
+        // 3b) Dynamic Metadata/Effects/Effect at d=4.9, age=162ms with no boss action must promote to hazard (V3 F186 regression)
+        var fxWorld = new WorldModel();
+        var vtFx = new TargetVelocityTracker();
+        var farRbBoss = MakeEntity(
+            id: 589, grid: new Vector2(140f, 100f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/HyenaMonster/RathbreakerBoss@16", hpCur: 7000, hpMax: 9280, rarity: Poe2Live.Rarity.Unique, isBoss: true);
+        var closeDynFx = MakeEntity(
+            id: 0xC0000101u, grid: new Vector2(104.7f, 100f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/Effects/Effect");
+        vtFx.Observe(1000, [(closeDynFx.Id, closeDynFx.Grid)]);
+        vtFx.Observe(1162, [(closeDynFx.Id, closeDynFx.Grid)]);
+        fxWorld.Update(new WorldFrameInput(true, new AreaIdentity("G2_1", 123), 1,
+            new Vector2(100f, 100f), new Poe2Live.Vitals(290, 290, 338, 338, 159, 159),
+            [farRbBoss, closeDynFx], Array.Empty<Poe2Live.Landmark>(), null, null, null, null));
+        var fxHaz = WorldModel.SynthesizeActionAndVelocityHazards(
+            fxWorld.FindGroundHazards(80f), [farRbBoss, closeDynFx], new Vector2(100f, 100f), vtFx, 0f);
+        Assert(fxHaz.Any(h => h.EntityId == closeDynFx.Id),
+            $"Close dynamic Metadata/Effects/Effect (d=4.7, age=162ms) must promote to evasion hazard instead of hz=clear, got count={fxHaz.Count}");
+
+        // 4) WorldModel keeps brand-new HyenaCentaurSpearBallistic (<=450ms, compact 2.2f radius) and drops settled motionless spears (>450ms)
+        var spearWorld = new WorldModel();
+        var vtSpear = new TargetVelocityTracker();
+        var freshSpearEnt = MakeEntity(
+            id: 901, grid: new Vector2(101.5f, 100f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/Projectiles/HyenaCentaurSpearBallistic");
+        var staleSpearEnt = MakeEntity(
+            id: 902, grid: new Vector2(100f, 101.5f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/Projectiles/HyenaCentaurSpearBallistic");
+        vtSpear.Observe(2500, [(902u, new Vector2(100f, 101.5f))]);
+        vtSpear.Observe(3200, [(902u, new Vector2(100f, 101.5f))]);
+        vtSpear.Observe(3000, [(901u, new Vector2(101.5f, 100f))]);
+        vtSpear.Observe(3200, [(901u, new Vector2(101.5f, 100f))]);
+        var rbBoss = MakeEntity(
+            id: 589, grid: new Vector2(115f, 100f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/HyenaMonster/RathbreakerBoss@16", hpCur: 7000, hpMax: 9280, rarity: Poe2Live.Rarity.Unique, isBoss: true);
+        spearWorld.Update(new WorldFrameInput(true, new AreaIdentity("G2_1", 123), 1,
+            new Vector2(100f, 100f), new Poe2Live.Vitals(278, 278, 334, 334, 159, 159),
+            [rbBoss, freshSpearEnt, staleSpearEnt], Array.Empty<Poe2Live.Landmark>(), null, null, null, null));
+        var spearHaz = spearWorld.FindGroundHazards(80f);
+        var filteredSpearHaz = WorldModel.SynthesizeActionAndVelocityHazards(
+            spearHaz, [rbBoss, freshSpearEnt, staleSpearEnt], new Vector2(100f, 100f), vtSpear, 0f);
+        var keptSpear = filteredSpearHaz.FirstOrDefault(h => h.EntityId == 901u);
+        Assert(keptSpear.EntityId == 901u && keptSpear.Radius <= 2.5f && !filteredSpearHaz.Any(h => h.EntityId == 902u),
+            $"WorldModel must keep brand-new HyenaCentaurSpearBallistic (#901, R<=2.5) and drop settled motionless spear (#902), got=[{string.Join(",", filteredSpearHaz.Select(h => $"{h.EntityId}:R={h.Radius:F1}"))}]");
+
+        // 5) MissionApi.FindNearbyQuestInteractable must never auto-click camp Stash
+        var campStash = MakeEntity(
+            id: 141, grid: new Vector2(105f, 100f), category: Poe2Live.EntityCategory.Other,
+            metadata: "Metadata/MiscellaneousObjects/Stash");
+        var campSnap = new ScriptGameSnapshot(
+            true, true, "G2_1", 16, 123, false, new Vector2(100f, 100f), default, "Hero", 19, null,
+            [campStash], Array.Empty<Poe2Live.Landmark>(), null, 0, static (_, _) => true, null, 0, 0, 1920, 1080);
+        Assert(MissionApi.FindNearbyQuestInteractable(campSnap, new HashSet<uint>(), maxDist: 48.0, includeCommonChests: true) is null,
+            "FindNearbyQuestInteractable must ignore camp Stash entities");
+
+        // 6) Cliff turret keepout: unwalkable high-ground javelin archers are carved out as cliff turrets,
+        //    walkable arena-floor minions stay targetable, and HazardEscape steers away from the cliff rim.
+        const int cw = 200, ch = 200;
+        var cWalk = new byte[cw * ch];
+        for (int y = 40; y <= 140; y++)
+            for (int x = 40; x <= 140; x++)
+                cWalk[y * cw + x] = 5;
+        var cliffTerrain = new Poe2Live.TerrainData(cWalk, cw, ch, 0);
+        var cliffArcher1 = MakeEntity(
+            id: 603, grid: new Vector2(160f, 110f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/HyenaMonster/HyenaCentaurSpearBossMinion_@16", hpCur: 316, hpMax: 316);
+        var cliffArcher2 = MakeEntity(
+            id: 604, grid: new Vector2(160f, 110f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/HyenaMonster/HyenaCentaurSpearBossMinion_@16", hpCur: 316, hpMax: 316);
+        var floorSpearMinion = MakeEntity(
+            id: 593, grid: new Vector2(95f, 95f), category: Poe2Live.EntityCategory.Monster,
+            metadata: "Metadata/Monsters/HyenaMonster/HyenaCentaurSpearBossMinion_@16", hpCur: 222, hpMax: 316);
+        var cliffSnap = new ScriptGameSnapshot(
+            true, true, "G2_1", 16, 123, false, new Vector2(130f, 110f), default, "Hero", 20, null,
+            [cliffArcher1, cliffArcher2, floorSpearMinion], Array.Empty<Poe2Live.Landmark>(), cliffTerrain, 0,
+            (gx, gy) => cliffTerrain.IsWalkable(gx, gy), null, 0, 0, 1920, 1080);
+        var cliffs = POE2Radar.Overlay.Combat.UnifiedCombatService.ExtractCliffTurretKeepoutZones(cliffSnap, 140f);
+        Assert(cliffs.Count == 1 && MathF.Abs(cliffs[0].X - 160f) < 0.5f,
+            $"ExtractCliffTurretKeepoutZones must dedup unwalkable cliff archers to 1 point and skip walkable floor minion, got count={cliffs.Count}");
+        Assert(!POE2Radar.Overlay.Combat.UnifiedCombatService.IsUnwalkableCliffMonster(cliffTerrain, floorSpearMinion)
+            && POE2Radar.Overlay.Combat.UnifiedCombatService.IsUnwalkableCliffMonster(cliffTerrain, cliffArcher1),
+            "Walkable floor spear minion must remain targetable while unwalkable cliff archer is treated as cliff turret");
+        var cliffMap = BossSafeArenaMap.Build(123, cliffTerrain, new Vector2(90f, 90f), cliffHazardPoints: cliffs, cliffExcludeRadius: 42f);
+        Assert(cliffMap is not null && cliffMap.SafeCenter.X < 118f,
+            $"BossSafeArenaMap must carve out cliff rim so SafeCenter stays in lower-mid bowl, got {(cliffMap?.SafeCenter.ToString() ?? "null")}");
+        var cliffTrig = new GroundHazard(
+            777, "Metadata/Effects/Effect", "BossEffect", new Vector2(130f, 110f),
+            Radius: 8f, ThreatWeight: 3.5f, DistanceFromPlayer: 0f,
+            Shape: HazardShapeKind.Circle, TimeToImpactMs: 160f);
+        var escPlan = TacticalPositioningEngine.PlanHazardEscape(
+            new Vector2(130f, 110f), cliffTerrain, [cliffTrig], cliffTrig, [new Vector2(105f, 110f)],
+            new CombatRangePolicy { PreferredMinRange = 26f, PreferredMaxRange = 44f, MinLandingMonsterClearance = 8f, ForbidRollIntoMonsters = true },
+            new CombatEvasionPolicy { Enabled = true, BaseHazardMargin = 3f, MaxHazardMargin = 5f, DodgeRollDistance = 8f },
+            canDodgeRoll: true, bossAnchorPos: new Vector2(105f, 110f), arenaOriginPos: new Vector2(90f, 90f),
+            cliffHazardPoints: cliffs);
+        Assert(escPlan.Kind != PositioningMoveKind.NoSafeEscape && escPlan.TargetGrid.X < 130f,
+            $"HazardEscape near east cliff (d=30 to archer @160) must steer away from cliff (x<130), got {escPlan.Kind} -> ({escPlan.TargetGrid.X:F1},{escPlan.TargetGrid.Y:F1})");
+
+        // 7) InputArbiter: HazardDodge waits behind an active Survival tap instead of dropping dodge with preempted_by_survival
+        var testClock = new VirtualClock(new DateTime(2026, 12, 28, 7, 0, 0, DateTimeKind.Utc));
+        var recInp = new TestRecordingInput();
+        using var arb = new InputArbiter(recInp, testClock, maxActionsPerSecond: 30);
+        using var survEntered = new ManualResetEventSlim(false);
+        using var survRelease = new ManualResetEventSlim(false);
+        var survJob = Task.Run(() => arb.Execute(InputPriority.Survival, inp =>
+        {
+            survEntered.Set();
+            survRelease.Wait(2000);
+            inp.Tap(0x31, 10, CancellationToken.None);
+        }));
+        Assert(survEntered.Wait(1000), "Survival job must enter gate");
+        var combatBlocked = arb.ExecuteDetailed(InputPriority.Combat, inp => inp.Tap(0x52, 10, CancellationToken.None));
+        Assert(!combatBlocked.Accepted && combatBlocked.Reason == "preempted_by_survival",
+            $"Combat must still be preempted by active Survival, got {combatBlocked.Accepted}/{combatBlocked.Reason}");
+        var dodgeJob = Task.Run(() => arb.ExecuteDetailed(InputPriority.HazardDodge, inp => inp.Tap(0x20, 10, CancellationToken.None)));
+        Thread.Sleep(25);
+        survRelease.Set();
+        Assert(survJob.Wait(2000) && dodgeJob.Wait(2000) && dodgeJob.Result.Accepted,
+            $"HazardDodge must wait for active Survival tap and execute instead of dropping, got {dodgeJob.Result.Accepted}/{dodgeJob.Result.Reason}");
+
+        // 8) Cross-act fallback sell town resolution: Act 2 with locked G2_town falls back to unlocked G1_town
+        var lockedG2Wm = new WorldMapSnapshot(
+            HasData: true, IsWorldScreenOpen: false, ActiveActIndex: 1, CanvasWidth: 2560f, CanvasHeight: 1600f,
+            Quests: Array.Empty<WorldMapQuestEntry>(),
+            Pins:
+            [
+                new("G1_town", "皆伐營地", 1, true, true, true, true, 100f, 100f, 122f, 122f),
+                new("G2_town", "阿杜拉車隊", 2, true, true, false, false, 1952f, 1059f, 122f, 122f),
+                new("G2_1", "瓦斯提里郊區", 2, false, true, true, true, 2105f, 1108f, 122f, 122f),
+            ],
+            ActTabs: a2Wm.ActTabs);
+        Assert(MissionApi.ResolveActTownAreaCode("G2_1") == "G2_town"
+            && MissionApi.ResolveActTownAreaCode("C_G2_5_1") == "C_G2_town"
+            && MissionApi.ResolveFallbackSellTown(lockedG2Wm, "G2_1") == "G1_town",
+            "ResolveActTownAreaCode/ResolveFallbackSellTown must resolve G2_1 -> G1_town when G2_town is locked");
+        var unlockedG1AndG2Wm = new WorldMapSnapshot(
+            HasData: true, IsWorldScreenOpen: false, ActiveActIndex: 1, CanvasWidth: 2560f, CanvasHeight: 1600f,
+            Quests: Array.Empty<WorldMapQuestEntry>(),
+            Pins:
+            [
+                new("G1_town", "皆伐營地", 1, true, true, true, true, 100f, 100f, 122f, 122f),
+                new("G2_town", "阿杜拉車隊", 2, true, true, true, true, 1952f, 1059f, 122f, 122f),
+                new("G2_1", "瓦斯提里郊區", 2, false, true, true, true, 2105f, 1108f, 122f, 122f),
+            ],
+            ActTabs: a2Wm.ActTabs);
+        Assert(MissionApi.ResolveFallbackSellTown(unlockedG1AndG2Wm, "G2_town") == "G1_town"
+            && MissionApi.ResolveFallbackSellTown(unlockedG1AndG2Wm, "G2_1") == "G2_town",
+            "ResolveFallbackSellTown must exclude current town and pick highest unlocked act town <= current act");
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);

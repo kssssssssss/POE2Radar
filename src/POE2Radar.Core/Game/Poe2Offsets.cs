@@ -308,6 +308,8 @@ public static class Poe2
     {
         public const int MapControlChildIdx       = 0;
         public const int MapPinsContainerChildIdx = 2;
+        public const int HeaderChildIdx           = 3;
+        public const int ActButtonsLayoutChildIdx = 2;
         public const int QuestPanelChildIdx       = 7;
         public const int QuestListChildIdx        = 1;
         public const int QuestSelectorChildIdx    = 2;

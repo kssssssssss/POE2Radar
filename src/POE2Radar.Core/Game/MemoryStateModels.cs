@@ -540,6 +540,14 @@ public sealed record WorldMapPinSnapshot(
     public float CenterY => AbsY + Height * 0.5f;
 }
 
+public sealed record WorldMapActTabSnapshot(
+    int ActIndex,
+    string Label,
+    float AbsX,
+    float AbsY,
+    float Width,
+    float Height);
+
 public sealed record WorldMapSnapshot(
     bool HasData,
     bool IsWorldScreenOpen,
@@ -547,7 +555,8 @@ public sealed record WorldMapSnapshot(
     float CanvasWidth,
     float CanvasHeight,
     IReadOnlyList<WorldMapQuestEntry> Quests,
-    IReadOnlyList<WorldMapPinSnapshot> Pins)
+    IReadOnlyList<WorldMapPinSnapshot> Pins,
+    IReadOnlyList<WorldMapActTabSnapshot>? ActTabs = null)
 {
     public static readonly WorldMapSnapshot Empty = new(
         HasData: false,
@@ -556,7 +565,19 @@ public sealed record WorldMapSnapshot(
         CanvasWidth: 2560f,
         CanvasHeight: 1600f,
         Quests: Array.Empty<WorldMapQuestEntry>(),
-        Pins: Array.Empty<WorldMapPinSnapshot>());
+        Pins: Array.Empty<WorldMapPinSnapshot>(),
+        ActTabs: Array.Empty<WorldMapActTabSnapshot>());
+
+    public WorldMapActTabSnapshot? FindActTab(int actIndex)
+    {
+        if (ActTabs is null) return null;
+        for (int i = 0; i < ActTabs.Count; i++)
+        {
+            if (ActTabs[i].ActIndex == actIndex)
+                return ActTabs[i];
+        }
+        return null;
+    }
 
     public int CompletedQuestCount
     {

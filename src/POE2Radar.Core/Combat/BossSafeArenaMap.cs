@@ -41,6 +41,7 @@ public sealed class BossSafeArenaMap
     public uint AreaHash { get; }
     public Vector2 BuildSeedGrid { get; }
     public int WildPackCountAtBuild { get; }
+    public int CliffHazardCountAtBuild { get; }
     public Vector2 SafeCenter { get; }
     public Vector2 BoundsMin { get; }
     public Vector2 BoundsMax { get; }
@@ -51,6 +52,7 @@ public sealed class BossSafeArenaMap
         uint areaHash,
         Vector2 buildSeedGrid,
         int wildPackCountAtBuild,
+        int cliffHazardCountAtBuild,
         int originX,
         int originY,
         int winW,
@@ -65,6 +67,7 @@ public sealed class BossSafeArenaMap
         AreaHash = areaHash;
         BuildSeedGrid = buildSeedGrid;
         WildPackCountAtBuild = wildPackCountAtBuild;
+        CliffHazardCountAtBuild = cliffHazardCountAtBuild;
         _originX = originX;
         _originY = originY;
         _winW = winW;
@@ -85,11 +88,36 @@ public sealed class BossSafeArenaMap
         int maxRadiusCells = 128,
         float wildAggroExcludeRadius = 52f,
         int anchorStride = 8,
-        IReadOnlyList<Vector2>? gateBlockers = null)
+        IReadOnlyList<Vector2>? gateBlockers = null,
+        IReadOnlyList<Vector2>? cliffHazardPoints = null,
+        float cliffExcludeRadius = 42f)
     {
         if (terrain is null || terrain.Width <= 0 || terrain.Height <= 0 || terrain.Walkable.Length < terrain.Width * terrain.Height)
             return null;
 
+        var built = BuildCore(areaHash, terrain, seedGrid, unpulledWildMobs, maxRadiusCells, wildAggroExcludeRadius,
+            anchorStride, gateBlockers, cliffHazardPoints, cliffExcludeRadius);
+        if (built is not null || cliffHazardPoints is not { Count: > 0 } || cliffExcludeRadius <= 0f)
+            return built;
+
+        // Boundary fallback: if the seed started right next to a cliff edge and carving left too few cells,
+        // keep the walkable room map alive so EvaluateContextSteering's cliff gradient steers the player away.
+        return BuildCore(areaHash, terrain, seedGrid, unpulledWildMobs, maxRadiusCells, wildAggroExcludeRadius,
+            anchorStride, gateBlockers, cliffHazardPoints, cliffExcludeRadius: 0f);
+    }
+
+    private static BossSafeArenaMap? BuildCore(
+        uint areaHash,
+        Poe2Live.TerrainData terrain,
+        Vector2 seedGrid,
+        IReadOnlyList<Vector2>? unpulledWildMobs,
+        int maxRadiusCells,
+        float wildAggroExcludeRadius,
+        int anchorStride,
+        IReadOnlyList<Vector2>? gateBlockers,
+        IReadOnlyList<Vector2>? cliffHazardPoints,
+        float cliffExcludeRadius)
+    {
         var sx = Math.Clamp((int)MathF.Round(seedGrid.X), 0, terrain.Width - 1);
         var sy = Math.Clamp((int)MathF.Round(seedGrid.Y), 0, terrain.Height - 1);
         if (!terrain.IsWalkable(sx, sy))
@@ -109,11 +137,13 @@ public sealed class BossSafeArenaMap
 
         var reachable = new byte[total]; // 0=blocked/unvisited, 1=reachable
         var wildExclSq = wildAggroExcludeRadius * wildAggroExcludeRadius;
+        var cliffExclSq = cliffExcludeRadius * cliffExcludeRadius;
         var hasWild = unpulledWildMobs is { Count: > 0 };
         var hasGates = gateBlockers is { Count: > 0 };
+        var hasCliffs = cliffExcludeRadius > 0f && cliffHazardPoints is { Count: > 0 };
         const float GateSealRadiusSq = 20f * 20f;
 
-        // Optional wild-pack & closed Boss-room gate exclusion mask (prevents flood-filling through locked arena doors!)
+        // Optional wild-pack, closed Boss-room gate, and unreachable high-cliff archer exclusion mask
         bool IsExcludedByMask(int gx, int gy)
         {
             if (hasGates)
@@ -124,6 +154,17 @@ public sealed class BossSafeArenaMap
                     var dx = gx - gates[i].X;
                     var dy = gy - gates[i].Y;
                     if (dx * dx + dy * dy <= GateSealRadiusSq)
+                        return true;
+                }
+            }
+            if (hasCliffs)
+            {
+                var cliffs = cliffHazardPoints!;
+                for (int i = 0; i < cliffs.Count; i++)
+                {
+                    var dx = gx - cliffs[i].X;
+                    var dy = gy - cliffs[i].Y;
+                    if (dx * dx + dy * dy <= cliffExclSq)
                         return true;
                 }
             }
@@ -346,6 +387,7 @@ public sealed class BossSafeArenaMap
             areaHash,
             seedGrid,
             unpulledWildMobs?.Count ?? 0,
+            cliffHazardPoints?.Count ?? 0,
             minX,
             minY,
             winW,
@@ -448,7 +490,7 @@ public sealed class BossSafeArenaMap
                         break;
                     }
                 }
-                else if (h.Shape == HazardShapeKind.Circle)
+                else if (h.Shape == HazardShapeKind.Circle && !IsProjectileHazard(h))
                 {
                     if (Vector2.DistanceSquared(p, h.Grid) <= 324f) // 18 cells
                         nearbyPools++;
@@ -634,7 +676,7 @@ public sealed class BossSafeArenaMap
                             break;
                         }
                     }
-                    else if (h.Shape == HazardShapeKind.Circle && Vector2.DistanceSquared(p, h.Grid) <= 324f)
+                    else if (h.Shape == HazardShapeKind.Circle && !IsProjectileHazard(h) && Vector2.DistanceSquared(p, h.Grid) <= 324f)
                     {
                         nearbyPools++;
                     }
@@ -697,6 +739,10 @@ public sealed class BossSafeArenaMap
         return null;
     }
 
+    private static bool IsProjectileHazard(in GroundHazard h) =>
+        !string.IsNullOrEmpty(h.Metadata)
+        && h.Metadata.Contains("/Projectiles/", StringComparison.OrdinalIgnoreCase);
+
     private static int CountPersistentPoolsNear(Vector2 pt, IReadOnlyList<GroundHazard> hazards, float radius)
     {
         var rSq = radius * radius;
@@ -704,7 +750,7 @@ public sealed class BossSafeArenaMap
         for (int i = 0; i < hazards.Count; i++)
         {
             var h = hazards[i];
-            if (h.Shape == HazardShapeKind.Circle && h.ThreatWeight <= 1.35f
+            if (h.Shape == HazardShapeKind.Circle && h.ThreatWeight <= 1.35f && !IsProjectileHazard(h)
                 && Vector2.DistanceSquared(pt, h.Grid) <= rSq)
                 count++;
         }

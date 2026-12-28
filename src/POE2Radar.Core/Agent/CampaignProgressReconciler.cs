@@ -32,12 +32,20 @@ public static class CampaignProgressReconciler
             ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
         ("瘋狂之狼|疯狂之狼|奧格姆的狂狼|奥格姆的狂狼|The Mad Wolf of Ogham",
             ["a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
+        ("獲得通行許可|获得通行许可|Earning Passage",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
     ];
 
     private static readonly (string UiQuestPattern, string[] Milestones)[] ActiveUiQuestMilestones =
     [
         ("返回皆伐營地並和黑衣幽魂交談|返回皆伐营地并与黑衣幽魂交谈|Return to Clearfell Encampment.*Hooded|Speak with The Hooded One",
             ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner", "a1_geonor"]),
+        ("找出鬣狗劫匪並消滅他們|找出鬣狗劫匪并消灭他们|擊敗撕裂者|击败撕裂者|Defeat Rathbreaker",
+            ["a2_outskirts_zarka"]),
+        ("和札卡交談|和札卡交谈|Speak with Zarka|Talk to Zarka|進入阿杜拉車隊|進入阿杜拉商隊|Enter the Ardura Caravan",
+            ["a2_outskirts_zarka", "a2_rathbreaker"]),
+        ("和阿杜拉的絲克瑪交談|向阿薩拉詢問關於巨獸的消息|和阿杜拉車隊一同前往報告中的腐化之地|探索莫頓挖石場",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
     ];
 
     private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =
@@ -50,6 +58,8 @@ public static class CampaignProgressReconciler
             ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
         ("尋找熔爐|寻找熔炉|Finding the Forge", "奧格姆村|奥格姆村|Ogham Village",
             ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
+        ("獲得通行許可|获得通行许可|Earning Passage", "擊敗撕裂者|击败撕裂者|Rathbreaker",
+            ["a2_outskirts_zarka"]),
     ];
 
     private static readonly (string AreaCode, string[] ImpliedMilestones)[] AreaProgressMilestones =
@@ -65,12 +75,29 @@ public static class CampaignProgressReconciler
         ("G1_13_2", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
         ("G1_14", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
         ("G1_15", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
+        ("G2_town", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("G2_10_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("G2_10_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("G2_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("G2_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("G2_4_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_4_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_4_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_5_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_5_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_6", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_7", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro"]),
+        ("G2_8", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_9_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_9_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
+        ("G2_12_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
+        ("G2_12_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
     ];
 
-    private static readonly Dictionary<string, string[]> Act1ZoneAdjacency = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, string[]> CampaignZoneAdjacency = new(StringComparer.OrdinalIgnoreCase)
     {
         ["G1_1"]    = ["G1_town"],
-        ["G1_town"] = ["G1_2"],
+        ["G1_town"] = ["G1_2", "G2_1"],
         ["G1_2"]    = ["G1_town", "G1_3", "G1_4"],
         ["G1_3"]    = ["G1_2"],
         ["G1_4"]    = ["G1_2", "G1_5", "G1_6"],
@@ -86,6 +113,28 @@ public static class CampaignProgressReconciler
         ["G1_13_2"] = ["G1_13_1", "G1_14"],
         ["G1_14"]   = ["G1_13_2", "G1_15"],
         ["G1_15"]   = ["G1_14"],
+
+        // Act 2（含阿杜拉車隊移动商队辐射邻接）
+        ["G2_1"]    = ["G1_town", "G2_town"],
+        ["G2_town"] = ["G2_1", "G2_10_1", "G2_2", "G2_3", "G2_4_1", "G2_5_1", "G2_6", "G2_8", "G2_12_1"],
+        ["G2_10_1"] = ["G2_town", "G2_10_2"],
+        ["G2_10_2"] = ["G2_10_1"],
+        ["G2_2"]    = ["G2_town", "G2_3"],
+        ["G2_3"]    = ["G2_town", "G2_2"],
+        ["G2_4_1"]  = ["G2_town", "G2_4_2"],
+        ["G2_4_2"]  = ["G2_4_1", "G2_4_3"],
+        ["G2_4_3"]  = ["G2_4_2"],
+        ["G2_5_1"]  = ["G2_town", "G2_5_2"],
+        ["G2_5_2"]  = ["G2_5_1"],
+        ["G2_6"]    = ["G2_town", "G2_7"],
+        ["G2_7"]    = ["G2_6"],
+        ["G2_8"]    = ["G2_town", "G2_9_1"],
+        ["G2_9_1"]  = ["G2_8", "G2_9_2"],
+        ["G2_9_2"]  = ["G2_9_1"],
+        ["G2_11"]   = ["G2_town", "G2_8", "G2_12_1"],
+        ["G2_12_1"] = ["G2_town", "G2_12_2"],
+        ["G2_12_2"] = ["G2_12_1"],
+        ["G2_13"]   = ["G2_town"],
     };
 
     public static IReadOnlyList<string> ReconcileCompletedMilestones(
@@ -158,8 +207,11 @@ public static class CampaignProgressReconciler
         if (!string.IsNullOrWhiteSpace(currentAreaCode))
         {
             MarkImpliedByArea(currentAreaCode, Mark);
-            if (currentAreaCode.StartsWith("G2_", StringComparison.OrdinalIgnoreCase))
+            var normArea = NormalizeAreaCode(currentAreaCode);
+            if (normArea.StartsWith("G2_", StringComparison.OrdinalIgnoreCase))
                 Mark(["a1_executioner", "a1_geonor", "a1_geonor_turnin", "a1_travel_act2"]);
+            if (normArea.StartsWith("G3_", StringComparison.OrdinalIgnoreCase))
+                Mark(["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul", "a2_jamanra", "a2_travel_act3"]);
         }
 
         return added;
@@ -173,7 +225,7 @@ public static class CampaignProgressReconciler
             return -1;
         if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
             return 0;
-        if (!Act1ZoneAdjacency.ContainsKey(from) || !Act1ZoneAdjacency.ContainsKey(to))
+        if (!CampaignZoneAdjacency.ContainsKey(from) || !CampaignZoneAdjacency.ContainsKey(to))
             return -1;
 
         var queue = new Queue<(string Code, int Dist)>();
@@ -182,7 +234,7 @@ public static class CampaignProgressReconciler
         while (queue.Count > 0)
         {
             var (cur, dist) = queue.Dequeue();
-            if (!Act1ZoneAdjacency.TryGetValue(cur, out var neighbors))
+            if (!CampaignZoneAdjacency.TryGetValue(cur, out var neighbors))
                 continue;
             for (int i = 0; i < neighbors.Length; i++)
             {
@@ -307,8 +359,23 @@ public static class CampaignProgressReconciler
         if (string.IsNullOrWhiteSpace(areaCode))
             return "";
         var trimmed = areaCode.Trim();
+        if (trimmed.StartsWith("C_", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..];
         if (string.Equals(trimmed, "G1_13", StringComparison.OrdinalIgnoreCase))
             return "G1_13_1";
+        if (string.Equals(trimmed, "G2_3a", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "G2_3s", StringComparison.OrdinalIgnoreCase))
+            return "G2_3";
+        if (string.Equals(trimmed, "G2_4", StringComparison.OrdinalIgnoreCase))
+            return "G2_4_1";
+        if (string.Equals(trimmed, "G2_5", StringComparison.OrdinalIgnoreCase))
+            return "G2_5_1";
+        if (string.Equals(trimmed, "G2_9", StringComparison.OrdinalIgnoreCase))
+            return "G2_9_1";
+        if (string.Equals(trimmed, "G2_10", StringComparison.OrdinalIgnoreCase))
+            return "G2_10_1";
+        if (string.Equals(trimmed, "G2_12", StringComparison.OrdinalIgnoreCase))
+            return "G2_12_1";
         return trimmed;
     }
 

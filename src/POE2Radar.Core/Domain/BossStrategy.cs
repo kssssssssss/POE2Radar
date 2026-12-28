@@ -158,12 +158,12 @@ public static class BossStrategyRegistry
             GearTipZh: "强烈建议 Lv 15-17、冰霜抗性 55-75%（蓝玉戒指+蓝玉护符+解冻护符）、最大生命 350+（先杀庄园 Candlemass 拿+20永久生命）、高阶生命药剂与火/混沌核心输出。"),
 
         // ── Act 2 ──
-        new("a2_rathbreaker", "Rathbreaker", "断誓者", 2,
-            ["Rathbreaker", "斷誓者", "断誓者"],
-            PreferredMinRange: 18f, PreferredMaxRange: 40f, KiteHpPct: 50f, HazardMarginBonus: 5.5f,
-            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 1400, PrimaryElement: "Physical",
-            TacticalNoteZh: "避开悬崖长矛齐射范围，优先清野兽群，绕圈打 Boss。",
-            GearTipZh: "确保武器 DPS 达标并携带瞬回/高回生命药剂。"),
+        new("a2_rathbreaker", "Rathbreaker", "撕裂者", 2,
+            ["Rathbreaker", "RathbreakerBoss", "撕裂者", "斷誓者", "断誓者"],
+            PreferredMinRange: 30f, PreferredMaxRange: 48f, KiteHpPct: 80f, HazardMarginBonus: 5.0f,
+            OrbitStrafe: true, PrioritizeAdds: true, OrbitIntervalMs: 850, PrimaryElement: "Physical",
+            TacticalNoteZh: "纯物理重劈/跳砸+流血+鬣狗群：严禁靠近上方/东侧不可通行高台标枪手区（齐射秒杀），保持30-48格远离跳砸与流血并在场地中下部绕圈防脱战；优先让纵火者+烈焰之墙清掉地面小鬣狗。",
+            GearTipZh: "确保武器 DPS 达标、堆高生命/护盾与护甲，并携带高回生命药剂。"),
 
         new("a2_rudja", "Rudja, the Dread Engineer", "恐惧工程师·鲁贾", 2,
             ["Rudja", "魯賈", "鲁贾"],

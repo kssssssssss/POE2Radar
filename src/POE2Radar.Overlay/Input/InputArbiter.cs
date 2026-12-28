@@ -129,7 +129,8 @@ public sealed class InputArbiter : IScriptInput, IDisposable
             }
         }
 
-        if (IsSurvivalActive)
+        // Allow HazardDodge to wait briefly on _gate behind a ~35ms Survival flask tap instead of dropping lethal dodges.
+        if (priority < InputPriority.HazardDodge && IsSurvivalActive)
         {
             Interlocked.Increment(ref _rejectedByPriority);
             return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByPriority, "preempted_by_survival", decisionActionId);
@@ -144,7 +145,7 @@ public sealed class InputArbiter : IScriptInput, IDisposable
         _gate.Wait(ct);
         try
         {
-            if (IsSurvivalActive)
+            if (priority < InputPriority.HazardDodge && IsSurvivalActive)
             {
                 Interlocked.Increment(ref _rejectedByPriority);
                 return new ActionDispatchResult(false, ActionDispatchOutcome.RejectedByPriority, "preempted_by_survival", decisionActionId);
