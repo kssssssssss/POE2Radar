@@ -406,6 +406,14 @@ public sealed class NavigatorService
                 }
 
                 var (sx, sy) = ComputeSafeScreenPoint(snap, destVec.X, destVec.Y);
+                var isTownArea = !string.IsNullOrEmpty(snap.AreaCode)
+                    && snap.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase);
+                if (isTownArea)
+                {
+                    DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
+                    return new NavStepResult(
+                        NavStepStatus.StuckRecovering, dist, destIx, destIy, sx, sy, "stuck_tier3_town_walk");
+                }
                 var liveMouse = arbiter.Capabilities.OccupiesPhysicalMouse;
                 var hybrid = arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
                 arbiter.Execute(priority, inp =>

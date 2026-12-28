@@ -1920,6 +1920,9 @@ public sealed class NavApi
             }
         }
 
+        var isTownArea = !string.IsNullOrEmpty(s.AreaCode)
+            && s.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase);
+
         if (foundOpen)
         {
             var onNarrowChoke = false;
@@ -1947,7 +1950,7 @@ public sealed class NavApi
             if (_ctx.EnsureInputReady($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})", needsMouse: true))
             {
                 _ctx.EffectiveInput.MouseMove(sx, sy);
-                if (attempt >= 2 && !onNarrowChoke)
+                if (attempt >= 2 && !onNarrowChoke && !isTownArea)
                 {
                     _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken); // Space roll toward open floor
                     _ctx.Sleep(120);
@@ -1962,13 +1965,17 @@ public sealed class NavApi
         else
         {
             // Never dodge-roll blindly toward the wall! Point opposite to blocked direction first.
+            // In town areas, walk only (never trigger Space dodge-roll in towns/caravans).
             var oppositeX = s.PlayerGrid.X - (destX - s.PlayerGrid.X);
             var oppositeY = s.PlayerGrid.Y - (destY - s.PlayerGrid.Y);
             var (sx, sy) = ComputeSafeMoveScreenPoint(s, oppositeX, oppositeY);
             if (_ctx.EnsureInputReady($"cornerUnstuckFallback -> ({oppositeX:F0},{oppositeY:F0})", needsMouse: true))
             {
                 _ctx.EffectiveInput.MouseMove(sx, sy);
-                _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken);
+                if (isTownArea)
+                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 240, _ctx.CancellationToken);
+                else
+                    _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken);
             }
         }
     }
