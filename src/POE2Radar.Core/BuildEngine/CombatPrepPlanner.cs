@@ -761,6 +761,7 @@ public static class CombatPrepPlanner
             else if (bg.Parsed.GemKind == Poe2GemKind.UncutSpirit)
             {
                 GemSpec? pick = null;
+                var isSpiritUpgrade = false;
                 foreach (var spiritId in stage.SpiritOrderDefault)
                 {
                     var spec = profile.FindGem(spiritId);
@@ -779,14 +780,35 @@ public static class CombatPrepPlanner
                     break;
                 }
 
+                if (pick is null && skillsPanel is { Rows.Count: > 0 } && bg.Parsed.GemLevel > 1)
+                {
+                    foreach (var spiritId in stage.SpiritOrderDefault)
+                    {
+                        var spec = profile.FindGem(spiritId);
+                        if (spec is null || spec.Kind != GemKind.Spirit) continue;
+                        if (spec.Tags.Any(t => t.Equals("ItemGranted", StringComparison.OrdinalIgnoreCase))) continue;
+                        if (spec.Tags.Any(t => t.Equals("Skeleton", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("Spectre", StringComparison.OrdinalIgnoreCase))) continue;
+                        var mRow = skillsPanel.Rows.FirstOrDefault(r => !r.IsItemGranted && SkillAliasCatalog.NameMatchesSpec(r.Title, spec, spec.Id));
+                        if (mRow is not null && mRow.GemLevel < bg.Parsed.GemLevel && plannedSkillIds.Add($"upg:{spec.Id}"))
+                        {
+                            pick = spec;
+                            isSpiritUpgrade = true;
+                            break;
+                        }
+                    }
+                }
+
                 if (pick is not null)
                 {
-                    plannedSkillIds.Add(pick.Id);
+                    if (!isSpiritUpgrade) plannedSkillIds.Add(pick.Id);
                     plan.Add(new PlannedGemCut(
                         bg.BagIndex, pick.Id, pick.Name, pick.NameZh,
                         SkillAliasCatalog.CollectAliases(pick, pick.Id),
-                        "Spirit", IsUpgrade: false,
-                        $"铭刻阶段核心精魂宝石 {pick.NameZh} ({pick.Name})"));
+                        "Spirit", IsUpgrade: isSpiritUpgrade,
+                        isSpiritUpgrade
+                            ? $"使用高等级精魂宝石升级 {pick.NameZh} ({pick.Name} -> Lv{bg.Parsed.GemLevel})"
+                            : $"铭刻阶段核心精魂宝石 {pick.NameZh} ({pick.Name})"));
                 }
             }
             else if (bg.Parsed.GemKind == Poe2GemKind.UncutSupport)
