@@ -27,6 +27,7 @@ public sealed class LootApi
     private uint _blacklistAreaHash;
     private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _spotClickCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Fails, DateTime LastUtc)> _nameFailedInArea = new(StringComparer.OrdinalIgnoreCase);
     private int _totalPickedCount;
     private int _consecutiveFullBagRejects;
     private bool _inventoryFullLatched;
@@ -176,12 +177,15 @@ public sealed class LootApi
             // When backpack is already latched full, still allow Gold & QuestItems, but suppress bulky items
             // so the bot never spams ground equipment clicks instead of TPing to town to sell.
             var fullNow = !ignoreFullBag && isInventoryFull();
+            var lowSpace = !ignoreFullBag && s.PersistentInventory is { HasData: true } lpInv && lpInv.OccupiedBagCells >= 48;
             var filter = fullNow
                 ? baseFilter with { Currency = false, Gems = false, Equipment = false, Flasks = false }
                 : baseFilter;
 
             var candidates = CollectLootCandidates(maxDist, filter, onlyPickupable: true);
-            var target = candidates.FirstOrDefault(c => !IsBlacklisted(c));
+            var target = candidates.FirstOrDefault(c =>
+                !IsBlacklisted(c)
+                && !(lowSpace && c.Classified.Kind is LootKind.Equipment or LootKind.Other && c.Classified.Priority < 80));
             if (target is null)
                 break;
 
@@ -193,6 +197,8 @@ public sealed class LootApi
                 _ctx.Log($"[LOOT] 拾取 [{target.Classified.CategoryZh}] {target.DisplayName} (prio={target.Classified.Priority})");
                 var posBeforeClick = s.PlayerGrid;
                 var beforeNearWorldItems = CountNearbyWorldItems(s, posBeforeClick, 24f);
+                var beforeMemCount = s.PersistentInventory is { HasData: true } bpi ? bpi.BackpackItems.Count : -1;
+                var beforeOccCells = s.PersistentInventory is { HasData: true } bpo ? bpo.OccupiedBagCells : -1;
                 var spotClickKey = BuildSpotClickKey(posBeforeClick, target.DisplayName);
                 var spotClicks = _spotClickCounts.TryGetValue(spotClickKey, out var sc0) ? sc0 + 1 : 1;
                 _spotClickCounts[spotClickKey] = spotClicks;
@@ -236,12 +242,19 @@ public sealed class LootApi
                 }
                 var afterSnap = _ctx.Snap();
                 var afterNearWorldItems = CountNearbyWorldItems(afterSnap, posBeforeClick, 24f);
+                var isNonStackableLoot = target.Classified.Kind is LootKind.Equipment or LootKind.Flask or LootKind.SkillGem or LootKind.Other;
+                var memVerifiedUnpicked = isNonStackableLoot
+                    && !stillThere
+                    && beforeMemCount >= 0
+                    && afterSnap.PersistentInventory is { HasData: true } api
+                    && api.BackpackItems.Count <= beforeMemCount
+                    && api.OccupiedBagCells <= beforeOccCells;
                 var dropSwapChurn = target.Classified.Kind != LootKind.Gold
                     && !stillThere
                     && totalMoved < 8.0f
                     && ((beforeNearWorldItems > 0 && afterNearWorldItems >= beforeNearWorldItems && spotClicks >= 2)
                         || spotClicks >= 4);
-                if (stillThere || dropSwapChurn)
+                if (stillThere || dropSwapChurn || memVerifiedUnpicked)
                 {
                     RecordFailedAttempt(target);
                     if (dropSwapChurn)
@@ -375,6 +388,7 @@ public sealed class LootApi
     {
         _failedAttempts.Clear();
         _spotClickCounts.Clear();
+        _nameFailedInArea.Clear();
     }
 
     public void resetInventoryFullLatch()
@@ -389,6 +403,15 @@ public sealed class LootApi
             return true;
         if (!string.IsNullOrEmpty(c.StableKey) && _failedAttempts.TryGetValue(c.StableKey, out var f2) && f2 >= 2)
             return true;
+        if (c.Classified.Kind is not (LootKind.Gold or LootKind.QuestItem)
+            && !string.IsNullOrWhiteSpace(c.DisplayName)
+            && _nameFailedInArea.TryGetValue(c.DisplayName.Trim(), out var nf))
+        {
+            if (nf.Fails >= 3 && (_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds <= 45.0)
+                return true;
+            if ((_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds > 45.0)
+                _nameFailedInArea.Remove(c.DisplayName.Trim());
+        }
         return false;
     }
 
@@ -397,6 +420,13 @@ public sealed class LootApi
         _failedAttempts[c.Key] = _failedAttempts.TryGetValue(c.Key, out var f1) ? f1 + 1 : 1;
         if (!string.IsNullOrEmpty(c.StableKey) && !string.Equals(c.StableKey, c.Key, StringComparison.OrdinalIgnoreCase))
             _failedAttempts[c.StableKey] = _failedAttempts.TryGetValue(c.StableKey, out var f2) ? f2 + 1 : 1;
+        if (c.Classified.Kind is not (LootKind.Gold or LootKind.QuestItem) && !string.IsNullOrWhiteSpace(c.DisplayName))
+        {
+            var key = c.DisplayName.Trim();
+            var prev = _nameFailedInArea.TryGetValue(key, out var p)
+                && (_ctx.Clock.UtcNow - p.LastUtc).TotalSeconds <= 45.0 ? p.Fails : 0;
+            _nameFailedInArea[key] = (prev + 1, _ctx.Clock.UtcNow);
+        }
     }
 
     private void ResetBlacklistOnAreaChange(uint areaHash)
@@ -406,6 +436,7 @@ public sealed class LootApi
             _blacklistAreaHash = areaHash;
             _failedAttempts.Clear();
             _spotClickCounts.Clear();
+            _nameFailedInArea.Clear();
             _consecutiveFullBagRejects = 0;
         }
     }
