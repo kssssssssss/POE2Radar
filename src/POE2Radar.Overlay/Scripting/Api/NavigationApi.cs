@@ -113,6 +113,17 @@ public sealed class NavApi
 
     public object stepToward(double destX, double destY, IDictionary<string, object?>? opts = null)
     {
+        var hold = false;
+        return StepTowardCore(destX, destY, opts, holdDragMode: false, ref hold);
+    }
+
+    private object StepTowardCore(
+        double destX,
+        double destY,
+        IDictionary<string, object?>? opts,
+        bool holdDragMode,
+        ref bool holdingLmb)
+    {
         var s = _ctx.Snap();
         var moveKey = ScriptHostContext.OptString(opts, "moveKey", "LMB");
         var stepGrid = ScriptHostContext.OptDouble(opts, "stepGrid", 22);
@@ -177,20 +188,57 @@ public sealed class NavApi
         if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
             holdMs = Math.Max(holdMs, 300);
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(s, nextX, nextY);
+        var needPreRelease = holdingLmb && (
+            !s.IsFocused
+            || s.ModalOverlay is { IsOpen: true }
+            || (_ctx.IsLiveNativeInput && _ctx.EffectiveInput.Capabilities.OccupiesPhysicalMouse
+                && SendInputNative.IsUserMouseYielding(_ctx.Clock.UtcNow)));
+        if (needPreRelease)
+        {
+            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            holdingLmb = false;
+        }
         if (_ctx.EnsureInputReady($"stepToward ({nextX:F0},{nextY:F0}) -> screen({clickSx},{clickSy}) key={moveKey}", needsMouse: true))
         {
             if (SendInputNative.TryParseKey(moveKey, out var vk, out var mb))
             {
                 if (mb is { } btn)
                 {
-                    _ctx.EffectiveInput.MouseClick(clickSx, clickSy, btn, holdMs, _ctx.CancellationToken);
+                    if (holdDragMode && btn == MouseButton.Left && !_ctx.DryRun)
+                    {
+                        _ctx.EffectiveInput.MouseMove(clickSx, clickSy);
+                        if (!holdingLmb)
+                        {
+                            _ctx.EffectiveInput.MouseDown(MouseButton.Left);
+                            holdingLmb = true;
+                        }
+                    }
+                    else
+                    {
+                        if (holdingLmb)
+                        {
+                            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+                            holdingLmb = false;
+                        }
+                        _ctx.EffectiveInput.MouseClick(clickSx, clickSy, btn, holdMs, _ctx.CancellationToken);
+                    }
                 }
                 else
                 {
+                    if (holdingLmb)
+                    {
+                        _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+                        holdingLmb = false;
+                    }
                     _ctx.EffectiveInput.MouseMove(clickSx, clickSy);
                     _ctx.EffectiveInput.Tap(vk, holdMs, _ctx.CancellationToken);
                 }
             }
+        }
+        else if (holdingLmb)
+        {
+            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            holdingLmb = false;
         }
         return new { moved = true, arrived = false, unreachable = false, dist = Math.Round(dist, 1), nextX, nextY, screenX = clickSx, screenY = clickSy };
     }
@@ -259,6 +307,18 @@ public sealed class NavApi
         var netAnchorRemArc = ComputeRemainingArcLength(startSnap.PlayerGrid);
         var bestRemArc = netAnchorRemArc;
 
+        var moveKeyOpt = ScriptHostContext.OptString(opts, "moveKey", "LMB");
+        var useHoldDrag = !_ctx.DryRun && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
+        var holdingLmb = false;
+        void ReleaseHeldLmb()
+        {
+            if (!holdingLmb) return;
+            _ctx.EffectiveInput.MouseUp(MouseButton.Left);
+            holdingLmb = false;
+        }
+
+        try
+        {
         while (_ctx.Clock.UtcNow <= deadline)
         {
             _ctx.CancellationToken.ThrowIfCancellationRequested();
@@ -284,6 +344,7 @@ public sealed class NavApi
 
             if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscAt).TotalMilliseconds >= 600.0)
             {
+                ReleaseHeldLmb();
                 lastDialogEscAt = _ctx.Clock.UtcNow;
                 _ctx.Log("[NAV] 移动途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
                 _input.tap("ESCAPE", 45);
@@ -293,6 +354,7 @@ public sealed class NavApi
 
             if (dodgeHazards && _world.inHazard())
             {
+                ReleaseHeldLmb();
                 _dodgeHazard();
                 _ctx.Sleep(120);
                 continue;
@@ -333,6 +395,7 @@ public sealed class NavApi
             {
                 if (HasEngageableMonsterNearby(s, combatRadius))
                 {
+                    ReleaseHeldLmb();
                     var encOpts = opts is not null
                         ? new Dictionary<string, object?>(opts, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -369,6 +432,7 @@ public sealed class NavApi
             if (onEnRouteTick is not null && (_ctx.Clock.UtcNow - lastEnRouteTickAt).TotalMilliseconds >= 900.0)
             {
                 lastEnRouteTickAt = _ctx.Clock.UtcNow;
+                if (holdingLmb) ReleaseHeldLmb();
                 if (onEnRouteTick())
                 {
                     _ctx.Runtime.RequestTerrainRefresh();
@@ -447,6 +511,7 @@ public sealed class NavApi
                     // the sole forward path during a transient PoE2 server rubberband/desync.
                     if (circleRecoveries >= 2 && !onChoke)
                     {
+                        ReleaseHeldLmb();
                         MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
                         PerformCornerUnstuck(s, destX, destY, circleRecoveries);
                     }
@@ -489,6 +554,7 @@ public sealed class NavApi
                 }
 
                 _ctx.Log($"[NAV] 检测到墙角卡位 (#{stuckRecoveries})，标记动态障碍并沿开阔梯度脱困");
+                ReleaseHeldLmb();
                 MarkDynamicObstacleAhead(s, destX, destY);
                 PerformCornerUnstuck(s, destX, destY, stuckRecoveries);
                 InvalidateCache();
@@ -497,9 +563,10 @@ public sealed class NavApi
                 continue;
             }
 
-            var stepRes = stepToward(destX, destY, opts);
+            var stepRes = StepTowardCore(destX, destY, opts, useHoldDrag, ref holdingLmb);
             if (stepRes is not null && stepRes.GetType().GetProperty("unreachable")?.GetValue(stepRes) is true)
             {
+                ReleaseHeldLmb();
                 if (_ctx.DryRun)
                     return new { arrived = false, reason = "unreachable", dist = Math.Round(dist, 1), steps };
 
@@ -531,7 +598,12 @@ public sealed class NavApi
             if (_ctx.DryRun && steps >= 3)
                 return new { arrived = false, reason = "dry_run_preview", dist = Math.Round(dist, 1), steps };
 
-            _ctx.Sleep(stepDelayMs);
+            _ctx.Sleep(holdingLmb ? Math.Min(stepDelayMs, 95) : stepDelayMs);
+        }
+        }
+        finally
+        {
+            ReleaseHeldLmb();
         }
 
         return new { arrived = false, reason = "timeout", dist = _player.distanceTo(destX, destY), steps };

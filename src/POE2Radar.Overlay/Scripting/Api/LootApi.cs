@@ -407,9 +407,9 @@ public sealed class LootApi
             && !string.IsNullOrWhiteSpace(c.DisplayName)
             && _nameFailedInArea.TryGetValue(c.DisplayName.Trim(), out var nf))
         {
-            if (nf.Fails >= 3 && (_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds <= 45.0)
+            if (nf.Fails >= 3 && (_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds <= 180.0)
                 return true;
-            if ((_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds > 45.0)
+            if ((_ctx.Clock.UtcNow - nf.LastUtc).TotalSeconds > 180.0)
                 _nameFailedInArea.Remove(c.DisplayName.Trim());
         }
         return false;
@@ -424,7 +424,7 @@ public sealed class LootApi
         {
             var key = c.DisplayName.Trim();
             var prev = _nameFailedInArea.TryGetValue(key, out var p)
-                && (_ctx.Clock.UtcNow - p.LastUtc).TotalSeconds <= 45.0 ? p.Fails : 0;
+                && (_ctx.Clock.UtcNow - p.LastUtc).TotalSeconds <= 180.0 ? p.Fails : 0;
             _nameFailedInArea[key] = (prev + 1, _ctx.Clock.UtcNow);
         }
     }
