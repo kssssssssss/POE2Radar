@@ -309,6 +309,7 @@ public static class CampaignProgressReconciler
         if (currentHops <= 0)
             return WaypointTeleportPlan.None;
 
+        bool currentIsTown = currentNorm.Contains("town", StringComparison.OrdinalIgnoreCase);
         WorldMapPinSnapshot? bestPin = null;
         int bestHops = currentHops;
         for (int i = 0; i < worldMap.Pins.Count; i++)
@@ -319,7 +320,12 @@ public static class CampaignProgressReconciler
             if (string.Equals(pin.AreaCode, currentNorm, StringComparison.OrdinalIgnoreCase))
                 continue;
             int hops = ShortestHopDistance(pin.AreaCode, targetZone);
-            if (hops >= 0 && hops < bestHops)
+            if (hops < 0)
+                continue;
+            bool strictlyCloser = hops < bestHops;
+            bool preferFieldOverCurrentTown = currentIsTown && bestPin is null && !pin.IsTown && hops == currentHops;
+            bool preferFieldTieBreak = hops == bestHops && bestPin is { IsTown: true } && !pin.IsTown;
+            if (strictlyCloser || preferFieldOverCurrentTown || preferFieldTieBreak)
             {
                 bestHops = hops;
                 bestPin = pin;
