@@ -187,16 +187,22 @@ public sealed class NavApi
 
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
         var isCaravanTown = IsCaravanTown(s.AreaCode);
+        var onNarrowChoke = !isCaravanTown
+            && s.Terrain is { } ht
+            && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.62f);
         if (isCaravanTown)
         {
             // G2_town (Ardura Caravan) gangplanks pause/snap PlayerGrid on rapid cursor re-targeting;
             // steady fixed-cursor LMB holds (no 95ms MouseMove jitter) cross seams cleanly.
             holdMs = dist > 30f ? Math.Max(holdMs, 850) : Math.Max(holdMs, 420);
         }
-        else if (s.Terrain is { } ht && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.55f))
+        else if (onNarrowChoke)
         {
-            holdMs = Math.Max(holdMs, 300);
+            // Narrow hairpin bridges (e.g. G2_10_1 catwalks) stall under 95ms hold-drag cursor jitter;
+            // discrete >=320ms LMB holds match diag_bridge.js (cleared 135 cells in 2.1s).
+            holdMs = Math.Max(holdMs, 320);
         }
+        var effectiveHoldDrag = holdDragMode && !onNarrowChoke;
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(
             s, nextX, nextY,
             holdingMoveDrag: holdingLmb,
@@ -218,7 +224,7 @@ public sealed class NavApi
             {
                 if (mb is { } btn)
                 {
-                    if (holdDragMode && btn == MouseButton.Left && !_ctx.DryRun)
+                    if (effectiveHoldDrag && btn == MouseButton.Left && !_ctx.DryRun)
                     {
                         _ctx.EffectiveInput.MouseMove(clickSx, clickSy);
                         if (!holdingLmb)
