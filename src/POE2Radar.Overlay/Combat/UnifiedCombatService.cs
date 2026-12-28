@@ -3823,9 +3823,9 @@ public sealed class UnifiedCombatService
                     if (session.ZeroDamageAttacks >= minZeroHits
                         && (now - session.ZeroDamageFirstUtc).TotalSeconds >= minZeroSec)
                     {
-                        session.BlacklistTarget(primary.Id, now.AddSeconds(30));
-                        world.Blacklist(primary.Id, TimeSpan.FromSeconds(30), "zero_damage_unawakened_or_obstructed");
-                        log?.Invoke($"[COMBAT][BLACKLIST] 非首领目标 {primaryName} (#{primary.Id}, HP={primary.HpCur}/{primary.HpMax}, d={primaryDist:F1}) 连续 {session.ZeroDamageAttacks} 次攻击 0 掉血（未唤醒/隔墙/潜地），拉黑 30s 避免空打空气");
+                        session.BlacklistTarget(primary.Id, now.AddSeconds(120));
+                        world.Blacklist(primary.Id, TimeSpan.FromSeconds(120), "zero_damage_unawakened_or_obstructed");
+                        log?.Invoke($"[COMBAT][BLACKLIST] 非首领目标 {primaryName} (#{primary.Id}, HP={primary.HpCur}/{primary.HpMax}, d={primaryDist:F1}) 连续 {session.ZeroDamageAttacks} 次攻击 0 掉血（未唤醒/隔墙/潜地），拉黑 120s 避免空打空气");
                         session.ZeroDamageTargetId = 0;
                         session.ZeroDamageAttacks = 0;
                     }
