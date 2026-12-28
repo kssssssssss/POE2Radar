@@ -921,8 +921,9 @@ public sealed class NavigatorService
         }
         var baseAngle = MathF.Atan2(vy, vx);
 
-        // 1) Try shorter steps along the exact same movement ray first (keeps intended kite direction).
-        ReadOnlySpan<float> sameRayScales = [0.72f, 0.52f, 0.36f, 1.22f];
+        // 1) Try shorter or vaulting steps along the exact same movement ray first (keeps intended direction
+        //    and vaults past an adjacent Checkpoint/Waypoint whose modal hitbox blankets the ray).
+        ReadOnlySpan<float> sameRayScales = [0.72f, 0.52f, 0.36f, 1.22f, 1.75f, 2.4f];
         for (int i = 0; i < sameRayScales.Length; i++)
         {
             var tx = Math.Clamp((int)MathF.Round(originX + vx * sameRayScales[i]), minX, maxX);
@@ -934,7 +935,7 @@ public sealed class NavigatorService
         // 2) Try symmetric forward angular deflections only (never steer >=75 deg sideways/backwards
         //    on dense town decks like G2_town, which causes ping-pong oscillation).
         ReadOnlySpan<float> angleOffsetsDeg = [18f, -18f, 36f, -36f, 54f, -54f];
-        ReadOnlySpan<float> radialScales = [1.0f, 0.72f, 0.50f, 1.25f];
+        ReadOnlySpan<float> radialScales = [1.0f, 0.72f, 0.50f, 1.25f, 1.8f, 2.5f];
         for (int rIdx = 0; rIdx < radialScales.Length; rIdx++)
         {
             var rad = MathF.Max(64f, dist * radialScales[rIdx]);
