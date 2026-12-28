@@ -16295,8 +16295,8 @@ internal static class ScriptSelfTest
                     && !UiOverlayKnowledgeBase.LooksLikeBlockingModalCandidate(108, "notification_display", toastNodes, 2560f, 1600f),
                     $"Part 3i5: QuestReward must classify cleanly (got {qrModal.Kind}) and notification_display must be skipped");
 
-                // 7) Part 3i6: Uncut Gem Tier Gate — Lv 1-2 uncut gem skips Tier III Essence Drain (UnlockLevel=6)
-                //    and engraves Tier I Flame Wall, while Lv 3 uncut gem engraves Essence Drain!
+                // 7) Part 3i6: Uncut Gem Tier Gate — Lv 1-2 uncut gem skips Tier III skills (UnlockLevel=6)
+                //    and engraves Tier I Flame Wall, while Lv 3 uncut gem engraves Tier III Priority 1 Skeletal Arsonist!
                 var lv9Stage = witchProfile.Stages.First(st => st.Id == "witch_act1_sniper_spear");
                 var barWithContagion = new Poe2Live.SkillBarUiInfo(
                     [
@@ -16313,8 +16313,8 @@ internal static class ScriptSelfTest
                     witchProfile, lv9Stage, charLevel: 9, Poe2Live.SkillsPanelUiInfo.Empty,
                     [new BagGemCandidate(0, 100, 100, uncutLv3)], barWithContagion);
                 Assert(planLv1.Count == 1 && planLv1[0].TargetGemId == "flame_wall"
-                    && planLv3.Count == 1 && planLv3[0].TargetGemId == "essence_drain",
-                    $"Part 3i6: Lv1 uncut gem must pick Tier I flame_wall (got {planLv1.FirstOrDefault()?.TargetGemId}), Lv3 must pick Tier III essence_drain (got {planLv3.FirstOrDefault()?.TargetGemId})");
+                    && planLv3.Count == 1 && planLv3[0].TargetGemId == "skeletal_arsonist",
+                    $"Part 3i6: Lv1 uncut gem must pick Tier I flame_wall (got {planLv1.FirstOrDefault()?.TargetGemId}), Lv3 must pick Tier III skeletal_arsonist (got {planLv3.FirstOrDefault()?.TargetGemId})");
             }
 
             // Part 3i3: Flask tier parsing, upgrade decision, and Vendor flask purchase (EN + Traditional ZH)
@@ -16610,6 +16610,104 @@ internal static class ScriptSelfTest
                 playerGrid, [matureVsge, surgeHaz], [lachlannBoss], insideBoneCage: false, damageTaken: 113, allEntities: [lachlannBoss, wifeSurge, vsgeEntity]);
             Assert(attrSurge.Contains("BitterGuyWifeSurge", StringComparison.OrdinalIgnoreCase),
                 $"Part 2e: -113 HP burst must attribute to BitterGuyWifeSurge over nearby VSGE, got '{attrSurge}'");
+
+            // Part 2f: King in the Mists Blood Pool (VSGE) + SporePod + VoodooKingDeathEffigy
+            // Live-verified (inc_20261227_070319_692): VoodooKing Blood Pool VSGE ticks -257 HP out to d=15.9 even past 3.2s;
+            // it MUST retain >=16.5f radius / >=3.2f weight (NOT shrink to 4.4f/1.1f), trigger escape at d=14, and attribute cleanly!
+            var voodooBoss = new Poe2Live.EntityDot(
+                Id: 2077, Address: 0x2077, Grid: new NumVec2(880f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/VoodooKing/VoodooKingBoss3@11",
+                HpCur: 2571, HpMax: 3567, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Scale: 1f);
+            var sporePod = new Poe2Live.EntityDot(
+                Id: 2133, Address: 0x2133, Grid: new NumVec2(905f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/VoodooKing/Objects/SporePod",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            var deathEffigy = new Poe2Live.EntityDot(
+                Id: 2140, Address: 0x2140, Grid: new NumVec2(908f, 1120f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/VoodooKing/VoodooKingDeathEffigy@11",
+                HpCur: 3, HpMax: 3, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            var bloodPoolVsge = WorldModel.SynthesizeActionAndVelocityHazards(
+                [vsgeBaseHaz], [voodooBoss, vsgeEntity], playerGrid, vsgeTracker, 0f)[0];
+            Assert(bloodPoolVsge.Radius >= 16.0f && bloodPoolVsge.ThreatWeight >= 3.0f
+                && bloodPoolVsge.ShortName.Contains("BloodPool", StringComparison.OrdinalIgnoreCase),
+                $"Part 2f-1: Mature VSGE during VoodooKing must keep >=16.5f BloodPool radius & >=3.2f weight, got {bloodPoolVsge}");
+            var insideBloodPoolAt14 = POE2Radar.Overlay.Combat.UnifiedCombatService.TryPickMostUrgentHazard(
+                [bloodPoolVsge], new NumVec2(914.5f, 1120f), margin: 2.5f, out _);
+            Assert(insideBloodPoolAt14,
+                "Part 2f-2: Standing at d=14.0 inside VoodooKing BloodPool:VSGE must trigger immediate escape");
+            var attrBloodTick = POE2Radar.Overlay.Combat.UnifiedCombatService.AttributeUndodgedHitSource(
+                new NumVec2(914.5f, 1120f), [bloodPoolVsge], [voodooBoss], insideBoneCage: false, damageTaken: 3, allEntities: [voodooBoss, vsgeEntity]);
+            Assert(attrBloodTick.Contains("BloodPool", StringComparison.OrdinalIgnoreCase),
+                $"Part 2f-3: -3 HP tick at d=14.0 must attribute to BloodPool:VSGE (not UntrackedEffect), got '{attrBloodTick}'");
+            Assert(WorldModel.TryClassifyGroundHazard(sporePod, out var podR, out var podW) && podR >= 10.0f && podW >= 3.8f,
+                $"Part 2f-4: SporePod (Monster hp=0/0 targetable=true) must classify as high-threat hazard (got r={podR}, w={podW})");
+            Assert(WorldModel.TryClassifyGroundHazard(deathEffigy, out var effR, out var effW) && effR >= 9.0f && effW >= 3.0f,
+                $"Part 2f-5: VoodooKingDeathEffigy must classify as proximity hazard (got r={effR}, w={effW})");
+            var wmVoodoo = new WorldModel(new VirtualClock(new DateTime(2026, 12, 27, 7, 3, 0, DateTimeKind.Utc)));
+            wmVoodoo.Update(new WorldFrameInput(true, new AreaIdentity("G1_12", 0x1212), 11, playerGrid,
+                new Poe2Live.Vitals(198, 198, 117, 117, 0, 0),
+                [voodooBoss, sporePod, deathEffigy],
+                Array.Empty<Poe2Live.Landmark>(), null, null, null));
+            var voodooHostiles = wmVoodoo.FindHostileMonsters(60f);
+            Assert(voodooHostiles.All(m => m.Id != sporePod.Id) && voodooHostiles.Any(m => m.Id == deathEffigy.Id),
+                $"Part 2f-6: SporePod must be excluded from FindHostileMonsters while killable DeathEffigy stays targetable (ids={string.Join(',', voodooHostiles.Select(m => m.Id))})");
+
+            // Part 2g: Executioner Guillotine Drop (ServerResumingEffect) + Non-Combat Prop Exclusion
+            // Live-verified on G1_13_2 (boss_probe_164903 & inc_174333): ServerResumingEffect spawns 2.0s before
+            // the 450% Guillotine Drop and tracks toward the player (210->0 one-shot); StageBlocking/TortureDevice/Firewall
+            // must be excluded from FindHostileMonsters!
+            var execBoss = new Poe2Live.EntityDot(
+                Id: 1382, Address: 0xE1382, Grid: new NumVec2(629f, 2033f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/GuillotineExecutioner/GuillotineExecutioner@13",
+                HpCur: 3852, HpMax: 5597, Poi: false, Reaction: 2, Rarity: Poe2Live.Rarity.Unique, Opened: false,
+                IsBoss: true, IsTargetable: true, Scale: 1f);
+            var guillotineResuming = new Poe2Live.EntityDot(
+                Id: 1736, Address: 0xE1736, Grid: new NumVec2(662f, 2052f), World: default,
+                Category: Poe2Live.EntityCategory.Other,
+                Metadata: "Metadata/Effects/ServerResumingEffect",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: false, Scale: 1f);
+            var stageBlocking = new Poe2Live.EntityDot(
+                Id: 234, Address: 0xE0234, Grid: new NumVec2(610f, 2010f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/GuillotineExecutioner/Objects/StageBlocking",
+                HpCur: 0, HpMax: 0, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            var playerFirewall = new Poe2Live.EntityDot(
+                Id: 1724, Address: 0xE1724, Grid: new NumVec2(660f, 2055f), World: default,
+                Category: Poe2Live.EntityCategory.Monster,
+                Metadata: "Metadata/Monsters/Anomalies/Firewall",
+                HpCur: 1, HpMax: 1, Poi: false, Reaction: 0, Rarity: Poe2Live.Rarity.Normal, Opened: false,
+                IsBoss: false, IsTargetable: true, Scale: 1f);
+            Assert(WorldModel.TryClassifyGroundHazard(guillotineResuming, out var gsrR, out var gsrW) && gsrR >= 11.0f && gsrW >= 4.0f,
+                $"Part 2g-1: ServerResumingEffect must classify as lethal hazard (got r={gsrR}, w={gsrW})");
+            var execTracker = new POE2Radar.Core.Combat.TargetVelocityTracker();
+            var tExec0 = new DateTime(2026, 12, 28, 1, 43, 30, DateTimeKind.Utc);
+            execTracker.ObserveOne(0, guillotineResuming.Id, new NumVec2(662f, 2046f));
+            execTracker.ObserveOne(400, guillotineResuming.Id, guillotineResuming.Grid);
+            var gsrBaseHaz = new GroundHazard(1736, guillotineResuming.Metadata, "ServerResumingEffect", guillotineResuming.Grid, gsrR, gsrW, 7.9f);
+            var execHazards = WorldModel.SynthesizeActionAndVelocityHazards(
+                [gsrBaseHaz], [execBoss, guillotineResuming], new NumVec2(662f, 2059.9f), execTracker, 120f);
+            var gsrSynth = execHazards.First(h => h.EntityId == 1736);
+            Assert(gsrSynth.Radius >= 12.0f && gsrSynth.ThreatWeight >= 4.0f && gsrSynth.ShortName.Contains("Guillotine", StringComparison.OrdinalIgnoreCase),
+                $"Part 2g-2: Boss ServerResumingEffect must stay >=12f / >=4.0w Guillotine hazard (got {gsrSynth})");
+            Assert(WorldModel.IsPointInsideHazard(new NumVec2(662f, 2059.9f), gsrSynth, 2.0f),
+                "Part 2g-3: Player at d=7.9 from tracking Guillotine:ServerResumingEffect must trigger immediate dodge");
+            var wmExec = new WorldModel(new VirtualClock(tExec0));
+            wmExec.Update(new WorldFrameInput(true, new AreaIdentity("G1_13_2", 0x1313), 15, new NumVec2(662f, 2059.9f),
+                new Poe2Live.Vitals(210, 210, 117, 117, 0, 0),
+                [execBoss, stageBlocking, playerFirewall],
+                Array.Empty<Poe2Live.Landmark>(), null, null, null));
+            var execHostiles = wmExec.FindHostileMonsters(80f);
+            Assert(execHostiles.Any(m => m.Id == execBoss.Id) && execHostiles.All(m => m.Id != stageBlocking.Id && m.Id != playerFirewall.Id),
+                $"Part 2g-4: StageBlocking & Anomalies/Firewall must be excluded from FindHostileMonsters (ids={string.Join(',', execHostiles.Select(m => m.Id))})");
 
             // =========================================================================
             // Part 3: Lachlann's 4 Real Skill IDs & No Premature Fake Recovery

@@ -2308,6 +2308,31 @@ internal static class ReactiveFrameworkTests
         Assert(hasFogPlan && !fogPlan.UseRoll && Vector2.Distance(fogPlan.TargetGrid, fogCenter) <= 16.0f,
             $"TryPlanWolfFogPerimeterOrbit must strictly run radially inward (UseRoll=false, target<=16.0), got roll={fogPlan.UseRoll} d={Vector2.Distance(fogPlan.TargetGrid, fogCenter):F1}");
 
+        // Live blackbox regression (inc_20261228_033503_529_playerdeath): stalled at d=26.0 outside safe circle
+        // with NO nearby interactables (LastMoveCommandOriginGrid=null) OR surrounded by werewolves must Space-roll inward.
+        var stalledFogNow = new DateTime(2026, 12, 28, 3, 35, 2, DateTimeKind.Utc);
+        var stalledFogSession = new CombatSessionState(1, SystemClock.Instance)
+        {
+            LastOrbitUtc = stalledFogNow.AddMilliseconds(-220),
+            LastMoveCommandOriginGrid = null,
+            LastWolfFogMoveOriginGrid = new Vector2(1811.5f, 307.5f),
+            LastWolfFogMoveUtc = stalledFogNow.AddMilliseconds(-220),
+        };
+        var stalledFogSnap = snapFloor1 with { PlayerGrid = new Vector2(1811.5f, 307.5f) };
+        var hasStalledFogPlan = UnifiedCombatService.TryPlanWolfFogPerimeterOrbit(
+            stalledFogSnap, fogCenter, new List<Poe2Live.EntityDot>(), Array.Empty<GroundHazard>(), ReadOnlySpan<Vector2>.Empty,
+            nearestMobDist: 99f, hazardMargin: 3f, stalledFogSession, stalledFogNow, out var stalledFogPlan);
+        Assert(hasStalledFogPlan && stalledFogPlan.UseRoll && Vector2.Distance(stalledFogPlan.TargetGrid, fogCenter) <= 16.0f,
+            $"Stalled Wolf Fog return (d=26.0, LastMoveCommandOriginGrid=null) must trigger Space roll inward, got roll={stalledFogPlan.UseRoll} d={Vector2.Distance(stalledFogPlan.TargetGrid, fogCenter):F1}");
+
+        var surroundedFogSession = new CombatSessionState(1, SystemClock.Instance) { LastOrbitUtc = DateTime.MinValue };
+        ReadOnlySpan<Vector2> surroundWolves = [new Vector2(1807.5f, 300.5f), new Vector2(1816.5f, 299.5f), new Vector2(1822.7f, 307.5f)];
+        var hasSurroundedPlan = UnifiedCombatService.TryPlanWolfFogPerimeterOrbit(
+            stalledFogSnap, fogCenter, new List<Poe2Live.EntityDot>(), Array.Empty<GroundHazard>(), surroundWolves,
+            nearestMobDist: 8.1f, hazardMargin: 3f, surroundedFogSession, stalledFogNow, out var surroundedPlan);
+        Assert(hasSurroundedPlan && surroundedPlan.UseRoll,
+            $"Surrounded by >=2 werewolves outside Wolf Fog safe circle (d=26.0, nearest=8.1) must Space-roll inward, got roll={surroundedPlan.UseRoll}");
+
         var lungeOrigin = new Vector2(1842.5f, 255.5f);
         var lungePlayer = new Vector2(1781.5f, 296.5f);
         var lungeEffect = MakeEntity(
@@ -2345,6 +2370,22 @@ internal static class ReactiveFrameworkTests
             nearestMobDist: 14f, hazardMargin: 3f, fogSession, lungeNow.AddMilliseconds(3600), out var preLungePlan);
         Assert(preLungeRuns && !preLungePlan.UseRoll,
             $"Within 650ms of 4.0s WolfFogLunge cadence, perimeter orbit must keep running without pausing to cast, got planned={preLungeRuns} roll={preLungePlan.UseRoll}");
+
+        // Live blackbox regression (inc_20261227_234842_804_playerdeath): Executioner ServerResumingEffect
+        // (Guillotine Drop) one-shot at dist=18.6 must carry >=21.5f blast radius & high threat weight when Boss active.
+        var execWorld = new WorldModel();
+        var execBoss = MakeEntity(1401, new Vector2(900f, 2260f), Poe2Live.EntityCategory.Monster,
+            "Metadata/Monsters/Executioner/GuillotineExecutioner@15", hpCur: 3000, hpMax: 4000, rarity: Poe2Live.Rarity.Unique, isBoss: true);
+        var execGuillotine = MakeEntity(1423, new Vector2(910f, 2260f), Poe2Live.EntityCategory.Other,
+            "Metadata/Effects/ServerResumingEffect");
+        execWorld.Update(new WorldFrameInput(true, new AreaIdentity("G1_13_2", 0x1320), 1,
+            new Vector2(928.6f, 2260f), new Poe2Live.Vitals(278, 278, 160, 160, 159, 159),
+            [execBoss, execGuillotine], Array.Empty<Poe2Live.Landmark>(), null, null, null, null));
+        var execSynth = WorldModel.SynthesizeActionAndVelocityHazards(
+            execWorld.FindGroundHazards(80f), [execBoss, execGuillotine], new Vector2(928.6f, 2260f), new TargetVelocityTracker(), 0f);
+        var execHaz = execSynth.FirstOrDefault(h => h.EntityId == 1423u);
+        Assert(execHaz.EntityId == 1423u && execHaz.Radius >= 21.5f && execHaz.ThreatWeight >= 5.0f,
+            $"Executioner ServerResumingEffect must classify with Radius>=21.5f and ThreatWeight>=5.0f, got R={execHaz.Radius:F1} W={execHaz.ThreatWeight:F1}");
 
         var geonorUiMilestones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CampaignProgressReconciler.ReconcileCompletedMilestones(

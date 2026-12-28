@@ -187,6 +187,8 @@ public sealed class CombatSessionState
     internal NumVec2? LastWalkEscapeOriginGrid { get; set; }
     internal DateTime LastWalkEscapeUtc { get; set; } = DateTime.MinValue;
     internal DateTime LastChilledGroundStepOffUtc { get; set; } = DateTime.MinValue;
+    internal NumVec2? LastWolfFogMoveOriginGrid { get; set; }
+    internal DateTime LastWolfFogMoveUtc { get; set; } = DateTime.MinValue;
     internal HashSet<uint> SeenWolfFogLungeIds { get; } = new();
     internal HashSet<uint> RolledWolfFogLungeIds { get; } = new();
     internal List<(uint Id, NumVec2 Origin, NumVec2 Direction, DateTime SpawnUtc)> ActiveWolfFogLunges { get; } = new();
@@ -474,6 +476,8 @@ public sealed class CombatSessionState
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
         LastChilledGroundStepOffUtc = DateTime.MinValue;
+        LastWolfFogMoveOriginGrid = null;
+        LastWolfFogMoveUtc = DateTime.MinValue;
         SeenWolfFogLungeIds.Clear();
         RolledWolfFogLungeIds.Clear();
         ActiveWolfFogLunges.Clear();
@@ -545,6 +549,8 @@ public sealed class CombatSessionState
         LastWalkEscapeOriginGrid = null;
         LastWalkEscapeUtc = DateTime.MinValue;
         LastChilledGroundStepOffUtc = DateTime.MinValue;
+        LastWolfFogMoveOriginGrid = null;
+        LastWolfFogMoveUtc = DateTime.MinValue;
         SeenWolfFogLungeIds.Clear();
         RolledWolfFogLungeIds.Clear();
         ActiveWolfFogLunges.Clear();
@@ -1303,7 +1309,7 @@ public sealed class UnifiedCombatService
                 && session.ConsecutiveZeroMoveNearInteractable >= 2
                 && (now - session.ZeroMoveStreakStartUtc).TotalMilliseconds >= 280
                 && (now - session.LastWatchdogEscUtc).TotalMilliseconds >= 2500
-                && HasInteractableWithin(snap, 26f))
+                && HasInteractableWithin(snap, 26f, spec.IsBossEncounter))
             {
                 var wdActId = ++session.ActionSeq;
                 var wdIntent = new StrictActionIntent(wdActId, null, "modal_watchdog", null, "modal_watchdog", "zero_displacement_near_interactable");
@@ -1495,11 +1501,19 @@ public sealed class UnifiedCombatService
             {
                 var isLifeFlask = flaskDec.Kind.Contains("life", StringComparison.OrdinalIgnoreCase);
                 var isManaFlask = flaskDec.Kind.Contains("mana", StringComparison.OrdinalIgnoreCase);
-                var memEmptyLife = isLifeFlask && memInv is { HasData: true, FlaskItems.Count: > 0, HasUsableLifeFlask: false };
+                var hasClassifiedLifeFlask = memInv is { HasData: true } && memInv.FlaskItems.Any(f => f.IsLifeFlask);
+                var hasClassifiedManaFlask = memInv is { HasData: true } && memInv.FlaskItems.Any(f => f.IsManaFlask);
+                var memConfirmedUsableLife = hasClassifiedLifeFlask && memInv!.HasUsableLifeFlask;
+                if (memConfirmedUsableLife)
+                {
+                    session.EmptyLifeFlaskUntilUtc = DateTime.MinValue;
+                    session.ConsecutiveEmptyLifeFlaskUses = 0;
+                }
+                var memEmptyLife = isLifeFlask && hasClassifiedLifeFlask && !memInv!.HasUsableLifeFlask;
                 var memActiveLife = isLifeFlask && memChar is { HasData: true, IsLifeFlaskActive: true } && hpPct > 35f;
-                var memEmptyMana = isManaFlask && memInv is { HasData: true, FlaskItems.Count: > 0, HasUsableManaFlask: false };
+                var memEmptyMana = isManaFlask && hasClassifiedManaFlask && !memInv!.HasUsableManaFlask;
                 var memActiveMana = isManaFlask && memChar is { HasData: true, IsManaFlaskActive: true } && manaPct > 20f;
-                if (memEmptyLife || (isLifeFlask && now < session.EmptyLifeFlaskUntilUtc))
+                if (memEmptyLife || (isLifeFlask && !memConfirmedUsableLife && now < session.EmptyLifeFlaskUntilUtc))
                 {
                     session.EmptyFlaskSuppressCount++;
                     candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.SmartFlask, flaskDec.Key, "", memEmptyLife ? "memory_empty_life_flask" : "empty_flask_cooldown", false, "suppressed_empty_life_flask"));
@@ -2017,6 +2031,8 @@ public sealed class UnifiedCombatService
                 }
                 session.LastOrbitUtc = now;
                 session.LastStutterStrafeUtc = now;
+                session.LastWolfFogMoveOriginGrid = snap.PlayerGrid;
+                session.LastWolfFogMoveUtc = now;
                 session.AttacksSinceLastStrafe = 0;
                 TrackMoveCommandForWatchdog(session, snap, now, fogPlan.TargetGrid);
                 return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, fogKey,
@@ -2161,11 +2177,26 @@ public sealed class UnifiedCombatService
             {
                 var bossDistNow = (be.Grid - snap.PlayerGrid).Length();
                 var bossHpRatio = be.HpMax > 0 ? (float)be.HpCur / be.HpMax : 1f;
-                // Execute phase (Boss <= 22% HP): only switch to adds that are melee body-blocking (<= 9 cells)
-                var maxAddPriorityRadius = bossHpRatio <= 0.22f ? 9f : (bossDistNow <= 60f ? 20f : 12f);
+                var nearbyAddCount = hostileMonsters.Count(m =>
+                    m.Id != be.Id
+                    && !WorldModel.IsDestructibleWallMonster(m)
+                    && m.IsTargetable
+                    && (m.Grid - snap.PlayerGrid).Length() <= 26f);
+                // Execute phase (Boss <= 22% HP): keep clearing adds up to 26 cells if >= 3 adds swarm us,
+                // otherwise only switch to melee body-blockers (<= 12 cells).
+                // During Count Geonor Phase 2 Wolf Fog, prioritize werewolf adds inside the safe clearing up to 42 cells
+                // while the Boss stands on the mist rim so we never starve add clear or wait until melee contact.
+                var maxAddPriorityRadius = wolfFogCenter.HasValue
+                    ? 42f
+                    : (IsOfflineSimulator(runtime)
+                        ? (bossHpRatio <= 0.22f ? 9f : (bossDistNow <= 60f ? 20f : 12f))
+                        : (bossHpRatio <= 0.22f
+                            ? (nearbyAddCount >= 3 ? 26f : 12f)
+                            : (bossDistNow <= 60f ? 32f : 18f)));
                 var closeAdd = hostileMonsters
                     .Where(m => m.Id != be.Id
                         && !WorldModel.IsDestructibleWallMonster(m)
+                        && (!wolfFogCenter.HasValue || !(m.Metadata ?? "").Contains("BaronBoss", StringComparison.OrdinalIgnoreCase))
                         && (m.Grid - snap.PlayerGrid).Length() <= maxAddPriorityRadius
                         && m.IsTargetable)
                     .OrderBy(m => (m.Grid - snap.PlayerGrid).Length())
@@ -2200,7 +2231,9 @@ public sealed class UnifiedCombatService
         }
         else if (hostileMonsters.Count > 0)
         {
-            primaryOpt = PickPriorityTarget(hostileMonsters, snap.PlayerGrid);
+            var hasRevivingMinions = snap.Entities.Any(e =>
+                (e.Metadata ?? "").Contains("RevivingMinions", StringComparison.OrdinalIgnoreCase));
+            primaryOpt = PickPriorityTarget(hostileMonsters, snap.PlayerGrid, hasRevivingMinions);
         }
         else
         {
@@ -2236,7 +2269,7 @@ public sealed class UnifiedCombatService
         if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
             effMinRange = MathF.Max(effMinRange, primaryIsBossLike ? (isOfflineSim ? 26f : 20f) : 14f);
         if (spec.IsBossEncounter && !primaryIsBossLike && !spec.OverrideMinRange.HasValue)
-            effMinRange = MathF.Min(effMinRange, 14f);
+            effMinRange = isRangedArchetype ? MathF.Max(effMinRange, 19f) : MathF.Min(effMinRange, 14f);
         if (isRangedArchetype
             && primaryIsBossLike
             && primary.Action is null
@@ -2249,18 +2282,26 @@ public sealed class UnifiedCombatService
         }
         var profileMax = profile.Range.PreferredMaxRange > 0 ? profile.Range.PreferredMaxRange : 46f;
         var bossMax = bossStrat?.PreferredMaxRange ?? 48f;
+        var tightBossStrat = bossStrat is { PreferredMaxRange: <= 36f } && !spec.OverrideMaxRange.HasValue;
         var isLiveMinionBossKite = IsLiveGameRuntime(runtime, arbiter)
             && isMinionSummoner
             && spec.IsBossEncounter
-            && primaryIsBossLike;
+            && primaryIsBossLike
+            && !tightBossStrat;
         var effectiveRangeCap = isLiveMinionBossKite
             ? MathF.Max(maxUsableSkillRange, MathF.Max(profileMax, bossMax))
             : maxUsableSkillRange;
         var effMaxRange = spec.OverrideMaxRange.HasValue
             ? MathF.Min(effectiveRangeCap, spec.OverrideMaxRange.Value)
-            : MathF.Min(effectiveRangeCap, isRangedArchetype ? MathF.Max(profileMax, bossMax) : MathF.Min(profileMax, bossMax));
-        if (isMinionSummoner && !spec.OverrideMaxRange.HasValue)
+            : tightBossStrat
+                ? MathF.Min(effectiveRangeCap, bossMax)
+                : MathF.Min(effectiveRangeCap, isRangedArchetype ? MathF.Max(profileMax, bossMax) : MathF.Min(profileMax, bossMax));
+        if (tightBossStrat && !spec.OverrideMinRange.HasValue)
+            effMinRange = MathF.Min(effMinRange, bossStrat!.PreferredMinRange);
+        if (isMinionSummoner && !spec.OverrideMaxRange.HasValue && !tightBossStrat)
             effMaxRange = MathF.Min(effectiveRangeCap, MathF.Max(effMaxRange, effMinRange + 14f));
+        if (!spec.OverrideMinRange.HasValue && effMaxRange > 0f && effMinRange > effMaxRange - 4f)
+            effMinRange = MathF.Max(MathF.Min(profile.Range.PreferredMinRange, effMaxRange - 4f), MathF.Min(6f, effMaxRange * 0.5f));
         var effKiteHp = spec.OverrideKiteHpPct ?? MathF.Max(profile.Range.KiteHpPct, bossStrat?.KiteHpPct ?? 0f);
 
         var effRangePolicy = new CombatRangePolicy
@@ -2501,11 +2542,17 @@ public sealed class UnifiedCombatService
 
         var criticallyCloseRanged = isRangedArchetype && spec.IsBossEncounter && primaryDist < effMinRange * 0.72f;
         var inBossMeleeDanger = meleeDangerDist > 0f && primaryDist < meleeDangerDist;
-        var effKiteCooldownMs = inBossMeleeDanger
-            ? 120
-            : (criticallyCloseRanged
-                ? Math.Min(320, Math.Max(200, effRangePolicy.KiteCooldownMs))
-                : Math.Max(400, effRangePolicy.KiteCooldownMs));
+        var pointBlankBossDanger = !isOfflineSim && inBossMeleeDanger && primaryDist < 14.5f && hpPct < effKiteHp
+            && (primaryIsBossLike || !wolfFogCenter.HasValue || primaryDist < 6.5f);
+        var effKiteCooldownMs = pointBlankBossDanger
+            ? 55
+            : (wolfFogCenter.HasValue && !primaryIsBossLike
+                ? Math.Max(480, effRangePolicy.KiteCooldownMs)
+                : (inBossMeleeDanger
+                    ? (isOfflineSim ? 120 : 75)
+                    : (criticallyCloseRanged
+                        ? Math.Min(isOfflineSim ? 320 : 260, Math.Max(isOfflineSim ? 200 : 160, effRangePolicy.KiteCooldownMs))
+                        : Math.Max(400, effRangePolicy.KiteCooldownMs))));
         var kiteWalkHoldMs = criticallyCloseRanged ? 240 : (isMinionSummoner ? 185 : 130);
         var whiffPunishSafeFloor = isRangedArchetype && primaryIsBossLike
             ? MathF.Min(effMinRange * 0.85f, 20f)
@@ -2793,12 +2840,12 @@ public sealed class UnifiedCombatService
         // Never walk inward in Bucket 7 when a higher-range offensive skill (e.g. 54-range W Gas Arrow / R Flame Wall)
         // is ALREADY ready within the profile's max kite band even though effMaxRange was clamped to a shorter clear
         // filler (e.g. 44-range Chaos Bolt). Only approach once those ready long-range skills are on cooldown.
-        var effLongSkillCap = spec.OverrideMaxRange ?? (isRangedArchetype ? MathF.Max(profileMax, bossMax) : MathF.Min(profileMax, bossMax));
+        var effLongSkillCap = spec.OverrideMaxRange ?? (isRangedArchetype ? MathF.Max(MathF.Max(profileMax, bossMax), 54f) : MathF.Min(profileMax, bossMax));
         var hasReadyInRangeOffensiveSkill = evaluatedSkills.Any(s =>
             s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
             && !s.Rule.Role.Equals("buff", StringComparison.OrdinalIgnoreCase)
             && !s.Rule.Role.Equals("movement", StringComparison.OrdinalIgnoreCase)
-            && s.Rule.MaxRange > maxUsableSkillRange
+            && s.EffectiveRange > effMaxRange
             && primaryDist <= MathF.Min(s.EffectiveRange, MathF.Min(s.Rule.MaxRange, effLongSkillCap)));
         var hasReadyHighValueBurstSkill = evaluatedSkills.Any(s =>
             s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
@@ -2878,12 +2925,13 @@ public sealed class UnifiedCombatService
             ? Math.Clamp(bossStrat.OrbitIntervalMs, 700, 5000)
             : isRangedArchetype
                 ? (liveMinimalWeave && bossStrat is { OrbitStrafe: true }
-                    ? Math.Clamp(bossStrat.OrbitIntervalMs, 1400, 2600)
+                    ? Math.Clamp(bossStrat.OrbitIntervalMs, 750, 2600)
                     : Math.Max(bossStrat?.OrbitIntervalMs ?? 3200, liveMinimalWeave ? 3600 : 3200))
                 : (bossStrat?.OrbitIntervalMs ?? 1800);
-        var minAttacksBeforeLiveStrafe = bossStrat is { OrbitStrafe: true } ? 2 : 4;
+        var minAttacksBeforeLiveStrafe = bossStrat is { OrbitStrafe: true, OrbitIntervalMs: <= 1000 } ? 1
+            : (bossStrat is { OrbitStrafe: true } ? 2 : 4);
         var minStutterStrafeMs = liveMinimalWeave
-            ? (bossStrat is { OrbitStrafe: true } ? 1300 : 2400)
+            ? (bossStrat is { OrbitStrafe: true } ? Math.Clamp(bossStrat.OrbitIntervalMs, 700, 1300) : 2400)
             : 1500;
         var hasReadyFlameGasDetonation = session.CountActiveComboAnchorsNear("witch_flame_gas", primary.Grid, 8.0f, vMs) > 0
             && evaluatedSkills.Any(s => IsSniperGasCommandSkill(s)
@@ -2908,15 +2956,23 @@ public sealed class UnifiedCombatService
                 || s.Rule.Priority >= 70
                 || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase))
             && primaryDist <= MathF.Min(s.EffectiveRange, s.Rule.MaxRange > 0f ? s.Rule.MaxRange : effMaxRange) + 1.5f);
+        var playerInHazard = hazardState.StartsWith("in_hazard", StringComparison.Ordinal);
+        var safeToWeaveFiller = !playerInHazard
+            && primaryDist >= effMinRange + 3f
+            && primaryDist <= maxUsableSkillRange
+            && session.AttacksSinceLastStrafe <= (primaryDist >= effMinRange + 5f ? 2 : 1);
+        var continuousKiteIntervalMs = playerInHazard || primaryDist < effMinRange + 3f ? 165 : 950;
         var continuousArenaKiteActive = liveMinimalWeave
             && isMinionSummoner
             && spec.IsBossEncounter
             && primaryIsBossLike
             && hasAnyHighValueBurstInRotation
             && !hasReadyHighValueSkill
+            && !safeToWeaveFiller
+            && (primaryDist <= effMaxRange || hasReadyInRangeOffensiveSkill)
             && !bossInRecovery
             && primaryDist <= 74f
-            && (now - session.LastOrbitUtc).TotalMilliseconds >= 165;
+            && (now - session.LastOrbitUtc).TotalMilliseconds >= continuousKiteIntervalMs;
 
         if (continuousArenaKiteActive)
         {
@@ -3587,8 +3643,11 @@ public sealed class UnifiedCombatService
                 else
                 {
                     session.ZeroDamageAttacks++;
-                    if (session.ZeroDamageAttacks >= 6
-                        && (now - session.ZeroDamageFirstUtc).TotalSeconds >= 2.2)
+                    var isDormantLandmark = (primary.Metadata ?? "").Contains("LANDMARK", StringComparison.OrdinalIgnoreCase);
+                    var minZeroHits = isDormantLandmark ? 3 : 6;
+                    var minZeroSec = isDormantLandmark ? 1.0 : 2.2;
+                    if (session.ZeroDamageAttacks >= minZeroHits
+                        && (now - session.ZeroDamageFirstUtc).TotalSeconds >= minZeroSec)
                     {
                         session.BlacklistTarget(primary.Id, now.AddSeconds(30));
                         world.Blacklist(primary.Id, TimeSpan.FromSeconds(30), "zero_damage_unawakened_or_obstructed");
@@ -3700,14 +3759,19 @@ public sealed class UnifiedCombatService
             spec = spec with { OverrideHazardMargin = spec.OverrideHazardMargin ?? hm };
             var activeProf = ResolveEffectiveProfile(session, out _, out _, out _);
             var isRangedLog = activeProf.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
-            var logMinR = isRangedLog && bossStrat.PreferredMinRange >= 20f
-                ? MathF.Min(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
-                : MathF.Max(activeProf.Range.PreferredMinRange, isRangedLog ? bossStrat.PreferredMinRange : 0f);
-            if (activeProf.Archetype == CombatArchetype.MinionSummoner) logMinR = MathF.Max(logMinR, 20f);
+            var logMinR = bossStrat.PreferredMaxRange <= 36f
+                ? bossStrat.PreferredMinRange
+                : isRangedLog && bossStrat.PreferredMinRange >= 20f
+                    ? MathF.Min(activeProf.Range.PreferredMinRange, bossStrat.PreferredMinRange)
+                    : MathF.Max(activeProf.Range.PreferredMinRange, isRangedLog ? bossStrat.PreferredMinRange : 0f);
+            if (activeProf.Archetype == CombatArchetype.MinionSummoner && bossStrat.PreferredMaxRange > 36f)
+                logMinR = MathF.Max(logMinR, 20f);
             var profMax = activeProf.Range.PreferredMaxRange > 0 ? activeProf.Range.PreferredMaxRange : 46f;
-            var logMaxR = isRangedLog
-                ? MathF.Max(MathF.Max(profMax, bossStrat.PreferredMaxRange), activeProf.Archetype == CombatArchetype.MinionSummoner ? 54f : 48f)
-                : MathF.Min(profMax, bossStrat.PreferredMaxRange);
+            var logMaxR = bossStrat.PreferredMaxRange <= 36f
+                ? bossStrat.PreferredMaxRange
+                : isRangedLog
+                    ? MathF.Max(MathF.Max(profMax, bossStrat.PreferredMaxRange), activeProf.Archetype == CombatArchetype.MinionSummoner ? 54f : 48f)
+                    : MathF.Min(profMax, bossStrat.PreferredMaxRange);
             log?.Invoke($"[BOSS] 启动统一战斗策略 [{bossStrat.NameZh}] ({bossShortName}): 射程={logMinR:F0}-{logMaxR:F0} (远程原地施法={isRangedLog}), 危险躲避余量={hm:F1}, 环绕走位={bossStrat.OrbitStrafe}, 优先清小怪={bossStrat.PrioritizeAdds}");
         }
 
@@ -3945,9 +4009,11 @@ public sealed class UnifiedCombatService
             if (clr > maxClr) continue;
 
             var label = string.IsNullOrWhiteSpace(h.ShortName) ? ExtractShortName(h.Metadata) : h.ShortName;
-            // Static VisibleServerGroundEffect chilled pools only tick -1..-4 HP degen; penalize them strongly
-            // against active Surges / ChasingDaemons / Boss Slams / BossEffects so burst damage isn't misattributed!
-            if (isVsge || h.ThreatWeight <= 1.2f)
+            // Static chilled-ground VSGE pools (ThreatWeight < 2.5) only tick -1..-4 HP; penalize them strongly
+            // against active Surges / ChasingDaemons / Boss Slams / BossEffects so burst damage isn't misattributed.
+            // Large BloodPool:VSGE pools (ThreatWeight >= 2.5) attribute degen ticks cleanly while still yielding to
+            // heavy burst sources (SporePod / VoodooKing3SpellProj) when damageTaken >= 15.
+            if ((isVsge && h.ThreatWeight < 2.5f) || h.ThreatWeight <= 1.2f)
             {
                 var poolScore = (6.5f - clr) * 1.4f + h.ThreatWeight * 2.0f - (isBurstHit ? 18.0f : 6.0f);
                 if (poolScore > bestLowThreatScore)
@@ -3964,6 +4030,8 @@ public sealed class UnifiedCombatService
             }
 
             var score = (maxClr - clr) * 2.5f + h.ThreatWeight * 5.0f;
+            if (isVsge && isBurstHit)
+                score -= 10.0f;
             if (WorldModel.IsSurgeHazardMetadata(h.Metadata) || WorldModel.IsChasingHazardMetadata(h.Metadata))
                 score += 6.0f;
             if (h.IsFromActorAction)
@@ -4817,9 +4885,21 @@ public sealed class UnifiedCombatService
             }
             if (snap.Terrain is not null && !snap.Terrain.IsWalkable((int)MathF.Round(bestReturn.X), (int)MathF.Round(bestReturn.Y)))
                 bestReturn = fogCenter;
-            var bodyBlockedOut = session.LastMoveCommandOriginGrid is { } prevOutOrig
-                && NumVec2.Distance(snap.PlayerGrid, prevOutOrig) < 1.5f
-                && nearestMobDist < 10.5f;
+            var recentFogStall = session.LastWolfFogMoveOriginGrid is { } prevFogOut
+                && (now - session.LastWolfFogMoveUtc).TotalMilliseconds <= 1500.0
+                && NumVec2.Distance(snap.PlayerGrid, prevFogOut) < 1.8f;
+            var closeMobs14 = 0;
+            for (var m = 0; m < monsterCoords.Length; m++)
+            {
+                if (NumVec2.Distance(snap.PlayerGrid, monsterCoords[m]) <= 14.0f)
+                    closeMobs14++;
+            }
+            var surroundedOutside = nearestMobDist < 10.5f && closeMobs14 >= 2;
+            var bodyBlockedOut = recentFogStall
+                || (session.LastMoveCommandOriginGrid is { } prevOutOrig
+                    && NumVec2.Distance(snap.PlayerGrid, prevOutOrig) < 1.5f)
+                || surroundedOutside
+                || distFromCenter > 31.0f;
             plan = new WolfFogOrbitPlan(bestReturn, bodyBlockedOut, session.OrbitSign >= 0 ? 1 : -1, UseRoll: bodyBlockedOut, "fog_safe_circle_return", distFromCenter);
             return true;
         }
@@ -4837,21 +4917,32 @@ public sealed class UnifiedCombatService
         }
 
         var preferredSign = session.OrbitSign >= 0 ? 1 : -1;
-        var fogStalled = session.LastMoveCommandOriginGrid is { } prevMoveOrig
-            && NumVec2.Distance(snap.PlayerGrid, prevMoveOrig) < 1.5f;
+        var fogStalled = (session.LastWolfFogMoveOriginGrid is { } prevFogMove
+                && (now - session.LastWolfFogMoveUtc).TotalMilliseconds <= 1500.0
+                && NumVec2.Distance(snap.PlayerGrid, prevFogMove) < 1.8f)
+            || (session.LastMoveCommandOriginGrid is { } prevMoveOrig
+                && NumVec2.Distance(snap.PlayerGrid, prevMoveOrig) < 1.5f);
         if (fogStalled)
             preferredSign = -preferredSign;
 
         var (targetGrid, blockerOnRing, newOrbitSign) = ResolveSafeRingPerimeterStep(
             snap.PlayerGrid, fogCenter, WolfFogPerimeterTargetRadius, WolfFogPerimeterMaxSafeRadius,
             snap.Terrain, hazards, monsterCoords, preferredSign, hazardMargin);
-        var shouldYieldToKillBlocker = (blockerOnRing || fogStalled)
+        var closeRingMobs14 = 0;
+        for (var m = 0; m < monsterCoords.Length; m++)
+        {
+            if (NumVec2.Distance(snap.PlayerGrid, monsterCoords[m]) <= 14.0f)
+                closeRingMobs14++;
+        }
+        var rollOutOfSurround = fogStalled && nearestMobDist < 10.0f && closeRingMobs14 >= 2;
+        var shouldYieldToKillBlocker = !rollOutOfSurround
+            && (blockerOnRing || fogStalled)
             && hasNearbyAddToWeave
             && session.AttacksSinceLastStrafe == 0;
         if (shouldYieldToKillBlocker)
             return false;
 
-        plan = new WolfFogOrbitPlan(targetGrid, blockerOnRing, newOrbitSign, UseRoll: false, "fog_perimeter_orbit", distFromCenter);
+        plan = new WolfFogOrbitPlan(targetGrid, blockerOnRing || rollOutOfSurround, newOrbitSign, UseRoll: rollOutOfSurround, "fog_perimeter_orbit", distFromCenter);
         return true;
     }
 
@@ -5497,7 +5588,7 @@ public sealed class UnifiedCombatService
         return false;
     }
 
-    private static bool HasInteractableWithin(ScriptGameSnapshot snap, float maxDist)
+    private static bool HasInteractableWithin(ScriptGameSnapshot snap, float maxDist, bool bossEncounterStrictModalOnly = false)
     {
         if (snap.Entities is not { Count: > 0 } entities)
             return false;
@@ -5507,6 +5598,20 @@ public sealed class UnifiedCombatService
             var e = entities[i];
             if (!NavigatorService.IsAccidentalInteractRisk(e))
                 continue;
+            // Live-verified on Count Geonor (inc_20261227_194312_645): story NPCs/arena elevators
+            // (TheCountess, ExecutionerFemaleNPC, BossElevatorTransitionUp) inside boss arenas never
+            // trap movement via modal; only allow blind Esc watchdog near true modal-opening fixtures
+            // (Checkpoint/Waypoint/Stash/Portal) during active boss encounters!
+            if (bossEncounterStrictModalOnly)
+            {
+                var meta = e.Metadata ?? "";
+                var isTrueModalFixture = meta.Contains("Checkpoint", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Waypoint", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Stash", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("MultiplexPortal", StringComparison.OrdinalIgnoreCase);
+                if (!isTrueModalFixture)
+                    continue;
+            }
             if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) <= maxSq)
                 return true;
         }
@@ -6409,7 +6514,10 @@ public sealed class UnifiedCombatService
             ResurrectDialog: snap.ResurrectDialog));
     }
 
-    private static Poe2Live.EntityDot PickPriorityTarget(IReadOnlyList<Poe2Live.EntityDot> monsters, NumVec2 playerGrid)
+    private static Poe2Live.EntityDot PickPriorityTarget(
+        IReadOnlyList<Poe2Live.EntityDot> monsters,
+        NumVec2 playerGrid,
+        bool hasRevivingMinions = false)
     {
         var best = monsters[0];
         var bestScore = double.NegativeInfinity;
@@ -6418,10 +6526,10 @@ public sealed class UnifiedCombatService
             var m = monsters[i];
             var dist = (m.Grid - playerGrid).Length();
             var score = -dist * 2.0;
-            if (m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique) score += 28.0;
-            else if (m.Rarity == Poe2Live.Rarity.Rare) score += 16.0;
+            if (m.IsBoss || m.Rarity == Poe2Live.Rarity.Unique) score += hasRevivingMinions ? 140.0 : 28.0;
+            else if (m.Rarity == Poe2Live.Rarity.Rare) score += hasRevivingMinions ? 120.0 : 16.0;
             else if (m.Rarity == Poe2Live.Rarity.Magic) score += 6.0;
-            if (dist < 14f) score += 14.0;
+            if (dist < (hasRevivingMinions ? 9f : 14f)) score += 14.0;
             if (score > bestScore) { bestScore = score; best = m; }
         }
         return best;

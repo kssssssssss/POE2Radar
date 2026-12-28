@@ -591,7 +591,7 @@ public sealed class WorldModel
         "Bench", "Stash", "Waypoint", "Portal", "Hairstyle", "Hairtsyle",
         "Outfit", "Audio", "Camera", "DrawCircle", "Landmark",
         "ReviveIcon", "AreaTransition", "Footprint", "Ambient", "Grass",
-        "Tree", "Rain", "Fog", "Cloud", "Dust", "Portrait", "PermanentEffect"
+        "Tree", "Rain", "Fog", "Cloud", "Dust", "Portrait", "PermanentEffect", "PermanentServerEffect"
     ];
 
     private static readonly string[] HighThreatHazardKeywords =
@@ -621,10 +621,11 @@ public sealed class WorldModel
 
     private static readonly string[] BossOrHeavyProjectileKeywords =
     [
-        "Shard", "RustKing", "Boss", "IceSpear", "Meteor", "Mortar", "Snipe", "Fireball",
+        "Shard", "RustKing", "Boss", "IceSpear", "IceBreath", "Meteor", "Mortar", "Snipe", "Fireball",
         "MagmaOrb", "BallLightning", "Nova", "Barrage", "Volley", "Spear",
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
-        "Executioner", "Geonor", "IronCount", "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
+        "Executioner", "Geonor", "IronCount", "Baron", "GigaStab", "Icicle", "Moonbeam", "BloodBurst",
+        "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
         "BugBomb", "BugSoulrend", "Siphon", "SporePod"
     ];
 
@@ -732,19 +733,32 @@ public sealed class WorldModel
         var effLatencyMs = float.IsFinite(latencyBudgetMs) && latencyBudgetMs > 0f ? latencyBudgetMs : 0f;
         var result = new List<GroundHazard>((existingHazards?.Count ?? 0) + 8);
         var hasActiveBoss = false;
+        var hasChilledGroundOnlyBoss = false;
+        var hasLargeGroundDegenContext = false;
         if (entities is { Count: > 0 })
         {
             for (var i = 0; i < entities.Count; i++)
             {
                 var ent = entities[i];
+                if (Vector2.DistanceSquared(ent.Grid, playerGrid) > 100f * 100f)
+                    continue;
                 if (ent.Category == Poe2Live.EntityCategory.Monster
                     && ent.IsAlive
                     && !ent.IsFriendly
-                    && IsBossLike(ent)
-                    && Vector2.DistanceSquared(ent.Grid, playerGrid) <= 100f * 100f)
+                    && IsBossLike(ent))
                 {
                     hasActiveBoss = true;
-                    break;
+                    if (IsChilledGroundOnlyBossMetadata(ent.Metadata))
+                        hasChilledGroundOnlyBoss = true;
+                    if (IsLargeGroundDegenBossMetadata(ent.Metadata))
+                        hasLargeGroundDegenContext = true;
+                }
+                else if (!string.IsNullOrEmpty(ent.Metadata)
+                    && (ent.Metadata.Contains("CanopyBossRitualAltar", StringComparison.OrdinalIgnoreCase)
+                        || ent.Metadata.Contains("SummonFinnBoss", StringComparison.OrdinalIgnoreCase)
+                        || ent.Metadata.Contains("RitualRuneObject", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hasLargeGroundDegenContext = true;
                 }
             }
         }
@@ -894,6 +908,8 @@ public sealed class WorldModel
                 {
                     var isServerEffect = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase);
+                    var isServerResumingEffect = !string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.EndsWith("/ServerResumingEffect", StringComparison.OrdinalIgnoreCase);
                     var isVisibleServerGroundEffect = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase);
                     var trackedAgeMs = velocityTracker.GetTrackedAgeMs(hazard.EntityId);
@@ -901,14 +917,62 @@ public sealed class WorldModel
                     var vel = velocityTracker.GetVelocity(hazard.EntityId);
                     var speed = vel.Length();
 
-                    // Live-verified on Lachlann V5/V7 (inc_20261227_024357 & 032339):
-                    // Fresh <=2.5s static VisibleServerGroundEffect bursts deal -39/-30 HP up to d=7.3 -> dodge cleanly
-                    // once with r=7.8f, threat=3.2f, ttc=220ms. Mature >2.5s static chilled ground pools (movedCells < 1.0)
-                    // keep r=4.2f / threat=1.1f so they strongly repel landing points AND trigger a calm walk-only step off
-                    // the ice if standing directly inside (rawClearance <= 0f), preventing -30% Chill slow stacks!
+                    // Live-verified on The Executioner (boss_probe_164903, inc_174131, inc_174333, inc_20261227_234842_804):
+                    // ServerResumingEffect is the ~1.6-2.0s Guillotine Drop whose detonation one-shots (411 EHP -> 0)
+                    // all the way out to dist=18.6. Keep full lethal radius (21.5f in boss fights, weight 5.2f so minor
+                    // ground patches never push the player back inside its blast zone) and project along tracking velocity.
+                    if (isServerResumingEffect)
+                    {
+                        var resumeRadius = hasActiveBoss ? MathF.Max(hazard.Radius, 21.5f) : MathF.Max(hazard.Radius, 9.5f);
+                        var shiftGrid = speed >= 3f
+                            ? hazard.Grid + vel * MathF.Min(0.35f, MathF.Max(0.12f, effLatencyMs / 1000f))
+                            : hazard.Grid;
+                        result.Add(hazard with
+                        {
+                            ShortName = hasActiveBoss ? "Guillotine:ServerResumingEffect" : "ServerResumingEffect",
+                            Grid = shiftGrid,
+                            Radius = resumeRadius,
+                            ThreatWeight = MathF.Max(hazard.ThreatWeight, hasActiveBoss ? 5.2f : 4.2f),
+                            DistanceFromPlayer = Vector2.Distance(playerGrid, shiftGrid),
+                            TimeToImpactMs = hazard.TimeToImpactMs > 0f ? MathF.Min(hazard.TimeToImpactMs, 200f) : 200f,
+                            Velocity = vel,
+                        });
+                        continue;
+                    }
+
+                    // Live-verified on King in the Mists (inc_20261227_070319_692 F123..F182):
+                    // Blood/Ritual VisibleServerGroundEffect pools deal lethal continuous DoT (-257 HP across 32 ticks
+                    // out to d=15.9) even after 3.2s; NEVER shrink them to Lachlann's 4.4f chilled-ground stub!
+                    // Only Lachlann/BitterGuy chilled-ground patches (and non-boss ambient pools) decay to 4.4f/1.1f.
                     if (isVisibleServerGroundEffect && speed < 4f && movedCells < 1.0f)
                     {
-                        if (trackedAgeMs > 3200)
+                        if (hasLargeGroundDegenContext)
+                        {
+                            result.Add(hazard with
+                            {
+                                ShortName = "BloodPool:VSGE",
+                                Radius = MathF.Max(hazard.Radius, 16.5f),
+                                ThreatWeight = MathF.Max(hazard.ThreatWeight, 3.2f),
+                                TimeToImpactMs = 450f,
+                            });
+                        }
+                        else if (hasActiveBoss && !hasChilledGroundOnlyBoss)
+                        {
+                            // Non-VoodooKing bosses (e.g. Executioner burning ground / Geonor sword ice):
+                            // keep 8.0f during initial eruption (<3.2s) and compact 5.8f after so patches don't
+                            // swallow tight arenas and force endless rolls into melee adds.
+                            var bossPoolRadius = trackedAgeMs > 3200
+                                ? MathF.Max(hazard.Radius, 5.8f)
+                                : MathF.Max(hazard.Radius, 8.0f);
+                            result.Add(hazard with
+                            {
+                                ShortName = "GroundDegen:VSGE",
+                                Radius = bossPoolRadius,
+                                ThreatWeight = trackedAgeMs > 3200 ? 2.0f : 3.0f,
+                                TimeToImpactMs = trackedAgeMs > 3200 ? 450f : (hazard.TimeToImpactMs > 0f ? hazard.TimeToImpactMs : 220f),
+                            });
+                        }
+                        else if (trackedAgeMs > 3200)
                         {
                             result.Add(hazard with
                             {
@@ -944,11 +1008,14 @@ public sealed class WorldModel
                                 break;
                             }
                         }
+                        var stackedRadius = hasLargeGroundDegenContext ? 11.5f : 7.2f;
+                        var stackedWeight = hasLargeGroundDegenContext ? 3.2f : 2.8f;
                         result.Add(hazard with
                         {
-                            Radius = isStackedPool ? 7.2f : 2.6f,
-                            ThreatWeight = isStackedPool ? 2.8f : 2.0f,
-                            TimeToImpactMs = isStackedPool ? 350f : 500f,
+                            ShortName = isStackedPool && hasLargeGroundDegenContext ? "BloodPool:ServerEffect" : hazard.ShortName,
+                            Radius = isStackedPool ? stackedRadius : 2.6f,
+                            ThreatWeight = isStackedPool ? stackedWeight : 2.0f,
+                            TimeToImpactMs = isStackedPool ? (hasLargeGroundDegenContext ? 450f : 350f) : 500f,
                         });
                         continue;
                     }
@@ -1368,9 +1435,17 @@ public sealed class WorldModel
         if (activeBosses is { Count: > 0 })
         {
             List<Vector2>? friendlyMinionPositions = null;
+            Vector2? wolfFogDaemonPos = null;
             for (var fIdx = 0; fIdx < entities.Count; fIdx++)
             {
                 var fe = entities[fIdx];
+                if (fe.IsAlive
+                    && fe.Grid.LengthSquared() >= 1f
+                    && !string.IsNullOrEmpty(fe.Metadata)
+                    && fe.Metadata.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase))
+                {
+                    wolfFogDaemonPos = fe.Grid;
+                }
                 if (fe.IsFriendly
                     && fe.Category != Poe2Live.EntityCategory.Player
                     && fe.Grid.LengthSquared() >= 1f
@@ -1393,6 +1468,17 @@ public sealed class WorldModel
                     continue;
                 if (existingHazardIds is not null && existingHazardIds.Contains(e.Id))
                     continue;
+
+                // Live-verified on Count Geonor Phase 2 (inc_20261227_213124): BaronBossCorruptedWolfFogDaemon
+                // spawns a persistent static Metadata/Effects/Effect right on the safe clearing center (dist <= 4)
+                // to render the fog boundary itself; dodging it yeets the player out into lethal cold mist!
+                if (wolfFogDaemonPos is { } fogCenterPos
+                    && Vector2.DistanceSquared(e.Grid, fogCenterPos) <= 16f)
+                {
+                    var fogEffVel = velocityTracker is not null ? velocityTracker.GetVelocity(e.Id) : Vector2.Zero;
+                    if (fogEffVel.LengthSquared() < 64f) // static (< 8 cells/s) fog-ring visual
+                        continue;
+                }
 
                 // Live-verified in Draven blackbox: friendly SkeletonArcherPlayerSummoned spawns an attached
                 // Metadata/Effects/Effect with isFriendly=false at the exact same grid coordinate (dist=0)!
@@ -1448,8 +1534,8 @@ public sealed class WorldModel
                 // Lachlann/Geonor ground telegraphs) spawn directly on the player's feet (dist <= 5.5f) even when
                 // Boss.Action is null and distToBoss > 22f; player wand flashes spawn at dist >= 10.5f and < 250ms.
                 var targetedAtPlayerFeet = velocityTracker is not null
-                    && (bossCausalLink || effectAgeMs >= 260)
-                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, 6.0f);
+                    && (bossCausalLink || effectAgeMs >= 140)
+                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, 6.5f);
                 var persistentDelayedAoE = velocityTracker is not null
                     && effectAgeMs >= 350
                     && effectAgeMs <= 4500
@@ -1631,7 +1717,8 @@ public sealed class WorldModel
         && e.Reaction == 0
         && e.Category == Poe2Live.EntityCategory.Other
         && (Poe2Live.IsDynamicGenericEffectMetadata(e.Metadata)
-            || string.Equals(e.Metadata, "Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase));
+            || string.Equals(e.Metadata, "Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(e.Metadata, "Metadata/Effects/SleepableEffect", StringComparison.OrdinalIgnoreCase));
 
     private static float DistanceToRaySegment(Vector2 rel, Vector2 unitRayDir, float segLen)
     {
@@ -1687,7 +1774,8 @@ public sealed class WorldModel
         // sunbeams / ambient tethers in G1_6/G1_7/G1_9) are evaluated with Boss-fight context inside
         // SynthesizeActionAndVelocityHazards so ambient decorations never repel navigation into loops!
         if (Poe2Live.IsDynamicGenericEffectMetadata(meta)
-            || meta.Equals("Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase))
+            || meta.Equals("Metadata/Effects/BeamEffect", StringComparison.OrdinalIgnoreCase)
+            || meta.Equals("Metadata/Effects/SleepableEffect", StringComparison.OrdinalIgnoreCase))
             return false;
 
         var isOther = e.Category == Poe2Live.EntityCategory.Other;
@@ -1697,13 +1785,67 @@ public sealed class WorldModel
             && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
 
         float baseRadius;
-        if (IsBossHazardMonster(e, out var isChasingHazard, out var isSurgeHazard))
+        if (IsBaronObjectHazardMetadata(meta))
+        {
+            // Live-verified on Count Geonor (G1_15 probes 194310, 203259, 203411, 211050):
+            // BaronHumanFormSword / Icicle / BloodOrb / GroundIce / MDBaronWolfBloodBurst have hasActor=false
+            // so Poe2Live categorizes them as Other rather than Monster. Classify them regardless of Category!
+            if (meta.Contains("BaronHumanFormSword", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("MDBaronWolfBloodBurst", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 11.5f;
+                threatWeight = 4.2f;
+            }
+            else if (meta.Contains("BaronCorruptWolfFormIcicle", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("BaronHumanFormIceWall", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 6.5f;
+                threatWeight = 3.8f;
+            }
+            else if (meta.Contains("BaronWolfBloodOrb", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 9.0f;
+                threatWeight = 4.0f;
+            }
+            else
+            {
+                baseRadius = 10.0f;
+                threatWeight = 3.8f;
+            }
+        }
+        else if (IsBossHazardMonster(e, out var isChasingHazard, out var isSurgeHazard))
         {
             if (isSurgeHazard)
             {
-                // Live-verified on Lachlann (G1_7 probe 011117): BitterGuyWifeSurge / Child1Surge / Child2Surge
-                // persist ~1.7s and unleash -36/-113/-115 HP bursts out to ~8.5 cells.
-                baseRadius = 10.0f;
+                // Live-verified on Lachlann (G1_7 probe 011117) and Count Geonor (G1_15 probes 194310, 203259, 203411):
+                // BitterGuyWifeSurge / BaronHumanFormSword / MDBaronWolfBloodBurst / BaronWolfBloodOrb / Icicles.
+                if (meta.Contains("BaronHumanFormSword", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("MDBaronWolfBloodBurst", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseRadius = 11.5f;
+                    threatWeight = 4.2f;
+                }
+                else if (meta.Contains("BaronCorruptWolfFormIcicle", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseRadius = 6.5f;
+                    threatWeight = 3.6f;
+                }
+                else if (meta.Contains("BaronWolfBloodOrb", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseRadius = 9.0f;
+                    threatWeight = 4.0f;
+                }
+                else
+                {
+                    baseRadius = 10.0f;
+                    threatWeight = 4.0f;
+                }
+            }
+            else if (IsPodOrBombHazardMetadata(meta))
+            {
+                // Live-verified on King in the Mists (inc_20261227_070319_692): SporePod (Monster, hp=0/0, targetable=true)
+                // detonates for -43..-60 HP; keep wide 10.5f avoidance radius and never target as regular mob.
+                baseRadius = 10.5f;
                 threatWeight = 4.0f;
             }
             else
@@ -1713,6 +1855,14 @@ public sealed class WorldModel
                 baseRadius = isChasingHazard ? 9.5f : 8.0f;
                 threatWeight = isChasingHazard ? 4.0f : 3.8f;
             }
+        }
+        else if (e.Category == Poe2Live.EntityCategory.Monster
+            && meta.Contains("DeathEffigy", StringComparison.OrdinalIgnoreCase))
+        {
+            // King in the Mists VoodooKingDeathEffigy (hp=3/3): targetable from range so minions/Witch can kill it,
+            // while maintaining a 9.5f proximity keepout hazard so player never stands in its curse/detonation zone.
+            baseRadius = 9.5f;
+            threatWeight = 3.4f;
         }
         else if (isOther && meta.Contains("VisibleServerGroundEffect", StringComparison.OrdinalIgnoreCase))
         {
@@ -1735,14 +1885,27 @@ public sealed class WorldModel
         else if (isOther && ContainsAnyIgnoreCase(meta, ProjectileHazardKeywords))
         {
             var isBossOrHeavyProjectile = ContainsAnyIgnoreCase(meta, BossOrHeavyProjectileKeywords);
-            baseRadius = isBossOrHeavyProjectile ? 4.5f : 3.2f;
-            threatWeight = isBossOrHeavyProjectile ? 3.5f : 1.5f;
+            var isBaronGigaStab = meta.Contains("BaronGigaStab", StringComparison.OrdinalIgnoreCase);
+            var isBaronIceBreath = meta.Contains("BaronBossIceBreath", StringComparison.OrdinalIgnoreCase);
+            baseRadius = isBaronGigaStab ? 7.0f : (isBaronIceBreath ? 7.5f : (isBossOrHeavyProjectile ? 4.5f : 3.2f));
+            threatWeight = isBaronGigaStab ? 4.2f : (isBaronIceBreath ? 4.6f : (isBossOrHeavyProjectile ? 3.5f : 1.5f));
+        }
+        else if (isOther && meta.EndsWith("/SleepableServerBeamEffect", StringComparison.OrdinalIgnoreCase))
+        {
+            // Live-verified on Count Geonor (G1_15 probes 194310 & 194849): high-burst cold/blood beam.
+            baseRadius = 11.5f;
+            threatWeight = 4.2f;
         }
         else if ((isOther || isUntargetableObject || isUntargetableMonster || isVolatileMonster)
             && ContainsAnyIgnoreCase(meta, HighThreatHazardKeywords))
         {
             baseRadius = 11f;
             threatWeight = 3.0f;
+        }
+        else if (isOther && meta.EndsWith("/ServerResumingEffect", StringComparison.OrdinalIgnoreCase))
+        {
+            baseRadius = 11.5f;
+            threatWeight = 4.2f;
         }
         else if (isOther && meta.EndsWith("/ServerEffect", StringComparison.OrdinalIgnoreCase))
         {
@@ -2044,7 +2207,8 @@ public sealed class WorldModel
         return meta.Contains("BoneWall", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("BoneCage", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("PrisonWall", StringComparison.OrdinalIgnoreCase)
-            || meta.Contains("IceWall", StringComparison.OrdinalIgnoreCase);
+            || (meta.Contains("IceWall", StringComparison.OrdinalIgnoreCase)
+                && !meta.Contains("BaronHumanFormIceWall", StringComparison.OrdinalIgnoreCase));
     }
 
     public static bool IsNonCombatPropMonster(Poe2Live.EntityDot e)
@@ -2058,8 +2222,17 @@ public sealed class WorldModel
             || meta.Contains("ArenaBlocker", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("Blocker_Visual", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("BlockerVisual", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("StageBlocking", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("TortureDevice", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Anomalies/Firewall", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronMinerPleb", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("GargoyleGlyph", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("WallAnimated", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("InvisibleWall", StringComparison.OrdinalIgnoreCase)
+            || (e.HpMax <= 0 && meta.Contains("/Objects/", StringComparison.OrdinalIgnoreCase)
+                && !IsPodOrBombHazardMetadata(meta)
+                && !IsBaronObjectHazardMetadata(meta))
             || (e.HpMax <= 0 && meta.Contains("Visual", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -2116,7 +2289,55 @@ public sealed class WorldModel
             }
         }
 
+        if (IsPodOrBombHazardMetadata(meta) && (e.HpMax <= 0 || !e.IsTargetable))
+            return true;
+
+        if (IsBaronObjectHazardMetadata(meta))
+        {
+            isSurgeHazard = true;
+            return true;
+        }
+
         return false;
+    }
+
+    public static bool IsBaronObjectHazardMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("BaronHumanFormSword", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronHumanFormIceWall", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronCorruptWolfFormGroundIce", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronCorruptWolfFormIcicle", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BaronWolfBloodOrb", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("MDBaronWolfBloodBurst", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsPodOrBombHazardMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("SporePod", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BugBomb", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("BloatPod", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsChilledGroundOnlyBossMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("Lachlann", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsLargeGroundDegenBossMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        return meta.Contains("VoodooKing", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("MistKing", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("KingInTheMists", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("CanopyBoss", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsChasingHazardMetadata(string? meta)

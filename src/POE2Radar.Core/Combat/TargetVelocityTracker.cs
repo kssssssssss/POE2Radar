@@ -30,10 +30,29 @@ public sealed class TargetVelocityTracker
 
     public void ObserveOne(long nowMs, uint id, NumVec2 pos)
     {
+        // Live-verified on Count Geonor Phase 2 (<25% Red Moonbeams, inc_20261227_223640):
+        // newly spawned Metadata/Effects/Effect entities appear at (0,0) for 1 frame before jumping to their
+        // real arena grid position (~1863,283). Recording (0,0) poisons GetVelocity with ~27,000 cells/s,
+        // turning lethal static ground telegraphs into an off-angle BossEffectLine (haz=clear(0))!
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || pos.LengthSquared() < 1f)
+            return;
+
         if (!_hasObserved || nowMs > _latestObservedMs)
         {
             _latestObservedMs = nowMs;
             _hasObserved = true;
+        }
+
+        if (_lastPos.TryGetValue(id, out var existingPrev) && NumVec2.Distance(existingPrev, pos) > 80f)
+        {
+            // Entity teleported / reused ID slot: reset history so velocity never spikes into a false projectile!
+            _history.Remove(id);
+            _firstSeenMs[id] = nowMs;
+            _lastPos[id] = pos;
+            _cumulativeMoved[id] = 0f;
+            _oscBounds.Remove(id);
+            _bossTargetedFeetEffects.Remove(id);
+            _latchedHazardDirs.Remove(id);
         }
 
         if (!_firstSeenMs.ContainsKey(id))

@@ -96,9 +96,7 @@ public static class Act1MissionCatalog
             sb.AppendLine(" },");
         }
 
-        sb.AppendLine("];");
-        sb.AppendLine("EnsureLoggedIn(150000);");
-        sb.AppendLine("RunMission(ACT1_MISSION, { autoPassivesInTown: true });");
+        sb.Append("]; EnsureLoggedIn(150000); RunMission(ACT1_MISSION, { autoPassivesInTown: true });");
         return sb.ToString();
     }
 

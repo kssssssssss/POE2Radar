@@ -54,11 +54,11 @@ public sealed class InputApi
         }
     }
 
-    public void keyDown(string key)
+    public void keyDown(string key, bool allowModal = false)
     {
         if (!SendInputNative.TryParseKey(key, out var vk, out var mb))
             throw new ArgumentException($"Unknown key: '{key}'");
-        if (!_ctx.EnsureInputReady($"keyDown({key})", needsMouse: mb is not null)) return;
+        if (!_ctx.EnsureInputReady($"keyDown({key})", needsMouse: mb is not null, allowModalOverlay: allowModal)) return;
         if (mb is { } btn) _ctx.EffectiveInput.MouseDown(btn);
         else _ctx.EffectiveInput.KeyDown(vk);
     }
@@ -71,9 +71,9 @@ public sealed class InputApi
         else _ctx.EffectiveInput.KeyUp(vk);
     }
 
-    public void moveMouse(int screenX, int screenY)
+    public void moveMouse(int screenX, int screenY, bool allowModal = false)
     {
-        if (!_ctx.EnsureInputReady($"moveMouse({screenX}, {screenY})", needsMouse: true)) return;
+        if (!_ctx.EnsureInputReady($"moveMouse({screenX}, {screenY})", needsMouse: true, allowModalOverlay: allowModal)) return;
         _ctx.EffectiveInput.MouseMove(screenX, screenY);
     }
 
@@ -264,7 +264,10 @@ public sealed class UiApi
             match ??= buttons.FirstOrDefault(b => b.visible) ?? buttons[0];
         }
 
-        if (match != null)
+        if (match != null
+            && (s.WindowWidth <= 0 || s.WindowHeight <= 0
+                || (match.screenX >= s.WindowX + 16 && match.screenX <= s.WindowX + s.WindowWidth - 16
+                    && match.screenY >= s.WindowY + 16 && match.screenY <= s.WindowY + s.WindowHeight - 16)))
         {
             _input.click(match.screenX, match.screenY, "LMB", 50);
             if (_ctx.DryRun)

@@ -161,11 +161,24 @@ internal sealed class BossMovePredictor
         if (string.IsNullOrEmpty(action.ShapeHint) && move.EstimatedShape is { } shape)
         {
             label += ":estimated";
+            var isLargeBossCircle = shape == "Circle" && (
+                (move.AttackDamagePct ?? 0f) >= 250f
+                || move.Id.Contains("Guill", StringComparison.OrdinalIgnoreCase)
+                || move.Id.Contains("Moonbeam", StringComparison.OrdinalIgnoreCase)
+                || move.Id.Contains("TeleSlam", StringComparison.OrdinalIgnoreCase)
+                || move.Id.Contains("MegaSlam", StringComparison.OrdinalIgnoreCase));
+            var isWideBossLine = shape == "Line" && (
+                (move.AttackDamagePct ?? 0f) >= 220f
+                || move.Id.Contains("ExecutionerGATriggered", StringComparison.OrdinalIgnoreCase)
+                || move.Id.Contains("LacerateSlam", StringComparison.OrdinalIgnoreCase)
+                || move.Id.Contains("SwordDangerRectangle", StringComparison.OrdinalIgnoreCase));
             action = action with
             {
                 ShapeHint = shape,
-                WidthOrRadius = action.WidthOrRadius > 0 ? action.WidthOrRadius : shape == "Circle" ? 6f : 4f,
-                HalfAngleDeg = action.HalfAngleDeg > 0 ? action.HalfAngleDeg : 25f,
+                WidthOrRadius = action.WidthOrRadius > 0
+                    ? action.WidthOrRadius
+                    : shape == "Circle" ? (isLargeBossCircle ? 9.5f : 6f) : (isWideBossLine ? 6f : 4f),
+                HalfAngleDeg = action.HalfAngleDeg > 0 ? action.HalfAngleDeg : 28f,
             };
         }
         float radius = action.WidthOrRadius;
