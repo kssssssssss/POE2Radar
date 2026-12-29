@@ -1700,14 +1700,26 @@ public sealed class MissionApi
                 _ctx.Sleep(900);
                 if (TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
                     return true;
-                var exitEnt = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                // Caravan drives to destination and reveals ExitTransition ground label; G2_town may expose both
+                // a dummy front/side ExitTransition near MapTable (~563,297) and the real rear door (~386,344).
+                // Probe distinct door clusters sorted by x ascending (rear door first) so we never stall on the dummy.
+                var exitClusters = _world.entities(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["category"] = "Transition",
-                }).FirstOrDefault(e => (e.metadata ?? "").Contains("ExitTransition", StringComparison.OrdinalIgnoreCase)
-                    && !(e.metadata ?? "").Contains("ExpeditionSubArea", StringComparison.OrdinalIgnoreCase));
-                if (exitEnt is not null)
+                })
+                .Where(e => (e.metadata ?? "").Contains("ExitTransition", StringComparison.OrdinalIgnoreCase)
+                    && !(e.metadata ?? "").Contains("ExpeditionSubArea", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(e => e.x)
+                .ToList();
+                var distinctDoors = new List<ScriptEntity>();
+                foreach (var cand in exitClusters)
                 {
-                    _ctx.Log($"[MISSION][DESERT-MAP] 商队已就位，前往车尾出口 ({exitEnt.x:F0},{exitEnt.y:F0}) dist={exitEnt.dist:F0} 查找 \"{transitionPattern}\" 标签");
+                    if (!distinctDoors.Any(d => Math.Abs(d.x - cand.x) < 40.0 && Math.Abs(d.y - cand.y) < 40.0))
+                        distinctDoors.Add(cand);
+                }
+                foreach (var exitEnt in distinctDoors)
+                {
+                    _ctx.Log($"[MISSION][DESERT-MAP] 商队已就位，前往出口 ({exitEnt.x:F0},{exitEnt.y:F0}) dist={exitEnt.dist:F0} 查找 \"{transitionPattern}\" 标签");
                     _nav.moveTo(exitEnt.x, exitEnt.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                     {
                         ["arriveDist"] = 22.0,

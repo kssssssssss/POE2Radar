@@ -316,6 +316,8 @@ public sealed class NavApi
         var lastProgressAt = _ctx.Clock.UtcNow;
         var lastEnRouteTickAt = DateTime.MinValue;
         var lastDialogEscAt = DateTime.MinValue;
+        var consecDialogEscCount = 0;
+        var dlgSideSign = 1;
         var lastPos = startSnap.PlayerGrid;
         var netAnchorPos = startSnap.PlayerGrid;
         var netAnchorAt = _ctx.Clock.UtcNow;
@@ -377,10 +379,21 @@ public sealed class NavApi
             if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscAt).TotalMilliseconds >= 600.0)
             {
                 ReleaseHeldLmb();
-                lastDialogEscAt = _ctx.Clock.UtcNow;
+                var nowDlg = _ctx.Clock.UtcNow;
+                consecDialogEscCount = (nowDlg - lastDialogEscAt).TotalMilliseconds <= 4000.0 ? consecDialogEscCount + 1 : 1;
+                lastDialogEscAt = nowDlg;
                 _ctx.Log("[NAV] 移动途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
                 _input.tap("ESCAPE", 45);
                 _ctx.Sleep(180);
+                if (consecDialogEscCount >= 2 && s.WindowWidth > 0 && s.WindowHeight > 0)
+                {
+                    dlgSideSign = -dlgSideSign;
+                    var sx = s.WindowX + s.WindowWidth / 2 + dlgSideSign * 170;
+                    var sy = s.WindowY + s.WindowHeight / 2 + (consecDialogEscCount % 2 == 0 ? 110 : -110);
+                    _ctx.Log($"[NAV] 连续误点路边 NPC (#{consecDialogEscCount})，侧移至 ({sx},{sy}) 绕开点击框");
+                    _input.click(sx, sy, "left", 50);
+                    _ctx.Sleep(240);
+                }
                 continue;
             }
 
@@ -660,6 +673,8 @@ public sealed class NavApi
         var lastProgressPos = startSnapEnt.PlayerGrid;
         var lastProgressUtc = _ctx.Clock.UtcNow;
         var lastDialogEscUtc = DateTime.MinValue;
+        var consecEntDialogEscCount = 0;
+        var entDlgSideSign = 1;
         var netAnchorPos = lastProgressPos;
         var netAnchorUtc = lastProgressUtc;
         var bestRemArc = float.NaN;
@@ -710,10 +725,21 @@ public sealed class NavApi
             if (!_ctx.DryRun && _ui.isDialogOpen() && (_ctx.Clock.UtcNow - lastDialogEscUtc).TotalMilliseconds >= 600.0)
             {
                 ReleaseHeldLmb();
-                lastDialogEscUtc = _ctx.Clock.UtcNow;
+                var nowEntDlg = _ctx.Clock.UtcNow;
+                consecEntDialogEscCount = (nowEntDlg - lastDialogEscUtc).TotalMilliseconds <= 4000.0 ? consecEntDialogEscCount + 1 : 1;
+                lastDialogEscUtc = nowEntDlg;
                 _ctx.Log("[NAV][ENTITY] 接近目标途中检测到意外 NPC 对话框阻塞，自动按 ESC 关闭");
                 _input.tap("ESCAPE", 45);
                 _ctx.Sleep(180);
+                if (consecEntDialogEscCount >= 2 && s.WindowWidth > 0 && s.WindowHeight > 0)
+                {
+                    entDlgSideSign = -entDlgSideSign;
+                    var sx = s.WindowX + s.WindowWidth / 2 + entDlgSideSign * 170;
+                    var sy = s.WindowY + s.WindowHeight / 2 + (consecEntDialogEscCount % 2 == 0 ? 110 : -110);
+                    _ctx.Log($"[NAV][ENTITY] 连续误点路边 NPC (#{consecEntDialogEscCount})，侧移至 ({sx},{sy}) 绕开点击框");
+                    _input.click(sx, sy, "left", 50);
+                    _ctx.Sleep(240);
+                }
                 continue;
             }
 
