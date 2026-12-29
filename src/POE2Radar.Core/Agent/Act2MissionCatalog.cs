@@ -69,7 +69,7 @@ public static class Act2MissionCatalog
         new("G2_4_3", "EnterZone", TargetPattern: "失落之城|阿杜拉車隊|LostCity|G2_4_2|G2_town", RequireCsv: "a2_azarian"),
 
         new("G2_5_1|G2_5", "EnterZone", TargetPattern: "骨坑|骸骨之坑|BonePits|Bone Pits|G2_5_2", LandmarkPattern: "The Bone Pits|Bone Pits"),
-        new("G2_5_2", "KillBoss", TargetPattern: "Ekbab|Iktab|Mastodon|Deathlord|埃克巴布|伊克塔布|乳齒象|乳齿象", LandmarkPattern: "Blackrib Pit|MastodonArena", Milestone: "a2_bone_pits_boss"),
+        new("G2_5_2", "KillBoss", TargetPattern: "Ekbab|Iktab|Mastodon|BoneCultist_NecromancerBoss|NecromancerBoss|Deathlord|埃克巴布|伊克塔布|乳齒象|乳齿象", LandmarkPattern: "Blackrib Pit|MastodonArena", Milestone: "a2_bone_pits_boss"),
         new("G2_5_2", "Interact", TargetPattern: "Tusk|Horn|Relic|象牙|號角|号角", RequireCsv: "a2_bone_pits_boss", Milestone: "a2_mastodon_tusks", Optional: true),
         new("G2_5_2", "EnterZone", TargetPattern: "乳齒象惡地|阿杜拉車隊|Mastodon|G2_5_1|G2_town", RequireCsv: "a2_bone_pits_boss"),
 

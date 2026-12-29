@@ -3844,9 +3844,7 @@ public sealed class MissionApi
                 var sSlot = shopSlots[i];
                 if (sSlot.MemoryItem is { } memShopItem
                     && !IsPromisingVendorShopItem(memShopItem, profile, pinvShop, curPlayerLv))
-                {
                     continue;
-                }
                 var sx = snap.WindowX + Math.Clamp((int)Math.Round((sSlot.AbsX + sSlot.Width * 0.5) * scale), 12, winW - 12);
                 var sy = snap.WindowY + Math.Clamp((int)Math.Round((sSlot.AbsY + sSlot.Height * 0.5) * scale), 12, winH - 12);
                 var parsed = Poe2ItemTextParser.Parse(TryCopyItemTextAt(sx, sy));

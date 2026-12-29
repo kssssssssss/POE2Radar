@@ -605,7 +605,7 @@ public sealed class WorldModel
         "Leap", "Stomp", "Quake", "Tremor", "Cone", "Boulder", "Spike",
         "Vomit", "Bile", "Warning", "Indicator", "Danger",
         "Guillotine", "Solstice", "Avalanche", "Purge", "Thorngrip", "BloodTele", "BlazingLance",
-        "FlameWave", "Ghostflame", "ObsidianStorm"
+        "FlameWave", "Ghostflame", "ObsidianStorm", "bone_storm", "VolatileSpawner"
     ];
 
     private static readonly string[] GroundEffectHazardKeywords =
@@ -626,13 +626,15 @@ public sealed class WorldModel
         "Cleave", "Balls", "HusbandMonster", "WifeMonster", "Lachlann", "MistKing", "VoodooKing",
         "Executioner", "Geonor", "IronCount", "Baron", "GigaStab", "Icicle", "Moonbeam", "BloodBurst",
         "Wolf", "Slash", "Wave", "Skull", "Spirit", "Orb",
-        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade", "Tar", "Flashbang", "ObsidianStorm", "PerennialKing"
+        "BugBomb", "BugSoulrend", "Siphon", "SporePod", "Rudja", "Grenade", "Tar", "Flashbang", "ObsidianStorm", "PerennialKing",
+        "MastodonNecroBossBall", "NecroCultistKineticBlast", "SoulOrbLarge"
     ];
 
     private static readonly string[] ProjectileHazardKeywords =
     [
         "Projectile", "Arrow", "Bolt", "Fireball", "IceSpear",
-        "BallLightning", "MagmaOrb", "Mortar", "Spit", "Volley", "Barrage"
+        "BallLightning", "MagmaOrb", "Mortar", "Spit", "Volley", "Barrage",
+        "MastodonNecroBossBall", "NecroCultistKineticBlast"
     ];
 
     private static readonly string[] ActionConeKeywords =
@@ -1097,10 +1099,13 @@ public sealed class WorldModel
                         {
                             // Proactive corridor ONLY for Boss/heavy projectiles actually aimed toward or grazing the player
                             // (ignores the 7/8 shards in a 360-degree RustKing fan that are flying away from us!).
+                            var isMastodonBall = hazard.Metadata.Contains("MastodonNecroBossBall", StringComparison.OrdinalIgnoreCase);
                             shape = HazardShapeKind.Line;
                             length = Math.Clamp(speed * 0.75f, 16f, 38f);
-                            radius = MathF.Max(MathF.Min(hazard.Radius, 5.2f), 4.4f);
-                            threatWeight = MathF.Max(hazard.ThreatWeight, 3.6f);
+                            radius = isMastodonBall
+                                ? MathF.Max(hazard.Radius, 5.4f)
+                                : MathF.Max(MathF.Min(hazard.Radius, 5.2f), 4.4f);
+                            threatWeight = MathF.Max(hazard.ThreatWeight, isMastodonBall ? 4.2f : 3.6f);
                         }
                         else if (looksLikeProjectile && speed >= 18f && headedTowardPlayer)
                         {
@@ -1454,6 +1459,7 @@ public sealed class WorldModel
         if (activeBosses is { Count: > 0 })
         {
             List<Vector2>? friendlyMinionPositions = null;
+            List<Vector2>? friendlySpellOriginPositions = null;
             Vector2? wolfFogDaemonPos = null;
             for (var fIdx = 0; fIdx < entities.Count; fIdx++)
             {
@@ -1468,13 +1474,22 @@ public sealed class WorldModel
                 if (fe.IsFriendly
                     && fe.Category != Poe2Live.EntityCategory.Player
                     && fe.Grid.LengthSquared() >= 1f
-                    && !string.IsNullOrEmpty(fe.Metadata)
-                    && (fe.Metadata.Contains("PlayerSummoned", StringComparison.OrdinalIgnoreCase)
-                        || fe.Metadata.Contains("Skeleton", StringComparison.OrdinalIgnoreCase)
-                        || fe.Metadata.Contains("Minion", StringComparison.OrdinalIgnoreCase)))
+                    && !string.IsNullOrEmpty(fe.Metadata))
                 {
-                    friendlyMinionPositions ??= new List<Vector2>(8);
-                    friendlyMinionPositions.Add(fe.Grid);
+                    if (fe.Metadata.Contains("PlayerSummoned", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Skeleton", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Minion", StringComparison.OrdinalIgnoreCase))
+                    {
+                        friendlyMinionPositions ??= new List<Vector2>(8);
+                        friendlyMinionPositions.Add(fe.Grid);
+                    }
+                    else if (fe.Metadata.Contains("Anomalies/Firewall", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Projectiles/FireGrenade", StringComparison.OrdinalIgnoreCase)
+                        || fe.Metadata.Contains("Projectiles/Siphon", StringComparison.OrdinalIgnoreCase))
+                    {
+                        friendlySpellOriginPositions ??= new List<Vector2>(8);
+                        friendlySpellOriginPositions.Add(fe.Grid);
+                    }
                 }
             }
 
@@ -1499,18 +1514,36 @@ public sealed class WorldModel
                         continue;
                 }
 
-                // Live-verified in Draven blackbox: friendly SkeletonArcherPlayerSummoned spawns an attached
-                // Metadata/Effects/Effect with isFriendly=false at the exact same grid coordinate (dist=0)!
-                // Exclude dynamic effects co-located (<=1.2 cells) with friendly summoned minions ONLY (never Player!).
-                if (friendlyMinionPositions is not null)
+                var effectVel = velocityTracker is not null ? velocityTracker.GetVelocity(e.Id) : Vector2.Zero;
+                var effectSpeed = effectVel.Length();
+                var effectAgeMs = velocityTracker is not null ? velocityTracker.GetTrackedAgeMs(e.Id) : 0;
+
+                // Live-verified in G2_5_2 & G2_4_3 boss probes: player's own Firewall, Arsonist FireGrenade, Siphon,
+                // and summoned minions spawn attached static Metadata/Effects/Effect visuals with isFriendly=false.
+                // Exclude slow/static visuals anchored on those friendly entities ONLY (never Player, never fast projectiles!).
+                if (effectSpeed < 16f && (friendlyMinionPositions is not null || friendlySpellOriginPositions is not null))
                 {
                     var onFriendly = false;
-                    for (var fp = 0; fp < friendlyMinionPositions.Count; fp++)
+                    if (friendlyMinionPositions is not null)
                     {
-                        if (Vector2.DistanceSquared(e.Grid, friendlyMinionPositions[fp]) <= 1.44f) // 1.2 cells
+                        for (var fp = 0; fp < friendlyMinionPositions.Count; fp++)
                         {
-                            onFriendly = true;
-                            break;
+                            if (Vector2.DistanceSquared(e.Grid, friendlyMinionPositions[fp]) <= 1.96f) // 1.4 cells
+                            {
+                                onFriendly = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!onFriendly && friendlySpellOriginPositions is not null)
+                    {
+                        for (var sp = 0; sp < friendlySpellOriginPositions.Count; sp++)
+                        {
+                            if (Vector2.DistanceSquared(e.Grid, friendlySpellOriginPositions[sp]) <= 9.0f) // 3.0 cells
+                            {
+                                onFriendly = true;
+                                break;
+                            }
                         }
                     }
                     if (onFriendly)
@@ -1533,9 +1566,6 @@ public sealed class WorldModel
 
                 var nearestBossCasting = nearestBoss.Action is
                     { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
-                var effectVel = velocityTracker is not null ? velocityTracker.GetVelocity(e.Id) : Vector2.Zero;
-                var effectSpeed = effectVel.Length();
-                var effectAgeMs = velocityTracker is not null ? velocityTracker.GetTrackedAgeMs(e.Id) : 0;
 
                 // Permanent static arena props (e.g. Draven's 4 grave markers persisting 15+ seconds) are NOT
                 // impending delayed explosions; real Boss delayed AoEs (Asinia 1.95s, Draven 1.88s) expire <= 4.2s.
@@ -1550,14 +1580,23 @@ public sealed class WorldModel
 
                 var isRathbreakerBoss = !string.IsNullOrEmpty(nearestBoss.Metadata)
                     && nearestBoss.Metadata.Contains("Rathbreaker", StringComparison.OrdinalIgnoreCase);
+                // Live-verified on Blackrib Pit dual-boss (G2_5_2 inc_20261229_022118): MastodonBoss & BoneCultist_NecromancerBoss
+                // already emit explicit hazards (MastodonNecroBossBall, NecroCultistKineticBlast, MeteorMarker, StormcallArenaMarker,
+                // bone_storm), while spawning 24+ simultaneous ambient Metadata/Effects/Effect particles that otherwise swallow the arena
+                // in 12.5f BossEffect circles & 48f BossEffectWaves (87/120 escapes, 0 Attack, 0.16%/s DPS).
+                var hasExplicitArenaHazards = !string.IsNullOrEmpty(nearestBoss.Metadata)
+                    && (nearestBoss.Metadata.Contains("MastodonBoss", StringComparison.OrdinalIgnoreCase)
+                        || nearestBoss.Metadata.Contains("BoneCultist_NecromancerBoss", StringComparison.OrdinalIgnoreCase));
+                var suppressGenericEffectInflation = isRathbreakerBoss || hasExplicitArenaHazards;
                 var bossCausalLink = anyBossCasting || nearestBossCasting || minBossDist <= 22f;
                 // Live-verified on Asinia (G1_9) & Rathbreaker V3/V5/V9: 60ms over-promoted transient spawn flashes
                 // into arena-wide BossEffect escapes. On Rathbreaker, 36 simultaneous scale=1 blood/spear decals
                 // tiled the floor with 12.5-cell circles (V9: 79 HazardEscape vs 2 Attack, 0.04%/s DPS).
                 var targetedAtPlayerFeet = velocityTracker is not null
+                    && !hasExplicitArenaHazards
                     && (bossCausalLink || effectAgeMs >= 140)
                     && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, isRathbreakerBoss ? 5.0f : 6.5f);
-                var persistentDelayedAoE = !isRathbreakerBoss
+                var persistentDelayedAoE = !suppressGenericEffectInflation
                     && velocityTracker is not null
                     && effectAgeMs >= 350
                     && effectAgeMs <= 4500
@@ -1569,9 +1608,23 @@ public sealed class WorldModel
                 var rayAlign = bteLen > 1f && btpLen > 1f
                     ? Vector2.Dot(bossToEffect / bteLen, bossToPlayer / btpLen)
                     : -1f;
-                var directImpactZone = (distToPlayer <= (isRathbreakerBoss ? 5.0f : 6.5f) && bossCausalLink) || targetedAtPlayerFeet || persistentDelayedAoE;
-                var nearBossOrigin = minBossDist <= 20f && distToPlayer <= (isRathbreakerBoss ? 8.5f : 14f) && effectAgeMs <= (isRathbreakerBoss ? 900 : 2200);
-                var concurrentWithBossCast = (anyBossCasting || nearestBossCasting)
+                var isLongRangeUntrackedBoss = !string.IsNullOrEmpty(nearestBoss.Metadata)
+                    && (nearestBoss.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)
+                        || nearestBoss.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase));
+                var closeFreshBossEffect = isLongRangeUntrackedBoss
+                    && distToPlayer <= 5.5f
+                    && effectAgeMs <= 1600
+                    && minBossDist <= 75f;
+                var directImpactZone = (!hasExplicitArenaHazards && distToPlayer <= (isRathbreakerBoss ? 5.0f : 6.5f) && bossCausalLink)
+                    || closeFreshBossEffect
+                    || targetedAtPlayerFeet
+                    || persistentDelayedAoE;
+                var nearBossOrigin = !hasExplicitArenaHazards
+                    && minBossDist <= 20f
+                    && distToPlayer <= (isRathbreakerBoss ? 8.5f : 14f)
+                    && effectAgeMs <= (isRathbreakerBoss ? 900 : 2200);
+                var concurrentWithBossCast = !suppressGenericEffectInflation
+                    && (anyBossCasting || nearestBossCasting)
                     && (minBossDist <= 28f || distToPlayer <= 24f);
                 // Live-verified on Lachlann V4/V13/V14 (F121->F123 -142HP at bteLen=37.8, btpLen=50.0, d=12.7):
                 // Long-range Boss ground fissures spawn advancing Effect nodes along the Boss->Player ray out to
@@ -1579,7 +1632,7 @@ public sealed class WorldModel
                 // ranged kite band (btpLen<=62f); when idle, keep strict mid-ray IFF (bteLen<=22f, distToPlayer>6.5f)
                 // so static feet-targeted circles (r=12.5f) and distant idle effects are never misclassified!
                 var bossCastingNow = anyBossCasting || nearestBossCasting;
-                var freshBossRayWave = !isRathbreakerBoss
+                var freshBossRayWave = !suppressGenericEffectInflation
                     && effectSpeed < 16f
                     && effectAgeMs <= (bossCastingNow ? 1600 : 1200)
                     && !targetedAtPlayerFeet
@@ -1589,7 +1642,7 @@ public sealed class WorldModel
                     && btpLen <= (bossCastingNow ? 62f : 46f)
                     && (bossCastingNow || distToPlayer > 6.5f)
                     && rayAlign >= 0.72f;
-                var incomingRayNodeClose = !isRathbreakerBoss
+                var incomingRayNodeClose = !suppressGenericEffectInflation
                     && bossCastingNow
                     && effectSpeed < 16f
                     && effectAgeMs <= 1600
@@ -1645,14 +1698,14 @@ public sealed class WorldModel
                     continue;
                 }
 
-                var circleRadius = isRathbreakerBoss
+                var circleRadius = suppressGenericEffectInflation
                     ? Math.Clamp(5.2f * scale, 4.5f, 6.5f)
                     : Math.Clamp(8.0f * scale, 7.2f, 11.0f);
                 // Live-verified on Lachlann (inc_20261227_014404 F81-F85): fresh (<=4.5s) static Boss cold eruptions
                 // detonate out to ~13 cells (-62 HP at d=13.0 after stopping dodge at d=10.8 > r=9.0).
-                if (!isRathbreakerBoss && (targetedAtPlayerFeet || persistentDelayedAoE))
+                if (!suppressGenericEffectInflation && (targetedAtPlayerFeet || persistentDelayedAoE))
                     circleRadius = MathF.Max(circleRadius, 12.5f);
-                var threatWeight = isRathbreakerBoss
+                var threatWeight = suppressGenericEffectInflation
                     ? 3.2f
                     : ((targetedAtPlayerFeet || persistentDelayedAoE)
                         ? 4.4f
@@ -1813,7 +1866,43 @@ public sealed class WorldModel
             && meta.Contains("Volatile", StringComparison.OrdinalIgnoreCase);
 
         float baseRadius;
-        if (IsBaronObjectHazardMetadata(meta))
+        if (IsAct2ArenaObjectHazardMetadata(meta))
+        {
+            // Live-verified across G2_4_3, G2_5_2, G2_7 boss probes: these arena objects spawn as Monster
+            // with hpMax<=1 and hasTargetableComponent=false, yet deal lethal damage. Use tight measured radii.
+            if (meta.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 4.2f;
+                threatWeight = 3.6f;
+            }
+            else if (meta.Contains("TitanBossFissureLine", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 4.5f;
+                threatWeight = 3.8f;
+            }
+            else if (meta.Contains("VolatileSpawner", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 8.5f;
+                threatWeight = 4.2f;
+            }
+            else if (meta.Contains("MeteorMarker", StringComparison.OrdinalIgnoreCase))
+            {
+                // Live-verified in G2_5_2 V5 (inc_20261229_023622 f141/f145): -234 HP at d=13.8 and -56 HP at d=17.3.
+                baseRadius = 18.5f;
+                threatWeight = 4.6f;
+            }
+            else if (meta.Contains("StormcallArenaMarker", StringComparison.OrdinalIgnoreCase))
+            {
+                baseRadius = 13.5f;
+                threatWeight = 4.2f;
+            }
+            else
+            {
+                baseRadius = 9.5f;
+                threatWeight = 4.2f;
+            }
+        }
+        else if (IsBaronObjectHazardMetadata(meta))
         {
             // Live-verified on Count Geonor (G1_15 probes 194310, 203259, 203411, 211050):
             // BaronHumanFormSword / Icicle / BloodOrb / GroundIce / MDBaronWolfBloodBurst have hasActor=false
@@ -1920,6 +2009,11 @@ public sealed class WorldModel
             var isHyenaSpear = meta.Contains("HyenaCentaurSpearBallistic", StringComparison.OrdinalIgnoreCase);
             baseRadius = isBaronGigaStab ? 7.0f : (isBaronIceBreath ? 7.5f : (isHyenaSpear ? 2.2f : (isBossOrHeavyProjectile ? 4.5f : 3.2f)));
             threatWeight = isBaronGigaStab ? 4.2f : (isBaronIceBreath ? 4.6f : (isHyenaSpear ? 1.2f : (isBossOrHeavyProjectile ? 3.5f : 1.5f)));
+        }
+        else if (isOther && meta.Contains("bone_storm", StringComparison.OrdinalIgnoreCase))
+        {
+            baseRadius = 10.5f;
+            threatWeight = 3.8f;
         }
         else if (isOther && meta.EndsWith("/SleepableServerBeamEffect", StringComparison.OrdinalIgnoreCase))
         {
@@ -2331,7 +2425,26 @@ public sealed class WorldModel
             return true;
         }
 
+        if (IsAct2ArenaObjectHazardMetadata(meta) && e.HpMax <= 1 && (!e.HasTargetableComponent || !e.IsTargetable))
+        {
+            return true;
+        }
+
         return false;
+    }
+
+    public static bool IsAct2ArenaObjectHazardMetadata(string? meta)
+    {
+        if (string.IsNullOrEmpty(meta))
+            return false;
+        if (meta.Contains("TitanBossFissureLineStart", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("TitanBossFissureLineEnd", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return meta.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("MeteorMarker", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("StormcallArenaMarker", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("TitanBossFissureLine", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("VolatileSpawner", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsBaronObjectHazardMetadata(string? meta)

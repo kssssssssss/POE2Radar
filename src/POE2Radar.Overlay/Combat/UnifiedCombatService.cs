@@ -5377,6 +5377,11 @@ public sealed class UnifiedCombatService
         // Always hand off to the active Phase 2 Wolf Form as soon as it is alive, and keep tracking any alive clone.
         var activeWolfBoss = FindActiveBaronWolfPhaseBoss(snap, snap.PlayerGrid);
 
+        // Live-verified in G2_5_2 (Blackrib Pit): prioritize the squishy caster BoneCultist_NecromancerBoss (Iktab, 15,921 HP)
+        // over MastodonBoss (Ekbab, 21,228 HP) when both are alive and MastodonBoss is not yet in execute range (<=15% HP),
+        // because Iktab drives MastodonNecroBossBall / MeteorMarker / StormcallArenaMarker barrage pressure.
+        var preferredCasterBoss = FindAliveBonePitsNecromancerPriorityBoss(snap, spec);
+
         var trackedId = session.TrackedTargetId ?? spec.LockedTargetId;
         if (trackedId is { } tid)
         {
@@ -5391,6 +5396,15 @@ public sealed class UnifiedCombatService
                         session.TrackedTargetId = wolfPhase.Id;
                         session.TrackedTargetName = ExtractShortName(wolfPhase.Metadata);
                         return (BossLookupState.Alive, wolfPhase);
+                    }
+                    if (preferredCasterBoss is { } necroPhase
+                        && e.IsAlive
+                        && (e.Metadata ?? "").Contains("MastodonBoss", StringComparison.OrdinalIgnoreCase)
+                        && (e.HpMax <= 0 || e.HpCur > e.HpMax * 0.15f))
+                    {
+                        session.TrackedTargetId = necroPhase.Id;
+                        session.TrackedTargetName = ExtractShortName(necroPhase.Metadata);
+                        return (BossLookupState.Alive, necroPhase);
                     }
                     if (!e.IsAlive)
                     {
@@ -5430,6 +5444,9 @@ public sealed class UnifiedCombatService
             return (BossLookupState.Alive, freshWolf);
         }
 
+        if (preferredCasterBoss is { } freshNecro)
+            return (BossLookupState.Alive, freshNecro);
+
         var bosses = world.FindBosses(spec.SearchRadius, includeDormant: true);
         if (!string.IsNullOrWhiteSpace(spec.TargetPattern))
         {
@@ -5444,6 +5461,31 @@ public sealed class UnifiedCombatService
         }
 
         return (BossLookupState.NeverFound, null);
+    }
+
+    private static Poe2Live.EntityDot? FindAliveBonePitsNecromancerPriorityBoss(
+        ScriptGameSnapshot snap, CombatEngagementSpec spec)
+    {
+        if (!string.IsNullOrWhiteSpace(spec.TargetPattern)
+            && !ScriptHostContext.MatchesPattern("BoneCultist_NecromancerBoss", spec.TargetPattern)
+            && !ScriptHostContext.MatchesPattern("Iktab", spec.TargetPattern)
+            && !ScriptHostContext.MatchesPattern("Mastodon", spec.TargetPattern))
+            return null;
+
+        Poe2Live.EntityDot? necro = null;
+        for (int i = 0; i < snap.Entities.Count; i++)
+        {
+            var e = snap.Entities[i];
+            if (e.Category != Poe2Live.EntityCategory.Monster || e.IsFriendly || !e.IsAlive)
+                continue;
+            if ((e.Metadata ?? "").Contains("BoneCultist_NecromancerBoss", StringComparison.OrdinalIgnoreCase)
+                && (e.Grid - snap.PlayerGrid).Length() <= MathF.Max(spec.SearchRadius, 120f))
+            {
+                necro = e;
+                break;
+            }
+        }
+        return necro;
     }
 
     private static void ObserveEntities(ScriptGameSnapshot snap, long vMs, CombatSessionState session)

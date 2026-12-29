@@ -387,9 +387,10 @@ public sealed class NavApi
                 _ctx.Sleep(180);
                 if (consecDialogEscCount >= 2 && s.WindowWidth > 0 && s.WindowHeight > 0)
                 {
-                    dlgSideSign = -dlgSideSign;
-                    var sx = s.WindowX + s.WindowWidth / 2 + dlgSideSign * 170;
-                    var sy = s.WindowY + s.WindowHeight / 2 + (consecDialogEscCount % 2 == 0 ? 110 : -110);
+                    var ang = ((consecDialogEscCount - 2) * 0.785398f) + (dlgSideSign > 0 ? 0.55f : -0.55f);
+                    var rad = Math.Min(260, 170 + (consecDialogEscCount - 2) * 20);
+                    var sx = s.WindowX + s.WindowWidth / 2 + (int)Math.Round(MathF.Cos(ang) * rad);
+                    var sy = s.WindowY + s.WindowHeight / 2 + (int)Math.Round(MathF.Sin(ang) * rad);
                     _ctx.Log($"[NAV] 连续误点路边 NPC (#{consecDialogEscCount})，侧移至 ({sx},{sy}) 绕开点击框");
                     _input.click(sx, sy, "left", 50);
                     _ctx.Sleep(240);
@@ -733,9 +734,10 @@ public sealed class NavApi
                 _ctx.Sleep(180);
                 if (consecEntDialogEscCount >= 2 && s.WindowWidth > 0 && s.WindowHeight > 0)
                 {
-                    entDlgSideSign = -entDlgSideSign;
-                    var sx = s.WindowX + s.WindowWidth / 2 + entDlgSideSign * 170;
-                    var sy = s.WindowY + s.WindowHeight / 2 + (consecEntDialogEscCount % 2 == 0 ? 110 : -110);
+                    var ang = ((consecEntDialogEscCount - 2) * 0.785398f) + (entDlgSideSign > 0 ? 0.55f : -0.55f);
+                    var rad = Math.Min(260, 170 + (consecEntDialogEscCount - 2) * 20);
+                    var sx = s.WindowX + s.WindowWidth / 2 + (int)Math.Round(MathF.Cos(ang) * rad);
+                    var sy = s.WindowY + s.WindowHeight / 2 + (int)Math.Round(MathF.Sin(ang) * rad);
                     _ctx.Log($"[NAV][ENTITY] 连续误点路边 NPC (#{consecEntDialogEscCount})，侧移至 ({sx},{sy}) 绕开点击框");
                     _input.click(sx, sy, "left", 50);
                     _ctx.Sleep(240);
