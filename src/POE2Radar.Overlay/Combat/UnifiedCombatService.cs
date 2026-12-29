@@ -3314,7 +3314,7 @@ public sealed class UnifiedCombatService
             .ToList();
 
         var preferAntiAddAoeOverContagion = isMinionSummoner
-            && (!primaryIsBossLike || preferPureFireMinionKite)
+            && (!primaryIsBossLike || preferPureFireMinionKite || (hasRagingSpiritsBuff && hasFireMinionLoopInRotation))
             && usableSkills.Any(s =>
                 IsFlameWallSkill(s)
                 || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)

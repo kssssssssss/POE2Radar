@@ -186,6 +186,13 @@ public static class BossStrategyRegistry
             TacticalNoteZh: "四座香炉围成 100x100 方形火圈场地（ForsakenSonCenser 为不可攻击物件）：严禁贴近四角/东墙直线退行至 45-54 格（会被火浪/榴弹 340+ 秒杀），保持 20-36 格高频 750ms 切向绕圈，躲避 FireGrenade 与地面火浪。",
             GearTipZh: "建议火焰抗性 >= 50%（红玉戒指/火抗腰带）、最大生命 400+，并优先避开 Boss 正南/正北直线。"),
 
+        new("a2_bone_pits_boss", "Ekbab & Iktab (Bone Pits)", "埃克巴勃与伊克塔（骨坑双首领）", 2,
+            ["MastodonBoss", "BoneCultist_NecromancerBoss", "Ekbab", "Iktab", "埃克巴布", "埃克巴勃", "伊克塔"],
+            PreferredMinRange: 22f, PreferredMaxRange: 36f, KiteHpPct: 60f, HazardMarginBonus: 5.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 950, PrimaryElement: "Physical",
+            TacticalNoteZh: "Blackrib Pit 双首领战：保持 22-36 格高频 950ms 绕圈并优先维持烈焰之墙触发怒灵输出，规避乳齿象冲锋、死灵师法球及陨石雷暴。",
+            GearTipZh: "优先提升最大生命、护甲/闪避与召唤技能等级。"),
+
         new("a2_halani_jamanra", "Jamanra, the Risen King", "复活之王·贾曼拉（哈拉尼关口）", 2,
             ["PerennialKingHumanBoss"],
             PreferredMinRange: 22f, PreferredMaxRange: 36f, KiteHpPct: 60f, HazardMarginBonus: 6.5f,
