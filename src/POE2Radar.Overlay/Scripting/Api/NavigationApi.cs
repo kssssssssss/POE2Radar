@@ -813,16 +813,18 @@ public sealed class NavApi
                 {
                     netAnchorUtc = _ctx.Clock.UtcNow;
                 }
-                else if ((_ctx.Clock.UtcNow - netAnchorUtc).TotalMilliseconds >= 7000.0)
+                else if ((_ctx.Clock.UtcNow - netAnchorUtc).TotalMilliseconds >= (isCaravanTown ? 11000.0 : 7000.0))
                 {
                     circleRecoveries++;
-                    _ctx.Log($"[NAV][ENTITY][ANTI-CIRCLE] 接近 {target.shortName} 原地打转 (#{circleRecoveries}/3: 7s 净位移={netDisp:F1}格)，标记动态障碍并脱困");
+                    var threshSec = isCaravanTown ? 11 : 7;
+                    _ctx.Log($"[NAV][ENTITY][ANTI-CIRCLE] 接近 {target.shortName} 原地打转 (#{circleRecoveries}/3: {threshSec}s 净位移={netDisp:F1}格)，标记动态障碍并脱困");
                     if (circleRecoveries > 3)
                     {
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", entity = target };
                     }
-                    MarkDynamicObstacleAhead(s, target.x, target.y, radius: 2);
+                    if (!isCaravanTown || circleRecoveries >= 2)
+                        MarkDynamicObstacleAhead(s, target.x, target.y, radius: 2);
                     _ctx.Runtime.RequestTerrainRefresh();
                     if (circleRecoveries >= 2)
                     {

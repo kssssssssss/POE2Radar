@@ -83,7 +83,7 @@ public sealed class LiveBossSystemIdProbe : IDisposable
     private readonly int _triggerCooldownSec;
 
     private readonly object _gate = new();
-    private readonly Dictionary<(uint AreaHash, uint BossId), DateTime> _lastTriggerUtc = new();
+    private readonly Dictionary<(uint AreaHash, string BossKey), DateTime> _lastTriggerUtc = new();
     private CancellationTokenSource? _cts;
     private Thread? _workerThread;
     private int _isRunning;
@@ -166,7 +166,10 @@ public sealed class LiveBossSystemIdProbe : IDisposable
             return false;
 
         var nowUtc = DateTime.UtcNow;
-        var key = (snap.AreaHash, bestBoss.Id);
+        var bossKey = ExtractShortName(bestBoss.Metadata).ToLowerInvariant();
+        if (string.IsNullOrEmpty(bossKey))
+            bossKey = $"id_{bestBoss.Id}";
+        var key = (snap.AreaHash, bossKey);
 
         lock (_gate)
         {
