@@ -34,6 +34,12 @@ public static class CampaignProgressReconciler
             ["a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
         ("獲得通行許可|获得通行许可|Earning Passage",
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+        ("七大水域之都|City of Seven Waters",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_azarian"]),
+        ("象牙盜匪",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_bone_pits_boss"]),
+        ("石皇冠",
+            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_zalmarath"]),
     ];
 
     private static readonly (string UiQuestPattern, string[] Milestones)[] ActiveUiQuestMilestones =
@@ -52,7 +58,7 @@ public static class CampaignProgressReconciler
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed"]),
         ("想辦法和阿薩拉一起開啟古老關口|一路殺向第二道關口並開啟它|幫助阿薩拉擊殺法里登的腐化首領|沿著叛徒之路向上，抵達古老關口頂端",
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
-        ("返回阿杜拉車隊，並和札卡交談|返回車隊，和札卡交談|追尋傳奇人物奧爾巴拉的腳步，重鑄瓦斯提里的戰角|使用沙漠地圖以前往凱斯城所在之處|前往乳齒象惡地|使用沙漠地圖以前往泰坦之谷所在之處",
+        ("返回阿杜拉車隊，並和札卡交談|返回車隊，和札卡交談|追尋傳奇人物奧爾巴拉的腳步，重鑄瓦斯提里的戰角|使用沙漠地圖以前往凱斯城所在之處|前往乳齒象惡地|使用沙漠地圖以前往泰坦之谷所在之處|尋找前往失落的凱斯城的路|在沙堆中尋找失落的凱斯城的入口|前往 凱斯城|尋找掩埋神殿|找出埋在黃沙之下的凱斯城入口|尋找凱斯聖域|在凱斯城中心尋找聖域|擊敗遺忘之子．阿薩里恩|前往 掩埋神殿|在乳齒象惡地尋找骨坑入口|尋找骨坑的入口|在骨坑尋找乳齒象象牙",
             ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
     ];
 

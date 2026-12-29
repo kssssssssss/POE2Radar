@@ -322,6 +322,18 @@ public sealed class MissionApi
                 var defeated = ReadBoolProp(res, "defeated");
                 if (defeated)
                 {
+                    if (!_ctx.DryRun && !_player.isDead())
+                    {
+                        var remainingBoss = FindMatchingBoss(bossPattern, Math.Max(searchRadius, 180.0));
+                        if (remainingBoss is not null
+                            && remainingBoss.id != boss.id
+                            && remainingBoss.alive
+                            && remainingBoss.hpCur > 0)
+                        {
+                            _ctx.Log($"[MISSION] 首领 {boss.shortName} (#{boss.id}) 已击败，检测到同场存活首领 {remainingBoss.shortName} (#{remainingBoss.id}, HP={remainingBoss.hpCur}/{remainingBoss.hpMax})，继续击杀");
+                            continue;
+                        }
+                    }
                     _lastKnownBossByArea.Remove(bossCacheKey);
                     // Final safety sweep for delayed Boss quest drops (e.g. Rust King 3rd Rune) before leaving arena!
                     if (!_ctx.DryRun && autoLoot && !_player.isDead() && !_world.inHazard())
@@ -1702,6 +1714,17 @@ public sealed class MissionApi
                         ["timeoutMs"] = 65_000,
                         ["allowModalOverlay"] = false,
                     });
+                    var postMoveWait = _ctx.Clock.UtcNow.AddMilliseconds(4500);
+                    while (_ctx.Clock.UtcNow < postMoveWait && _ctx.IsRunning())
+                    {
+                        var postMove = _ctx.Snap();
+                        if (postMove.InGame && postMove.AreaHash != 0 && postMove.AreaHash != startHash)
+                            return string.Equals(postMove.AreaCode, pin.AreaCode, StringComparison.OrdinalIgnoreCase)
+                                || !string.Equals(postMove.AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase);
+                        if (postMove.InGame)
+                            break;
+                        _ctx.Sleep(150);
+                    }
                     _ctx.Sleep(500);
                     if (TryClickDynamicGroundLabelTransition(transitionPattern, startHash))
                         return true;
@@ -6175,7 +6198,9 @@ public sealed class MissionApi
                         && (maybeSkipPoi.Metadata?.Contains("NailStake", StringComparison.OrdinalIgnoreCase) == true
                             || maybeSkipPoi.Metadata?.Contains("TreeOfSouls", StringComparison.OrdinalIgnoreCase) == true))
                     || (IsMilestoneDone("a2_outskirts_zarka")
-                        && maybeSkipPoi.Metadata?.Contains("MarakethVastiriOutskirts", StringComparison.OrdinalIgnoreCase) == true)))
+                        && maybeSkipPoi.Metadata?.Contains("MarakethVastiriOutskirts", StringComparison.OrdinalIgnoreCase) == true)
+                    || (!IsMilestoneDone("a2_azarian")
+                        && maybeSkipPoi.Metadata?.Contains("WaterGoddess_Fire", StringComparison.OrdinalIgnoreCase) == true)))
             {
                 _enRouteInteractedIds.Add(maybeSkipPoi.Id);
                 poi = null;
@@ -7463,6 +7488,29 @@ public sealed class MissionApi
         }
 
         var portal = FindNearbyTargetablePortal(45.0);
+        if (portal is null && !_ctx.DryRun)
+        {
+            var nearWp = FindNearestWaypointEntity(_ctx.Snap(), 14.0);
+            if (nearWp is { } wpEnt)
+            {
+                var curSnap = _ctx.Snap();
+                var dx = curSnap.PlayerGrid.X - wpEnt.Grid.X;
+                var dy = curSnap.PlayerGrid.Y - wpEnt.Grid.Y;
+                var len = MathF.Sqrt(dx * dx + dy * dy);
+                var ux = len > 0.5f ? dx / len : 0.85f;
+                var uy = len > 0.5f ? dy / len : -0.52f;
+                var stepX = wpEnt.Grid.X + ux * 22f;
+                var stepY = wpEnt.Grid.Y + uy * 22f;
+                _ctx.Log($"{logPrefix} 距离传送点过近 (d={len:F1})，先移动至 ({stepX:F0},{stepY:F0}) 再施放回城传送门");
+                _nav.moveTo(stepX, stepY, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["arriveDist"] = 8.0,
+                    ["combatRadius"] = 0.0,
+                    ["timeoutMs"] = 6000,
+                });
+                _ctx.Sleep(180);
+            }
+        }
         for (int tpTry = 0; tpTry < maxPortalTries && portal is null && _ctx.IsRunning(); tpTry++)
         {
             if (tpTry > 0 && combatRadius > 0 && _world.findMonsters(32.0).Length > 0)
