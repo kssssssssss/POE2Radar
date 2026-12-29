@@ -75,7 +75,7 @@ public static class Act2MissionCatalog
 
         new("G2_6", "Interact", TargetPattern: "TitanValley_Switch|AncientSeal|Ancient Seal|TitanQuest|遠古封印|远古封印", LandmarkPattern: "Ancient Seal|TitanQuest", Milestone: "a2_titan_seals", InteractAll: true),
         new("G2_6", "EnterZone", TargetPattern: "泰坦石窟|TitanGrotto|Titan Grotto|G2_7", LandmarkPattern: "The Titan Grotto|Titan Grotto"),
-        new("G2_7", "KillBoss", TargetPattern: "Zalmarath|Colossus|扎爾馬拉特|扎尔马拉特", LandmarkPattern: "Dais of Reckoning|Titan_Arena", Milestone: "a2_zalmarath"),
+        new("G2_7", "KillBoss", TargetPattern: "TitanBoss|Zalmarath|Colossus|扎爾馬拉特|扎尔马拉特", LandmarkPattern: "Dais of Reckoning|Titan_Arena", Milestone: "a2_zalmarath"),
         new("G2_7", "Interact", TargetPattern: "FlameRuby|Flame Ruby|Ruby|烈焰紅寶石|烈焰红宝石", RequireCsv: "a2_zalmarath", Milestone: "a2_flame_ruby", Optional: true),
         new("G2_7", "EnterZone", TargetPattern: "泰坦之谷|阿杜拉車隊|Valley of the Titans|G2_6|G2_town", RequireCsv: "a2_zalmarath"),
 

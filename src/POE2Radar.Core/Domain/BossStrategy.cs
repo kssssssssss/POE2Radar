@@ -193,6 +193,13 @@ public static class BossStrategyRegistry
             TacticalNoteZh: "Blackrib Pit 双首领战：保持 22-36 格高频 950ms 绕圈并优先维持烈焰之墙触发怒灵输出，规避乳齿象冲锋、死灵师法球及陨石雷暴。",
             GearTipZh: "优先提升最大生命、护甲/闪避与召唤技能等级。"),
 
+        new("a2_zalmarath", "Zalmarath, the Colossus", "巨像·扎尔马拉特", 2,
+            ["TitanBoss", "Zalmarath", "Colossus", "扎爾馬拉特", "扎尔马拉特"],
+            PreferredMinRange: 18f, PreferredMaxRange: 36f, KiteHpPct: 60f, HazardMarginBonus: 5.5f,
+            OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 950, PrimaryElement: "Physical",
+            TacticalNoteZh: "Dais of Reckoning 半圆形高台巨像战（34800 HP）：保持 18-36 格高频 950ms 横移规避巨剑砸击、TitanBossFlameWalk 与 TitanBossFissureLineEnd，顺带清理 140 HP 火焰浮灵。",
+            GearTipZh: "提升最大生命、护甲/闪避与召唤技能等级。"),
+
         new("a2_halani_jamanra", "Jamanra, the Risen King", "复活之王·贾曼拉（哈拉尼关口）", 2,
             ["PerennialKingHumanBoss"],
             PreferredMinRange: 22f, PreferredMaxRange: 36f, KiteHpPct: 60f, HazardMarginBonus: 6.5f,
