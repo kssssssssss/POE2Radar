@@ -181,10 +181,10 @@ public static class BossStrategyRegistry
 
         new("a2_azarian", "Azarian, the Forsaken Son", "被遗弃之子·阿扎里安", 2,
             ["Azarian", "ForsakenSon", "阿扎里安", "被遺棄之子"],
-            PreferredMinRange: 20f, PreferredMaxRange: 36f, KiteHpPct: 68f, HazardMarginBonus: 7.5f,
+            PreferredMinRange: 20f, PreferredMaxRange: 30f, KiteHpPct: 50f, HazardMarginBonus: 5.5f,
             OrbitStrafe: true, PrioritizeAdds: false, OrbitIntervalMs: 750, PrimaryElement: "Fire",
-            TacticalNoteZh: "四座香炉围成 100x100 方形火圈场地（ForsakenSonCenser 为不可攻击物件）：严禁贴近四角/东墙直线退行至 45-54 格（会被火浪/榴弹 340+ 秒杀），保持 20-36 格高频 750ms 切向绕圈，躲避 FireGrenade 与地面火浪。",
-            GearTipZh: "建议火焰抗性 >= 50%（红玉戒指/火抗腰带）、最大生命 400+，并优先避开 Boss 正南/正北直线。"),
+            TacticalNoteZh: "四座香炉围成 100x100 方形火圈场地（ForsakenSonCenser 为不可攻击物件）：严禁绕到香炉外侧墙根（会被外墙持续灼烧+火浪封死），保持 20-30 格在场地中央安全区高频 750ms 切向绕圈，稳定维持烈焰之墙触发狂怒之灵输出。",
+            GearTipZh: "建议火焰抗性 >= 50%（红玉戒指/火抗腰带）、最大生命 400+，并保持场地中央绕圈。"),
 
         new("a2_bone_pits_boss", "Ekbab & Iktab (Bone Pits)", "埃克巴勃与伊克塔（骨坑双首领）", 2,
             ["MastodonBoss", "BoneCultist_NecromancerBoss", "Ekbab", "Iktab", "埃克巴布", "埃克巴勃", "伊克塔"],

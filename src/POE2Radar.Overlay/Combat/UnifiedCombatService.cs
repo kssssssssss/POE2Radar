@@ -2417,7 +2417,12 @@ public sealed class UnifiedCombatService
             cliffHazardPoints: cliffTurrets);
 
         var isBossOrRare = primary.IsBoss || primary.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique;
-        var hasLos = snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
+        // Live-verified on G2_7 Zalmarath (inc_20261229_033748): TitanBoss hovers over the unwalkable cliff
+        // edge of Dais of Reckoning (open arena, zero pillars), causing Walkable-grid LOS to falsely report
+        // blocked (25 wasted los_blocked_sidestep ticks & 0 Essence Drain casts).
+        var isOpenLedgeBoss = !string.IsNullOrEmpty(primary.Metadata)
+            && primary.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase);
+        var hasLos = isOpenLedgeBoss || snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
             snap.Terrain.Walkable, snap.Terrain.Width, snap.Terrain.Height,
             (int)MathF.Round(snap.PlayerGrid.X), (int)MathF.Round(snap.PlayerGrid.Y),
             (int)MathF.Round(primary.Grid.X), (int)MathF.Round(primary.Grid.Y));

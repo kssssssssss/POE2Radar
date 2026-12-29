@@ -432,23 +432,31 @@ public sealed class MissionApi
                     _ctx.Sleep(150);
                 }
                 var hasFloorGraph = _ctx.Snap().FloorGraph is { HasFloorPartition: true };
-                if (!isDedicatedBossDown && (!jumped || !hasFloorGraph))
+                if (jumped)
                 {
-                    _usedInZoneTransitions.Add(bossTrans.Id);
-                    if (jumped)
+                    _ctx.Sleep(900);
+                    var postSnap = _ctx.Snap();
+                    // Always exclude immediate return transitions at the landing spot (e.g. G2_4_3 Heart of Keth
+                    // BossTransition_Default -> AreaTransition_Animate exit 23 cells behind landing) even for
+                    // dedicated boss-down entrances so KillBoss never walks right back out of the boss room.
+                    var returnExcludeRadius = isDedicatedBossDown ? 65f : 150f;
+                    foreach (var e in postSnap.Entities)
                     {
-                        _ctx.Sleep(900);
-                        var postSnap = _ctx.Snap();
-                        _usedInZoneLandingZones.Add(postSnap.PlayerGrid);
-                        foreach (var e in postSnap.Entities)
+                        if (e.Category == Poe2Live.EntityCategory.Transition
+                            && (e.Grid - postSnap.PlayerGrid).Length() <= returnExcludeRadius)
                         {
-                            if (e.Category == Poe2Live.EntityCategory.Transition
-                                && (e.Grid - postSnap.PlayerGrid).Length() <= 150f)
-                            {
-                                _usedInZoneTransitions.Add(e.Id);
-                            }
+                            _usedInZoneTransitions.Add(e.Id);
                         }
                     }
+                    if (!isDedicatedBossDown && !hasFloorGraph)
+                    {
+                        _usedInZoneTransitions.Add(bossTrans.Id);
+                        _usedInZoneLandingZones.Add(postSnap.PlayerGrid);
+                    }
+                }
+                else if (!isDedicatedBossDown)
+                {
+                    _usedInZoneTransitions.Add(bossTrans.Id);
                 }
                 _ctx.Runtime.RequestTerrainRefresh();
                 lastFloorCheckPos = new System.Numerics.Vector2(float.NaN, float.NaN);
