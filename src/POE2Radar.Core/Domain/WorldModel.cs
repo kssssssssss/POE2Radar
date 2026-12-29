@@ -859,8 +859,11 @@ public sealed class WorldModel
                 {
                     var isDaemonNova = !string.IsNullOrEmpty(hazard.Metadata)
                         && (hazard.Metadata.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
-                            || hazard.Metadata.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase));
-                    var chaseRadius = MathF.Max(hazard.Radius, isDaemonNova ? 13.5f : 10.5f);
+                            || hazard.Metadata.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase)
+                            || hazard.Metadata.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase));
+                    var isSoulOrbLarge = !string.IsNullOrEmpty(hazard.Metadata)
+                        && hazard.Metadata.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase);
+                    var chaseRadius = MathF.Max(hazard.Radius, isSoulOrbLarge ? 15.0f : (isDaemonNova ? 13.5f : 10.5f));
                     var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.2f);
                     var vel = velocityTracker is not null && hazard.EntityId != 0
                         ? velocityTracker.GetVelocity(hazard.EntityId)
@@ -1101,11 +1104,13 @@ public sealed class WorldModel
                             // (ignores the 7/8 shards in a 360-degree RustKing fan that are flying away from us!).
                             var isMastodonBall = hazard.Metadata.Contains("MastodonNecroBossBall", StringComparison.OrdinalIgnoreCase);
                             shape = HazardShapeKind.Line;
-                            length = Math.Clamp(speed * 0.75f, 16f, 38f);
+                            length = isMastodonBall
+                                ? Math.Clamp(speed * 0.45f, 18f, 36f)
+                                : Math.Clamp(speed * 0.75f, 16f, 38f);
                             radius = isMastodonBall
-                                ? MathF.Max(hazard.Radius, 5.4f)
+                                ? MathF.Max(hazard.Radius, 4.6f)
                                 : MathF.Max(MathF.Min(hazard.Radius, 5.2f), 4.4f);
-                            threatWeight = MathF.Max(hazard.ThreatWeight, isMastodonBall ? 4.2f : 3.6f);
+                            threatWeight = MathF.Max(hazard.ThreatWeight, isMastodonBall ? 4.3f : 3.6f);
                         }
                         else if (looksLikeProjectile && speed >= 18f && headedTowardPlayer)
                         {
@@ -1332,11 +1337,45 @@ public sealed class WorldModel
 
                 var vel = velocityTracker.GetVelocity(e.Id);
                 var speed = vel.Length();
-                if (speed < 20f)
-                    continue;
-
+                var isMastodonBoss = !string.IsNullOrEmpty(e.Metadata)
+                    && e.Metadata.Contains("MastodonBoss", StringComparison.OrdinalIgnoreCase);
                 var toPlayer = playerGrid - e.Grid;
                 var dist = toPlayer.Length();
+                // Live-verified on G2_5_2 Blackrib Pit dual-boss (inc_20261229_040427): while player focuses Iktab,
+                // MastodonBoss walks/tramples into melee (5x -469 HP + 2x -209 HP charge). Keep a 14.5f cleave bubble
+                // around the nearest MastodonBoss anchor once it closes within 20f (dedup across its 5 sub-entities!).
+                if (isMastodonBoss && dist <= 22f)
+                {
+                    var alreadyAddedMastodonCleave = false;
+                    for (var rIdx = result.Count - 1; rIdx >= 0; rIdx--)
+                    {
+                        if (result[rIdx].ShortName == "MastodonMeleeCleave")
+                        {
+                            alreadyAddedMastodonCleave = true;
+                            break;
+                        }
+                    }
+                    if (!alreadyAddedMastodonCleave)
+                    {
+                        result.Add(new GroundHazard(
+                            EntityId: e.Id,
+                            Metadata: e.Metadata ?? "",
+                            ShortName: "MastodonMeleeCleave",
+                            Grid: e.Grid,
+                            Radius: 16.5f,
+                            ThreatWeight: 4.1f,
+                            DistanceFromPlayer: dist,
+                            Shape: HazardShapeKind.Circle,
+                            Direction: default,
+                            Length: 0f,
+                            HalfAngleRad: 0f,
+                            TimeToImpactMs: 180f,
+                            Velocity: vel,
+                            IsFromActorAction: true));
+                    }
+                }
+                if (speed < 20f)
+                    continue;
                 if (dist < 4f || dist > 44f)
                     continue;
 
@@ -1347,15 +1386,16 @@ public sealed class WorldModel
 
                 var start = velocityTracker.EstimatePositionWithLatency(e.Id, e.Grid, effLatencyMs, 14f);
                 var length = Math.Clamp(speed * 0.9f, 18f, 38f);
-                var ttcMs = MathF.Max(0f, ((dist - 6.5f) / speed) * 1000f - effLatencyMs);
+                var chargeRadius = isMastodonBoss ? 11.5f : 6.5f;
+                var ttcMs = MathF.Max(0f, ((dist - chargeRadius) / speed) * 1000f - effLatencyMs);
 
                 result.Add(new GroundHazard(
                     EntityId: e.Id,
                     Metadata: e.Metadata ?? "",
                     ShortName: $"BossCharge:{ExtractShortName(e.Metadata)}",
                     Grid: start,
-                    Radius: 6.5f,
-                    ThreatWeight: 4.0f,
+                    Radius: chargeRadius,
+                    ThreatWeight: isMastodonBoss ? 4.3f : 4.0f,
                     DistanceFromPlayer: Vector2.Distance(playerGrid, start),
                     Shape: HazardShapeKind.Line,
                     Direction: velDir,
@@ -1384,9 +1424,10 @@ public sealed class WorldModel
                     || !ContainsAnyIgnoreCase(h.Metadata, ProjectileHazardKeywords)
                     || !ContainsAnyIgnoreCase(h.Metadata, BossOrHeavyProjectileKeywords))
                     continue;
+                var isMastodonFrame1Ball = h.Metadata.Contains("MastodonNecroBossBall", StringComparison.OrdinalIgnoreCase);
                 var toPlayer = playerGrid - h.Grid;
                 var distToPlayer = toPlayer.Length();
-                if (distToPlayer < 0.5f || distToPlayer > 36f)
+                if (distToPlayer < 0.5f || distToPlayer > (isMastodonFrame1Ball ? 40f : 36f))
                     continue;
 
                 var bestBoss = activeBosses[0];
@@ -1411,9 +1452,9 @@ public sealed class WorldModel
                         Shape = HazardShapeKind.Line,
                         Direction = outDir,
                         Length = 36f,
-                        Radius = MathF.Max(h.Radius, 4.8f),
-                        ThreatWeight = MathF.Max(h.ThreatWeight, 3.8f),
-                        TimeToImpactMs = h.TimeToImpactMs > 0f ? MathF.Min(h.TimeToImpactMs, 130f) : 130f,
+                        Radius = MathF.Max(h.Radius, isMastodonFrame1Ball ? 4.6f : 4.8f),
+                        ThreatWeight = MathF.Max(h.ThreatWeight, isMastodonFrame1Ball ? 4.3f : 3.8f),
+                        TimeToImpactMs = h.TimeToImpactMs > 0f ? MathF.Min(h.TimeToImpactMs, 110f) : 110f,
                     };
                 }
             }
@@ -2040,8 +2081,9 @@ public sealed class WorldModel
             }
             else if (meta.Contains("StormcallArenaMarker", StringComparison.OrdinalIgnoreCase))
             {
-                baseRadius = 13.5f;
-                threatWeight = 4.2f;
+                // Live-verified on G2_5_2 V3 (inc_20261229_041104 f33): -80 HP at d=17.9!
+                baseRadius = 17.5f;
+                threatWeight = 4.4f;
             }
             else
             {
@@ -2563,7 +2605,8 @@ public sealed class WorldModel
             var explicitChasingActor = meta.Contains("ChasingDaemon", StringComparison.OrdinalIgnoreCase)
                 || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase)
                 || meta.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase)
-                || meta.Contains("MDTitanBossLaserTarget", StringComparison.OrdinalIgnoreCase);
+                || meta.Contains("MDTitanBossLaserTarget", StringComparison.OrdinalIgnoreCase)
+                || meta.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase);
             if (explicitChasingActor || !e.IsTargetable || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase) && e.Reaction == 0))
             {
                 isChasingHazard = true;
@@ -2651,6 +2694,7 @@ public sealed class WorldModel
             || meta.Contains("WifeGhost", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("ObsidianStorm", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("MDTitanBossLaserTarget", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase)
             || (meta.Contains("BitterGuy", StringComparison.OrdinalIgnoreCase)
                 && (meta.Contains("Ghost", StringComparison.OrdinalIgnoreCase)
                     || meta.Contains("Daemon", StringComparison.OrdinalIgnoreCase)));
