@@ -326,11 +326,10 @@ public sealed class MissionApi
                     {
                         var remainingBoss = FindMatchingBoss(bossPattern, Math.Max(searchRadius, 180.0));
                         if (remainingBoss is not null
-                            && remainingBoss.id != boss.id
                             && remainingBoss.alive
                             && remainingBoss.hpCur > 0)
                         {
-                            _ctx.Log($"[MISSION] 首领 {boss.shortName} (#{boss.id}) 已击败，检测到同场存活首领 {remainingBoss.shortName} (#{remainingBoss.id}, HP={remainingBoss.hpCur}/{remainingBoss.hpMax})，继续击杀");
+                            _ctx.Log($"[MISSION] 阶段目标已击破，检测到同场存活首领 {remainingBoss.shortName} (#{remainingBoss.id}, HP={remainingBoss.hpCur}/{remainingBoss.hpMax})，继续击杀");
                             continue;
                         }
                     }

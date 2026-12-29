@@ -5483,7 +5483,13 @@ public sealed class UnifiedCombatService
             var e = snap.Entities[i];
             if (e.Category != Poe2Live.EntityCategory.Monster || e.IsFriendly || !e.IsAlive)
                 continue;
-            if ((e.Metadata ?? "").Contains("BoneCultist_NecromancerBoss", StringComparison.OrdinalIgnoreCase)
+            // Must be the Unique Boss (Iktab) itself, NEVER its Normal summon BoneCultist_NecromancerBossSoulOrb!
+            if (!e.IsBoss && e.Rarity != Poe2Live.Rarity.Unique)
+                continue;
+            var meta = e.Metadata ?? "";
+            if (meta.Contains("SoulOrb", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (meta.Contains("BoneCultist_NecromancerBoss", StringComparison.OrdinalIgnoreCase)
                 && (e.Grid - snap.PlayerGrid).Length() <= MathF.Max(spec.SearchRadius, 120f))
             {
                 necro = e;
