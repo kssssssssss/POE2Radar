@@ -34,6 +34,13 @@ and English (`en`) via `L10n` / `I18N`. All game-text matching in scripts, profi
 pipe-separated bilingual aliases (`"EN|繁中|简中"`) so scripts work on English, Traditional Chinese, and
 Simplified Chinese PoE2 clients.
 
+**Screenshot & Upload Discipline (游戏截图上传使用规范).** Always prefer read-only memory snapshots,
+HTTP APIs (`/state`, `/entities`, `/landmarks`, `/api/memory/*`), and logs over screenshots. Capture and
+upload a game screenshot **only when diagnosing an actual failure, UI mismatch, or visual stuck state**
+that memory and log data cannot resolve. **Never** capture or upload screenshots repeatedly or inside a
+polling loop. Once analysis of the fault finishes, stop uploading further screenshots and delete temporary
+local screenshot files promptly to avoid wasted upload traffic and stray files.
+
 ## Architecture
 
 **Entry point:** `src/POE2Radar.Overlay/Program.cs` — attach (`ProcessHandle.AttachToPoE`) →
