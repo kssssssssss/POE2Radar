@@ -2,11 +2,11 @@
 
 本文档面向接手 Act 3 剧情自动化的新会话。文中记录 Act 2 正式版在 `main` 分支上的交付基线、可直接复用的底层基础设施、Act 3 角色起点与既有脚本资产，以及构建、测试与发布注意事项。
 
-第二章工程排障细节、首领根因复盘与离线测试说明见 [ACT2_CAMPAIGN_LESSONS.md](ACT2_CAMPAIGN_LESSONS.md)，第一章交接记录见 [ACT1_TO_ACT2_HANDOFF.md](ACT1_TO_ACT2_HANDOFF.md)。
+前置完整上下文可追溯至 [Act 2 研发会话](conversation://c6ca6406-a58c-4a18-a4fc-654f9cced5c9)。第二章工程排障细节、首领根因复盘与离线测试说明见 [ACT2_CAMPAIGN_LESSONS.md](ACT2_CAMPAIGN_LESSONS.md)，第一章交接记录见 [ACT1_TO_ACT2_HANDOFF.md](ACT1_TO_ACT2_HANDOFF.md)。
 
-## 1. Act 2 交付基线（`main` 分支）
+## 1. Act 2 交付基线（已同步至 `origin/main`）
 
-自 Act 1 交接基线 `db0143d` 起，仓库在 `main` 分支累计交付 54 个提交至 `f13adf1`，完成第二章全部主线、一阶段丝克玛试炼升华、Act 2 v2.0.0 正式版代码收口并抵达第三章 `G3_1`（风沙沼泽）。
+远端分支 `https://github.com/kssssssssss/POE2Radar.git`（`main`）已包含全部 Act 2 正式版提交（自 `db0143d` 起累计 55 个提交至 `9d8fb7b`），已追踪代码文件修改数为 `0`，完成第二章全部主线、一阶段丝克玛试炼升华、Act 2 v2.0.0 正式版代码与文档收口并抵达第三章 `G3_1`（风沙沼泽）。
 
 下表汇总从 `db0143d` 至 `HEAD` 的关键里程碑提交。
 
