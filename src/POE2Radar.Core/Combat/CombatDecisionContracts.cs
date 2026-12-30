@@ -52,6 +52,7 @@ public enum CombatEncounterOutcome
 {
     InProgress,
     ConfirmedKilled,
+    ScriptedExecutionReady,
     AreaCleared,
     TemporarilyMissing,
     UntargetablePhase,
@@ -63,6 +64,13 @@ public enum CombatEncounterOutcome
     Cancelled,
     DryRunPreview,
 }
+
+public sealed record ScriptedBossExecutionSpec(
+    string AreaPattern,
+    string BossMetadataToken,
+    float MaxHpFraction,
+    string FinisherNpcPattern,
+    float MaxFinisherDistance = 240f);
 
 public enum CombatDecisionKind
 {

@@ -16,6 +16,29 @@ public sealed record WaypointTeleportPlan(
 
 public static class CampaignProgressReconciler
 {
+    private static readonly string[] A2OutskirtsDone =
+        ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"];
+    private static readonly string[] A2TownIntroDone =
+        [.. A2OutskirtsDone, "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"];
+    private static readonly string[] A2MawdunDone =
+        [.. A2TownIntroDone, "a2_rudja", "a2_risu_cage", "a2_risu_freed"];
+    private static readonly string[] A2G23aDone =
+        [.. A2MawdunDone, "a2_town_risu_intro", "a2_g2_3a_done"];
+    private static readonly string[] A2HalaniIntroDone =
+        [.. A2G23aDone, "a2_halani_intro"];
+    private static readonly string[] A2AllRelicsDone =
+        [.. A2HalaniIntroDone, "a2_azarian", "a2_bone_pits_boss", "a2_titan_seals", "a2_zalmarath"];
+    private static readonly string[] A2HornBlownDone =
+        [.. A2AllRelicsDone, "a2_horn_blown"];
+    private static readonly string[] A2TorGulDone =
+        [.. A2HornBlownDone, "a2_tor_gul"];
+    private static readonly string[] A2JamanraDone =
+        [.. A2TorGulDone, "a2_jamanra"];
+    private static readonly string[] A2HoodedRevealDone =
+        [.. A2JamanraDone, "a2_hooded_reveal"];
+    private static readonly string[] A2Act3ArrivedDone =
+        [.. A2HoodedRevealDone, "a2_travel_act3"];
+
     private static readonly (string TitlePattern, string[] Milestones)[] CompletedQuestMilestones =
     [
         ("抵達皆伐|抵达皆伐|Reaching Clearfell",
@@ -33,13 +56,21 @@ public static class CampaignProgressReconciler
         ("瘋狂之狼|疯狂之狼|奧格姆的狂狼|奥格姆的狂狼|The Mad Wolf of Ogham",
             ["a1_executioner", "a1_geonor", "a1_geonor_turnin"]),
         ("獲得通行許可|获得通行许可|Earning Passage",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
-        ("七大水域之都|City of Seven Waters",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_azarian"]),
-        ("象牙盜匪",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_bone_pits_boss"]),
-        ("石皇冠",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_halani_intro", "a2_zalmarath"]),
+            A2OutskirtsDone),
+        ("七大水域之都|七水之城|City of Seven Waters",
+            [.. A2HalaniIntroDone, "a2_azarian"]),
+        ("象牙盜匪|象牙盗匪|The Theft of Ivory",
+            [.. A2HalaniIntroDone, "a2_bone_pits_boss"]),
+        ("石皇冠|A Crown of Stone",
+            [.. A2HalaniIntroDone, "a2_titan_seals", "a2_zalmarath"]),
+        ("瓦斯提里戰角|瓦斯提里战角|The Horn of the Vastiri|吹響瓦斯提里戰角|吹响瓦斯提里战角|吹響戰角|吹响战角|Sound the Horn|戴斯哈|戴沙爾|戴沙尔|Deshar unlocked",
+            A2HornBlownDone),
+        ("戴斯哈尖塔|戴沙爾尖塔|戴沙尔尖塔|Spires of Deshar|褻瀆者托古爾|亵渎者托古尔|托古爾|托古尔|Tor Gul",
+            A2TorGulDone),
+        ("擊敗憎惡·賈曼拉|擊敗憎惡．賈曼拉|击败憎恶·贾曼拉|憎惡·賈曼拉|憎惡．賈曼拉|憎惡賈曼拉|憎恶·贾曼拉|憎恶贾曼拉|Abomination Jamanra defeated|Abomination Jamanra|Jamanra, the Abomination",
+            A2JamanraDone),
+        ("與阿薩拉.*風沙沼澤|与阿萨拉.*风沙沼泽|前往風沙沼澤|前往风沙沼泽|Speak with Asala.*Sandswept Marsh|Travel to the Sandswept Marsh",
+            A2HoodedRevealDone),
     ];
 
     private static readonly (string UiQuestPattern, string[] Milestones)[] ActiveUiQuestMilestones =
@@ -51,17 +82,27 @@ public static class CampaignProgressReconciler
         ("和札卡交談|和札卡交谈|Speak with Zarka|Talk to Zarka|進入阿杜拉車隊|進入阿杜拉商隊|Enter the Ardura Caravan",
             ["a2_outskirts_zarka", "a2_rathbreaker"]),
         ("和阿杜拉的絲克瑪交談|向阿薩拉詢問關於巨獸的消息|和阿杜拉車隊一同前往報告中的腐化之地",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
+            A2OutskirtsDone),
         ("前往 莫頓挖石場|前往 莫顿挖石场|Go to Mawdun Quarry|探索莫頓挖石場|探索莫顿采石场",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
+            A2TownIntroDone),
         ("使用沙漠地圖以前往哈拉妮關口所在之處|返回車隊的領路車處|和阿薩拉談談關於芮蘇的情報|返回車隊，和芮蘇討論封閉的古老關口",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed"]),
+            A2MawdunDone),
         ("想辦法和阿薩拉一起開啟古老關口|一路殺向第二道關口並開啟它|幫助阿薩拉擊殺法里登的腐化首領|沿著叛徒之路向上，抵達古老關口頂端",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
+            A2G23aDone),
         ("返回阿杜拉車隊，並和札卡交談|返回車隊，和札卡交談|追尋傳奇人物奧爾巴拉的腳步，重鑄瓦斯提里的戰角|使用沙漠地圖以前往凱斯城所在之處|前往乳齒象惡地|使用沙漠地圖以前往泰坦之谷所在之處|尋找前往失落的凱斯城的路|在沙堆中尋找失落的凱斯城的入口|前往 凱斯城|尋找掩埋神殿|找出埋在黃沙之下的凱斯城入口|尋找凱斯聖域|在凱斯城中心尋找聖域|擊敗遺忘之子．阿薩里恩|前往 掩埋神殿|在乳齒象惡地尋找骨坑入口|尋找骨坑的入口|在骨坑尋找乳齒象象牙|擊敗遠古之蹄．埃克巴勃和死亡領主．伊克塔|前往泰坦之谷|在泰坦之谷底下找出進入泰坦石窟的通道|置入聖物|尋找並啟動更多遠古封印",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
+            A2HalaniIntroDone),
         ("進入坍塌入口處的泰坦石窟|尋找烈焰儀式的祭壇|在泰坦石窟尋找烈焰儀式的祭壇|擊敗巨像．札爾瑪拉斯",
-            ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_titan_seals"]),
+            [.. A2HalaniIntroDone, "a2_titan_seals"]),
+        ("吹響瓦斯提里戰角|吹响瓦斯提里战角|吹響戰角|吹响战角|Sound the Horn",
+            A2AllRelicsDone),
+        ("Deshar unlocked|已吹響.*戰角|已吹响.*战角|Horn Sounded|前往.*戴斯哈|前往.*戴沙爾|前往.*戴沙尔|Travel to Deshar|Go to Deshar|Explore Deshar|戴斯哈|戴沙爾|戴沙尔|Deshar|悼念之路|哀悼之路|Path of Mourning|戴斯哈尖塔|戴沙爾尖塔|戴沙尔尖塔|Spires of Deshar|褻瀆者托古爾|亵渎者托古尔|托古爾|托古尔|Tor Gul",
+            A2HornBlownDone),
+        ("無畏隊|無畏號|无畏号|The Dreadnought|Dreadnought|擊敗憎惡·賈曼拉|擊敗憎惡．賈曼拉|击败憎恶·贾曼拉|擊敗憎惡賈曼拉|Defeat Jamanra|Jamanra, the Abomination",
+            A2TorGulDone),
+        ("Abomination Jamanra defeated|已擊敗憎惡.*賈曼拉|已击败憎恶.*贾曼拉|Hooded One in the Shrine|神龕.*黑衣幽魂|神龛.*黑衣幽魂|回到阿杜拉車隊.*黑衣幽魂|回到阿杜拉车队.*黑衣幽魂|返回阿杜拉車隊.*黑衣幽魂|返回阿杜拉车队.*黑衣幽魂|Return to the Ardura Caravan.*Hooded One",
+            A2JamanraDone),
+        ("Speak with Asala.*Sandswept Marsh|Talk to Asala.*Sandswept Marsh|Travel to the Sandswept Marsh|與阿薩拉.*風沙沼澤|与阿萨拉.*风沙沼泽|和阿薩拉.*風沙沼澤|和阿萨拉.*风沙沼泽|前往風沙沼澤|前往风沙沼泽|前往 沙風沼澤|前往沙風沼澤",
+            A2HoodedRevealDone),
     ];
 
     private static readonly (string TitlePattern, string StatusPattern, string[] Milestones)[] ActiveQuestStatusMilestones =
@@ -76,6 +117,21 @@ public static class CampaignProgressReconciler
             ["a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
         ("獲得通行許可|获得通行许可|Earning Passage", "擊敗撕裂者|击败撕裂者|Rathbreaker",
             ["a2_outskirts_zarka"]),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption|巨獸的蹤跡|巨兽的踪迹|追尋巨獸的蹤跡|追寻巨兽的踪迹|瓦斯提里戰角|瓦斯提里战角|The Horn of the Vastiri",
+            "吹響瓦斯提里戰角|吹响瓦斯提里战角|吹響戰角|吹响战角|Sound the Horn",
+            A2AllRelicsDone),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption|巨獸的蹤跡|巨兽的踪迹|追尋巨獸的蹤跡|追寻巨兽的踪迹|瓦斯提里戰角|瓦斯提里战角|The Horn of the Vastiri",
+            "Deshar unlocked|已吹響.*戰角|已吹响.*战角|戴斯哈|戴沙爾|戴沙尔|Deshar|悼念之路|Path of Mourning|戴斯哈尖塔|Spires of Deshar|托古爾|托古尔|Tor Gul",
+            A2HornBlownDone),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption|巨獸的蹤跡|巨兽的踪迹|追尋巨獸的蹤跡|追寻巨兽的踪迹|戴斯哈尖塔|Spires of Deshar",
+            "無畏隊|無畏號|无畏号|The Dreadnought|Dreadnought|擊敗憎惡.*賈曼拉|击败憎恶.*贾曼拉|Defeat Jamanra|Jamanra, the Abomination",
+            A2TorGulDone),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption|巨獸的蹤跡|巨兽的踪迹|追尋巨獸的蹤跡|追寻巨兽的踪迹|無畏號|无畏号|The Dreadnought",
+            "Abomination Jamanra defeated|已擊敗憎惡.*賈曼拉|已击败憎恶.*贾曼拉|Hooded One in the Shrine|神龕.*黑衣幽魂|神龛.*黑衣幽魂|回到阿杜拉車隊.*黑衣幽魂|回到阿杜拉车队.*黑衣幽魂|返回阿杜拉車隊.*黑衣幽魂|Return to the Ardura Caravan.*Hooded",
+            A2JamanraDone),
+        ("腐化痕跡|腐化痕迹|The Trail of Corruption|巨獸的蹤跡|巨兽的踪迹|追尋巨獸的蹤跡|追寻巨兽的踪迹|無畏號|无畏号|The Dreadnought",
+            "Speak with Asala.*Sandswept Marsh|Talk to Asala.*Sandswept Marsh|Travel to the Sandswept Marsh|與阿薩拉.*風沙沼澤|与阿萨拉.*风沙沼泽|和阿薩拉.*風沙沼澤|和阿萨拉.*风沙沼泽|前往風沙沼澤|前往风沙沼泽",
+            A2HoodedRevealDone),
     ];
 
     private static readonly (string AreaCode, string[] ImpliedMilestones)[] AreaProgressMilestones =
@@ -91,23 +147,23 @@ public static class CampaignProgressReconciler
         ("G1_13_2", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann"]),
         ("G1_14", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
         ("G1_15", ["a1_miller", "a1_talk_una", "a1_talk_renly", "a1_corpse_tree", "a1_rust_king", "a1_renly_spikes", "a1_hooded_freed", "a1_grelwood_hooded_talk", "a1_draven", "a1_draven_key", "a1_asinia", "a1_asinia_key", "a1_memorial_gate", "a1_lachlann", "a1_executioner"]),
-        ("G2_town", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin"]),
-        ("G2_10_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
-        ("G2_10_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro"]),
-        ("G2_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
-        ("G2_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done"]),
-        ("G2_4_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_4_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_4_3", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_5_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_5_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_6", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_7", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro"]),
-        ("G2_8", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_9_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_9_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown"]),
-        ("G2_12_1", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
-        ("G2_12_2", ["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_town_hooded_intro", "a2_town_asala_walk", "a2_town_asala_intro", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul"]),
+        ("G2_town", A2OutskirtsDone),
+        ("G2_10_1", A2TownIntroDone),
+        ("G2_10_2", A2TownIntroDone),
+        ("G2_2", A2G23aDone),
+        ("G2_3", A2G23aDone),
+        ("G2_4_1", A2HalaniIntroDone),
+        ("G2_4_2", A2HalaniIntroDone),
+        ("G2_4_3", A2HalaniIntroDone),
+        ("G2_5_1", A2HalaniIntroDone),
+        ("G2_5_2", A2HalaniIntroDone),
+        ("G2_6", A2HalaniIntroDone),
+        ("G2_7", [.. A2HalaniIntroDone, "a2_titan_seals"]),
+        ("G2_8", A2HornBlownDone),
+        ("G2_9_1", A2HornBlownDone),
+        ("G2_9_2", A2HornBlownDone),
+        ("G2_12_1", A2TorGulDone),
+        ("G2_12_2", A2TorGulDone),
     ];
 
     private static readonly Dictionary<string, string[]> CampaignZoneAdjacency = new(StringComparer.OrdinalIgnoreCase)
@@ -178,7 +234,7 @@ public static class CampaignProgressReconciler
                 {
                     for (int r = 0; r < CompletedQuestMilestones.Length; r++)
                     {
-                        if (HtnMissionPlanner.PatternMatches(quest.Title, CompletedQuestMilestones[r].TitlePattern))
+                        if (MatchesQuestPattern(quest.Title, CompletedQuestMilestones[r].TitlePattern))
                             Mark(CompletedQuestMilestones[r].Milestones);
                     }
                 }
@@ -186,8 +242,8 @@ public static class CampaignProgressReconciler
                 {
                     for (int r = 0; r < ActiveQuestStatusMilestones.Length; r++)
                     {
-                        if (HtnMissionPlanner.PatternMatches(quest.Title, ActiveQuestStatusMilestones[r].TitlePattern)
-                            && HtnMissionPlanner.PatternMatches(quest.Status, ActiveQuestStatusMilestones[r].StatusPattern))
+                        if (MatchesQuestPattern(quest.Title, ActiveQuestStatusMilestones[r].TitlePattern)
+                            && MatchesQuestPattern(quest.Status, ActiveQuestStatusMilestones[r].StatusPattern))
                         {
                             Mark(ActiveQuestStatusMilestones[r].Milestones);
                         }
@@ -214,7 +270,7 @@ public static class CampaignProgressReconciler
                     : $"{entry.Title} {entry.Detail}";
                 for (int r = 0; r < ActiveUiQuestMilestones.Length; r++)
                 {
-                    if (HtnMissionPlanner.PatternMatches(combined, ActiveUiQuestMilestones[r].UiQuestPattern))
+                    if (MatchesQuestPattern(combined, ActiveUiQuestMilestones[r].UiQuestPattern))
                         Mark(ActiveUiQuestMilestones[r].Milestones);
                 }
             }
@@ -227,7 +283,7 @@ public static class CampaignProgressReconciler
             if (normArea.StartsWith("G2_", StringComparison.OrdinalIgnoreCase))
                 Mark(["a1_executioner", "a1_geonor", "a1_geonor_turnin", "a1_travel_act2"]);
             if (normArea.StartsWith("G3_", StringComparison.OrdinalIgnoreCase))
-                Mark(["a2_outskirts_zarka", "a2_rathbreaker", "a2_outskirts_zarka_turnin", "a2_rudja", "a2_risu_cage", "a2_risu_freed", "a2_town_risu_intro", "a2_g2_3a_done", "a2_halani_intro", "a2_azarian", "a2_bone_pits_boss", "a2_zalmarath", "a2_horn_blown", "a2_tor_gul", "a2_jamanra", "a2_travel_act3"]);
+                Mark(A2Act3ArrivedDone);
         }
 
         return added;
@@ -407,6 +463,43 @@ public static class CampaignProgressReconciler
         for (int i = 0; i < parts.Length; i++)
         {
             if (done.Contains(parts[i]))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesQuestPattern(string text, string pipePattern)
+    {
+        if (string.IsNullOrWhiteSpace(pipePattern))
+            return true;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var branches = pipePattern.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < branches.Length; i++)
+        {
+            var branch = branches[i];
+            if (!branch.Contains(".*", StringComparison.Ordinal))
+            {
+                if (text.Contains(branch, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                continue;
+            }
+
+            var segments = branch.Split(".*", StringSplitOptions.RemoveEmptyEntries);
+            int searchFrom = 0;
+            bool allMatched = true;
+            for (int s = 0; s < segments.Length; s++)
+            {
+                int idx = text.IndexOf(segments[s], searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0)
+                {
+                    allMatched = false;
+                    break;
+                }
+                searchFrom = idx + segments[s].Length;
+            }
+            if (allMatched && segments.Length > 0)
                 return true;
         }
         return false;

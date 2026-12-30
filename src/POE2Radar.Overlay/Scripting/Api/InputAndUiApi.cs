@@ -178,8 +178,7 @@ public sealed class UiApi
         }
         else if (patternOrIndex is string pat)
         {
-            match = options.FirstOrDefault(o => o.visible && ScriptHostContext.MatchesPattern(o.text, pat))
-                ?? options.FirstOrDefault(o => ScriptHostContext.MatchesPattern(o.text, pat));
+            match = MatchDialogOption(options, pat);
         }
         else
         {
@@ -195,6 +194,47 @@ public sealed class UiApi
 
         if (waitAfterMs > 0) _ctx.Sleep(waitAfterMs);
         return new { ok = true, reason = "clicked", option = match };
+    }
+
+    internal static ScriptUiOption? MatchDialogOption(IReadOnlyList<ScriptUiOption> options, string pattern)
+    {
+        if (options.Count == 0 || string.IsNullOrWhiteSpace(pattern))
+            return null;
+
+        var tokens = pattern.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        // Pass 1 (highest priority): visible option whose trimmed text exactly matches any token (case-insensitive)
+        for (int t = 0; t < tokens.Length; t++)
+        {
+            var token = tokens[t];
+            for (int i = 0; i < options.Count; i++)
+            {
+                var opt = options[i];
+                if (opt.visible && string.Equals((opt.text ?? "").Trim(), token, StringComparison.OrdinalIgnoreCase))
+                    return opt;
+            }
+        }
+
+        // Pass 2: visible short option (<= 80 chars, preferring button labels over long dialog body prose)
+        for (int i = 0; i < options.Count; i++)
+        {
+            var opt = options[i];
+            if (opt.visible && (opt.text ?? "").Trim().Length <= 80 && ScriptHostContext.MatchesPattern(opt.text, pattern))
+                return opt;
+        }
+
+        // Pass 3: existing fallback (any visible substring match, then any match)
+        for (int i = 0; i < options.Count; i++)
+        {
+            if (options[i].visible && ScriptHostContext.MatchesPattern(options[i].text, pattern))
+                return options[i];
+        }
+        for (int i = 0; i < options.Count; i++)
+        {
+            if (ScriptHostContext.MatchesPattern(options[i].text, pattern))
+                return options[i];
+        }
+        return null;
     }
 
     public bool closeDialog(bool force = false, int waitAfterMs = 200)

@@ -201,7 +201,19 @@ public static class ModeRegistry
             NameZh: "第一章至第二章覆盖路线",
             CoveredZones: ["G1_town", "G1_2", "G1_3", "G1_4", "G1_15", "G2_town", "G2_1"],
             NoteEn: "Offline campaign profile ONLY covers the explicitly listed Act 1 - Act 2 zones (G1_town, G1_2, G1_3, G1_4, G1_15, G2_town, G2_1). Zones outside this list are marked as uncovered; all 6 acts are NOT claimed as live-verified.",
-            NoteZh: "离线剧情方案仅覆盖明确列出的第一至二章区域（G1_town、G1_2、G1_3、G1_4、G1_15、G2_town、G2_1）。列表之外的未知区域将标记为未覆盖，不宣称全六章已实机验证。")
+            NoteZh: "离线剧情方案仅覆盖明确列出的第一至二章区域（G1_town、G1_2、G1_3、G1_4、G1_15、G2_town、G2_1）。列表之外的未知区域将标记为未覆盖，不宣称全六章已实机验证。"),
+        new CampaignProfileCatalogEntry(
+            Id: "act2_formal_route",
+            NameEn: "Act 2 Formal Route",
+            NameZh: "第二章正式版路线",
+            CoveredZones:
+            [
+                "G2_1", "G2_town", "G2_10_1", "G2_10_2", "G2_2", "G2_3",
+                "G2_4_1", "G2_4_2", "G2_4_3", "G2_5_1", "G2_5_2", "G2_6", "G2_7",
+                "G2_8", "G2_9_1", "G2_9_2", "G2_12", "G2_13", "G3_1"
+            ],
+            NoteEn: "Formal Act 2 campaign route covering all 19 live-verified Act 2 zones through the Act 3 Sandswept Marsh arrival. Zones outside this list are marked as uncovered.",
+            NoteZh: "第二章正式版剧情路线，覆盖全部 19 个已实机验证的第二章区域直至抵达第三章风沙沼泽。列表之外的未知区域将标记为未覆盖。")
     ];
 
     private static readonly IReadOnlyDictionary<string, CampaignProfileCatalogEntry> _campaignProfileMap =
@@ -230,7 +242,8 @@ public static class ModeRegistry
                     Options:
                     [
                         new SettingOption("act1_clearfell", "Act 1 Clearfell Route", "第一章清林路线"),
-                        new SettingOption("act1_act2_route", "Act 1 - Act 2 Covered Route", "第一章至第二章覆盖路线")
+                        new SettingOption("act1_act2_route", "Act 1 - Act 2 Covered Route", "第一章至第二章覆盖路线"),
+                        new SettingOption("act2_formal_route", "Act 2 Formal Route", "第二章正式版路线")
                     ]),
                 new SettingSchema(
                     Key: "allowOptionalMechanics",

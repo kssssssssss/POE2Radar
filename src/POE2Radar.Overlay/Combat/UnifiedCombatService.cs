@@ -1,4 +1,5 @@
 using NumVec2 = System.Numerics.Vector2;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
@@ -595,6 +596,74 @@ public sealed class UnifiedCombatService
     private const ushort ShiftAttackInPlaceVk = 0xA0; // VK_LSHIFT: forces PoE2 Attack-In-Place for ranged casts
     private const int MissingBossGraceMs = 1200;
     private const int MaxSkillBarAgeMs = 5000;
+
+    /// <summary>
+    /// Data-driven table of bosses that enter a low-HP scripted execution lock requiring
+    /// an ally/finisher NPC interaction (e.g. Act 2 Jamanra P2 at 1% HP with Sekhema Asala).
+    /// </summary>
+    public static readonly IReadOnlyList<ScriptedBossExecutionSpec> ScriptedBossExecutions =
+    [
+        new ScriptedBossExecutionSpec(
+            AreaPattern: "G2_12|G2_12_2",
+            BossMetadataToken: "PerennialKing",
+            MaxHpFraction: 0.015f,
+            FinisherNpcPattern: "MarakethMatriarchDreadnought",
+            MaxFinisherDistance: 240f),
+    ];
+
+    internal static bool TryMatchScriptedBossExecution(
+        ScriptGameSnapshot snap,
+        in Poe2Live.EntityDot boss,
+        out ScriptedBossExecutionSpec matchedSpec,
+        out Poe2Live.EntityDot finisherNpc)
+    {
+        matchedSpec = default!;
+        finisherNpc = default;
+        if (boss.HpMax <= 0 || boss.HpCur <= 0 || string.IsNullOrEmpty(boss.Metadata))
+            return false;
+
+        var areaCode = (snap.AreaCode ?? "").Trim();
+        if (areaCode.StartsWith("C_", StringComparison.OrdinalIgnoreCase))
+            areaCode = areaCode[2..];
+        var hpFraction = (float)boss.HpCur / boss.HpMax;
+
+        for (int i = 0; i < ScriptedBossExecutions.Count; i++)
+        {
+            var entry = ScriptedBossExecutions[i];
+            if (!HtnMissionPlanner.ZoneMatches(areaCode, entry.AreaPattern))
+                continue;
+            if (!boss.Metadata.Contains(entry.BossMetadataToken, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (hpFraction > entry.MaxHpFraction)
+                continue;
+
+            Poe2Live.EntityDot? nearestFinisher = null;
+            float bestDist = float.MaxValue;
+            for (int e = 0; e < snap.Entities.Count; e++)
+            {
+                var ent = snap.Entities[e];
+                if (ent.Id == boss.Id || !ent.IsTargetable || string.IsNullOrEmpty(ent.Metadata))
+                    continue;
+                if (!HtnMissionPlanner.PatternMatches(ent.Metadata, entry.FinisherNpcPattern))
+                    continue;
+                var d = (ent.Grid - snap.PlayerGrid).Length();
+                if (d <= entry.MaxFinisherDistance && d < bestDist)
+                {
+                    bestDist = d;
+                    nearestFinisher = ent;
+                }
+            }
+
+            if (nearestFinisher is { } foundFinisher)
+            {
+                matchedSpec = entry;
+                finisherNpc = foundFinisher;
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private readonly CombatConfigHub _hub;
     private readonly IClock _clock;
@@ -2417,6 +2486,19 @@ public sealed class UnifiedCombatService
                 session.LastKnownBossGrid = foundBoss.Grid;
                 bossAnchorGrid = foundBoss.Grid;
                 bossStrat = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(foundBoss.Metadata, snap.AreaCode);
+
+                if (TryMatchScriptedBossExecution(snap, foundBoss, out var execSpec, out var finisherNpc))
+                {
+                    var finisherName = ExtractShortName(finisherNpc.Metadata).TrimEnd('_');
+                    if (string.IsNullOrEmpty(finisherName))
+                        finisherName = execSpec.FinisherNpcPattern;
+                    var finisherDist = (finisherNpc.Grid - snap.PlayerGrid).Length();
+                    var execReason = $"boss_execution_ready:{finisherName}";
+                    candidates.Add(new CombatCandidateRecord("ScriptedExecution", CombatDecisionKind.WaitPhase, "",
+                        finisherName, execReason, true));
+                    return Finish(true, CombatDecisionKind.WaitPhase, CombatEncounterOutcome.ScriptedExecutionReady, "",
+                        execReason, "none", foundBoss.Id, session.TrackedTargetName, finisherDist, null, hazardState, 20);
+                }
             }
         }
 
@@ -4612,6 +4694,12 @@ public sealed class UnifiedCombatService
                 finalOutcome = CombatEncounterOutcome.ConfirmedKilled;
                 finalReason = "boss_defeated";
                 lastBossHpPct = 0.0;
+                break;
+            }
+            if (tick.EncounterOutcome is CombatEncounterOutcome.ScriptedExecutionReady)
+            {
+                finalOutcome = CombatEncounterOutcome.ScriptedExecutionReady;
+                finalReason = tick.Trace.ChosenReason;
                 break;
             }
             if (tick.EncounterOutcome is CombatEncounterOutcome.AreaCleared)

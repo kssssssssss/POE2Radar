@@ -22,7 +22,7 @@ namespace POE2Radar.Overlay.Scripting;
 public sealed class MissionApi
 {
     private const string DefaultDialogAdvancePattern =
-        "Continue|Accept|Complete|Reward|Take|Claim|Help|Talk|Forge|Reforge|Runic|Rune|Spike|Travel|East|Caravan|Vastiri|Act 2|Beast|Confirm|Retry|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|拿取|魔符|尖刺|鍛造|锻造|符文|重鑄|重铸|旅行|前往|啟程|启程|起程|出發|出发|向東|向东|往東|前往東方|商隊|商队|第二章|第二幕|追尋巨獸|追寻巨兽|確認|确认|再次嘗試試煉|絲克瑪試煉";
+        "Continue|Accept|Complete|Reward|Take|Claim|Help|Talk|Forge|Reforge|Runic|Rune|Spike|Travel|Sandswept Marsh|風沙沼澤|风沙沼泽|East|Caravan|Vastiri|Act 2|Beast|Confirm|Retry|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|拿取|魔符|尖刺|鍛造|锻造|符文|重鑄|重铸|旅行|前往|啟程|启程|起程|出發|出发|向東|向东|往東|前往東方|商隊|商队|第二章|第二幕|追尋巨獸|追寻巨兽|確認|确认|再次嘗試試煉|絲克瑪試煉";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
     private const string DefaultStashPattern = "Stash|倉庫|仓库";
@@ -101,6 +101,63 @@ public sealed class MissionApi
     private DateTime _lastEnRouteLootUtc = DateTime.MinValue;
     private DateTime _lastAutoSellUtc = DateTime.MinValue;
     private DateTime _autoSellBlockedUntilUtc = DateTime.MinValue;
+
+    private static readonly (string AreaCode, string TargetToken, (int X, int Y)[] Waypoints)[] TownNpcFallbackWaypoints =
+    [
+        ("G2_town", "HoodedMentorReveal", [(386, 369), (379, 801)]),
+        ("G2_town", "MarakethMatriarchCouncil", [(386, 369), (578, 264)]),
+    ];
+
+    private static (int X, int Y)[]? ResolveTownNpcFallbackWaypoints(string? areaCode, string targetPattern)
+    {
+        if (string.IsNullOrWhiteSpace(areaCode) || string.IsNullOrWhiteSpace(targetPattern))
+            return null;
+        var normArea = areaCode.Trim();
+        if (normArea.StartsWith("C_", StringComparison.OrdinalIgnoreCase))
+            normArea = normArea[2..];
+        for (int i = 0; i < TownNpcFallbackWaypoints.Length; i++)
+        {
+            var entry = TownNpcFallbackWaypoints[i];
+            if (string.Equals(normArea, entry.AreaCode, StringComparison.OrdinalIgnoreCase)
+                && targetPattern.Contains(entry.TargetToken, StringComparison.OrdinalIgnoreCase))
+            {
+                return entry.Waypoints;
+            }
+        }
+        return null;
+    }
+
+    private static bool TryFindWalkableNear(Poe2Live.TerrainData terrain, int x, int y, int maxRadius, out int outX, out int outY)
+    {
+        if (terrain.IsWalkable(x, y))
+        {
+            outX = x;
+            outY = y;
+            return true;
+        }
+        for (int r = 1; r <= maxRadius; r++)
+        {
+            for (int dy = -r; dy <= r; dy++)
+            {
+                for (int dx = -r; dx <= r; dx++)
+                {
+                    if (Math.Abs(dx) != r && Math.Abs(dy) != r)
+                        continue;
+                    int cx = x + dx;
+                    int cy = y + dy;
+                    if (terrain.IsWalkable(cx, cy))
+                    {
+                        outX = cx;
+                        outY = cy;
+                        return true;
+                    }
+                }
+            }
+        }
+        outX = x;
+        outY = y;
+        return false;
+    }
 
     private static readonly string[] SellProtectedItemKeywords =
     [
@@ -320,6 +377,50 @@ public sealed class MissionApi
                 };
                 var res = _combat.fightBoss(boss, fightOpts);
                 var defeated = ReadBoolProp(res, "defeated");
+                var fightReason = ReadStringProp(res, "reason");
+                var fightOutcome = ReadStringProp(res, "outcome");
+                if (!defeated && !_ctx.DryRun
+                    && (string.Equals(fightOutcome, nameof(CombatEncounterOutcome.ScriptedExecutionReady), StringComparison.OrdinalIgnoreCase)
+                        || fightReason.StartsWith("boss_execution_ready:", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var finisherPat = fightReason.StartsWith("boss_execution_ready:", StringComparison.OrdinalIgnoreCase)
+                        && fightReason.Length > "boss_execution_ready:".Length
+                        ? fightReason["boss_execution_ready:".Length..].TrimEnd('_')
+                        : "MarakethMatriarchDreadnought";
+                    if (string.IsNullOrWhiteSpace(finisherPat))
+                        finisherPat = "MarakethMatriarchDreadnought";
+                    _ctx.Log($"[MISSION] 首领进入剧情处决阶段 ({fightReason})，交互终结 NPC [{finisherPat}] 完成处决");
+                    if (TryExecuteScriptedBossFinisher(boss.id, bossPattern, finisherPat, startHash))
+                    {
+                        defeated = true;
+                        if (autoLoot && _ctx.IsLiveNativeInput && !_player.isDead() && !_world.inHazard())
+                        {
+                            var dropWaitUntil = _ctx.Clock.UtcNow.AddMilliseconds(2800);
+                            while (_ctx.Clock.UtcNow < dropWaitUntil)
+                            {
+                                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                                var curDropSnap = _ctx.Snap();
+                                if (!curDropSnap.InGame || curDropSnap.AreaHash != startHash || _player.isDead() || _world.inHazard())
+                                    break;
+                                var hasDrop = (curDropSnap.GroundLabels is { Count: > 0 })
+                                    || curDropSnap.Entities.Any(e => e.Category == Poe2Live.EntityCategory.Loot && e.IsTargetable
+                                        && (e.Grid - curDropSnap.PlayerGrid).Length() <= 75f);
+                                if (hasDrop)
+                                {
+                                    _ctx.Sleep(600);
+                                    break;
+                                }
+                                _ctx.Sleep(180);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _ctx.Log($"[MISSION] 剧情处决交互后首领尚未确认阵亡，继续检测");
+                        _ctx.Sleep(250);
+                        continue;
+                    }
+                }
                 if (defeated)
                 {
                     if (!_ctx.DryRun && !_player.isDead())
@@ -390,7 +491,7 @@ public sealed class MissionApi
                 if (_ctx.DryRun)
                     return new { ok = true, defeated = false, skipped = false, reason = "dry_run_preview", fight = res };
 
-                var reason = ReadStringProp(res, "reason");
+                var reason = fightReason;
                 if (reason is "player_died" or "zone_changed")
                     return new { ok = false, defeated = false, skipped = false, reason, fight = res };
 
@@ -668,6 +769,134 @@ public sealed class MissionApi
         return new { ok = false, defeated = false, skipped = false, reason = "timeout" };
     }
 
+    private bool TryExecuteScriptedBossFinisher(uint bossId, string bossPattern, string finisherPattern, uint startHash)
+    {
+        bool IsBossDead(ScriptGameSnapshot snap, out bool bossPresent)
+        {
+            bossPresent = false;
+            for (int i = 0; i < snap.Entities.Count; i++)
+            {
+                var e = snap.Entities[i];
+                bool matchesId = bossId != 0 && e.Id == bossId;
+                bool matchesBoss = !matchesId
+                    && e.Category == Poe2Live.EntityCategory.Monster
+                    && !e.IsFriendly
+                    && (e.IsBoss || e.Rarity == Poe2Live.Rarity.Unique)
+                    && (ScriptHostContext.MatchesPattern(e.Metadata, bossPattern)
+                        || ScriptHostContext.MatchesPattern(ScriptHostContext.ShortName(e.Metadata), bossPattern));
+                if (!matchesId && !matchesBoss)
+                    continue;
+                bossPresent = true;
+                if (!e.IsAlive || e.HpCur <= 0)
+                    return true;
+                return false;
+            }
+            return false;
+        }
+
+        bool HasTargetableFinisher(ScriptGameSnapshot snap)
+        {
+            for (int i = 0; i < snap.Entities.Count; i++)
+            {
+                var e = snap.Entities[i];
+                if (e.IsTargetable && ScriptHostContext.MatchesPattern(e.Metadata, finisherPattern))
+                    return true;
+            }
+            return false;
+        }
+
+        var interacted = false;
+        for (int attempt = 1; attempt <= 3 && _ctx.IsRunning(); attempt++)
+        {
+            _ctx.CancellationToken.ThrowIfCancellationRequested();
+            if (!EnsureAliveAndCleanModal("KillBoss.Execution"))
+                return false;
+            var cur0 = _ctx.Snap();
+            if (!cur0.InGame || (startHash != 0 && cur0.AreaHash != startHash))
+                return false;
+            if (IsBossDead(cur0, out _))
+                return true;
+
+            _ctx.Log($"[MISSION] 剧情处决交互尝试 {attempt}/3 -> [{finisherPattern}]");
+            var ir = _nav.interact(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["pattern"] = finisherPattern,
+                ["targetable"] = true,
+            }, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["arriveDist"] = 20.0,
+                ["expectZoneChange"] = false,
+                ["combatRadius"] = 0.0,
+                ["retries"] = 2,
+                ["timeoutMs"] = 10_000,
+            });
+            if (ReadBoolProp(ir, "ok"))
+                interacted = true;
+
+            for (int di = 0; di < 4 && _ui.isDialogOpen(); di++)
+            {
+                if (ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 220), "ok"))
+                    continue;
+                if (ReadBoolProp(_ui.selectDialog(DefaultDialogClosePattern, 160), "ok"))
+                    break;
+                _ui.closeDialog();
+                break;
+            }
+
+            var waitStart = _ctx.Clock.UtcNow;
+            var fullExecDeadline = waitStart.AddSeconds(22);
+            var waitUntil = attempt < 3 ? waitStart.AddMilliseconds(5_500) : fullExecDeadline;
+            var animationStarted = false;
+            var missingPolls = 0;
+
+            while (_ctx.IsRunning() && _ctx.Clock.UtcNow < waitUntil)
+            {
+                _ctx.CancellationToken.ThrowIfCancellationRequested();
+                var snap = _ctx.Snap();
+                if (!snap.InGame || (startHash != 0 && snap.AreaHash != startHash) || _player.isDead())
+                    return false;
+
+                if (IsBossDead(snap, out var bossPresent))
+                {
+                    _ctx.Log("[MISSION] 剧情处决确认首领阵亡！");
+                    return true;
+                }
+
+                if (interacted && !bossPresent)
+                {
+                    if (++missingPolls >= 3)
+                    {
+                        _ctx.Log("[MISSION] 剧情处决后首领实体消散，确认阵亡！");
+                        return true;
+                    }
+                }
+                else
+                {
+                    missingPolls = 0;
+                }
+
+                if (interacted && !animationStarted && !HasTargetableFinisher(snap))
+                {
+                    animationStarted = true;
+                    waitUntil = fullExecDeadline;
+                }
+
+                if (_ui.isDialogOpen())
+                {
+                    if (!ReadBoolProp(_ui.selectDialog(DefaultDialogAdvancePattern, 200), "ok"))
+                        _ui.closeDialog();
+                }
+
+                _ctx.Sleep(200);
+            }
+
+            if (animationStarted)
+                break;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Declarative verb: navigate to an entity pattern, static Landmark, or {x, y} coordinates
     /// using the known memory map (Landmark -> AOI Watchman Route) with combat &amp; modal handling.
@@ -723,6 +952,7 @@ public sealed class MissionApi
         var landmarkArrived = false;
         var landmarkLogged = false;
         var landmarkUnreachableCount = 0;
+        var triedTownFallbackWaypoints = false;
         var visitedLandmarks = new List<(double X, double Y)>();
 
         while (_ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline)
@@ -776,6 +1006,55 @@ public sealed class MissionApi
             }
             if (HasUnvisitedUnnamedStair(85.0))
                 return new { ok = false, arrived = false, reason = "unnamed_transition_found" };
+
+            if (!triedTownFallbackWaypoints && ResolveTownNpcFallbackWaypoints(s.AreaCode, pattern) is { Length: > 0 } townHops)
+            {
+                triedTownFallbackWaypoints = true;
+                for (int hi = 0; hi < townHops.Length && _ctx.IsRunning() && _ctx.Clock.UtcNow <= deadline; hi++)
+                {
+                    if (_world.findNearest(entityFilter) is not null)
+                        break;
+                    var hopSnap = _ctx.Snap();
+                    if (!hopSnap.InGame || (startHash != 0 && hopSnap.AreaHash != startHash))
+                        return new { ok = false, arrived = false, reason = "zone_changed" };
+
+                    int goalX = townHops[hi].X;
+                    int goalY = townHops[hi].Y;
+                    if (hopSnap.Terrain is { } hopTerrain)
+                    {
+                        if (!TryFindWalkableNear(hopTerrain, goalX, goalY, maxRadius: 12, out goalX, out goalY))
+                        {
+                            _ctx.Log($"[MISSION] [{s.AreaCode}] 城镇中继点 ({townHops[hi].X},{townHops[hi].Y}) 地形不可通行，跳过");
+                            continue;
+                        }
+                        var hopPath = _nav.findPath(goalX, goalY, 400_000);
+                        if (!_ctx.DryRun && !ReadBoolProp(hopPath, "reachedGoal") && !ReadBoolProp(hopPath, "isGateBridge"))
+                        {
+                            _ctx.Log($"[MISSION] [{s.AreaCode}] 城镇中继点 ({goalX},{goalY}) A* 不可达，跳过");
+                            continue;
+                        }
+                    }
+
+                    _ctx.Log($"[MISSION] [{s.AreaCode}] 目标 \"{pattern}\" 尚未进入 AOI，沿已校验城镇中继点 ({goalX},{goalY}) 前进 ({hi + 1}/{townHops.Length})");
+                    var hopRemMs = Math.Max(8000, (int)(deadline - _ctx.Clock.UtcNow).TotalMilliseconds);
+                    _nav.MoveToAlongPlannedRoute(
+                        goalX, goalY,
+                        new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["arriveDist"] = Math.Max(arriveDist, 24.0),
+                            ["combatRadius"] = 0.0,
+                            ["timeoutMs"] = Math.Min(35_000, hopRemMs),
+                            ["label"] = $"TownHop:{goalX},{goalY}",
+                        },
+                        shouldAbortEarly: () => _world.findNearest(entityFilter) is not null,
+                        onAfterCombat: null,
+                        onEnRouteTick: null);
+                    if (_ctx.DryRun)
+                        return new { ok = true, arrived = false, reason = "dry_run_preview" };
+                }
+                if (_world.findNearest(entityFilter) is not null)
+                    continue;
+            }
 
             if (!landmarkArrived && !string.IsNullOrWhiteSpace(landmarkPattern))
             {
@@ -936,6 +1215,9 @@ public sealed class MissionApi
         _ctx.SetStep($"[Mission] 对话 NPC: {npcPattern}");
 
         var landmark = ScriptHostContext.OptString(opts, "landmark", "");
+        var defaultTalkTimeoutMs = !string.IsNullOrWhiteSpace(landmark)
+            ? 120_000
+            : (ResolveTownNpcFallbackWaypoints(_game.areaCode(), npcPattern) is not null ? 75_000 : 30_000);
         var navOpts = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
             ["category"] = "Npc",
@@ -943,7 +1225,7 @@ public sealed class MissionApi
             ["arriveDist"] = 20.0,
             ["autoInteractPoi"] = ScriptHostContext.OptBool(opts, "autoInteractPoi", false),
             ["combatRadius"] = ScriptHostContext.OptDouble(opts, "combatRadius", 28.0),
-            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", string.IsNullOrWhiteSpace(landmark) ? 30_000 : 120_000),
+            ["timeoutMs"] = ScriptHostContext.OptInt(opts, "timeoutMs", defaultTalkTimeoutMs),
         };
         if (!string.IsNullOrWhiteSpace(landmark))
             navOpts["landmark"] = landmark;

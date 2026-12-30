@@ -10,6 +10,7 @@ using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Combat;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
+using POE2Radar.Core.Modes;
 using POE2Radar.Core.Time;
 using POE2Radar.Overlay.Automation;
 using POE2Radar.Overlay.Combat;
@@ -2971,6 +2972,284 @@ internal static class ReactiveFrameworkTests
         Assert(MissionApi.ResolveFallbackSellTown(unlockedG1AndG2Wm, "G2_town") == "G1_town"
             && MissionApi.ResolveFallbackSellTown(unlockedG1AndG2Wm, "G2_1") == "G2_town",
             "ResolveFallbackSellTown must exclude current town and pick highest unlocked act town <= current act");
+
+        // 9a) Act 2 Release v2.0.0 Catalog, G2_12 Dreadnought split, 3-relic Horn gate, Tor Gul, Epilogue, and ModeRegistry route
+        Assert(Act2MissionCatalog.FormalScriptVersion == "2.0.0",
+            $"Act2MissionCatalog.FormalScriptVersion must be 2.0.0, got {Act2MissionCatalog.FormalScriptVersion}");
+        Assert(formalAct2Js.Contains("v2.0.0", StringComparison.Ordinal),
+            "Rendered Act 2 declarative script must announce v2.0.0");
+        var g2121Steps = Act2MissionCatalog.DefaultSteps
+            .Where(st => string.Equals(st.ZonePattern, "G2_12_1", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert(g2121Steps.Count == 1
+            && g2121Steps[0].Action == "EnterZone"
+            && !HtnMissionPlanner.ZoneMatches("G2_12", g2121Steps[0].ZonePattern),
+            "G2_12_1 EnterZone must only match G2_12_1 and NEVER intercept live G2_12 Jamanra arena");
+        var g212Steps = Act2MissionCatalog.DefaultSteps
+            .Where(st => HtnMissionPlanner.ZoneMatches("G2_12", st.ZonePattern))
+            .ToList();
+        Assert(g212Steps.Any(st => st.Action == "KillBoss" && st.Milestone == "a2_jamanra" && HtnMissionPlanner.ZoneMatches("G2_12_2", st.ZonePattern)),
+            "G2_12|G2_12_2 must contain Jamanra KillBoss with milestone a2_jamanra");
+        Assert(g212Steps.Any(st => st.Action == "SellInTown" && st.RequireCsv == "a2_jamanra" && st.SkipIfCsv == "a2_travel_act3" && st.ReturnToField == false),
+            "G2_12|G2_12_2 must include post-Jamanra SellInTown with returnToField: false");
+        Assert(!g212Steps.Any(st => string.Equals(st.Milestone, "a2_travel_act3", StringComparison.OrdinalIgnoreCase)),
+            "G2_12|G2_12_2 must NEVER mark a2_travel_act3 prematurely in Dreadnought");
+        var torGulStep = Act2MissionCatalog.DefaultSteps.FirstOrDefault(st => st.ZonePattern == "G2_9_2" && st.Action == "KillBoss");
+        Assert(torGulStep is not null
+            && (torGulStep.TargetPattern?.Contains("GiantSkeletonSnakeBoss", StringComparison.Ordinal) ?? false)
+            && (torGulStep.TargetPattern?.Contains("GiantSnakeSkeletonBoss", StringComparison.Ordinal) ?? false),
+            "G2_9_2 Tor Gul KillBoss must include GiantSkeletonSnakeBoss|GiantSnakeSkeletonBoss live metadata");
+        var townHornStep = Act2MissionCatalog.DefaultSteps.FirstOrDefault(st =>
+            st.ZonePattern == "G2_town" && st.Action == "EnterZone" && st.SkipIfCsv == "a2_horn_blown");
+        var g23HornStep = Act2MissionCatalog.DefaultSteps.FirstOrDefault(st =>
+            HtnMissionPlanner.ZoneMatches("G2_3", st.ZonePattern) && st.Action == "Interact" && st.Milestone == "a2_horn_blown");
+        Assert(townHornStep?.RequireCsv == "a2_azarian,a2_bone_pits_boss,a2_zalmarath"
+            && g23HornStep?.RequireCsv == "a2_azarian,a2_bone_pits_boss,a2_zalmarath",
+            $"Horn gate in G2_town and G2_3 must require all 3 relics, got town='{townHornStep?.RequireCsv}', g2_3='{g23HornStep?.RequireCsv}'");
+        var revealIdx = -1;
+        var travelIdx = -1;
+        for (int idx = 0; idx < Act2MissionCatalog.DefaultSteps.Count; idx++)
+        {
+            var st = Act2MissionCatalog.DefaultSteps[idx];
+            if (st.ZonePattern == "G2_town" && st.Milestone == "a2_hooded_reveal") revealIdx = idx;
+            if (st.ZonePattern == "G2_town" && st.Milestone == "a2_travel_act3") travelIdx = idx;
+        }
+        Assert(revealIdx >= 0 && travelIdx > revealIdx
+            && Act2MissionCatalog.DefaultSteps[revealIdx].RequireCsv == "a2_jamanra"
+            && Act2MissionCatalog.DefaultSteps[travelIdx].RequireCsv == "a2_jamanra,a2_hooded_reveal",
+            "G2_town epilogue must sequence a2_hooded_reveal (require a2_jamanra) before a2_travel_act3 (require a2_jamanra,a2_hooded_reveal)");
+        var act2FormalProfile = ModeRegistry.GetCampaignProfile("act2_formal_route");
+        var campaignMode = ModeRegistry.Get("campaign");
+        var campProfileSetting = campaignMode?.Settings.FirstOrDefault(st => st.Key == "campaignProfileId");
+        Assert(act2FormalProfile is not null
+            && act2FormalProfile.NameEn == "Act 2 Formal Route"
+            && act2FormalProfile.NameZh == "第二章正式版路线"
+            && act2FormalProfile.CoveredZones.Count == 19
+            && act2FormalProfile.CoveredZones.Contains("G2_12")
+            && act2FormalProfile.CoveredZones.Contains("G2_13")
+            && act2FormalProfile.CoveredZones.Contains("G3_1")
+            && (campProfileSetting?.Options?.Any(o => o.Value == "act2_formal_route") ?? false)
+            && ModeRegistry.GetCampaignProfile("act1_clearfell") is not null
+            && ModeRegistry.GetCampaignProfile("act1_act2_route") is not null,
+            "ModeRegistry must register act2_formal_route with all 19 live-verified Act 2 zones while preserving Act 1 routes");
+
+        // 9b) CampaignProgressReconciler second-half Act 2 reconciliation (ZH-TW + EN + G3_1 arrival)
+        var hornZh = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", hornZh,
+            [new Poe2Live.QuestEntry("q1", "吹響瓦斯提里戰角", "", 1, false)]);
+        Assert(hornZh.Contains("a2_azarian") && hornZh.Contains("a2_bone_pits_boss") && hornZh.Contains("a2_zalmarath") && !hornZh.Contains("a2_horn_blown"),
+            "Active UI quest '吹響瓦斯提里戰角' must mark all 3 relics done without prematurely marking a2_horn_blown");
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", hornZh,
+            [new Poe2Live.QuestEntry("q1", "前往 戴斯哈", "", 1, false)]);
+        Assert(hornZh.Contains("a2_horn_blown") && !hornZh.Contains("a2_tor_gul"),
+            "Active UI quest '前往 戴斯哈' must mark a2_horn_blown without prematurely marking a2_tor_gul");
+
+        var hornEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hornEnWm = new WorldMapSnapshot(true, false, 1, 2560f, 1600f,
+            [new WorldMapQuestEntry("Sound the Horn", "", true)], Array.Empty<WorldMapPinSnapshot>(), a2Wm.ActTabs);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(hornEnWm, "G2_town", hornEn);
+        Assert(hornEn.Contains("a2_horn_blown") && !hornEn.Contains("a2_tor_gul"),
+            "Completed EN quest 'Sound the Horn' must mark a2_horn_blown");
+
+        var torGulZh = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", torGulZh,
+            [new Poe2Live.QuestEntry("q2", "前往無畏號", "", 1, false)]);
+        Assert(torGulZh.Contains("a2_horn_blown") && torGulZh.Contains("a2_tor_gul") && !torGulZh.Contains("a2_jamanra"),
+            "Active UI quest '前往無畏號' must mark a2_tor_gul without prematurely marking a2_jamanra");
+
+        var torGulEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var torGulEnWm = new WorldMapSnapshot(true, false, 1, 2560f, 1600f,
+            [new WorldMapQuestEntry("The Spires of Deshar", "", true)], Array.Empty<WorldMapPinSnapshot>(), a2Wm.ActTabs);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(torGulEnWm, "G2_town", torGulEn);
+        Assert(torGulEn.Contains("a2_tor_gul") && !torGulEn.Contains("a2_jamanra"),
+            "Completed EN quest 'The Spires of Deshar' must mark a2_tor_gul");
+
+        var jamanraZh = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", jamanraZh,
+            [new Poe2Live.QuestEntry("q3", "回到阿杜拉車隊，與神龕中的黑衣幽魂交談", "", 1, false)]);
+        Assert(jamanraZh.Contains("a2_tor_gul") && jamanraZh.Contains("a2_jamanra") && !jamanraZh.Contains("a2_hooded_reveal"),
+            "ZH-TW post-Jamanra shrine quest must mark a2_jamanra without marking a2_hooded_reveal");
+
+        var jamanraEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", jamanraEn,
+            [new Poe2Live.QuestEntry("q3", "Speak with The Hooded One in the Shrine", "", 1, false)]);
+        Assert(jamanraEn.Contains("a2_jamanra") && !jamanraEn.Contains("a2_hooded_reveal"),
+            "EN post-Jamanra 'Hooded One in the Shrine' quest must mark a2_jamanra without marking a2_hooded_reveal");
+
+        var revealZh = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", revealZh,
+            [new Poe2Live.QuestEntry("q4", "與阿薩拉交談前往風沙沼澤", "", 1, false)]);
+        Assert(revealZh.Contains("a2_jamanra") && revealZh.Contains("a2_hooded_reveal") && !revealZh.Contains("a2_travel_act3"),
+            "ZH-TW '與阿薩拉...風沙沼澤' quest must mark a2_hooded_reveal without prematurely marking a2_travel_act3");
+
+        var revealEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G2_town", revealEn,
+            [new Poe2Live.QuestEntry("q4", "Speak with Asala to travel to the Sandswept Marsh", "", 1, false)]);
+        Assert(revealEn.Contains("a2_jamanra") && revealEn.Contains("a2_hooded_reveal") && !revealEn.Contains("a2_travel_act3"),
+            "EN 'Speak with Asala...Sandswept Marsh' quest must mark a2_hooded_reveal without marking a2_travel_act3");
+
+        var act3Arrived = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CampaignProgressReconciler.ReconcileCompletedMilestones(null, "G3_1", act3Arrived);
+        Assert(act3Arrived.Contains("a2_horn_blown")
+            && act3Arrived.Contains("a2_tor_gul")
+            && act3Arrived.Contains("a2_jamanra")
+            && act3Arrived.Contains("a2_hooded_reveal")
+            && act3Arrived.Contains("a2_travel_act3"),
+            "Arriving in G3_1 must backfill a2_horn_blown, a2_tor_gul, a2_jamanra, a2_hooded_reveal, and a2_travel_act3");
+
+        // 9c) UiApi.selectDialog exact-token preference: must pick button [1] "Continue" instead of prose [0]
+        var dlgClock = new VirtualClock(new DateTime(2026, 12, 30, 14, 0, 0, DateTimeKind.Utc));
+        var dlgInp = new TestRecordingInput();
+        var dlgRt = new MockClipboardRuntime(dlgInp, dlgClock)
+        {
+            CurrentSnapshot = new ScriptGameSnapshot(
+                true, true, "G2_town", 32, 0x2222u, false, new Vector2(578f, 264f), default, "Hero", 34,
+                new Poe2Live.Vitals(600, 600, 300, 300, 120, 120),
+                Array.Empty<Poe2Live.EntityDot>(), Array.Empty<Poe2Live.Landmark>(),
+                null, 0, static (_, _) => true, null, 0, 0, 1920, 1080,
+                NpcDialog: new Poe2Live.NpcDialogInfo(
+                    IsOpen: true,
+                    Title: "Sekhema Asala",
+                    Options:
+                    [
+                        new Poe2Live.UiNode(1, "Once you continue to the Sandswept Marsh, you will leave Act 2 behind and begin Act 3. Are you sure you want to proceed?", 400f, 300f, 900f, 120f, true, 2),
+                        new Poe2Live.UiNode(2, "Continue", 600f, 700f, 300f, 60f, true, 2),
+                    ],
+                    CanvasWidth: 2560f,
+                    CanvasHeight: 1600f))
+        };
+        var dlgTempDir = Path.Combine(Path.GetTempPath(), $"poe2radar_a2dlg_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dlgTempDir);
+        try
+        {
+            var dlgStorage = new ScriptStorage(dlgTempDir);
+            var dlgCtx = new ScriptHostContext(dlgRt, dlgStorage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            var dlgUi = new UiApi(dlgCtx, new InputApi(dlgCtx));
+            var selRes = dlgUi.selectDialog("Travel to the Sandswept Marsh|前往風沙沼澤|前往风沙沼泽|Continue|繼續", waitAfterMs: 0);
+            var selOpt = selRes.GetType().GetProperty("option")?.GetValue(selRes) as ScriptUiOption;
+            var selOk = (bool)(selRes.GetType().GetProperty("ok")?.GetValue(selRes) ?? false);
+            Assert(selOk && selOpt is { index: 1, text: "Continue" },
+                $"selectDialog must pick exact button [1] 'Continue' instead of narrative body [0], got ok={selOk}, opt={selOpt?.index}:'{selOpt?.text}'");
+            var clickAct = dlgInp.Actions.LastOrDefault(a => a.Kind == "click");
+            Assert(clickAct is not null && clickAct.X == selOpt!.screenX && clickAct.Y == selOpt.screenY,
+                "selectDialog must click the exact center coordinates of button [1]");
+
+            // Pass 2 check: when no exact token matches, visible short button (<=80 chars) beats long body prose (>80 chars)
+            dlgInp.Clear();
+            dlgRt.CurrentSnapshot = dlgRt.CurrentSnapshot with
+            {
+                NpcDialog = new Poe2Live.NpcDialogInfo(
+                    IsOpen: true,
+                    Title: "Sekhema Asala",
+                    Options:
+                    [
+                        new Poe2Live.UiNode(1, "Once you depart for the Sandswept Marsh, the caravan will pack up and sail east across the vast desert dunes.", 400f, 300f, 900f, 120f, true, 2),
+                        new Poe2Live.UiNode(2, "Depart to Sandswept Marsh (Act 3)", 600f, 700f, 320f, 60f, true, 2),
+                    ],
+                    CanvasWidth: 2560f,
+                    CanvasHeight: 1600f)
+            };
+            var selShortRes = dlgUi.selectDialog("Sandswept Marsh", waitAfterMs: 0);
+            var selShortOpt = selShortRes.GetType().GetProperty("option")?.GetValue(selShortRes) as ScriptUiOption;
+            Assert(selShortOpt is { index: 1 },
+                $"selectDialog Pass 2 must prefer short visible button [1] over >80-char narrative [0], got {selShortOpt?.index}:'{selShortOpt?.text}'");
+        }
+        finally
+        {
+            try { Directory.Delete(dlgTempDir, true); } catch { }
+        }
+
+        // 9d) UnifiedCombatService Jamanra 1% scripted execution handoff (positive + 3 negative guards)
+        var jClock = new VirtualClock(new DateTime(2026, 12, 30, 14, 10, 0, DateTimeKind.Utc));
+        var jInp = new TestRecordingInput();
+        var jTerrain = BuildWalledArena(128, 128, wallRightX: 10);
+        var jHubDir = Path.Combine(Path.GetTempPath(), $"poe2radar_a2jam_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(jHubDir);
+        try
+        {
+            var jHub = CombatConfigHub.CreateIsolated(jHubDir);
+            var jSvc = new UnifiedCombatService(jHub, jClock);
+            using var jArb = new InputArbiter(jInp, jClock, maxActionsPerSecond: 30);
+
+            ScriptGameSnapshot MakeJamanraSnap(string areaCode, int bossHpCur, bool asalaTargetable)
+            {
+                var jBoss = MakeEntity(
+                    id: 7001, grid: new Vector2(80f, 64f), category: Poe2Live.EntityCategory.Monster,
+                    metadata: "Metadata/Monsters/PerennialKing/PerennialKing@32",
+                    hpCur: bossHpCur, hpMax: 118842, isBoss: true, isTargetable: true, rarity: Poe2Live.Rarity.Unique);
+                var asalaNpc = MakeEntity(
+                    id: 7002, grid: new Vector2(72f, 64f), category: Poe2Live.EntityCategory.Npc,
+                    metadata: "Metadata/NPC/Four_Act2/MarakethMatriarchDreadnought_@31",
+                    isTargetable: asalaTargetable);
+                return new ScriptGameSnapshot(
+                    true, true, areaCode, 32, 0xD120u, false, new Vector2(60f, 64f), default, "Hero", 34,
+                    new Poe2Live.Vitals(650, 650, 320, 320, 150, 150),
+                    [jBoss, asalaNpc], Array.Empty<Poe2Live.Landmark>(),
+                    jTerrain, 0, static (_, _) => true, null, 0, 0, 1920, 1080,
+                    CapturedAtUtc: jClock.UtcNow);
+            }
+
+            var jSpec = new CombatEngagementSpec(
+                Caller: "test.jamanra_exec",
+                IsBossEncounter: true,
+                TargetPattern: "PerennialKing",
+                TimeoutMs: 5000);
+
+            // Positive case: G2_12, Jamanra 1170/118842 HP (~0.98%), Asala targetable -> ScriptedExecutionReady
+            var posSnap = MakeJamanraSnap("G2_12", 1170, asalaTargetable: true);
+            var posRt = new MockClipboardRuntime(jInp, jClock) { CurrentSnapshot = posSnap };
+            var posWorld = new WorldModel(jClock);
+            posWorld.Update(new WorldFrameInput(true, new AreaIdentity(posSnap.AreaCode, posSnap.AreaHash), 1,
+                posSnap.PlayerGrid, posSnap.Vitals, posSnap.Entities, posSnap.Landmarks, posSnap.Terrain, null, null, null));
+            var posSess = new CombatSessionState(1, jClock);
+            var posTick = jSvc.EvaluateSingleTick(posSnap, posWorld, jArb, jSpec, posSess, posRt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(posTick.Handled
+                && posTick.EncounterOutcome == CombatEncounterOutcome.ScriptedExecutionReady
+                && posTick.Trace.ChosenReason == "boss_execution_ready:MarakethMatriarchDreadnought",
+                $"G2_12 Jamanra 1% + targetable Asala must return ScriptedExecutionReady, got handled={posTick.Handled}, outcome={posTick.EncounterOutcome}, reason='{posTick.Trace.ChosenReason}'");
+
+            // Encounter loop exit check: RunEncounterLoop must return ScriptedExecutionReady with Defeated=false, ConfirmedKilled=false
+            var loopRes = jSvc.RunEncounterLoop(posRt, jArb, jSpec, new CombatSessionState(2, jClock), dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(loopRes.Outcome == CombatEncounterOutcome.ScriptedExecutionReady
+                && !loopRes.Defeated
+                && !loopRes.ConfirmedKilled
+                && loopRes.Reason == "boss_execution_ready:MarakethMatriarchDreadnought",
+                $"RunEncounterLoop must exit cleanly on ScriptedExecutionReady without marking Defeated/ConfirmedKilled, got outcome={loopRes.Outcome}, defeated={loopRes.Defeated}, killed={loopRes.ConfirmedKilled}, reason='{loopRes.Reason}'");
+
+            // Negative case 1: 50% HP must NOT trigger ScriptedExecutionReady
+            var hp50Snap = MakeJamanraSnap("G2_12", 59421, asalaTargetable: true);
+            var hp50Rt = new MockClipboardRuntime(jInp, jClock) { CurrentSnapshot = hp50Snap };
+            var hp50World = new WorldModel(jClock);
+            hp50World.Update(new WorldFrameInput(true, new AreaIdentity(hp50Snap.AreaCode, hp50Snap.AreaHash), 1,
+                hp50Snap.PlayerGrid, hp50Snap.Vitals, hp50Snap.Entities, hp50Snap.Landmarks, hp50Snap.Terrain, null, null, null));
+            var hp50Tick = jSvc.EvaluateSingleTick(hp50Snap, hp50World, jArb, jSpec, new CombatSessionState(3, jClock), hp50Rt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(hp50Tick.EncounterOutcome != CombatEncounterOutcome.ScriptedExecutionReady,
+                $"50% HP Jamanra must NOT trigger ScriptedExecutionReady, got {hp50Tick.EncounterOutcome}");
+
+            // Negative case 2: untargetable Asala must NOT trigger ScriptedExecutionReady
+            var untargSnap = MakeJamanraSnap("G2_12", 1170, asalaTargetable: false);
+            var untargRt = new MockClipboardRuntime(jInp, jClock) { CurrentSnapshot = untargSnap };
+            var untargWorld = new WorldModel(jClock);
+            untargWorld.Update(new WorldFrameInput(true, new AreaIdentity(untargSnap.AreaCode, untargSnap.AreaHash), 1,
+                untargSnap.PlayerGrid, untargSnap.Vitals, untargSnap.Entities, untargSnap.Landmarks, untargSnap.Terrain, null, null, null));
+            var untargTick = jSvc.EvaluateSingleTick(untargSnap, untargWorld, jArb, jSpec, new CombatSessionState(4, jClock), untargRt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(untargTick.EncounterOutcome != CombatEncounterOutcome.ScriptedExecutionReady,
+                $"Untargetable Asala must NOT trigger ScriptedExecutionReady, got {untargTick.EncounterOutcome}");
+
+            // Negative case 3: wrong zone G2_3 (Halani Gates) must NOT trigger ScriptedExecutionReady
+            var g23Snap = MakeJamanraSnap("G2_3", 1170, asalaTargetable: true);
+            var g23Rt = new MockClipboardRuntime(jInp, jClock) { CurrentSnapshot = g23Snap };
+            var g23World = new WorldModel(jClock);
+            g23World.Update(new WorldFrameInput(true, new AreaIdentity(g23Snap.AreaCode, g23Snap.AreaHash), 1,
+                g23Snap.PlayerGrid, g23Snap.Vitals, g23Snap.Entities, g23Snap.Landmarks, g23Snap.Terrain, null, null, null));
+            var g23Tick = jSvc.EvaluateSingleTick(g23Snap, g23World, jArb, jSpec, new CombatSessionState(5, jClock), g23Rt, dryRun: false, disableAutoFlask: true, CancellationToken.None);
+            Assert(g23Tick.EncounterOutcome != CombatEncounterOutcome.ScriptedExecutionReady,
+                $"G2_3 Jamanra must NOT trigger Dreadnought ScriptedExecutionReady, got {g23Tick.EncounterOutcome}");
+        }
+        finally
+        {
+            try { Directory.Delete(jHubDir, true); } catch { }
+        }
     }
 
     private sealed record RecordedTestInputAction(string Kind, ushort Vk = 0, MouseButton Button = MouseButton.Left, int X = 0, int Y = 0);
