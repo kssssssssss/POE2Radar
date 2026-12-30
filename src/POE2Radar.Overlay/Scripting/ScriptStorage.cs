@@ -208,11 +208,12 @@ public sealed class ScriptStorage
                 File.WriteAllText(path, code);
                 continue;
             }
-            if (name is "00_act1_mission.js" or "00_act2_mission.js")
+            if (name is "00_act1_mission.js" or "00_act2_mission.js" or "00_sekhema_trial.js")
             {
                 var existing = File.ReadAllText(path, Encoding.UTF8);
                 var isCatalogManaged = existing.StartsWith("// 第一章正式版声明式主线脚本", StringComparison.Ordinal)
-                    || existing.StartsWith("// 第二章正式版声明式主线脚本", StringComparison.Ordinal);
+                    || existing.StartsWith("// 第二章正式版声明式主线脚本", StringComparison.Ordinal)
+                    || existing.StartsWith("// 丝克玛试炼（一阶段升华）正式版自动化脚本", StringComparison.Ordinal);
                 if (isCatalogManaged && !string.Equals(existing, code, StringComparison.Ordinal))
                     File.WriteAllText(path, code, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }

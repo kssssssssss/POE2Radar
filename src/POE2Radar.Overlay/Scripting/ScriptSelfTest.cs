@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using NumVec2 = System.Numerics.Vector2;
 using POE2Radar.Core;
+using POE2Radar.Core.Agent;
 using POE2Radar.Core.BuildEngine;
 using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
@@ -197,6 +198,10 @@ internal static class ScriptSelfTest
         RunTest("80. Universal Boss Fixes: HUD Debuff ESC Ban, Randomized SkillId Fallback, 12.5f Blast Radius, W+R Flame-Gas Combo & Pillar-Safe Orbit", Test80_UniversalBossEscHudExclusionFallbackBlastFlameGasAndPillarOrbit);
         RunTest("81. BlackboxRegressions: Completed Ritual IconComplete, Town UI Watchdog, VoodooKing P3 Hazards & JS API Static Guard", BlackboxRegressionTests.RunAll);
         RunTest("82. ReactiveFramework: ACL Costmap, ContextSteering, Utility Inertia, BT ReactiveSequence, HTN, StrategyRunner & Real Blackbox Replay", ReactiveFrameworkTests.RunAll);
+        RunTest("83. Narrow-Corridor Navigation: Medial Axis + Funnel Alignment, Width-Regulated Pure Pursuit, Corridor-Safe Hitbox Deflection, Hysteresis Recovery & Zero DodgeRoll", Test83_NarrowCorridorMedialFunnelPursuitAndRecovery);
+        RunTest("84. Azarian Central-Axis Virtual Fixture: Corner KOZ, Line-of-Fire Brazier Filter, Honest 46-Cell Ballistic Roll Gate, Herding & Tube Windup Sidestep", Test84_AzarianCentralAxisFixtureAndBallisticRollFilter);
+        RunTest("85. SessionTelemetry: Memory XP Table, Death Edge Dedup, Online Time Clamp, Persistence, JS PlayerApi & /api/telemetry E2E", Test85_SessionTelemetryEndToEnd);
+        RunTest("86. SekhemaTrial: RoomClassifier, HazardFilter, BuiltIn 00_sekhema_trial.js, Sanctum Modals, Ascendancy Settings & YieldGrace", Test86_SekhemaTrialModeModalClassificationAndYieldGrace);
 
         if (listOnly)
         {
@@ -2224,24 +2229,31 @@ internal static class ScriptSelfTest
 
         clock.AdvanceMs(600);
         var r1 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
-        Assert(r1.Status == NavStepStatus.StuckRecovering && r1.Note == "stuck_tier1_sidestep",
-            $"Expected tier1 sidestep, got {r1.Status}/{r1.Note}");
+        Assert(r1.Status == NavStepStatus.StuckRecovering && r1.Note == "stuck_tier1_medial_recenter",
+            $"Expected tier1 medial recenter, got {r1.Status}/{r1.Note}");
 
         clock.AdvanceMs(600);
         var r2 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
-        Assert(r2.Status == NavStepStatus.StuckRecovering && r2.Note == "stuck_tier2_replan",
-            $"Expected tier2 replan, got {r2.Status}/{r2.Note}");
+        Assert(r2.Status == NavStepStatus.StuckRecovering && r2.Note == "stuck_tier2_latched_sidestep",
+            $"Expected tier2 latched sidestep, got {r2.Status}/{r2.Note}");
 
         clock.AdvanceMs(600);
         var r3 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
-        Assert(r3.Status == NavStepStatus.StuckRecovering && r3.Note == "stuck_tier3_dodge_roll",
-            $"Expected tier3 dodge roll, got {r3.Status}/{r3.Note}");
+        Assert(r3.Status == NavStepStatus.StuckRecovering && r3.Note.StartsWith("stuck_tier3_replan", StringComparison.Ordinal),
+            $"Expected tier3 replan, got {r3.Status}/{r3.Note}");
 
         clock.AdvanceMs(600);
         var r4 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
-        Assert(r4.Status == NavStepStatus.Unreachable && r4.Note == "stuck_tier4_blacklisted",
-            $"Expected tier4 blacklist, got {r4.Status}/{r4.Note}");
-        Assert(world.IsBlacklisted(99), "Entity 99 must be blacklisted after tier4 stuck escalation");
+        Assert(r4.Status == NavStepStatus.StuckRecovering && r4.Note == "stuck_tier4_corridor_backtrack",
+            $"Expected tier4 corridor backtrack (never dodge roll), got {r4.Status}/{r4.Note}");
+
+        clock.AdvanceMs(600);
+        var r5 = nav.StepToward(snap, world, arbiter, 50, 20, targetEntityId: 99);
+        Assert(r5.Status == NavStepStatus.Unreachable && r5.Note == "stuck_tier5_blacklisted",
+            $"Expected tier5 blacklist, got {r5.Status}/{r5.Note}");
+        Assert(world.IsBlacklisted(99), "Entity 99 must be blacklisted after tier5 stuck escalation");
+        Assert(!rec.Actions.Any(a => a.Contains("0x20", StringComparison.OrdinalIgnoreCase)),
+            $"Non-combat navigation recovery must NEVER emit DodgeRoll (0x20), actions={string.Join(",", rec.Actions)}");
     }
 
     private static void TestInputArbiterPriorityAndRateLimit()
@@ -7527,9 +7539,10 @@ internal static class ScriptSelfTest
             }
         }
         var clearance = AStarPathfinder.ComputeWallClearanceCost(grid, w, h);
-        Assert(clearance[10 * w + 19] == 14, $"Expected nibble 1 clearance cost 14, got {clearance[10 * w + 19]}");
-        Assert(clearance[10 * w + 18] == 6, $"Expected nibble 2 clearance cost 6, got {clearance[10 * w + 18]}");
-        Assert(clearance[10 * w + 17] == 2, $"Expected nibble 3 clearance cost 2, got {clearance[10 * w + 17]}");
+        Assert(clearance[10 * w + 19] == 18, $"Expected nibble 1 clearance cost 18, got {clearance[10 * w + 19]}");
+        Assert(clearance[10 * w + 18] == 8, $"Expected nibble 2 clearance cost 8, got {clearance[10 * w + 18]}");
+        Assert(clearance[10 * w + 17] == 3, $"Expected nibble 3 clearance cost 3, got {clearance[10 * w + 17]}");
+        Assert(clearance[10 * w + 16] == 1, $"Expected nibble 4 clearance cost 1, got {clearance[10 * w + 16]}");
         Assert(clearance[10 * w + 15] == 0, $"Expected nibble 5 clearance cost 0, got {clearance[10 * w + 15]}");
 
         // Player pressed onto x=20 ([0] cell) must snap cleanly to walkable nibble >= 2 (x <= 18)
@@ -13316,18 +13329,20 @@ internal static class ScriptSelfTest
             var nsPos = new NumVec2(28f, 20f);
             _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // baseline sample
             nsClock.Advance(TimeSpan.FromMilliseconds(600));
-            _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 1 sidestep
+            _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 1 medial recenter
             nsClock.Advance(TimeSpan.FromMilliseconds(600));
-            var tier2Res = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 2 marks (30,20) blocked!
-            Assert(tier2Res.Note == "stuck_tier2_no_alt_path",
-                $"Part 4j10a: Tier 2 at sole doorway (30,20) must block cell and report stuck_tier2_no_alt_path, got '{tier2Res.Note}'");
+            _ = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 2 latched sidestep
+            nsClock.Advance(TimeSpan.FromMilliseconds(600));
+            var tier3Res = nsNav.StepToward(MakeNsSnap(nsT1, nsPos), nsWorld, nsArbiter, 45f, 20f); // Tier 3 must protect sole doorway (30,20)!
+            Assert(tier3Res.Note == "stuck_tier3_replan_choke_protected" && nsLastPath is { Count: >= 2 } && nsLastPath[^1].X >= 44,
+                $"Part 4j10a: Tier 3 at sole doorway (30,20) must NEVER seal sole doorway with _blockedCells, got note='{tier3Res.Note}' endX={nsLastPath?[^1].X}");
 
-            // Now gate refreshes in memory (Revision 1 -> 2): _blockedCells must clear so global path reaches (45,20) across x=30!
+            // Now gate refreshes in memory (Revision 1 -> 2): path stays clean and routes straight through doorway to (45,20)!
             nsLastPath = null;
             var nsT2 = new Poe2Live.TerrainData(nsWalk1, nsW, nsH, Revision: 2);
             var afterRevRes = nsNav.StepToward(MakeNsSnap(nsT2, new NumVec2(25f, 20f)), nsWorld, nsArbiter, 45f, 20f);
             Assert(afterRevRes.Status == NavStepStatus.Moving && nsLastPath is { Count: >= 2 } && nsLastPath[^1].X >= 44,
-                $"Part 4j10b: After TerrainData.Revision bumps (1->2), NavigatorService must clear _blockedCells and route through doorway to (45,20) (status={afterRevRes.Status}, endX={nsLastPath?[^1].X}, next=({afterRevRes.NextX},{afterRevRes.NextY}), note={afterRevRes.Note})");
+                $"Part 4j10b: After TerrainData.Revision bumps (1->2), NavigatorService must route through doorway to (45,20) (status={afterRevRes.Status}, endX={nsLastPath?[^1].X}, next=({afterRevRes.NextX},{afterRevRes.NextY}), note={afterRevRes.Note})");
 
             // 8) MoveToInternal must refresh snapshot 's' after onEnRouteTick() == true so lastPos is not overwritten by stale pre-tick pos
             dynAreaHash = 0x4C14B377u;
@@ -17381,6 +17396,379 @@ internal static class ScriptSelfTest
         }
     }
 
+    private static void Test83_NarrowCorridorMedialFunnelPursuitAndRecovery()
+    {
+        // 1) Medial Axis Centerline + 2D Funnel Algorithm on a narrow 5-cell L-shaped caravan bridge (x=20..24, y=10..42 -> x=20..60, y=38..42)
+        const int w = 80, h = 60;
+        var bridgeWalk = new byte[w * h];
+        // Vertical bridge leg: x=20..24 (center x=22), y=10..42
+        for (int y = 10; y <= 42; y++)
+            for (int x = 20; x <= 24; x++)
+                bridgeWalk[y * w + x] = (byte)(x == 22 ? 3 : (x == 21 || x == 23 ? 2 : 1));
+        // Horizontal bridge leg: x=20..60, y=38..42 (center y=40)
+        for (int y = 38; y <= 42; y++)
+            for (int x = 20; x <= 60; x++)
+                bridgeWalk[y * w + x] = Math.Max(bridgeWalk[y * w + x], (byte)(y == 40 ? 3 : (y == 39 || y == 41 ? 2 : 1)));
+
+        // Deliberately feed a wall-hugging raw path along the railing edge (x=20, then y=38)
+        var huggingRaw = new List<(int X, int Y)>();
+        for (int y = 12; y <= 38; y++) huggingRaw.Add((20, y));
+        for (int x = 21; x <= 58; x++) huggingRaw.Add((x, 38));
+
+        var corridor = PathCorridor.Build(bridgeWalk, w, h, huggingRaw, maxSegmentGrid: 20);
+        Assert(corridor.Nodes.Count >= 3 && corridor.Nodes.Count <= 12,
+            $"Part 1a: Funnel-aligned corridor on L-bridge should simplify to concise corner waypoints (got {corridor.Nodes.Count})");
+
+        // Interior bridge nodes must be recentered onto the Medial Axis (x≈22 on vertical leg, y≈40 on horizontal leg)
+        var verticalMidNodes = corridor.Nodes.Where(n => n.Y >= 16 && n.Y <= 34).ToList();
+        Assert(verticalMidNodes.All(n => Math.Abs(n.X - 22) <= 1),
+            $"Part 1b: Vertical bridge waypoints must stay on Medial Axis x=22±1 (got {string.Join(",", verticalMidNodes.Select(n => $"({n.X},{n.Y})"))})");
+        var horizMidNodes = corridor.Nodes.Where(n => n.X >= 30 && n.X <= 54).ToList();
+        Assert(horizMidNodes.All(n => Math.Abs(n.Y - 40) <= 1),
+            $"Part 1c: Horizontal bridge waypoints must stay on Medial Axis y=40±1 (got {string.Join(",", horizMidNodes.Select(n => $"({n.X},{n.Y})"))})");
+        Assert(corridor.Nodes.All(n => bridgeWalk[n.Y * w + n.X] != 0),
+            "Part 1d: Every Funnel-aligned corridor vertex must lie on walkable floor");
+
+        // Consecutive corridor segments must keep walkable LOS (never clip inner corner void at x=25,y=37!)
+        for (int i = 1; i < corridor.Nodes.Count; i++)
+        {
+            var a = corridor.Nodes[i - 1];
+            var b = corridor.Nodes[i];
+            Assert(AStarPathfinder.HasLineOfSight(bridgeWalk, w, h, a.X, a.Y, b.X, b.Y),
+                $"Part 1e: Corridor segment ({a.X},{a.Y})->({b.X},{b.Y}) must keep walkable LOS without clipping inner bridge corner");
+        }
+
+        // 2) Width-Regulated Pure Pursuit: narrow 5-cell bridge tightens lookahead vs open 60x60 arena
+        var narrowLook = CorridorPurePursuit.SelectLookahead(
+            bridgeWalk, w, h, corridor, startIdx: 0,
+            projectedPos: new NumVec2(22f, 15f),
+            playerGrid: new NumVec2(22f, 15f),
+            requestedStepGrid: 24f);
+        Assert(narrowLook.IsNarrow && narrowLook.RegulatedLookahead <= 10.5f,
+            $"Part 2a: Narrow 5-cell bridge must automatically tighten Pure Pursuit lookahead <=10.5 (got isNarrow={narrowLook.IsNarrow}, L={narrowLook.RegulatedLookahead:F1}, hw={narrowLook.LocalHalfWidth:F1})");
+
+        var openWalk = new byte[w * h];
+        Array.Fill(openWalk, (byte)5);
+        var openRaw = new List<(int X, int Y)>();
+        for (int x = 10; x <= 68; x++) openRaw.Add((x, 30));
+        var openCorridor = PathCorridor.Build(openWalk, w, h, openRaw, maxSegmentGrid: 20);
+        var openLook = CorridorPurePursuit.SelectLookahead(
+            openWalk, w, h, openCorridor, startIdx: 0,
+            projectedPos: new NumVec2(12f, 30f),
+            playerGrid: new NumVec2(12f, 30f),
+            requestedStepGrid: 24f);
+        Assert(!openLook.IsNarrow && openLook.RegulatedLookahead >= 20f && openLook.RegulatedLookahead > narrowLook.RegulatedLookahead + 8f,
+            $"Part 2b: Open hall must keep full Pure Pursuit lookahead >=20 (got openL={openLook.RegulatedLookahead:F1}, narrowL={narrowLook.RegulatedLookahead:F1})");
+
+        // 3) Corridor-Constrained Hitbox Deflection: blocking NPC/Checkpoint on a narrow bridge must deflect
+        //    OFF the hitbox while keeping the back-projected grid cell INSIDE walkable bridge corridor (never off into void!)
+        var orthoCam = new float[16];
+        // Simple orthographic-like view-proj mapping worldX -> ndcX, worldY -> -ndcY centered on (22, 22)
+        // GridToWorld = 250/23 ≈ 10.8696; scale 1 cell ≈ 18px on 1920x1080
+        var g2w = POE2Radar.Core.Geometry.CameraProjection.GridToWorld;
+        var sxScale = 0.01875f / g2w; // ~18px per cell in X (0.01875 * 960 = 18)
+        var syScale = 0.03333f / g2w; // ~18px per cell in Y (0.03333 * 540 = 18)
+        orthoCam[0] = sxScale;
+        orthoCam[5] = -syScale;
+        orthoCam[12] = -22f * g2w * sxScale;
+        orthoCam[13] = 22f * g2w * syScale;
+        orthoCam[15] = 1f;
+
+        var bridgeTerrain = new Poe2Live.TerrainData(bridgeWalk, w, h, Revision: 1);
+        var blockerProj = POE2Radar.Core.Geometry.CameraProjection.GridToScreen(22, 28, 0, orthoCam, 0, 0, 1920, 1080);
+        var blockerNpc = new Poe2Live.EntityDot(
+            Id: 777, Address: 0x777, Grid: new NumVec2(22f, 28f),
+            World: new POE2Radar.Core.Game.Vector3 { X = 22f * g2w, Y = 28f * g2w, Z = 0f },
+            Category: Poe2Live.EntityCategory.Npc, Metadata: "Metadata/NPC/Act2/CaravanGuard",
+            HpCur: 0, HpMax: 0, Poi: true, Reaction: 1, Rarity: Poe2Live.Rarity.NonMonster, Opened: false,
+            IsTargetable: true, HasTargetableComponent: true);
+        var bridgeSnap = new ScriptGameSnapshot(
+            InGame: true, IsFocused: true, AreaCode: "G2_town", AreaLevel: 20, AreaHash: 0x2222u,
+            MapVisible: false, PlayerGrid: new NumVec2(22f, 20f), PlayerWorld: default,
+            PlayerName: "BridgeHero", PlayerLevel: 29, Vitals: null,
+            Entities: new[] { blockerNpc }, Landmarks: Array.Empty<Poe2Live.Landmark>(),
+            Terrain: bridgeTerrain, ExploredCount: 100, IsCellExplored: static (_, _) => true,
+            CameraMatrix: orthoCam, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080);
+
+        var (defSx, defSy) = NavigatorService.ComputeSafeScreenPoint(
+            bridgeSnap, 22.0, 28.0, activeCorridor: corridor, corridorSegIdx: 0);
+        var backGrid = POE2Radar.Core.Geometry.CameraProjection.ScreenToGridApprox(
+            defSx, defSy, 22.0, 20.0, 0.0, orthoCam, 0, 0, 1920, 1080);
+        Assert(backGrid.HasValue, "Part 3a: Deflected bridge click must back-project cleanly to grid space");
+        var bgx = (int)MathF.Round((float)backGrid!.Value.GridX);
+        var bgy = (int)MathF.Round((float)backGrid.Value.GridY);
+        Assert(bgx >= 20 && bgx <= 24 && bridgeWalk[bgy * w + bgx] != 0
+            && corridor.IsPointInsideCorridor(bridgeWalk, w, h, bgx, bgy, nearSegIdx: 0, extraLateralSlack: 0.75f),
+            $"Part 3b: Corridor-constrained Hitbox Deflection must keep click inside walkable bridge x=20..24 (got grid=({bgx},{bgy}), rawBlockerScreen=({blockerProj.ScreenX},{blockerProj.ScreenY}), deflected=({defSx},{defSy}))");
+
+        // 4) Sole-Corridor Dynamic Block Protection & Action Feasibility Filtering
+        Assert(PathCorridor.WouldBlockSoleCorridor(bridgeWalk, w, h, cx: 22, cy: 26, blockRadius: 3, playerX: 22, playerY: 20, forwardX: 22, forwardY: 34),
+            "Part 4a: WouldBlockSoleCorridor must refuse dynamic obstacle stamp across 5-cell bridge");
+        Assert(!PathCorridor.WouldBlockSoleCorridor(openWalk, w, h, cx: 30, cy: 30, blockRadius: 3, playerX: 20, playerY: 30, forwardX: 44, forwardY: 30),
+            "Part 4b: WouldBlockSoleCorridor must allow dynamic obstacle stamp in wide open room");
+
+        Assert(!NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.DodgeRoll,
+                new NavFeasibilityContext(IsCombatEvasion: false, IsTownArea: false, IsNarrowCorridor: false, LocalHalfWidth: 12f)),
+            "Part 4c: Action Feasibility Filter must forbid DodgeRoll in open-field non-combat navigation");
+        Assert(!NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.DodgeRoll,
+                new NavFeasibilityContext(IsCombatEvasion: true, IsTownArea: false, IsNarrowCorridor: true, LocalHalfWidth: 2.0f)),
+            "Part 4d: Action Feasibility Filter must forbid DodgeRoll inside narrow corridors");
+        Assert(!NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.StampDynamicBlock,
+                new NavFeasibilityContext(IsCombatEvasion: false, IsTownArea: false, IsNarrowCorridor: true, LocalHalfWidth: 2.0f, WouldSeverCorridor: true)),
+            "Part 4e: Action Feasibility Filter must forbid StampDynamicBlock on narrow/sole corridors");
+        Assert(NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.DodgeRoll,
+                new NavFeasibilityContext(IsCombatEvasion: true, IsTownArea: false, IsNarrowCorridor: false, LocalHalfWidth: 10f)),
+            "Part 4f: Combat evasion in open non-town arena must still permit DodgeRoll");
+
+        // 5) Arc-Length Progress Checker + Hysteresis + Latched-Side Recovery Hierarchy + Zero DodgeRoll
+        var t0 = new DateTime(2026, 12, 29, 12, 0, 0, DateTimeKind.Utc);
+        var recCtrl = new NavRecoveryController(stallThresholdMs: 500.0);
+        var pStart = new NumVec2(22f, 15f);
+        var dest = new NumVec2(58f, 40f);
+        var proj0 = corridor.Project(bridgeWalk, w, h, pStart, 0);
+        var d0 = recCtrl.UpdateAndEvaluate(t0, pStart, proj0.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d0.Action == NavRecoveryActionKind.None, $"Part 5a: Initial tick must be healthy None, got {d0.Action}");
+
+        // Stall -> Tier 1 MedialRecenter
+        var d1 = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(600), pStart, proj0.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d1.Action == NavRecoveryActionKind.MedialRecenter && d1.Tier == 1 && !d1.CanStampDynamicBlock,
+            $"Part 5b: Tier 1 on narrow bridge must emit MedialRecenter with CanStampDynamicBlock=false (got {d1})");
+
+        // Hysteresis check: tiny 2.2-cell wobble (< ExitArcGain=4.5 & < ExitProgressDisp=5.0) must NOT reset Tier 1 back to 0!
+        var pJiggle = new NumVec2(22f, 17.2f);
+        var projJiggle = corridor.Project(bridgeWalk, w, h, pJiggle, 0);
+        var dJiggle = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(750), pJiggle, projJiggle.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(recCtrl.CurrentTier == 1 && dJiggle.Action == NavRecoveryActionKind.None,
+            $"Part 5c: Sub-threshold wobble (2.2 cells) must keep Tier=1 under Hysteresis (got tier={recCtrl.CurrentTier}, act={dJiggle.Action})");
+
+        // Continue stalling -> Tier 2 Latched LateralSidestep -> Tier 3 SoftReplan (choke-protected!) -> Tier 4 BacktrackAlongCorridor -> Tier 5 AbortUnreachable
+        var d2 = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(1200), pJiggle, projJiggle.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d2.Action == NavRecoveryActionKind.LateralSidestep && d2.Tier == 2,
+            $"Part 5d: Tier 2 must emit latched LateralSidestep (got {d2})");
+        var d3 = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(1800), pJiggle, projJiggle.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d3.Action == NavRecoveryActionKind.SoftReplan && d3.Tier == 3 && !d3.CanStampDynamicBlock,
+            $"Part 5e: Tier 3 on narrow bridge must emit SoftReplan with CanStampDynamicBlock=false (got {d3})");
+        var d4 = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(2400), pJiggle, projJiggle.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d4.Action == NavRecoveryActionKind.BacktrackAlongCorridor && d4.Tier == 4,
+            $"Part 5f: Tier 4 must emit BacktrackAlongCorridor (never DodgeRoll, got {d4})");
+        var d5 = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(3000), pJiggle, projJiggle.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(d5.Action == NavRecoveryActionKind.AbortUnreachable && d5.Tier == 5,
+            $"Part 5g: Tier 5 must escalate to AbortUnreachable (got {d5})");
+
+        // Sustained arc-length progress (>= ExitArcGain=4.5) must cleanly clear Hysteresis back to Tier 0!
+        var pProgress = new NumVec2(22f, 24f);
+        var projProg = corridor.Project(bridgeWalk, w, h, pProgress, 0);
+        var dCleared = recCtrl.UpdateAndEvaluate(t0.AddMilliseconds(3200), pProgress, projProg.RemainingArcLength, bridgeWalk, w, h, corridor, 0, dest, isTownArea: true);
+        Assert(dCleared.Action == NavRecoveryActionKind.None && recCtrl.CurrentTier == 0,
+            $"Part 5h: Sustained arc-length gain (9 cells >= ExitArcGain) must clear Hysteresis back to Tier 0 (got tier={recCtrl.CurrentTier})");
+    }
+
+    private static void Test84_AzarianCentralAxisFixtureAndBallisticRollFilter()
+    {
+        // Real G2_4_3 Azarian arena geometry: 4 corner ForsakenSonCenser braziers spanning 101x100 around (1081, 2092.5)
+        var fixture = new POE2Radar.Core.Combat.AzarianArenaFixture(
+            MinX: 1030.5f, MaxX: 1131.5f, MinY: 2042.5f, MaxY: 2142.5f,
+            NwLit: false, NeLit: false, SwLit: false, SeLit: false);
+
+        // 1) Forbidden-Region Virtual Fixture: central rail points are safe; corners & outer edges are strictly forbidden
+        Assert(fixture.IsInsideSafeArena(new NumVec2(1055f, 2092.5f)),
+            "Part 1a: West central-rail anchor (1055,2092.5) must be inside safe arena");
+        Assert(fixture.IsInsideSafeArena(new NumVec2(1108f, 2092.5f)),
+            "Part 1b: East central-rail anchor (1108,2092.5) must be inside safe arena");
+        Assert(!fixture.IsInsideSafeArena(new NumVec2(1042f, 2054f)),
+            "Part 1c: NW corner approach (1042,2054) inside 29-cell brazier KOZ must be forbidden");
+        Assert(!fixture.IsInsideSafeArena(new NumVec2(1124f, 2092.5f)),
+            "Part 1d: East perimeter past SafeMaxX (1124,2092.5) must be forbidden");
+
+        // 2) Line-of-Fire Keep-Out Safety Filter: diagonal Boss->Player->Brazier ray is caught; cardinal central rail is clear
+        var bossCenter = new NumVec2(1081f, 2092.5f);
+        Assert(fixture.ViolatesBrazierLineOfFire(bossCenter, new NumVec2(1061f, 2072.5f)),
+            "Part 2a: Diagonal NW stand point putting NW brazier directly behind player in Boss Flame Fan must violate LOF");
+        Assert(fixture.ViolatesBrazierLineOfFire(bossCenter, new NumVec2(1101f, 2112.5f)),
+            "Part 2b: Diagonal SE stand point putting SE brazier directly behind player must violate LOF");
+        Assert(!fixture.ViolatesBrazierLineOfFire(bossCenter, new NumVec2(1055f, 2092.5f)),
+            "Part 2c: Pure West central-rail stand point (45 deg off NW & SW braziers) must pass LOF filter");
+        Assert(!fixture.ViolatesBrazierLineOfFire(bossCenter, new NumVec2(1107f, 2092.5f)),
+            "Part 2d: Pure East central-rail stand point (45 deg off NE & SE braziers) must pass LOF filter");
+
+        // 3) Honest 46-Cell Ballistic Roll Feasibility Filter:
+        //    Rolling outward from midfield (1106,2087) toward East wall (+1,0) looks open at 12 cells,
+        //    but 46 cells lands at (1152,2087) OUTSIDE the brazier wall and MUST be rejected!
+        var noHazards = Array.Empty<GroundHazard>();
+        Assert(!fixture.IsBallisticRollSafe(new NumVec2(1106f, 2087f), new NumVec2(1f, 0f), null, noHazards, bossCenter),
+            "Part 3a: 46-cell roll from (1106,2087) East into wall (x=1152) must be rejected");
+        Assert(!fixture.IsBallisticRollSafe(new NumVec2(1072f, 2104f), new NumVec2(0f, 1f), null, noHazards, bossCenter),
+            "Part 3b: 46-cell roll from (1072,2104) South past wall (y=2150) must be rejected");
+        //    Rolling from West-South midfield (1052,2110) across safe interior North-East toward (1085,2077) lands cleanly inside!
+        var inwardRollDir = NumVec2.Normalize(new NumVec2(0.75f, -0.66f));
+        Assert(fixture.IsBallisticRollSafe(new NumVec2(1052f, 2110f), inwardRollDir, null, noHazards, new NumVec2(1098f, 2092f)),
+            "Part 3c: 46-cell roll landing squarely inside safe midfield must be approved");
+
+        // 4) High-Angular-Velocity Safe Midfield Sweep + Adversarial Herding + Windup Transverse Sidestep:
+        //    When Azarian drifts East (1099,2092), railSide switches to -1 (West) and move stays cleanly inside safe midfield!
+        int railSide = 1;
+        int tubeSign = 1;
+        var bossEast = new NumVec2(1099f, 2092.5f);
+        var herdPlan = fixture.PlanCentralRailMove(
+            new NumVec2(1068f, 2092.5f), null, noHazards, new[] { bossEast }, bossEast,
+            bossWindingUp: false, safetyMargin: 3.5f, ref railSide, ref tubeSign);
+        Assert(railSide == -1 && fixture.IsInsideSafeArena(herdPlan.TargetGrid) && NumVec2.Distance(herdPlan.TargetGrid, fixture.Center) <= 38f,
+            $"Part 4a: East-drifted Boss must herd railSide=-1 inside safe central midfield (got side={railSide}, pt={herdPlan.TargetGrid})");
+
+        //    During Boss Startup windup along West ray, player must sweep transversely (high perpendicular Y velocity, not collinear West retreat!)
+        var windupPlayer = new NumVec2(1051f, 2092.5f);
+        var windupPlan = fixture.PlanCentralRailMove(
+            windupPlayer, null, noHazards, new[] { bossCenter }, bossCenter,
+            bossWindingUp: true, safetyMargin: 3.5f, ref railSide, ref tubeSign);
+        var windupDelta = windupPlan.TargetGrid - windupPlayer;
+        Assert(fixture.IsInsideSafeArena(windupPlan.TargetGrid) && MathF.Abs(windupDelta.Y) >= 10f,
+            $"Part 4b: Windup move must sweep transversely inside safe midfield instead of collinear West retreat (got delta={windupDelta}, pt={windupPlan.TargetGrid})");
+
+        // 5) PlanSafeEscape: NEVER roll on BurningWallEdge or MeleeSpin; roll on imminent FlameFan ONLY when 46-cell landing is safe
+        var wallEdgeHazard = new GroundHazard(0, "ForsakenSonBurningWallEdge", "ForsakenSonBurningWallEdge",
+            new NumVec2(1163.5f, 1997.5f), 34f, 6.5f, 30f, HazardShapeKind.Line, NumVec2.UnitY, 190f, 0f, 950f, default, false);
+        var wallEsc = fixture.PlanSafeEscape(
+            new NumVec2(1124f, 2088f), null, new[] { wallEdgeHazard }, wallEdgeHazard, new[] { bossCenter }, bossCenter,
+            3.5f, canRoll: true, ref tubeSign);
+        Assert(wallEsc.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && wallEsc.TargetGrid.X < 1120f,
+            $"Part 5a: BurningWallEdge must walk inward, never Space-roll (got {wallEsc.Kind} to {wallEsc.TargetGrid})");
+
+        var spinHazard = new GroundHazard(1350, "ForsakenSonMeleeSpin", "ForsakenSonMeleeSpin",
+            bossCenter, 21.5f, 4.5f, 16f, HazardShapeKind.Circle, default, 0f, 0f, 140f, default, true);
+        var spinEsc = fixture.PlanSafeEscape(
+            new NumVec2(1065f, 2092.5f), null, new[] { spinHazard }, spinHazard, new[] { bossCenter }, bossCenter,
+            3.5f, canRoll: true, ref tubeSign);
+        Assert(spinEsc.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && fixture.IsInsideSafeArena(spinEsc.TargetGrid),
+            $"Part 5b: MeleeSpin must walk cleanly inside safe arena, never 46-cell roll (got {spinEsc.Kind} to {spinEsc.TargetGrid})");
+
+        // Default PlanSafeEscape on Azarian must use pure walk-only perpendicular evasion (zero 46-cell roll lockout!)
+        var fanEast = new GroundHazard(999, "ForsakenSonFlameFan", "ForsakenSonFlameFan",
+            new NumVec2(1081f, 2092.5f), 12f, 5.5f, 30f, HazardShapeKind.Cone, NumVec2.UnitX, 105f, 0.55f, 60f, default, true);
+        var fanEscDefault = fixture.PlanSafeEscape(
+            new NumVec2(1111f, 2092.5f), null, new[] { fanEast }, fanEast, new[] { bossCenter }, bossCenter,
+            3.5f, canRoll: true, ref tubeSign);
+        Assert(fanEscDefault.Kind == POE2Radar.Core.Combat.PositioningMoveKind.WalkKite && fixture.IsInsideSafeArena(fanEscDefault.TargetGrid),
+            $"Part 5c: Default FlameFan escape must be safe walk-only inside arena (got {fanEscDefault.Kind} to {fanEscDefault.TargetGrid})");
+        // Opt-in ballistic roll must NEVER roll collinearly forward into Azarian or backward down the cone!
+        var fanEscRollOptIn = fixture.PlanSafeEscape(
+            new NumVec2(1111f, 2092.5f), null, new[] { fanEast }, fanEast, new[] { bossCenter }, bossCenter,
+            3.5f, canRoll: true, ref tubeSign, allowBallisticRoll: true);
+        if (fanEscRollOptIn.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape)
+        {
+            var rDir = NumVec2.Normalize(fanEscRollOptIn.TargetGrid - new NumVec2(1111f, 2092.5f));
+            var rDot = NumVec2.Dot(rDir, NumVec2.UnitX);
+            Assert(rDot <= 0.46f && rDot >= -0.83f
+                && NumVec2.Distance(fanEscRollOptIn.TargetGrid, new NumVec2(1111f, 2092.5f)) >= 22f
+                && fixture.IsInsideSafeArena(new NumVec2(1111f, 2092.5f) + rDir * POE2Radar.Core.Combat.AzarianArenaFixture.RealDodgeRollCells, -5.5f),
+                $"Part 5d: Opt-in ballistic roll must be sideways/flank-inward (dot in [-0.83,0.46]) and land 46 cells inside safe arena (got dot={rDot:F2}, aim={fanEscRollOptIn.TargetGrid})");
+        }
+        // Regression for V50 Att 2 (inc_20261229_135904 -388HP): erupted 115-deg FlameFan at P=(1122,2111), B=(1077,2098)
+        // MUST approve a safe perpendicular i-frame RollEscape landing back inside midfield (not reject itself against the 60ms wave!)
+        int v50Sign = 1;
+        var v50Boss = new NumVec2(1077f, 2098f);
+        var v50Player = new NumVec2(1122f, 2111f);
+        var v50Fan = new GroundHazard(916, "ForsakenSonFlameFan", "ForsakenSonFlameFan",
+            v50Boss, 12f, 5.5f, 46.5f, HazardShapeKind.Cone, NumVec2.Normalize(v50Player - v50Boss), 105f, 1.05f, 60f, default, true);
+        var v50Esc = fixture.PlanSafeEscape(v50Player, null, new[] { v50Fan }, v50Fan, new[] { v50Boss }, v50Boss,
+            3.5f, canRoll: true, ref v50Sign, allowBallisticRoll: true);
+        Assert(v50Esc.Kind == POE2Radar.Core.Combat.PositioningMoveKind.RollEscape,
+            $"Part 5i: Erupted 60ms 115-deg FlameFan at (1122,2111) must approve safe i-frame RollEscape (got {v50Esc.Kind}: {v50Esc.Reason})");
+        // Regression for V40 Att 1 t=103142 -> t=103281: consecutive FlameFan escapes while moving North (-Y)
+        // must keep consistent one-way CCW/CW sign without flipping 180 degrees back into the cone!
+        int escapeSign = 1;
+        var bNorthEast = new NumVec2(1100.5f, 2059.5f);
+        var pWest = new NumVec2(1074.6f, 2080.5f);
+        var fanSw = new GroundHazard(1001, "ForsakenSonFlameFan", "ForsakenSonFlameFan",
+            bNorthEast, 11f, 5.2f, 33f, HazardShapeKind.Cone, NumVec2.Normalize(pWest - bNorthEast), 95f, 0.46f, 320f, default, true);
+        var esc1 = fixture.PlanSafeEscape(pWest, null, new[] { fanSw }, fanSw, new[] { bNorthEast }, bNorthEast, 3.5f, true, ref escapeSign);
+        var pStep = pWest + NumVec2.Normalize(esc1.TargetGrid - pWest) * 4f;
+        var esc2 = fixture.PlanSafeEscape(pStep, null, new[] { fanSw }, fanSw, new[] { bNorthEast }, bNorthEast, 3.5f, true, ref escapeSign);
+        var dir1 = NumVec2.Normalize(esc1.TargetGrid - pWest);
+        var dir2 = NumVec2.Normalize(esc2.TargetGrid - pStep);
+        Assert(NumVec2.Dot(dir1, dir2) >= 0.5f,
+            $"Part 5e: Consecutive FlameFan walk escapes must stay directionally consistent (dot={NumVec2.Dot(dir1, dir2):F2}, d1={dir1}, d2={dir2})");
+
+        // Regression for V44 Tick 139 (inc_20261229_132057 -499EHP):
+        // 5f) When Boss is wall-pinned at North edge (1083.5, 2035.5), PlanCentralRailMove must hold central midfield
+        //     instead of chasing Boss North into the narrow wall slot where corners block flanking!
+        int wallRailSide = -1;
+        int wallTubeSign = 1;
+        var bossNorthWall = new NumVec2(1083.5f, 2035.5f);
+        var pMidEast = new NumVec2(1101f, 2086f);
+        var holdMidPlan = fixture.PlanCentralRailMove(
+            pMidEast, null, noHazards, new[] { bossNorthWall }, bossNorthWall,
+            bossWindingUp: false, safetyMargin: 3.5f, ref wallRailSide, ref wallTubeSign);
+        Assert(holdMidPlan.TargetGrid.Y >= 2074f && NumVec2.Distance(holdMidPlan.TargetGrid, bossNorthWall) >= 40f,
+            $"Part 5f: Wall-pinned North Boss must hold central midfield (y>=2074, d>=40), not chase North (got {holdMidPlan.TargetGrid}, d={NumVec2.Distance(holdMidPlan.TargetGrid, bossNorthWall):F1})");
+
+        // 5g) When player is already on the West side of a South-pointing 115-deg FlameFan cone, PlanSafeEscape must
+        //     NEVER U-turn East across the cone centerline into dead center (1086.8, 2075.1)!
+        int v44Sign = 1;
+        var pWestOfCone = new NumVec2(1075.8f, 2064.1f);
+        var fanSouth = new GroundHazard(292, "ForsakenSonFlameFan", "ForsakenSonFlameFan",
+            bossNorthWall, 12f, 5.2f, 29.6f, HazardShapeKind.Cone, new NumVec2(0f, 1f), 68f, 1.02f, 520f, default, true);
+        var noCrossEsc = fixture.PlanSafeEscape(
+            pWestOfCone, null, new[] { fanSouth }, fanSouth, new[] { bossNorthWall }, bossNorthWall,
+            3.5f, canRoll: true, ref v44Sign);
+        Assert(noCrossEsc.TargetGrid.X <= bossNorthWall.X,
+            $"Part 5g: Escape from West side of South cone must NOT cross centerline East into x>{bossNorthWall.X} (got {noCrossEsc.TargetGrid})");
+
+        // Regression for V47 HIT_276 (inc_20261229_134151): when a glowing db=11 charge Effect sits at -101 deg (North-NW)
+        // of Boss (1094.5, 2103.2) and Player is at (1059, 2088) (-156 deg), PlanCentralRailMove must steer AWAY (South-West),
+        // NEVER East directly into the glowing charge sector (-101 deg)!
+        int chgRailSide = -1;
+        int chgTubeSign = -1; // would naively move East-North toward -101 deg!
+        var bossMid = new NumVec2(1094.5f, 2103.2f);
+        var pNw = new NumVec2(1059f, 2088f);
+        var chargeNorth = new[] { NumVec2.Normalize(new NumVec2(-0.19f, -0.98f)) }; // -101 deg
+        var avoidChargePlan = fixture.PlanCentralRailMove(
+            pNw, null, noHazards, new[] { bossMid }, bossMid,
+            bossWindingUp: false, safetyMargin: 3.5f, ref chgRailSide, ref chgTubeSign, chargeNorth);
+        var avoidDirFromBoss = NumVec2.Normalize(avoidChargePlan.TargetGrid - bossMid);
+        Assert(NumVec2.Dot(avoidDirFromBoss, chargeNorth[0]) < 0.55f,
+            $"Part 5h: Must steer AWAY from glowing db=11 charge sector (got dot={NumVec2.Dot(avoidDirFromBoss, chargeNorth[0]):F2}, pt={avoidChargePlan.TargetGrid})");
+
+        // Regression for V52 Att 1 (t=3s -> t=9s @(1047,2130)): lit braziers must stay monotonically latched in
+        // TargetVelocityTracker even when FillGroundFire leaves memory AOI, and IsInsideSafeArenaForRoll must
+        // strictly reject landing in lit SW burning ground (1047,2130)!
+        var vtLatch = new POE2Radar.Core.Combat.TargetVelocityTracker();
+        var mask1 = vtLatch.UpdateAndGetAzarianLitBrazierMask(nw: false, ne: false, sw: true, se: false);
+        var mask2 = vtLatch.UpdateAndGetAzarianLitBrazierMask(nw: false, ne: false, sw: false, se: false);
+        Assert((mask1 & 4) != 0 && (mask2 & 4) != 0,
+            $"Part 5j-a: Lit SW brazier must stay latched across AOI-flicker frames (m1={mask1}, m2={mask2})");
+        var swLitFixture = fixture with { SwLit = true };
+        Assert(!swLitFixture.IsInsideSafeArenaForRoll(new NumVec2(1047f, 2130f)),
+            "Part 5j-b: IsInsideSafeArenaForRoll must strictly reject lit SW burning ground (1047,2130)");
+
+        // Part 5k: V54 SmartFlask 40/56/35 anti-overheal policy & a2_tor_gul profile match
+        var azFlaskMgr = new POE2Radar.Core.Combat.SmartFlaskManager();
+        var azFlaskPolicy = new POE2Radar.Core.Combat.SmartFlaskPolicy
+        {
+            Enabled = true,
+            LifeFlaskKey = "1",
+            LifeEmergencyHpPct = 40f,
+            LifeCombatHpPct = 56f,
+            LifeBurstDropPct = 35f,
+            LifeMinCooldownMs = 500,
+            LifeRecoveryWindowMs = 2400,
+        };
+        _ = azFlaskMgr.Evaluate(azFlaskPolicy, new POE2Radar.Core.Combat.SmartFlaskTelemetry(100f, 100f, 100f, false, false, 1, true, false));
+        var grazeDec = azFlaskMgr.Evaluate(azFlaskPolicy, new POE2Radar.Core.Combat.SmartFlaskTelemetry(72f, 100f, 0f, false, false, 1, true, false));
+        Assert(!grazeDec.ShouldUse,
+            $"Part 5k-a: V54 Azarian 40/56/35 policy must NOT waste 400 HP Giant Life Flask on -28% graze (got {grazeDec.Kind}:{grazeDec.Reason})");
+        var combatLowDec = azFlaskMgr.Evaluate(azFlaskPolicy, new POE2Radar.Core.Combat.SmartFlaskTelemetry(54f, 100f, 0f, false, false, 1, true, false));
+        Assert(combatLowDec.ShouldUse && combatLowDec.Key == "1",
+            $"Part 5k-b: V54 Azarian 40/56/35 policy must drink at <=56% HP (got {combatLowDec.Kind}:{combatLowDec.Reason})");
+        var torGulProf = BossStrategyRegistry.Match("Metadata/Monsters/GiantSnakeSkeletonBoss/GiantSkeletonSnakeBoss_@30", "G2_9_2");
+        Assert(torGulProf.Id == "a2_tor_gul" && torGulProf.PreferredMinRange == 34f && torGulProf.PreferredMaxRange == 48f && torGulProf.PrioritizeAdds,
+            $"Part 5k-c: GiantSkeletonSnakeBoss_ must match a2_tor_gul 34-48 outer-ring + add-clear flask-refill strategy (got {torGulProf.Id} {torGulProf.PreferredMinRange}-{torGulProf.PreferredMaxRange} adds={torGulProf.PrioritizeAdds})");
+        var kinarhaSpawner = new Poe2Live.EntityDot(121, 0, new NumVec2(469f, 778f), default, Poe2Live.EntityCategory.Monster, "Metadata/Monsters/Kinarha/KinarhaSpawner", 0, 0, false, 0, Poe2Live.Rarity.Normal, false, IsTargetable: true);
+        Assert(WorldModel.IsNonCombatPropMonster(kinarhaSpawner),
+            "Part 5k-d: 0-HP KinarhaSpawner must be filtered as non-combat prop monster");
+        Assert(WorldModel.IsLargeGroundDegenBossMetadata("Metadata/Monsters/GiantSnakeSkeletonBoss/GiantSkeletonSnakeBoss_@30"),
+            "Part 5k-e: Tor Gul (GiantSkeletonSnakeBoss_) must use full 16.5f large ground-degen VSGE radius");
+    }
+
     private sealed class T77PassiveCanvasMockInput : IScriptInput
     {
         private readonly Action<ushort> _onTap;
@@ -17418,5 +17806,561 @@ internal static class ScriptSelfTest
         public void MouseUp(MouseButton button) => _onUp(button);
         public void MouseClick(int screenX, int screenY, MouseButton button, int holdMs, CancellationToken ct) => _onClick(screenX, screenY, button);
         public void ReleaseAll() { }
+    }
+
+    private sealed class T85TelemetryRuntime : IScriptRuntime
+    {
+        private readonly ScriptGameSnapshot _snapshot;
+        public IScriptInput Input { get; } = new RecordingScriptInput();
+        public bool AutoRulesEnabled { get; set; }
+        public T85TelemetryRuntime(ScriptGameSnapshot snapshot) => _snapshot = snapshot;
+        public ScriptGameSnapshot GetSnapshot() => _snapshot;
+        public void SetScriptPathHighlight(List<(int X, int Y)>? path, string? label) { }
+    }
+
+    private static void Test85_SessionTelemetryEndToEnd()
+    {
+        // Part 1: Official PoE2DB ExperienceTable boundaries (Lv 1, 33, 34, 99, 100)
+        var p1 = ExperienceTable.ComputeProgress(1, 0);
+        Assert(p1.Level == 1 && p1.LevelStartXp == 0 && p1.NextLevelXp == 525
+            && p1.XpIntoLevel == 0 && p1.XpRequiredForLevel == 525 && p1.XpToNextLevel == 525
+            && Math.Abs(p1.ProgressPct) < 1e-6,
+            $"Part 1a: Lv1 @ 0 XP mismatch: {p1}");
+
+        var p33 = ExperienceTable.ComputeProgress(33, 7_424_475L);
+        Assert(p33.LevelStartXp == 7_283_446L && p33.NextLevelXp == 8_348_398L
+            && p33.XpIntoLevel == 141_029L && p33.XpRequiredForLevel == 1_064_952L
+            && p33.XpToNextLevel == 923_923L && Math.Abs(p33.ProgressPct - 13.242756) < 0.001,
+            $"Part 1b: Lv33 @ 7,424,475 XP mismatch: {p33}");
+
+        var p34 = ExperienceTable.ComputeProgress(34, 8_348_398L);
+        Assert(p34.LevelStartXp == 8_348_398L && p34.NextLevelXp == 9_541_110L
+            && p34.XpIntoLevel == 0 && Math.Abs(p34.ProgressPct) < 1e-6,
+            $"Part 1c: Lv34 boundary mismatch: {p34}");
+
+        var p99 = ExperienceTable.ComputeProgress(99, 3_932_818_530L);
+        Assert(p99.NextLevelXp == 4_250_334_444L && p99.XpToNextLevel == 317_515_914L
+            && Math.Abs(p99.ProgressPct) < 1e-6,
+            $"Part 1d: Lv99 boundary mismatch: {p99}");
+
+        var p100 = ExperienceTable.ComputeProgress(100, 4_250_334_444L);
+        Assert(p100.LevelStartXp == 4_250_334_444L && p100.NextLevelXp == 4_250_334_444L
+            && p100.XpToNextLevel == 0 && Math.Abs(p100.ProgressPct - 100.0) < 1e-6,
+            $"Part 1e: Lv100 max-level mismatch: {p100}");
+
+        for (int lv = 1; lv < 100; lv++)
+        {
+            Assert(ExperienceTable.GetLevelStartXp(lv + 1) > ExperienceTable.GetLevelStartXp(lv),
+                $"Part 1f: Non-monotonic XP table at level {lv}");
+        }
+
+        // Part 2: Death edge detection (Unknown -> Dead no fake death; Alive -> Dead -> Dead -> Alive strictly 1; re-arm)
+        var t0 = new DateTime(2026, 12, 30, 1, 0, 0, DateTimeKind.Utc);
+        var deathTracker = new SessionTelemetryTracker(storePath: null, clientStartedUtc: t0.AddMinutes(-10));
+
+        var s0 = deathTracker.Observe(new TelemetrySample(t0, true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: true, "G2_12", 0xA001u));
+        Assert(s0.SessionDeaths == 0 && s0.TotalDeaths == 0 && s0.LifePhase == PlayerLifePhase.Dead,
+            $"Part 2a: Unknown->Dead must not fabricate a death (got sd={s0.SessionDeaths}, phase={s0.LifePhase})");
+
+        var s1 = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(2), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: true, "G2_12", 0xA001u));
+        Assert(s1.SessionDeaths == 0 && s1.TotalDeaths == 0, "Part 2b: Sustained dead after attach must stay 0");
+
+        var s2 = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(4), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: false, "G2_12", 0xA001u));
+        Assert(s2.LifePhase == PlayerLifePhase.Alive && s2.SessionDeaths == 0, "Part 2c: Dead->Alive must re-arm");
+
+        var s3 = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(6), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: true, "G2_12", 0xA001u));
+        Assert(s3.SessionDeaths == 1 && s3.TotalDeaths == 1 && s3.LastDeathArea == "G2_12"
+            && s3.RecentDeaths.Count == 1 && s3.RecentDeaths[0].Level == 33 && s3.RecentDeaths[0].XpAtDeath == 7_424_475L,
+            $"Part 2d: Alive->Dead must record exactly 1 death (got sd={s3.SessionDeaths}, area={s3.LastDeathArea})");
+
+        var s4 = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(8), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: true, "G2_12", 0xA001u));
+        Assert(s4.SessionDeaths == 1 && s4.TotalDeaths == 1, "Part 2e: Dead->Dead must never double-count");
+
+        _ = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(10), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: false, "G2_13", 0xA002u));
+        var s6 = deathTracker.Observe(new TelemetrySample(t0.AddSeconds(12), true, "WitchDeath", 33, 7_424_475L, true, true, IsDead: true, "G2_13", 0xA002u));
+        Assert(s6.SessionDeaths == 2 && s6.TotalDeaths == 2 && s6.LastDeathArea == "G2_13" && s6.RecentDeaths.Count == 2,
+            $"Part 2f: Re-armed Alive->Dead must increment to 2 (got sd={s6.SessionDeaths}, area={s6.LastDeathArea})");
+
+        // Part 3: XP accounting (transient zero guard, level-up continuity, negative XP penalty, rolling 300s rate & ETA)
+        var t1 = t0.AddHours(1);
+        var xpTracker = new SessionTelemetryTracker();
+        _ = xpTracker.Observe(new TelemetrySample(t1, true, "WitchXP", 33, 8_300_000L, true, true, false, "G2_12", 0xB001u));
+
+        // Transient zero XP at Lv 33 must be ignored (not counted as XP loss)
+        var z1 = xpTracker.Observe(new TelemetrySample(t1.AddSeconds(2), true, "WitchXP", 33, 0L, true, true, false, "G2_12", 0xB001u));
+        Assert(z1.CurrentXp == 8_300_000L && z1.SessionXpLost == 0 && z1.SessionXpGained == 0,
+            $"Part 3a: Transient 0 XP at Lv33 must be ignored (got cur={z1.CurrentXp}, lost={z1.SessionXpLost})");
+
+        var z2 = xpTracker.Observe(new TelemetrySample(t1.AddSeconds(4), true, "WitchXP", 33, 0L, HasCharacterData: false, true, false, "G2_12", 0xB001u));
+        Assert(z2.CurrentXp == 8_300_000L && z2.SessionXpLost == 0,
+            "Part 3b: HasCharacterData=false sample must be ignored");
+
+        // Level-up continuity: 8,300,000 (Lv33) -> 8,330,000 (Lv33) -> 8,360,000 (Lv34)
+        _ = xpTracker.Observe(new TelemetrySample(t1.AddSeconds(9), true, "WitchXP", 33, 8_330_000L, true, true, false, "G2_12", 0xB001u));
+        var lvUp = xpTracker.Observe(new TelemetrySample(t1.AddSeconds(14), true, "WitchXP", 34, 8_360_000L, true, true, false, "G2_12", 0xB001u));
+        Assert(lvUp.Level == 34 && lvUp.CurrentXp == 8_360_000L
+            && lvUp.SessionXpGained == 60_000L && lvUp.TotalXpGained == 60_000L
+            && lvUp.SessionXpLost == 0L && lvUp.NetSessionXp == 60_000L
+            && lvUp.LevelStartXp == 8_348_398L && lvUp.XpIntoLevel == 11_602L
+            && lvUp.XpPerHour > 0 && lvUp.RecentXpPerHour > 0
+            && lvUp.EtaNextLevelMinutes is > 0.0,
+            $"Part 3c: Level-up continuity & rate/ETA mismatch: gain={lvUp.SessionXpGained}, lv={lvUp.Level}, xph={lvUp.XpPerHour}, eta={lvUp.EtaNextLevelMinutes}");
+
+        // Negative XP delta (endgame death penalty) adds to SessionXpLost without reducing SessionXpGained
+        var xpLoss = xpTracker.Observe(new TelemetrySample(t1.AddSeconds(19), true, "WitchXP", 34, 8_350_000L, true, true, false, "G2_12", 0xB001u));
+        Assert(xpLoss.SessionXpGained == 60_000L && xpLoss.SessionXpLost == 10_000L
+            && xpLoss.NetSessionXp == 50_000L && xpLoss.CurrentXp == 8_350_000L,
+            $"Part 3d: XP loss mismatch (gain={xpLoss.SessionXpGained}, lost={xpLoss.SessionXpLost}, net={xpLoss.NetSessionXp})");
+
+        // Advance 310s in 5s online steps so earlier +60,000 expires out of rolling 300s window, then gain +10,000
+        var cursor = t1.AddSeconds(19);
+        for (int i = 0; i < 62; i++)
+        {
+            cursor = cursor.AddSeconds(5);
+            _ = xpTracker.Observe(new TelemetrySample(cursor, true, "WitchXP", 34, 8_350_000L, true, true, false, "G2_12", 0xB001u));
+        }
+        cursor = cursor.AddSeconds(5);
+        var rolled = xpTracker.Observe(new TelemetrySample(cursor, true, "WitchXP", 34, 8_360_000L, true, true, false, "G2_12", 0xB001u));
+        Assert(rolled.SessionXpGained == 70_000L
+            && Math.Abs(rolled.RecentXpPerHour - 120_000.0) < 1.0,
+            $"Part 3e: Rolling 300s window should reflect only recent +10,000 (120,000/h), got {rolled.RecentXpPerHour:F1}");
+
+        // Part 4: Online time pause (InGame=false), >5s sleep clamp, and area-change reset
+        var t2 = t0.AddHours(2);
+        var timeTracker = new SessionTelemetryTracker();
+        _ = timeTracker.Observe(new TelemetrySample(t2, true, "TimeHero", 20, 850_000L, true, true, false, "G2_10", 0x1001u));
+        var tm1 = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(4), true, "TimeHero", 20, 850_000L, true, true, false, "G2_10", 0x1001u));
+        Assert(Math.Abs(tm1.SessionOnlineSeconds - 4.0) < 1e-6 && Math.Abs(tm1.CurrentAreaSeconds - 4.0) < 1e-6,
+            $"Part 4a: Expected 4.0s online & area, got {tm1.SessionOnlineSeconds}/{tm1.CurrentAreaSeconds}");
+
+        // 116s gap while InGame=true must be clamped to +5.0s
+        var tmClamp = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(120), true, "TimeHero", 20, 850_000L, true, true, false, "G2_10", 0x1001u));
+        Assert(Math.Abs(tmClamp.SessionOnlineSeconds - 9.0) < 1e-6 && Math.Abs(tmClamp.CurrentAreaSeconds - 9.0) < 1e-6,
+            $"Part 4b: >5s gap must clamp to +5.0s (expected 9.0, got {tmClamp.SessionOnlineSeconds})");
+
+        // InGame=false must pause online time
+        var tmPause1 = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(125), false, "TimeHero", 20, 850_000L, false, false, false, "G2_10", 0x1001u));
+        var tmPause2 = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(135), false, "TimeHero", 20, 850_000L, false, false, false, "G2_10", 0x1001u));
+        Assert(Math.Abs(tmPause1.SessionOnlineSeconds - 9.0) < 1e-6 && Math.Abs(tmPause2.SessionOnlineSeconds - 9.0) < 1e-6,
+            $"Part 4c: InGame=false must pause online timer (got {tmPause2.SessionOnlineSeconds})");
+
+        // Return InGame in new area -> loading gap excluded, CurrentAreaSeconds reset to 0
+        var tmArea1 = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(136), true, "TimeHero", 20, 850_000L, true, true, false, "G2_11", 0x1002u));
+        Assert(Math.Abs(tmArea1.SessionOnlineSeconds - 9.0) < 1e-6 && Math.Abs(tmArea1.CurrentAreaSeconds) < 1e-6,
+            $"Part 4d: Area change must reset area time & exclude offline gap (got online={tmArea1.SessionOnlineSeconds}, area={tmArea1.CurrentAreaSeconds})");
+
+        var tmArea2 = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(140), true, "TimeHero", 20, 850_000L, true, true, false, "G2_11", 0x1002u));
+        Assert(Math.Abs(tmArea2.SessionOnlineSeconds - 13.0) < 1e-6 && Math.Abs(tmArea2.CurrentAreaSeconds - 4.0) < 1e-6,
+            $"Part 4e: Active online & area timer mismatch ({tmArea2.SessionOnlineSeconds}/{tmArea2.CurrentAreaSeconds})");
+
+        // Same AreaCode with new AreaHash (new instance) resets CurrentAreaSeconds
+        var tmAreaHash = timeTracker.Observe(new TelemetrySample(t2.AddSeconds(143), true, "TimeHero", 20, 850_000L, true, true, false, "G2_11", 0x1003u));
+        Assert(Math.Abs(tmAreaHash.SessionOnlineSeconds - 16.0) < 1e-6 && Math.Abs(tmAreaHash.CurrentAreaSeconds) < 1e-6,
+            $"Part 4f: AreaHash change must reset CurrentAreaSeconds (got {tmAreaHash.CurrentAreaSeconds})");
+
+        // Part 5: Character switch isolation, atomic JSON persistence round-trip & corrupt file fallback
+        var dir = CreateTempDir();
+        try
+        {
+            var storePath = Path.Combine(dir, "session_telemetry.json");
+            var t3 = t0.AddHours(3);
+            var pTracker = new SessionTelemetryTracker(storePath, clientStartedUtc: t3.AddMinutes(-5));
+            _ = pTracker.Observe(new TelemetrySample(t3, true, "WitchAlpha", 33, 7_400_000L, true, true, false, "G2_12", 0xC001u));
+            _ = pTracker.Observe(new TelemetrySample(t3.AddSeconds(5), true, "WitchAlpha", 33, 7_420_000L, true, true, false, "G2_12", 0xC001u));
+            _ = pTracker.Observe(new TelemetrySample(t3.AddSeconds(10), true, "WitchAlpha", 33, 7_420_000L, true, true, true, "G2_12", 0xC001u));
+
+            // Switch to RangerBeta: must isolate session and totals
+            var beta1 = pTracker.Observe(new TelemetrySample(t3.AddSeconds(12), true, "RangerBeta", 10, 65_000L, true, true, false, "G1_3", 0xC002u));
+            Assert(beta1.CharacterName == "RangerBeta" && beta1.SessionXpGained == 0 && beta1.TotalXpGained == 0
+                && beta1.SessionDeaths == 0 && beta1.TotalDeaths == 0 && Math.Abs(beta1.TotalOnlineSeconds) < 1e-6,
+                $"Part 5a: Character switch must isolate RangerBeta (got {beta1.CharacterName}, txp={beta1.TotalXpGained}, td={beta1.TotalDeaths})");
+
+            _ = pTracker.Observe(new TelemetrySample(t3.AddSeconds(16), true, "RangerBeta", 10, 70_000L, true, true, false, "G1_3", 0xC002u));
+            pTracker.SaveNow();
+            Assert(File.Exists(storePath), "Part 5b: Persistence JSON file should exist after SaveNow");
+
+            // Simulate full overlay restart by constructing a brand-new tracker against the same file
+            var reloaded = new SessionTelemetryTracker(storePath, clientStartedUtc: t3.AddMinutes(-5));
+            var alphaBack = reloaded.Observe(new TelemetrySample(t3.AddSeconds(20), true, "WitchAlpha", 33, 7_420_000L, true, true, false, "G2_12", 0xC001u));
+            Assert(alphaBack.TotalXpGained == 20_000L && alphaBack.TotalDeaths == 1
+                && Math.Abs(alphaBack.TotalOnlineSeconds - 10.0) < 1e-6 && alphaBack.LastDeathArea == "G2_12"
+                && alphaBack.SessionXpGained == 0 && alphaBack.SessionDeaths == 0,
+                $"Part 5c: WitchAlpha reload mismatch (txp={alphaBack.TotalXpGained}, td={alphaBack.TotalDeaths}, ton={alphaBack.TotalOnlineSeconds})");
+
+            var betaBack = reloaded.Observe(new TelemetrySample(t3.AddSeconds(22), true, "RangerBeta", 10, 70_000L, true, true, false, "G1_3", 0xC002u));
+            Assert(betaBack.TotalXpGained == 5_000L && betaBack.TotalDeaths == 0
+                && Math.Abs(betaBack.TotalOnlineSeconds - 4.0) < 1e-6,
+                $"Part 5d: RangerBeta reload mismatch (txp={betaBack.TotalXpGained}, td={betaBack.TotalDeaths}, ton={betaBack.TotalOnlineSeconds})");
+
+            var corruptPath = Path.Combine(dir, "corrupt_telemetry.json");
+            File.WriteAllText(corruptPath, "{broken_json!!!");
+            var resilient = new SessionTelemetryTracker(corruptPath);
+            var rSnap = resilient.Observe(new TelemetrySample(t3.AddSeconds(25), true, "Survivor", 1, 0L, true, true, false, "G1_1", 0xC003u));
+            Assert(rSnap.HasData && rSnap.CharacterName == "Survivor", "Part 5e: Corrupt store must fall back gracefully");
+
+            // Part 6: Real ApiServer HTTP E2E (/state, /api/telemetry, /api/memory/character, /api/memory/snapshot, POST /api/telemetry/reset)
+            var apiStorePath = Path.Combine(dir, "api_telemetry.json");
+            var t4 = t0.AddHours(4);
+            var apiTracker = new SessionTelemetryTracker(apiStorePath, clientStartedUtc: t4.AddMinutes(-2));
+            _ = apiTracker.Observe(new TelemetrySample(t4, true, "WitchLive", 33, 7_424_475L, true, true, false, "G2_12", 0xD001u));
+            _ = apiTracker.Observe(new TelemetrySample(t4.AddSeconds(4), true, "WitchLive", 33, 7_426_941L, true, true, false, "G2_12", 0xD001u));
+            _ = apiTracker.Observe(new TelemetrySample(t4.AddSeconds(7), true, "WitchLive", 33, 7_426_941L, true, true, true, "G2_12", 0xD001u));
+
+            var charMem = CharacterMemorySnapshot.Empty with
+            {
+                HasData = true,
+                Name = "WitchLive",
+                Level = 33,
+                Experience = 7_426_941L,
+            };
+
+            RadarState BuildApiState() => new(
+                InGame: true,
+                AreaHash: 0xD001u,
+                AreaLevel: 33,
+                MapVisible: false,
+                Zoom: 1f,
+                Player: new NumVec2(100, 100),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                HpPct: 100f,
+                ManaPct: 100f,
+                AutoFlask: false,
+                FlaskNote: "",
+                AreaCode: "G2_12",
+                CharName: "WitchLive",
+                CharLevel: 33,
+                CharacterMemory: charMem,
+                Telemetry: apiTracker.Snapshot);
+
+            var port = GetFreeLoopbackPort();
+            var settings = RadarSettings.Load(Path.Combine(dir, "radar_settings.json"));
+            var watched = new WatchedEntities(Path.Combine(dir, "watched.json"));
+            var pathing = new PathingTargets(Path.Combine(dir, "pathing.json"));
+            var rules = new AutoRuleEngine(Path.Combine(dir, "rules.json"));
+            using var api = new ApiServer(
+                BuildApiState,
+                watched,
+                settings,
+                pathing,
+                rules,
+                port: port,
+                resetTelemetry: includeTotals => apiTracker.ResetSession(includeTotals));
+            api.Start();
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
+
+            using (var stDoc = JsonDocument.Parse(http.GetStringAsync("/state").GetAwaiter().GetResult()))
+            {
+                var root = stDoc.RootElement;
+                Assert(root.GetProperty("character").GetProperty("experience").GetInt64() == 7_426_941L,
+                    "Part 6a: /state character.experience mismatch");
+                Assert(root.GetProperty("character").GetProperty("xpProgressPct").GetDouble() > 13.0,
+                    "Part 6a: /state character.xpProgressPct mismatch");
+                var tel = root.GetProperty("telemetry");
+                Assert(tel.GetProperty("sessionXpGained").GetInt64() == 2466L
+                    && tel.GetProperty("sessionDeaths").GetInt32() == 1
+                    && tel.GetProperty("totalDeaths").GetInt32() == 1
+                    && tel.GetProperty("sessionOnlineSeconds").GetDouble() >= 7.0,
+                    "Part 6a: /state telemetry block mismatch");
+            }
+
+            using (var telDoc = JsonDocument.Parse(http.GetStringAsync("/api/telemetry").GetAwaiter().GetResult()))
+            {
+                var r = telDoc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean()
+                    && r.GetProperty("characterName").GetString() == "WitchLive"
+                    && r.GetProperty("level").GetInt32() == 33
+                    && r.GetProperty("currentXp").GetInt64() == 7_426_941L
+                    && r.GetProperty("sessionXpGained").GetInt64() == 2466L
+                    && r.GetProperty("sessionDeaths").GetInt32() == 1
+                    && r.GetProperty("recentDeaths").GetArrayLength() == 1,
+                    "Part 6b: GET /api/telemetry mismatch");
+            }
+
+            using (var cmDoc = JsonDocument.Parse(http.GetStringAsync("/api/memory/character").GetAwaiter().GetResult()))
+            {
+                var r = cmDoc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean()
+                    && r.GetProperty("experience").GetInt64() == 7_426_941L
+                    && r.GetProperty("levelStartXp").GetInt64() == 7_283_446L
+                    && r.GetProperty("nextLevelXp").GetInt64() == 8_348_398L
+                    && r.GetProperty("xpToNextLevel").GetInt64() == 921_457L
+                    && r.GetProperty("xpProgressPct").GetDouble() > 13.0,
+                    "Part 6c: GET /api/memory/character XP fields mismatch");
+            }
+
+            using (var snapDoc = JsonDocument.Parse(http.GetStringAsync("/api/memory/snapshot").GetAwaiter().GetResult()))
+            {
+                var r = snapDoc.RootElement;
+                Assert(r.GetProperty("ok").GetBoolean()
+                    && r.GetProperty("character").GetProperty("experience").GetInt64() == 7_426_941L
+                    && r.GetProperty("telemetry").GetProperty("sessionXpGained").GetInt64() == 2466L,
+                    "Part 6d: GET /api/memory/snapshot telemetry/XP mismatch");
+            }
+
+            // Reset session only (preserve totals)
+            var resetRes1 = http.PostAsync("/api/telemetry/reset", new StringContent("{}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(resetRes1.IsSuccessStatusCode, "Part 6e: POST /api/telemetry/reset failed");
+            using (var r1 = JsonDocument.Parse(resetRes1.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var root = r1.RootElement;
+                Assert(root.GetProperty("ok").GetBoolean()
+                    && root.GetProperty("sessionXpGained").GetInt64() == 0
+                    && root.GetProperty("sessionDeaths").GetInt32() == 0
+                    && root.GetProperty("sessionOnlineSeconds").GetDouble() == 0.0
+                    && root.GetProperty("totalXpGained").GetInt64() == 2466L
+                    && root.GetProperty("totalDeaths").GetInt32() == 1,
+                    "Part 6e: Session-only reset must zero session counters and preserve totals");
+            }
+
+            // Reset including totals
+            var resetRes2 = http.PostAsync("/api/telemetry/reset", new StringContent("{\"includeTotals\":true}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+            Assert(resetRes2.IsSuccessStatusCode, "Part 6f: POST /api/telemetry/reset includeTotals=true failed");
+            using (var r2 = JsonDocument.Parse(resetRes2.Content.ReadAsStringAsync().GetAwaiter().GetResult()))
+            {
+                var root = r2.RootElement;
+                Assert(root.GetProperty("ok").GetBoolean()
+                    && root.GetProperty("totalXpGained").GetInt64() == 0
+                    && root.GetProperty("totalDeaths").GetInt32() == 0
+                    && root.GetProperty("totalOnlineSeconds").GetDouble() == 0.0
+                    && root.GetProperty("recentDeaths").GetArrayLength() == 0,
+                    "Part 6f: includeTotals=true reset must zero totals and recentDeaths");
+            }
+
+            // Dashboard HTML contains telemetry bar and bilingual labels
+            var dashHtml = http.GetStringAsync("/").GetAwaiter().GetResult();
+            Assert(dashHtml.Contains("id=\"telemetryBar\"", StringComparison.Ordinal)
+                && dashHtml.Contains("resetTelemetrySession", StringComparison.Ordinal)
+                && dashHtml.Contains("tel_xp:'经验'", StringComparison.Ordinal)
+                && dashHtml.Contains("tel_xp:'XP'", StringComparison.Ordinal),
+                "Part 6g: Dashboard HTML missing telemetry bar or bilingual keys");
+
+            // Part 7: ScriptEngine JS player.experience(), player.xpPct(), player.telemetry(), player.stats()
+            var jsTracker = new SessionTelemetryTracker();
+            _ = jsTracker.Observe(new TelemetrySample(t4, true, "WitchJS", 33, 7_424_475L, true, true, false, "G2_12", 0xE001u));
+            _ = jsTracker.Observe(new TelemetrySample(t4.AddSeconds(5), true, "WitchJS", 33, 7_426_941L, true, true, true, "G2_12", 0xE001u));
+            var jsSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: "G2_12",
+                AreaLevel: 33,
+                AreaHash: 0xE001u,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(50, 50),
+                PlayerWorld: default,
+                PlayerName: "WitchJS",
+                PlayerLevel: 33,
+                Vitals: new Poe2Live.Vitals(0, 800, 300, 300, 0, 0),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: null,
+                ExploredCount: 0,
+                IsCellExplored: static (_, _) => false,
+                CameraMatrix: null,
+                WindowX: 0,
+                WindowY: 0,
+                WindowWidth: 1920,
+                WindowHeight: 1080,
+                CharacterMemory: charMem with { Name = "WitchJS" },
+                Telemetry: jsTracker.Snapshot);
+
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            using var engine = new ScriptEngine(new T85TelemetryRuntime(jsSnap), storage);
+            var jsCode = """
+                const xp = player.experience();
+                const pct = player.xpPct();
+                const tel = player.telemetry();
+                const st = player.stats();
+                log('JS_TEL:' + xp + '|' + pct + '|' + tel.sessionDeaths + '|' + tel.totalDeaths + '|' + tel.sessionXpGained + '|' + tel.sessionOnlineSeconds + '|' + st.experience + '|' + st.xpPct);
+                """;
+            Assert(engine.RunCode(jsCode, "test85_telemetry.js", dryRun: true), "Part 7: Failed to start JS telemetry script");
+            Assert(engine.WaitForExit(5000), "Part 7: JS telemetry script timed out");
+            var stAfter = engine.GetStatus();
+            Assert(string.IsNullOrEmpty(stAfter.LastError), $"Part 7: JS error: {stAfter.LastError}");
+            var expectedLine = "JS_TEL:7426941|13.47|1|1|2466|5|7426941|13.47";
+            Assert(stAfter.Logs.Any(l => l.Message.Contains(expectedLine, StringComparison.Ordinal)),
+                $"Part 7: Expected JS output '{expectedLine}', got logs: {string.Join(" ; ", stAfter.Logs.Select(l => l.Message))}");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void Test86_SekhemaTrialModeModalClassificationAndYieldGrace()
+    {
+        // Part 1: SekhemaTrialCatalog pure room-type classifier across all 6 room kinds + Unknown
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("在時間耗盡前關閉水晶", ["Metadata/Monsters/MarakethSanctumTrial/Hazards/HourglassLethal"]) == SekhemaTrialRoomKind.Escape,
+            "Part 1a: Escape room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("擊敗祭祀施法者來關閉傳送門", ["Metadata/Monsters/MarakethSanctumTrial/Hazards/PortalRitualCaster"]) == SekhemaTrialRoomKind.Ritual,
+            "Part 1b: Ritual room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("在沙漏倒數結束前存活", ["Metadata/Terrain/Missions/Sanctum/Objects/SanctumEncounterTimer"]) == SekhemaTrialRoomKind.Hourglass,
+            "Part 1c: Hourglass room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("尋找並擊敗所有稀有怪物", []) == SekhemaTrialRoomKind.Chalice,
+            "Part 1d: Chalice room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("找到終點", ["Metadata/Terrain/Missions/Sanctum/Objects/SanctumGenericLever"]) == SekhemaTrialRoomKind.Gauntlet,
+            "Part 1e: Gauntlet room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("", [], isBossColumnOrNearArena: true) == SekhemaTrialRoomKind.Boss,
+            "Part 1f: Boss room classification failed");
+        Assert(SekhemaTrialCatalog.ClassifyRoomKind("", []) == SekhemaTrialRoomKind.Unknown,
+            "Part 1g: Unknown room classification failed");
+
+        // Part 2: Non-combat Sanctum hazard filter MUST keep PortalRitualCaster targetable!
+        Assert(!SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/MarakethSanctumTrial/Hazards/PortalRitualCaster"),
+            "Part 2a: PortalRitualCaster must remain targetable (NOT non-combat hazard)");
+        Assert(SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/MarakethSanctumTrial/Hazards/HourglassLethal")
+            && SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/MarakethSanctumTrial/Hazards/GroundSpike")
+            && SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/Balbala/BalbalaFog")
+            && SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/MarakethSanctumTrial/Hazards/PortalPlatform")
+            && SekhemaTrialCatalog.IsNonCombatSanctumHazard("Metadata/Monsters/MarakethSanctumTrial/Hazards/PortalRitual"),
+            "Part 2b: Non-combat Sanctum hazards and BalbalaFog must be excluded");
+
+        // Part 3: Built-in 00_sekhema_trial.js syntax + API static validation + dry-run execution
+        var trialCode = SekhemaTrialCatalog.RenderTrialScript();
+        var syn = ScriptEngine.ValidateSyntax(trialCode);
+        Assert(syn.Ok, $"Part 3a: 00_sekhema_trial.js syntax/API validation failed: {syn.Error}");
+        Assert(BuiltInScripts.All.Any(x => x.Name == "00_sekhema_trial.js"),
+            "Part 3b: BuiltInScripts.All missing 00_sekhema_trial.js");
+        var act2Syn = ScriptEngine.ValidateSyntax(Act2MissionCatalog.RenderDeclarativeScript());
+        Assert(act2Syn.Ok, $"Part 3c: 00_act2_mission.js syntax/API validation failed: {act2Syn.Error}");
+
+        // Part 4: Modal overlay classification for UiRoot[92] SanctumTrialFailed & UiRoot[54] SanctumRelicAltar
+        // plus ScriptHostContext.DismissBlockingModalIfOpen Esc suppression rules.
+        var failModal = Poe2Live.ClassifyModalOverlayCandidate("sanctum_result", ["絲克瑪試煉失敗", "在記錄點重生"], Poe2.UiElementTextAndRect.SanctumTrialResultPanelIndex);
+        Assert(failModal.IsOpen && failModal.Kind == "SanctumTrialFailed",
+            $"Part 4a: Expected SanctumTrialFailed, got open={failModal.IsOpen} kind={failModal.Kind}");
+
+        var altarModal = Poe2Live.ClassifyModalOverlayCandidate("relic_altar", ["聖物祭壇", "確認"], Poe2.UiElementTextAndRect.SanctumRelicAltarPanelIndex);
+        Assert(altarModal.IsOpen && altarModal.Kind == "SanctumRelicAltar",
+            $"Part 4b: Expected SanctumRelicAltar, got open={altarModal.IsOpen} kind={altarModal.Kind}");
+
+        var dir = CreateTempDir();
+        try
+        {
+            var storage = new ScriptStorage(Path.Combine(dir, "scripts"));
+            Assert(!string.IsNullOrWhiteSpace(storage.Read("00_sekhema_trial.js")),
+                "Part 4c: ScriptStorage should deploy 00_sekhema_trial.js");
+
+            var baseSnap = new ScriptGameSnapshot(
+                InGame: true,
+                IsFocused: true,
+                AreaCode: "Sanctum_1_Foyer_1",
+                AreaLevel: 22,
+                AreaHash: 0x5EC0u,
+                MapVisible: false,
+                PlayerGrid: new NumVec2(100, 100),
+                PlayerWorld: default,
+                PlayerName: "SekhemaTester",
+                PlayerLevel: 35,
+                Vitals: new Poe2Live.Vitals(500, 500, 200, 200, 150, 150),
+                Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(),
+                Terrain: null,
+                ExploredCount: 0,
+                IsCellExplored: static (_, _) => false,
+                CameraMatrix: null,
+                WindowX: 0,
+                WindowY: 0,
+                WindowWidth: 1920,
+                WindowHeight: 1080,
+                ModalOverlay: failModal);
+
+            var rtFail = new T85TelemetryRuntime(baseSnap);
+            var ctxFail = new ScriptHostContext(rtFail, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            Assert(!ctxFail.DismissBlockingModalIfOpen("nav.stepToward"),
+                "Part 4d: DismissBlockingModalIfOpen MUST NOT press Esc on SanctumTrialFailed");
+            Assert(((RecordingScriptInput)rtFail.Input).Actions.Count == 0,
+                "Part 4e: Zero key/mouse input allowed when suppressing SanctumTrialFailed Esc");
+
+            var rtAltar = new T85TelemetryRuntime(baseSnap with { ModalOverlay = altarModal });
+            var ctxAltar = new ScriptHostContext(rtAltar, storage, _ => { }, _ => { }, dryRun: false, CancellationToken.None);
+            Assert(!ctxAltar.DismissBlockingModalIfOpen("click(625, 688, LMB)"),
+                "Part 4f: DismissBlockingModalIfOpen must skip Esc on SanctumRelicAltar for click callers");
+
+            using var engine = new ScriptEngine(rtFail, storage);
+            Assert(engine.RunCode("log('MODAL_KIND:' + ui.modalKind());", "test86_modal.js", dryRun: true),
+                "Part 4g: Failed to run ui.modalKind() test script");
+            Assert(engine.WaitForExit(5000), "Part 4g: ui.modalKind() script timed out");
+            var st = engine.GetStatus();
+            Assert(string.IsNullOrEmpty(st.LastError) && st.Logs.Any(l => l.Message.Contains("MODAL_KIND:SanctumTrialFailed", StringComparison.Ordinal)),
+                $"Part 4g: Expected MODAL_KIND:SanctumTrialFailed, err={st.LastError}");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+
+        // Part 5: ModeRegistry ascendancy Sekhema settings & BossStrategyRegistry updates
+        var ascMode = ModeRegistry.Get("ascendancy");
+        Assert(ascMode is not null
+            && ascMode.Settings.Any(s => s.Key == "autoPlaceRelics")
+            && ascMode.Settings.Any(s => s.Key == "preferHonourRestoreFountains")
+            && ascMode.Settings.Any(s => s.Key == "retryOnHonourFailure")
+            && ascMode.Settings.Any(s => s.Key == "targetAscendancy")
+            && ascMode.Settings.Any(s => s.Key == "maxHonourLossPct")
+            && ascMode.Settings.Any(s => s.Key == "trialType"),
+            "Part 5a: ModeRegistry ascendancy missing expected Sekhema or legacy settings");
+
+        Assert(BossStrategyRegistry.Match("Rattlecage, the Earthbreaker", "Sanctum_1_Foyer_1").Id == "a2_rattlecage",
+            "Part 5b: Rattlecage boss strategy mismatch");
+        Assert(BossStrategyRegistry.Match("叛徒芭芭拉", "G2_2").Id == "a2_balbala",
+            "Part 5c: Balbala ZH-TW boss strategy mismatch");
+        Assert(BossStrategyRegistry.Match("PerennialKing", "G2_12_2").Id == "a2_jamanra",
+            "Part 5d: Jamanra boss strategy mismatch");
+
+        // Part 6: UserInputYieldTracker 75ms post-MouseUp grace window prevents self-triggered [YIELD]
+        var tracker = new UserInputYieldTracker { Enabled = true, YieldDurationMs = 1500, PostBotReleaseGraceMs = 75 };
+        var t0 = new DateTime(2026, 12, 30, 18, 0, 0, DateTimeKind.Utc);
+        tracker.RecordBotCursorMove(500, 500, t0);
+        tracker.RecordBotButtonRelease(MouseButton.Left, t0);
+        var falseYield = tracker.Evaluate(500, 500, userPressedLeft: true, userPressedRight: false, altHeld: false, t0.AddMilliseconds(30), out var trig1, out _);
+        Assert(!falseYield && !trig1, "Part 6a: LMB lag within 75ms post-bot-release must NOT trigger [YIELD]");
+        var realYield = tracker.Evaluate(500, 500, userPressedLeft: true, userPressedRight: false, altHeld: false, t0.AddMilliseconds(90), out var trig2, out var rem2);
+        Assert(realYield && trig2 && rem2 >= 1400, $"Part 6b: Genuine user click at +90ms MUST trigger [YIELD] (got real={realYield}, trig={trig2}, rem={rem2})");
+
+        // Part 7: Read-only UiRoot[13] Sanctum HUD parser (ZH-TW + EN live strings) & new modal kinds
+        var shZh = Poe2Live.ParseSanctumHudTexts(["[Honour|榮譽]：<white>{500/691}", "聖水：185", "青銅鑰匙 2", "尖刺貝殼", "怪物增加 50% 最大生命"]);
+        Assert(shZh.HasData && shZh.HonourCur == 500 && shZh.HonourMax == 691 && Math.Abs(shZh.HonourPct - 72.4) < 0.2
+            && shZh.SacredWater == 185 && shZh.BronzeKeys == 2 && shZh.Afflictions.Count == 2,
+            $"Part 7a: ZH-TW SanctumHud parse mismatch: cur={shZh.HonourCur}/{shZh.HonourMax} pct={shZh.HonourPct} water={shZh.SacredWater} bKey={shZh.BronzeKeys} aff={shZh.Afflictions.Count}");
+
+        var shEn = Poe2Live.ParseSanctumHudTexts(["Honour: 44/727", "Sacred Water: 320", "1 Silver Key", "2 Gold Keys", "Spiked Shell"]);
+        Assert(shEn.HasData && shEn.HonourCur == 44 && shEn.HonourMax == 727 && Math.Abs(shEn.HonourPct - 6.1) < 0.2
+            && shEn.SacredWater == 320 && shEn.SilverKeys == 1 && shEn.GoldKeys == 2 && shEn.Afflictions.Contains("Spiked Shell"),
+            $"Part 7b: EN SanctumHud parse mismatch: cur={shEn.HonourCur}/{shEn.HonourMax} pct={shEn.HonourPct} water={shEn.SacredWater} sKey={shEn.SilverKeys} gKey={shEn.GoldKeys}");
+
+        var qrEn = Poe2Live.ClassifyModalOverlayCandidate("ui_67", ["Reward", "Select One Reward"], Poe2.UiElementTextAndRect.QuestRewardPanelIndex);
+        Assert(qrEn.IsOpen && qrEn.Kind == "QuestReward", $"Part 7c: English Select One Reward must classify as QuestReward, got {qrEn.Kind}");
+
+        var enterPanel = Poe2Live.ClassifyModalOverlayCandidate("ui_90", ["Enter", "Test of Strength"], Poe2.UiElementTextAndRect.SanctumEnterPanelIndex);
+        Assert(enterPanel.IsOpen && enterPanel.Kind == "SanctumEnterPanel", $"Part 7d: UiRoot[90] must classify as SanctumEnterPanel, got {enterPanel.Kind}");
+
+        var ascPanel = Poe2Live.ClassifyModalOverlayCandidate("ui_64", ["Choose your Ascendancy Class"], Poe2.UiElementTextAndRect.AscendancySelectPanelIndex);
+        Assert(ascPanel.IsOpen && ascPanel.Kind == "AscendancySelectPanel", $"Part 7e: UiRoot[64] must classify as AscendancySelectPanel, got {ascPanel.Kind}");
+
+        var dir7 = CreateTempDir();
+        try
+        {
+            var storage7 = new ScriptStorage(Path.Combine(dir7, "scripts"));
+            var sanctumSnap = new ScriptGameSnapshot(
+                InGame: true, IsFocused: true, AreaCode: "Sanctum_1_Foyer_1", AreaLevel: 22, AreaHash: 0x5EC1u,
+                MapVisible: false, PlayerGrid: new NumVec2(100, 100), PlayerWorld: default, PlayerName: "HonourCheck", PlayerLevel: 36,
+                Vitals: new Poe2Live.Vitals(530, 530, 200, 200, 173, 173), Entities: Array.Empty<Poe2Live.EntityDot>(),
+                Landmarks: Array.Empty<Poe2Live.Landmark>(), Terrain: null, ExploredCount: 0, IsCellExplored: static (_, _) => false,
+                CameraMatrix: null, WindowX: 0, WindowY: 0, WindowWidth: 1920, WindowHeight: 1080, SanctumHud: shEn);
+            var rt7 = new T85TelemetryRuntime(sanctumSnap);
+            using var eng7 = new ScriptEngine(rt7, storage7);
+            Assert(eng7.RunCode("const s = player.sanctum(); log('SANCTUM:' + s.honourCur + '/' + s.honourMax + ':' + s.sacredWater + ':' + s.silverKeys);", "t86_sanctum.js", dryRun: true),
+                "Part 7f: player.sanctum() script launch failed");
+            Assert(eng7.WaitForExit(5000), "Part 7f: player.sanctum() script timed out");
+            var st7 = eng7.GetStatus();
+            Assert(string.IsNullOrEmpty(st7.LastError) && st7.Logs.Any(l => l.Message.Contains("SANCTUM:44/727:320:1", StringComparison.Ordinal)),
+                $"Part 7f: Expected SANCTUM:44/727:320:1, err={st7.LastError}");
+        }
+        finally
+        {
+            Directory.Delete(dir7, true);
+        }
     }
 }

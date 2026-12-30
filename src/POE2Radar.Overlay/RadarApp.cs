@@ -50,6 +50,7 @@ public sealed class RadarApp : IDisposable
     private readonly FlightRecorderPlugin _flightRecorderPlugin;
     private readonly LiveBossSystemIdProbe _bossSysIdProbe;
     private readonly AgentDebugRepairService _postmortemRepair;
+    private readonly SessionTelemetryTracker _telemetry;
     private readonly WorldModel _safetyWorld = new();
     private DateTime _safetyTickAt = DateTime.MinValue;
     private readonly StrategyRunner _strategy;
@@ -81,6 +82,7 @@ public sealed class RadarApp : IDisposable
     private Poe2Live.NpcDialogInfo _npcDialog = Poe2Live.NpcDialogInfo.Closed;
     private Poe2Live.ResurrectDialogInfo _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
     private Poe2Live.ModalOverlayInfo _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
+    private SanctumHudSnapshot _sanctumHud = SanctumHudSnapshot.Empty;
     private nint _hoveredEntityAddress;
     private Poe2Live.ProgressionUiInfo _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
     private Poe2Live.InventoryUiInfo _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
@@ -229,6 +231,14 @@ public sealed class RadarApp : IDisposable
             : Path.Combine(defaultBaseDir, "config");
         Directory.CreateDirectory(configDir);
         _live.UiKnowledge = UiOverlayKnowledgeBase.InitializeShared(Path.Combine(configDir, "ui_overlay_knowledge.json"));
+        DateTime? clientStartUtc = null;
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(process.ProcessId);
+            clientStartUtc = proc.StartTime.ToUniversalTime();
+        }
+        catch { }
+        _telemetry = new SessionTelemetryTracker(Path.Combine(configDir, "session_telemetry.json"), clientStartUtc);
         _radarSettings = RadarSettings.Load(Path.Combine(configDir, "radar_settings.json"));
         _watched = new WatchedEntities(Path.Combine(configDir, "watched_entities.json"));
         _pathing = new PathingTargets(Path.Combine(configDir, "pathing_targets.json"));
@@ -329,7 +339,8 @@ public sealed class RadarApp : IDisposable
             postmortemRepair: _postmortemRepair,
             flightRecorder: _flightRecorder,
             getScriptSnapshot: () => _scriptSnapshot,
-            executeUiOp: ExecuteHttpUiOp);
+            executeUiOp: ExecuteHttpUiOp,
+            resetTelemetry: includeTotals => _telemetry.ResetSession(includeTotals));
         try { _api.Start(); Console.WriteLine("API on http://localhost:7777 (/state, /entities)"); }
         catch (Exception ex) { Console.Error.WriteLine($"API server disabled: {ex.Message}"); }
 
@@ -482,6 +493,10 @@ public sealed class RadarApp : IDisposable
                 _npcDialog = _live.ReadNpcDialog(inGameState);
                 _resurrectDialog = _live.ReadResurrectDialog(inGameState, _lastVitals?.IsDead == true);
                 _modalOverlay = _lastVitals?.IsDead == true ? Poe2Live.ModalOverlayInfo.Closed : _live.ReadModalOverlay(inGameState, _areaCode);
+                _sanctumHud = (_areaCode.StartsWith("Sanctum", StringComparison.OrdinalIgnoreCase)
+                    || _areaCode.Equals("G2_13", StringComparison.OrdinalIgnoreCase))
+                    ? _live.ReadSanctumHud(inGameState)
+                    : SanctumHudSnapshot.Empty;
                 _progressionUi = _live.ReadProgressionUi(inGameState);
                 SyncLiveSkillBarToCombatHub(_progressionUi.SkillBar, _progressionUi.SkillsPanel, Math.Max(1, _charLevel));
                 _inventoryUi = _live.ReadInventoryUi(inGameState);
@@ -501,6 +516,7 @@ public sealed class RadarApp : IDisposable
             _npcDialog = Poe2Live.NpcDialogInfo.Closed;
             _resurrectDialog = Poe2Live.ResurrectDialogInfo.Closed;
             _modalOverlay = Poe2Live.ModalOverlayInfo.Closed;
+            _sanctumHud = SanctumHudSnapshot.Empty;
             _hoveredEntityAddress = 0;
             _progressionUi = Poe2Live.ProgressionUiInfo.Empty;
             _inventoryUi = Poe2Live.InventoryUiInfo.Empty;
@@ -509,9 +525,22 @@ public sealed class RadarApp : IDisposable
             _worldMap = WorldMapSnapshot.Empty;
             _floorGraph.Reset();
             _liveMinions = null;
+            _lastVitals = null;
             _groundLabels = Array.Empty<Poe2Live.GroundLabelInfo>();
             _quests = Array.Empty<Poe2Live.QuestEntry>();
         }
+
+        var telemetrySnap = _telemetry.Observe(new TelemetrySample(
+            UtcNow: DateTime.UtcNow,
+            InGame: inGame,
+            CharacterName: !string.IsNullOrEmpty(_characterMemory.Name) ? _characterMemory.Name : _charName,
+            Level: _characterMemory.HasData && _characterMemory.Level > 0 ? _characterMemory.Level : _charLevel,
+            Experience: _characterMemory.Experience,
+            HasCharacterData: _characterMemory.HasData,
+            HasVitals: inGame && _lastVitals.HasValue,
+            IsDead: inGame && _lastVitals?.IsDead == true,
+            AreaCode: _areaCode,
+            AreaHash: _areaHash));
 
         var isFocused = _gameHwnd != 0 && GetForegroundWindow() == _gameHwnd;
         SendInputNative.TryGetClientScreenRect(_gameHwnd, out var wx, out var wy, out var ww, out var wh);
@@ -553,7 +582,9 @@ public sealed class RadarApp : IDisposable
             PersistentInventory: _persistentInventory,
             CharacterMemory: _characterMemory,
             WorldMap: _worldMap,
-            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty);
+            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty,
+            Telemetry: telemetrySnap,
+            SanctumHud: _sanctumHud);
 
         if (!_strategy.IsRunning)
         {
@@ -579,7 +610,9 @@ public sealed class RadarApp : IDisposable
             _hpPct, _manaPct, _autoRules.Enabled, _flaskNote, _areaCode, _charName, _charLevel,
             EsPct: _esPct, ExploredCount: expRef.ExploredCount, NpcDialog: _npcDialog, Quests: _quests,
             PersistentInventory: _persistentInventory, CharacterMemory: _characterMemory, WorldMap: _worldMap,
-            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty);
+            FloorGraph: inGame ? _floorGraph.Snapshot : ZoneFloorGraphSnapshot.Empty,
+            Telemetry: telemetrySnap,
+            SanctumHud: _sanctumHud);
 
         var scriptRunning = _scripts.IsRunning;
         var activePathPoints = scriptRunning && _scriptPathPoints is { Count: >= 2 } ? _scriptPathPoints : _pathPoints;
@@ -630,7 +663,8 @@ public sealed class RadarApp : IDisposable
             GameMinimap: _live.GameMinimap,
             PathTargetName: activePathBanner,
             PlayerWorldZ: _lastPlayerWorld.Z,
-            PathLookahead: activeLookahead);
+            PathLookahead: activeLookahead,
+            Telemetry: telemetrySnap);
         _renderer.Render(ctx);
     }
 
@@ -1385,6 +1419,7 @@ public sealed class RadarApp : IDisposable
 
     public void Dispose()
     {
+        _telemetry.SaveNow();
         _bossSysIdProbe.Dispose();
         _api.Dispose();
         if (_ownsAutoLogin) _autoLogin.Dispose();

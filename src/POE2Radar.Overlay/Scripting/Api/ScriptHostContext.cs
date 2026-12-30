@@ -184,10 +184,10 @@ internal sealed class ScriptHostContext
             if (canAutoRefocus)
             {
                 _lastRefocusAttemptUtc = now;
-                if (TryFocusGameWindow(skipIfMinimized: true))
+                if (TryFocusGameWindow(skipIfMinimized: false))
                 {
-                    Log($"[FOCUS] 检测到窗口失焦，已自动恢复焦点至游戏窗口 ({actionDesc})");
-                    Sleep(85);
+                    Log($"[FOCUS] 检测到窗口失焦/最小化，已自动恢复焦点至游戏窗口 ({actionDesc})");
+                    Sleep(140);
                     s = Snap();
                     if (s.IsFocused)
                         LastPauseEndedUtc = Clock.UtcNow;
@@ -254,9 +254,18 @@ internal sealed class ScriptHostContext
         if (!s.InGame || (s.Vitals?.IsDead ?? false)) return false;
         if (s.ModalOverlay is not { IsOpen: true } modal) return false;
 
-        // Never Esc PoE2's QuestReward panel (UiRoot[67] "請選擇一個獎勵") while an NPC dialog / interaction
-        // is actively claiming it — let MissionApi.TryClaimOpenQuestRewards click the reward card cleanly.
-        if (string.Equals(modal.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase)
+        // Never Esc PoE2's Trial of the Sekhemas Failure banner (UiRoot[92] "絲克瑪試煉失敗")!
+        // Pressing Esc opens PauseMenu on top of UiRoot[92] instead of dismissing it; callers must
+        // detect ui.modalKind() === "SanctumTrialFailed" and call mission.respawnAtCheckpoint().
+        if (string.Equals(modal.Kind, "SanctumTrialFailed", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // Never Esc PoE2's QuestReward panel (UiRoot[67] "請選擇一個獎勵") or SanctumRelicAltar
+        // (UiRoot[54] "聖物祭壇") while an NPC dialog / interaction / mouse click is actively operating it.
+        if ((string.Equals(modal.Kind, "QuestReward", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modal.Kind, "SanctumRelicAltar", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modal.Kind, "SanctumEnterPanel", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(modal.Kind, "AscendancySelectPanel", StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrEmpty(caller)
             && (caller.Contains("dialog", StringComparison.OrdinalIgnoreCase)
                 || caller.Contains("interact", StringComparison.OrdinalIgnoreCase)
@@ -732,6 +741,57 @@ internal sealed class ScriptHostContext
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool IsIconic(nint hWnd);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo plii);
+
+    private static bool TryDismissIdleSearchOverlay()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == 0) return false;
+        _ = GetWindowThreadProcessId(fg, out var pid);
+        if (pid == 0) return false;
+
+        string procName;
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            procName = p.ProcessName;
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (!string.Equals(procName, "SearchApp", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(procName, "SearchHost", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var lii = new LastInputInfo { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<LastInputInfo>() };
+        if (GetLastInputInfo(ref lii))
+        {
+            var idleMs = unchecked((uint)Environment.TickCount - lii.dwTime);
+            if (idleMs < 3000)
+                return false;
+        }
+
+        SendInputNative.Tap(EscapeVk, 35, CancellationToken.None);
+        Thread.Sleep(70);
+        return true;
+    }
+
     private static bool TryFocusGameWindow(bool skipIfMinimized = false)
     {
         foreach (var name in Poe2ProcessNames)
@@ -751,6 +811,8 @@ internal sealed class ScriptHostContext
                         if (hwnd == 0) continue;
                         if (skipIfMinimized && IsIconic(hwnd)) continue;
                         if (SendInputNative.FocusWindow(hwnd))
+                            return true;
+                        if (TryDismissIdleSearchOverlay() && SendInputNative.FocusWindow(hwnd))
                             return true;
                     }
                     catch

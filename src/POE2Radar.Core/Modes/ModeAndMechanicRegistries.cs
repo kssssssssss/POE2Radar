@@ -356,7 +356,39 @@ public static class ModeRegistry
                     DescriptionEn: "Whether defeating the final trial boss is required for ascendancy completion.",
                     DescriptionZh: "是否必须击败试炼最终首领才判定升华完成。",
                     Kind: SettingValueKind.Bool,
-                    DefaultValue: ModeJson.Bool(true))
+                    DefaultValue: ModeJson.Bool(true)),
+                new SettingSchema(
+                    Key: "autoPlaceRelics",
+                    LabelEn: "Auto-Place Relics",
+                    LabelZh: "自动摆放圣物",
+                    DescriptionEn: "Automatically insert available Sanctum Relics into the Relic Altar before starting.",
+                    DescriptionZh: "开启丝克玛试炼前自动将背包中的圣物放入圣物祭坛格子。",
+                    Kind: SettingValueKind.Bool,
+                    DefaultValue: ModeJson.Bool(true)),
+                new SettingSchema(
+                    Key: "preferHonourRestoreFountains",
+                    LabelEn: "Prefer Honour Fountains",
+                    LabelZh: "优先选择荣誉恢复喷泉",
+                    DescriptionEn: "Prioritize Sacred Water and Honour restoration fountains in exit chambers.",
+                    DescriptionZh: "在试炼出口室优先领取圣水与荣誉恢复喷泉，避开诅咒祭坛。",
+                    Kind: SettingValueKind.Bool,
+                    DefaultValue: ModeJson.Bool(true)),
+                new SettingSchema(
+                    Key: "retryOnHonourFailure",
+                    LabelEn: "Retry on Honour Failure",
+                    LabelZh: "荣誉归零自动重开",
+                    DescriptionEn: "When Honour reaches 0 (UiRoot[92]), respawn at G2_13 lobby, reclaim Balbala's Barya, and retry.",
+                    DescriptionZh: "荣誉归零弹出失败界面（UiRoot[92]）时自动回大厅向芭芭拉补领巨灵之币重开。",
+                    Kind: SettingValueKind.Bool,
+                    DefaultValue: ModeJson.Bool(true)),
+                new SettingSchema(
+                    Key: "targetAscendancy",
+                    LabelEn: "Target Ascendancy",
+                    LabelZh: "目标升华职业",
+                    DescriptionEn: "Ascendancy class selected at the Altar of Ascendancy after defeating Rattlecage.",
+                    DescriptionZh: "击败一阶段首领拉特尔凯奇后在升华祭坛选择的目标升华职业。",
+                    Kind: SettingValueKind.String,
+                    DefaultValue: ModeJson.String("Infernalist"))
             ]),
         new ModeDefinition(
             Id: "boss",

@@ -53,6 +53,7 @@ public sealed class ApiServer : IDisposable
     private readonly Func<bool, object>? _setProgressionPluginEnabled;
     private readonly Func<ScriptGameSnapshot>? _getScriptSnapshot;
     private readonly Func<string, Dictionary<string, JsonElement>, UiOpResult>? _executeUiOp;
+    private readonly Func<bool, SessionTelemetrySnapshot>? _resetTelemetry;
     private readonly AgentDebugRepairService? _postmortemRepair;
     private readonly FlightRecorderService? _flightRecorder;
     private readonly int _port;
@@ -107,7 +108,8 @@ public sealed class ApiServer : IDisposable
         AgentDebugRepairService? postmortemRepair = null,
         FlightRecorderService? flightRecorder = null,
         Func<ScriptGameSnapshot>? getScriptSnapshot = null,
-        Func<string, Dictionary<string, JsonElement>, UiOpResult>? executeUiOp = null)
+        Func<string, Dictionary<string, JsonElement>, UiOpResult>? executeUiOp = null,
+        Func<bool, SessionTelemetrySnapshot>? resetTelemetry = null)
     {
         _state = state;
         _watched = watched;
@@ -123,6 +125,7 @@ public sealed class ApiServer : IDisposable
         _setProgressionPluginEnabled = setProgressionPluginEnabled;
         _getScriptSnapshot = getScriptSnapshot;
         _executeUiOp = executeUiOp;
+        _resetTelemetry = resetTelemetry;
         _postmortemRepair = postmortemRepair;
         _flightRecorder = flightRecorder
             ?? (postmortemRepair is not null
@@ -390,6 +393,8 @@ public sealed class ApiServer : IDisposable
                             hasData = true,
                             name = cm.Name,
                             level = cm.Level,
+                            experience = cm.Experience,
+                            xpProgressPct = Math.Round(ExperienceTable.ComputeProgress(cm.Level, cm.Experience).ProgressPct, 2),
                             strength = cm.Strength,
                             dexterity = cm.Dexterity,
                             intelligence = cm.Intelligence,
@@ -407,7 +412,63 @@ public sealed class ApiServer : IDisposable
                             waypointBits = cm.UnlockedWaypointBitsCount,
                         }
                         : null,
+                    telemetry = FormatTelemetryJson(s.Telemetry ?? SessionTelemetrySnapshot.Empty, includeOk: false),
+                    sanctum = FormatSanctumHudJson(s.SanctumHud ?? SanctumHudSnapshot.Empty),
                 });
+                break;
+            }
+
+            case "/api/telemetry":
+            {
+                if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "GET required" }, 405);
+                    break;
+                }
+                WriteBuildJson(ctx, FormatTelemetryJson(s.Telemetry ?? SessionTelemetrySnapshot.Empty, includeOk: true));
+                break;
+            }
+
+            case "/api/telemetry/reset":
+            {
+                if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(ctx, new { ok = false, error = "POST required" }, 405);
+                    break;
+                }
+                if (_resetTelemetry is null)
+                {
+                    WriteJson(ctx, new { ok = false, error = "telemetry reset unavailable" }, 503);
+                    break;
+                }
+                bool includeTotals = false;
+                var rawBody = ReadBody(ctx);
+                if (!string.IsNullOrWhiteSpace(rawBody))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(rawBody);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var prop in doc.RootElement.EnumerateObject())
+                            {
+                                if (string.Equals(prop.Name, "includeTotals", StringComparison.OrdinalIgnoreCase)
+                                    && prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                {
+                                    includeTotals = prop.Value.GetBoolean();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        WriteJson(ctx, new { ok = false, error = "invalid json" }, 400);
+                        break;
+                    }
+                }
+                var resetSnap = _resetTelemetry(includeTotals);
+                WriteBuildJson(ctx, FormatTelemetryJson(resetSnap, includeOk: true));
                 break;
             }
 
@@ -502,6 +563,8 @@ public sealed class ApiServer : IDisposable
                     areaHash = s.AreaHash,
                     player = new { x = s.Player.X, y = s.Player.Y, hpPct = s.HpPct, manaPct = s.ManaPct, esPct = s.EsPct },
                     character = FormatCharacterMemoryJson(cm, includeOk: false),
+                    telemetry = FormatTelemetryJson(s.Telemetry ?? SessionTelemetrySnapshot.Empty, includeOk: false),
+                    sanctum = FormatSanctumHudJson(s.SanctumHud ?? SanctumHudSnapshot.Empty),
                     inventory = FormatPersistentInventoryJson(pinv, includeOk: false),
                     worldMap = FormatWorldMapJson(wm, includeOk: false),
                     quests = s.Quests ?? Array.Empty<Poe2Live.QuestEntry>(),
@@ -4304,61 +4367,126 @@ public sealed class ApiServer : IDisposable
         }).ToArray(),
     };
 
-    private static object FormatCharacterMemoryJson(CharacterMemorySnapshot cm, bool includeOk) => new
+    private static object FormatSanctumHudJson(SanctumHudSnapshot sh) => new
+    {
+        hasData = sh.HasData,
+        honourCur = sh.HonourCur,
+        honourMax = sh.HonourMax,
+        honourPct = sh.HonourPct,
+        sacredWater = sh.SacredWater,
+        bronzeKeys = sh.BronzeKeys,
+        silverKeys = sh.SilverKeys,
+        goldKeys = sh.GoldKeys,
+        afflictions = sh.Afflictions,
+    };
+
+    private static object FormatTelemetryJson(SessionTelemetrySnapshot t, bool includeOk) => new
     {
         ok = includeOk ? (bool?)true : null,
-        hasData = cm.HasData,
-        name = cm.Name,
-        level = cm.Level,
-        strength = cm.Strength,
-        dexterity = cm.Dexterity,
-        intelligence = cm.Intelligence,
-        maxLife = cm.MaxLife,
-        maxMana = cm.MaxMana,
-        maxEnergyShield = cm.MaxEnergyShield,
-        maxSpirit = cm.MaxSpirit,
-        fireResistance = cm.FireResistance,
-        coldResistance = cm.ColdResistance,
-        lightningResistance = cm.LightningResistance,
-        chaosResistance = cm.ChaosResistance,
-        armourRating = cm.ArmourRating,
-        estimatedPhysReductionPct = cm.EstimatedPhysReductionPct,
-        evasionPct = cm.EvasionPct,
-        blockChancePct = cm.BlockChancePct,
-        isLifeFlaskActive = cm.IsLifeFlaskActive,
-        isManaFlaskActive = cm.IsManaFlaskActive,
-        hasDangerousAilment = cm.HasDangerousAilment,
-        questFlagBitsetBytes = cm.QuestFlagBitset.Length,
-        questFlagBits = cm.CompletedQuestFlagBitsCount,
-        waypointBitsetBytes = cm.WaypointBitset.Length,
-        waypointBits = cm.UnlockedWaypointBitsCount,
-        rawStatCount = cm.RawStats.Count,
-        deployedObjectCount = cm.DeployedObjectCount,
-        activeActionSkills = cm.ActiveActionSkills ?? Array.Empty<string>(),
-        actorSkills = (cm.ActorSkills ?? Array.Empty<MemoryActorSkillSnapshot>()).Select(s => new
+        hasData = t.HasData,
+        characterName = t.CharacterName,
+        level = t.Level,
+        currentXp = t.CurrentXp,
+        levelStartXp = t.LevelStartXp,
+        nextLevelXp = t.NextLevelXp,
+        xpIntoLevel = t.XpIntoLevel,
+        xpRequiredForLevel = t.XpRequiredForLevel,
+        xpToNextLevel = t.XpToNextLevel,
+        levelProgressPct = Math.Round(t.LevelProgressPct, 2),
+        sessionStartXp = t.SessionStartXp,
+        sessionXpGained = t.SessionXpGained,
+        sessionXpLost = t.SessionXpLost,
+        netSessionXp = t.NetSessionXp,
+        totalXpGained = t.TotalXpGained,
+        xpPerHour = Math.Round(t.XpPerHour, 1),
+        recentXpPerHour = Math.Round(t.RecentXpPerHour, 1),
+        etaNextLevelMinutes = t.EtaNextLevelMinutes.HasValue ? Math.Round(t.EtaNextLevelMinutes.Value, 1) : (double?)null,
+        sessionDeaths = t.SessionDeaths,
+        totalDeaths = t.TotalDeaths,
+        lastDeathUtc = t.LastDeathUtc,
+        lastDeathArea = t.LastDeathArea,
+        recentDeaths = t.RecentDeaths.Select(d => new
         {
-            skillId = s.SkillId,
-            grantedEffectId = s.GrantedEffectId,
-            actionType = s.ActionType,
-            level = s.Level,
-            castTimeMs = s.CastTimeMs,
+            utc = d.Utc,
+            areaCode = d.AreaCode,
+            level = d.Level,
+            xpAtDeath = d.XpAtDeath,
         }).ToArray(),
-        deployedObjects = (cm.DeployedObjects ?? Array.Empty<MemoryDeployedObjectSnapshot>()).Select(d => new
-        {
-            skillId = d.SkillId,
-            skillName = d.SkillName,
-            objectId = d.ObjectId,
-            instanceIndex = d.InstanceIndex,
-        }).ToArray(),
-        activeBuffs = cm.ActiveBuffs.Select(b => new
-        {
-            name = b.Name,
-            maxTime = b.MaxTime,
-            timeLeft = b.TimeLeft,
-            charges = b.Charges,
-            isPermanent = b.IsPermanent,
-        }).ToArray(),
+        sessionStartedUtc = t.SessionStartedUtc,
+        sessionWallSeconds = Math.Round(t.SessionWallSeconds, 1),
+        sessionOnlineSeconds = Math.Round(t.SessionOnlineSeconds, 1),
+        totalOnlineSeconds = Math.Round(t.TotalOnlineSeconds, 1),
+        currentAreaSeconds = Math.Round(t.CurrentAreaSeconds, 1),
+        clientUptimeSeconds = Math.Round(t.ClientUptimeSeconds, 1),
+        lifePhase = t.LifePhase.ToString(),
     };
+
+    private static object FormatCharacterMemoryJson(CharacterMemorySnapshot cm, bool includeOk)
+    {
+        var xpProg = cm.HasData && cm.Level > 0
+            ? ExperienceTable.ComputeProgress(cm.Level, cm.Experience)
+            : default;
+        return new
+        {
+            ok = includeOk ? (bool?)true : null,
+            hasData = cm.HasData,
+            name = cm.Name,
+            level = cm.Level,
+            experience = cm.Experience,
+            levelStartXp = xpProg.LevelStartXp,
+            nextLevelXp = xpProg.NextLevelXp,
+            xpToNextLevel = xpProg.XpToNextLevel,
+            xpProgressPct = Math.Round(xpProg.ProgressPct, 2),
+            strength = cm.Strength,
+            dexterity = cm.Dexterity,
+            intelligence = cm.Intelligence,
+            maxLife = cm.MaxLife,
+            maxMana = cm.MaxMana,
+            maxEnergyShield = cm.MaxEnergyShield,
+            maxSpirit = cm.MaxSpirit,
+            fireResistance = cm.FireResistance,
+            coldResistance = cm.ColdResistance,
+            lightningResistance = cm.LightningResistance,
+            chaosResistance = cm.ChaosResistance,
+            armourRating = cm.ArmourRating,
+            estimatedPhysReductionPct = cm.EstimatedPhysReductionPct,
+            evasionPct = cm.EvasionPct,
+            blockChancePct = cm.BlockChancePct,
+            isLifeFlaskActive = cm.IsLifeFlaskActive,
+            isManaFlaskActive = cm.IsManaFlaskActive,
+            hasDangerousAilment = cm.HasDangerousAilment,
+            questFlagBitsetBytes = cm.QuestFlagBitset.Length,
+            questFlagBits = cm.CompletedQuestFlagBitsCount,
+            waypointBitsetBytes = cm.WaypointBitset.Length,
+            waypointBits = cm.UnlockedWaypointBitsCount,
+            rawStatCount = cm.RawStats.Count,
+            deployedObjectCount = cm.DeployedObjectCount,
+            activeActionSkills = cm.ActiveActionSkills ?? Array.Empty<string>(),
+            actorSkills = (cm.ActorSkills ?? Array.Empty<MemoryActorSkillSnapshot>()).Select(s => new
+            {
+                skillId = s.SkillId,
+                grantedEffectId = s.GrantedEffectId,
+                actionType = s.ActionType,
+                level = s.Level,
+                castTimeMs = s.CastTimeMs,
+            }).ToArray(),
+            deployedObjects = (cm.DeployedObjects ?? Array.Empty<MemoryDeployedObjectSnapshot>()).Select(d => new
+            {
+                skillId = d.SkillId,
+                skillName = d.SkillName,
+                objectId = d.ObjectId,
+                instanceIndex = d.InstanceIndex,
+            }).ToArray(),
+            activeBuffs = cm.ActiveBuffs.Select(b => new
+            {
+                name = b.Name,
+                maxTime = b.MaxTime,
+                timeLeft = b.TimeLeft,
+                charges = b.Charges,
+                isPermanent = b.IsPermanent,
+            }).ToArray(),
+        };
+    }
 
     private static object BuildCombatAutomationPayload(CombatStrategyProfile profile, int configVersion)
     {
@@ -5206,7 +5334,9 @@ public sealed record RadarState(
     PersistentInventorySnapshot? PersistentInventory = null,
     CharacterMemorySnapshot? CharacterMemory = null,
     WorldMapSnapshot? WorldMap = null,
-    ZoneFloorGraphSnapshot? FloorGraph = null)
+    ZoneFloorGraphSnapshot? FloorGraph = null,
+    SessionTelemetrySnapshot? Telemetry = null,
+    SanctumHudSnapshot? SanctumHud = null)
 {
     public static readonly RadarState Empty =
         new(false, 0, 0, false, 0, System.Numerics.Vector2.Zero,

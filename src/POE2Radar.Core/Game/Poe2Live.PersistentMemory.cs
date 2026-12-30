@@ -724,16 +724,18 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
 
         string name = _cachedCharName;
         int level = 0;
+        long experience = 0;
         byte[] questFlags = Array.Empty<byte>();
         byte[] waypoints = Array.Empty<byte>();
         if (IsValidMemoryPtr(_cachedCharPlayerComp))
         {
-            Span<byte> pHdr = stackalloc byte[0x70];
-            if (_reader.TryReadBytes(_cachedCharPlayerComp + Poe2.PlayerComponent.Level, pHdr) == pHdr.Length)
+            Span<byte> pHdr = stackalloc byte[0x9C];
+            if (_reader.TryReadBytes(_cachedCharPlayerComp + Poe2.PlayerComponent.Experience, pHdr) == pHdr.Length)
             {
-                level = pHdr[0];
-                int qOff = Poe2.PlayerComponent.QuestFlagsVec - Poe2.PlayerComponent.Level;
-                int wOff = Poe2.PlayerComponent.UnlockedWaypointsVec - Poe2.PlayerComponent.Level;
+                experience = BitConverter.ToUInt32(pHdr.Slice(0, 4));
+                level = pHdr[Poe2.PlayerComponent.Level - Poe2.PlayerComponent.Experience];
+                int qOff = Poe2.PlayerComponent.QuestFlagsVec - Poe2.PlayerComponent.Experience;
+                int wOff = Poe2.PlayerComponent.UnlockedWaypointsVec - Poe2.PlayerComponent.Experience;
                 questFlags = ReadByteVectorFromSpan(
                     (nint)BitConverter.ToInt64(pHdr.Slice(qOff, 8)),
                     (nint)BitConverter.ToInt64(pHdr.Slice(qOff + 8, 8)),
@@ -835,7 +837,8 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
             DeployedObjectCount: deployedCount,
             ActiveActionSkills: activeSkills,
             ActorSkills: actorSkills,
-            DeployedObjects: deployedObjects);
+            DeployedObjects: deployedObjects,
+            Experience: experience);
     }
 
     private (IReadOnlyList<MemoryActorSkillSnapshot> Skills, IReadOnlyList<string> ActionNames, Dictionary<ushort, string> NameById) ReadActorSkills(nint first, nint last)
@@ -1308,12 +1311,12 @@ public sealed partial class Poe2Live : IGameMemoryInventoryReader
                 }
 
                 // Act 2 Ardura Caravan (G2_town) Desert Map exposes movable golden-wheel dock pins as
-                // AreaCode="G2_town", PinKind=0, Visible=true, with 1 visible child badge (c0 ~80x80).
+                // AreaCode="G2_town", PinKind=0, Visible=true, with >=1 child badge (unvisited docks such as
+                // G2_13 Trial of the Sekhemas show a dimmed wheel whose c0 glow child is not yet visible).
                 if (actIdx == 1
                     && pinVis
                     && string.Equals(code, "G2_town", StringComparison.OrdinalIgnoreCase)
-                    && GetUiChildCount(pin) >= 1
-                    && IsVisible(GetUiChild(pin, 0)))
+                    && GetUiChildCount(pin) >= 1)
                 {
                     desertDockPins.Add(new WorldMapDesertDockPin(baseX + px, baseY + py, pw, ph));
                 }

@@ -386,7 +386,9 @@ public sealed class ScriptEngine : IDisposable
             {
                 opts.CancellationToken(cts.Token);
                 opts.LimitRecursion(32);
-                opts.LimitMemory(128_000_000);
+                // Jint checks LimitMemory against process-wide CLR heap (GC.GetTotalMemory), which exceeds 128 MB
+                // during long Overlay sessions; raise headroom to 1 GB so eval never false-trips on normal runtime heap.
+                opts.LimitMemory(1_024_000_000);
             });
             BindHostApi(engine, api);
 

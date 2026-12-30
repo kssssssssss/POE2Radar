@@ -548,6 +548,7 @@ internal static class SendInputNative
         inputs[0].type = INPUT_MOUSE;
         inputs[0].U.mi = new MOUSEINPUT { dwFlags = flag };
         SendInput(1, inputs, Marshal.SizeOf<INPUT>());
+        UserYield.RecordBotButtonRelease(button, DateTime.UtcNow);
 
         lock (StateLock) HeldButtons.Remove(button);
     }
@@ -834,10 +835,24 @@ public sealed class UserInputYieldTracker
     private int _lastUserX;
     private int _lastUserY;
     private DateTime _yieldUntilUtc = DateTime.MinValue;
+    private DateTime _lastBotLeftReleaseUtc = DateTime.MinValue;
+    private DateTime _lastBotRightReleaseUtc = DateTime.MinValue;
 
     public bool Enabled { get; set; } = true;
     public int YieldDurationMs { get; set; } = 1500;
     public int MoveThresholdPx { get; set; } = 28;
+    public int PostBotReleaseGraceMs { get; set; } = 75;
+
+    public void RecordBotButtonRelease(MouseButton button, DateTime nowUtc)
+    {
+        lock (_lock)
+        {
+            if (button == MouseButton.Left)
+                _lastBotLeftReleaseUtc = nowUtc;
+            else if (button == MouseButton.Right)
+                _lastBotRightReleaseUtc = nowUtc;
+        }
+    }
 
     public void RecordBotCursorMove(int screenX, int screenY, DateTime nowUtc)
     {
@@ -860,6 +875,8 @@ public sealed class UserInputYieldTracker
             _hasBotPos = false;
             _hasLastUserPos = false;
             _yieldUntilUtc = DateTime.MinValue;
+            _lastBotLeftReleaseUtc = DateTime.MinValue;
+            _lastBotRightReleaseUtc = DateTime.MinValue;
         }
     }
 
@@ -908,7 +925,15 @@ public sealed class UserInputYieldTracker
             _lastUserX = cursorX;
             _lastUserY = cursorY;
 
-            if (userMoved || userPressedLeft || userPressedRight || altHeld)
+            // Ignore brief Windows GetAsyncKeyState lag right after SendInput(MOUSEEVENTF_*UP)
+            // so bot-released clicks never self-trigger false [YIELD] pauses.
+            var graceMs = Math.Clamp(PostBotReleaseGraceMs, 0, 500);
+            var effectiveLeft = userPressedLeft
+                && (_lastBotLeftReleaseUtc == DateTime.MinValue || (nowUtc - _lastBotLeftReleaseUtc).TotalMilliseconds >= graceMs);
+            var effectiveRight = userPressedRight
+                && (_lastBotRightReleaseUtc == DateTime.MinValue || (nowUtc - _lastBotRightReleaseUtc).TotalMilliseconds >= graceMs);
+
+            if (userMoved || effectiveLeft || effectiveRight || altHeld)
             {
                 var holdMs = Math.Clamp(YieldDurationMs, 200, 15000);
                 _yieldUntilUtc = nowUtc.AddMilliseconds(holdMs);

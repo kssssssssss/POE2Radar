@@ -153,6 +153,16 @@ public sealed partial class Poe2Live
         public float PeakElapsedMs;
         public DateTime CastEndedUtc;
         public float RecoveryWindowMs;
+        public bool WasPosWindup;
+        public float LastPosDurationSec;
+        public float LastPosElapsedSec;
+        public float LastPosGridX;
+        public float LastPosGridY;
+        public DateTime LastPosSampleUtc;
+        public DateTime PosWindupStartUtc;
+        public float PosWindupStartElSec;
+        public float LastConsumedWindupDurSec;
+        public float LastConsumedWindupElSec;
     }
 
     /// <summary>
@@ -774,6 +784,13 @@ public sealed partial class Poe2Live
         return c != 0 && _reader.TryReadStruct<byte>(c + Poe2.PlayerComponent.Level, out var b) ? b : 0;
     }
 
+    /// <summary>Local character cumulative experience (uint32 @ Player+0x1E0).</summary>
+    public uint PlayerExperience(nint localPlayer)
+    {
+        var c = PlayerComp(localPlayer);
+        return c != 0 && _reader.TryReadStruct<uint>(c + Poe2.PlayerComponent.Experience, out var xp) ? xp : 0u;
+    }
+
     /// <summary>Player grid position (from the Render component's world position ÷ grid ratio).</summary>
     public System.Numerics.Vector2? PlayerGrid(nint localPlayer) => EntityGrid(localPlayer);
 
@@ -1012,7 +1029,7 @@ public sealed partial class Poe2Live
                 {
                     var actorAddr = GetActorAddr(entity);
                     if (actorAddr != 0)
-                        action = ReadActorAction(actorAddr, g, isBoss || rarity == Rarity.Unique, scanNowUtc);
+                        action = ReadActorAction(actorAddr, g, isBoss || rarity == Rarity.Unique, scanNowUtc, posAddr);
 
                     if (cat == EntityCategory.Monster && (reaction & 0x7F) != 1)
                     {
@@ -1357,7 +1374,8 @@ public sealed partial class Poe2Live
         nint actorAddr,
         System.Numerics.Vector2 entityGrid,
         bool isBossOrUnique,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        nint posAddr = 0)
     {
         if (actorAddr == 0) return null;
 
@@ -1388,6 +1406,127 @@ public sealed partial class Poe2Live
             _learnedSkillDurationMs[prevSkillId] = _learnedSkillDurationMs.TryGetValue(prevSkillId, out var existing)
                 ? existing * 0.65f + prevPeakMs * 0.35f
                 : prevPeakMs;
+        }
+
+        // Live-verified 2026-12-29 on G2_4_3 ForsakenSon@27 (20Hz azarian_deep_probe):
+        // Heavy Boss slams/sweeps (e.g. 1.70s GAForsakenSonDoubleSlam / 1.90s GAForsakenSonLacerateFire)
+        // execute with Actor.ActionFlags=0x400002 (casting bit 0x0080 == 0!), while Positioned+0x280 holds
+        // the exact constant action duration (1.70s / 1.90s) and Positioned+0x28C ticks smoothly at 30Hz
+        // from 0.03s -> duration while the Boss stands stationary! In contrast, walking shrinks pDur every
+        // frame (1.56->1.36->...->0.41) with pEl stuck near 0.00. Decode stationary heavy windups directly
+        // so combat evasion gets 650-1650ms of accurate countdown AND a true post-slam Recovery punish window!
+        if (isBossOrUnique && posAddr != 0 && (state is null || state.Phase == ActorActionPhase.Recovery))
+        {
+            if (_reader.TryReadStruct<float>(posAddr + Poe2.Positioned.ActionDurationSec, out var posDur)
+                && _reader.TryReadStruct<float>(posAddr + Poe2.Positioned.ActionElapsedSec, out var posEl)
+                && float.IsFinite(posDur) && float.IsFinite(posEl))
+            {
+                var movedSinceLast = track.LastPosSampleUtc != DateTime.MinValue
+                    ? MathF.Sqrt((entityGrid.X - track.LastPosGridX) * (entityGrid.X - track.LastPosGridX)
+                               + (entityGrid.Y - track.LastPosGridY) * (entityGrid.Y - track.LastPosGridY))
+                    : 0f;
+                var sameStableDur = MathF.Abs(posDur - track.LastPosDurationSec) <= 0.03f;
+                var elAdvancing = posEl > track.LastPosElapsedSec + 0.005f;
+                var isValidDurRange = posDur >= 0.85f && posDur <= 3.20f && posEl >= 0.01f && posEl < posDur - 0.02f;
+                var sameAsConsumed = MathF.Abs(posDur - track.LastConsumedWindupDurSec) <= 0.02f
+                    && MathF.Abs(posEl - track.LastConsumedWindupElSec) <= 0.01f;
+                var startingNewWindup = isValidDurRange
+                    && movedSinceLast <= 0.5f
+                    && ((!track.WasPosWindup && posEl <= 0.45f && (elAdvancing || !sameAsConsumed))
+                        || (track.WasPosWindup && !sameStableDur && posEl <= 0.45f)
+                        || (track.WasPosWindup && sameStableDur && posEl < track.LastPosElapsedSec - 0.08f));
+                if (startingNewWindup)
+                {
+                    track.PosWindupStartUtc = nowUtc;
+                    track.PosWindupStartElSec = posEl;
+                }
+                else if (track.WasPosWindup && track.PosWindupStartUtc == DateTime.MinValue)
+                {
+                    track.PosWindupStartUtc = nowUtc;
+                    track.PosWindupStartElSec = posEl;
+                }
+                else if (elAdvancing && track.WasPosWindup)
+                {
+                    // Re-anchor wall-clock fallback to fresh hardware ticks whenever posEl advances cleanly.
+                    track.PosWindupStartUtc = nowUtc;
+                    track.PosWindupStartElSec = posEl;
+                }
+
+                // Live-verified on G2_4_3 Azarian (inc_100711/101012/101656/101836): on several heavy slams/flame shots,
+                // Positioned+0x28C freezes at 0.033..0.231s while posDur stays locked for the entire 0.9-2.0s windup.
+                // Advance via wall-clock fallback so RemainingStartupMs crosses the dodge threshold on time AND
+                // expires cleanly past posDur+0.30s instead of freezing forever!
+                var wallSinceAnchorSec = track.PosWindupStartUtc != DateTime.MinValue
+                    ? MathF.Max(0f, (float)(nowUtc - track.PosWindupStartUtc).TotalSeconds)
+                    : 0f;
+                var effectiveElSec = elAdvancing
+                    ? posEl
+                    : MathF.Max(posEl, track.PosWindupStartElSec + wallSinceAnchorSec);
+                var withinWallDuration = effectiveElSec < posDur + 0.30f;
+
+                var isHeavyStationaryWindup = isValidDurRange
+                    && movedSinceLast <= 0.85f
+                    && withinWallDuration
+                    && (startingNewWindup || (sameStableDur && (elAdvancing || track.WasPosWindup)));
+
+                if (isHeavyStationaryWindup)
+                {
+                    track.WasPosWindup = true;
+                    track.CastEndedUtc = DateTime.MinValue;
+                    var totalMs = posDur * 1000f;
+                    var activeMs = Math.Clamp(totalMs * 0.18f, 220f, 340f);
+                    var startupMs = MathF.Max(320f, totalMs - activeMs);
+                    var elapsedMs = MathF.Min(effectiveElSec * 1000f, totalMs);
+                    var phase = elapsedMs < startupMs ? ActorActionPhase.Startup : ActorActionPhase.Active;
+                    state = new EntityActionState(
+                        SkillName: "boss_windup",
+                        SkillId: 0,
+                        Phase: phase,
+                        ElapsedMs: elapsedMs,
+                        StartupMs: startupMs,
+                        ActiveMs: activeMs,
+                        RecoveryMs: 480f,
+                        DestinationGrid: null,
+                        ShapeHint: "Line",
+                        Range: 95f,
+                        WidthOrRadius: 15.0f,
+                        HalfAngleDeg: 0f);
+                }
+                else if (track.WasPosWindup)
+                {
+                    track.WasPosWindup = false;
+                    track.PosWindupStartUtc = DateTime.MinValue;
+                    track.PosWindupStartElSec = 0f;
+                    track.LastConsumedWindupDurSec = posDur;
+                    track.LastConsumedWindupElSec = posEl;
+                    // Only emit post-windup Recovery when the Boss actually stayed stationary; if the Boss suddenly
+                    // launched a 40 cells/s whirlwind charge (movedSinceLast > 0.45f), NEVER fake a 480ms Recovery!
+                    if (movedSinceLast <= 0.45f && MathF.Max(track.LastPosElapsedSec, effectiveElSec) >= 0.45f)
+                    {
+                        track.CastEndedUtc = nowUtc;
+                        track.RecoveryWindowMs = 480f;
+                        state = new EntityActionState(
+                            SkillName: "boss_windup",
+                            SkillId: 0,
+                            Phase: ActorActionPhase.Recovery,
+                            ElapsedMs: track.LastPosDurationSec * 1000f,
+                            StartupMs: MathF.Max(320f, track.LastPosDurationSec * 1000f - 280f),
+                            ActiveMs: 280f,
+                            RecoveryMs: 480f,
+                            DestinationGrid: null,
+                            ShapeHint: "Line",
+                            Range: 24f,
+                            WidthOrRadius: 14f,
+                            HalfAngleDeg: 0f);
+                    }
+                }
+
+                track.LastPosDurationSec = posDur;
+                track.LastPosElapsedSec = posEl;
+                track.LastPosGridX = entityGrid.X;
+                track.LastPosGridY = entityGrid.Y;
+                track.LastPosSampleUtc = nowUtc;
+            }
         }
 
         _actorActionTrack[actorAddr] = track;
@@ -1472,9 +1611,12 @@ public sealed partial class Poe2Live
             if (isUnmappedBossCast && elapsedMs > UnmappedBossActiveCapMs)
                 return null;
 
+            // Live-verified on G2_4_3 Azarian (inc_20261229_101836 skill_55300/61698 whirlwind charge -104/-92/-90/-104HP):
+            // Never report Phase=Recovery while ActionFlagCastingBit (0x0080) is STILL set on an unmapped Boss skill
+            // (even after online EMA learns a duration): the Boss is still spinning/channeling! Wait for the 1->0 edge.
             var isUncalibratedLongCast = isBossOrUnique
-                && elapsedMs <= UnmappedBossActiveCapMs
-                && (isUnmappedBossCast || elapsedMs > startupMs + activeMs + recoveryMs);
+                && elapsedMs <= 2400f
+                && (!isMappedSkill || elapsedMs > startupMs + activeMs + recoveryMs);
             var phase = elapsedMs < startupMs
                 ? ActorActionPhase.Startup
                 : (elapsedMs < startupMs + activeMs || isUncalibratedLongCast)
@@ -2213,7 +2355,28 @@ public sealed partial class Poe2Live
 
     private static readonly string[] ModalQuestRewardKeywords =
     [
-        "請選擇一個獎勵", "请选择一个奖励", "Select a Reward", "Choose a Reward"
+        "請選擇一個獎勵", "请选择一个奖励", "Select One Reward", "Select a Reward", "Choose a Reward"
+    ];
+
+    private static readonly string[] ModalSanctumFailedKeywords =
+    [
+        "絲克瑪試煉失敗", "丝克玛试炼失败", "塞赫玛试炼失败", "Trial of the Sekhemas Failed", "Trial Failed"
+    ];
+
+    private static readonly string[] ModalSanctumRelicAltarKeywords =
+    [
+        "聖物祭壇", "圣物祭坛", "Relic Altar"
+    ];
+
+    private static readonly string[] ModalSanctumEnterKeywords =
+    [
+        "Test of Strength", "Test of Will", "Test of Cunning", "Test of Time",
+        "力量試煉", "意志試煉", "狡詐試煉", "時間試煉"
+    ];
+
+    private static readonly string[] ModalAscendancySelectKeywords =
+    [
+        "Choose your Ascendancy Class", "選擇你的昇華職業", "选择你的升华职业"
     ];
 
     /// <summary>
@@ -2322,6 +2485,26 @@ public sealed partial class Poe2Live
                 return new ModalOverlayInfo(true, labelName, "QuestReward", rootChildIndex);
         }
 
+        if (rootChildIndex == Poe2.UiElementTextAndRect.SanctumTrialResultPanelIndex
+            || ContainsAnyKeyword(name, ModalSanctumFailedKeywords)
+            || visibleTexts.Any(t => ContainsAnyKeyword(t, ModalSanctumFailedKeywords)))
+            return new ModalOverlayInfo(true, labelName, "SanctumTrialFailed", rootChildIndex);
+
+        if (rootChildIndex == Poe2.UiElementTextAndRect.SanctumRelicAltarPanelIndex
+            || ContainsAnyKeyword(name, ModalSanctumRelicAltarKeywords)
+            || visibleTexts.Any(t => ContainsAnyKeyword(t, ModalSanctumRelicAltarKeywords)))
+            return new ModalOverlayInfo(true, labelName, "SanctumRelicAltar", rootChildIndex);
+
+        if (rootChildIndex == Poe2.UiElementTextAndRect.SanctumEnterPanelIndex
+            || ContainsAnyKeyword(name, ModalSanctumEnterKeywords)
+            || visibleTexts.Any(t => ContainsAnyKeyword(t, ModalSanctumEnterKeywords)))
+            return new ModalOverlayInfo(true, labelName, "SanctumEnterPanel", rootChildIndex);
+
+        if (rootChildIndex == Poe2.UiElementTextAndRect.AscendancySelectPanelIndex
+            || ContainsAnyKeyword(name, ModalAscendancySelectKeywords)
+            || visibleTexts.Any(t => ContainsAnyKeyword(t, ModalAscendancySelectKeywords)))
+            return new ModalOverlayInfo(true, labelName, "AscendancySelectPanel", rootChildIndex);
+
         if (ContainsAnyKeyword(name, ModalPauseMenuKeywords))
             return new ModalOverlayInfo(true, labelName, "PauseMenu", rootChildIndex);
         for (var i = 0; i < visibleTexts.Count; i++)
@@ -2357,6 +2540,139 @@ public sealed partial class Poe2Live
         return ModalOverlayInfo.Closed;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex SanctumHonourRegex =
+        new(@"(?:Honour|Honor|榮譽|荣誉)[^\d]{0,32}(\d{1,6})\s*/\s*(\d{1,6})",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex SanctumWaterRegex =
+        new(@"(?:Sacred\s*Water|聖水|圣水)[^\d]{0,24}(\d{1,6})",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex SanctumKeyCountRegex =
+        new(@"(\d{1,3})\s*(?:x|×)?\s*(Bronze|Silver|Gold|青銅|青铜|白銀|白银|黃金|黄金)\s*(?:Key|Keys|鑰匙|钥匙)?|(Bronze|Silver|Gold|青銅|青铜|白銀|白银|黃金|黄金)\s*(?:Key|Keys|鑰匙|钥匙)[^\d]{0,16}(\d{1,3})",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Pure parser for Trial of the Sekhemas HUD (<c>UiRoot[13]</c>) visible text strings.
+    /// Supports both live-observed ZH-TW (<c>[Honour|榮譽]：&lt;white&gt;{500/691}</c>) and EN (<c>Honour: 44/727</c>) formats.
+    /// </summary>
+    public static SanctumHudSnapshot ParseSanctumHudTexts(IReadOnlyList<string>? visibleTexts)
+    {
+        if (visibleTexts is null || visibleTexts.Count == 0)
+            return SanctumHudSnapshot.Empty;
+
+        int honourCur = 0, honourMax = 0;
+        bool hasHonour = false;
+        int sacredWater = 0;
+        bool hasWater = false;
+        int bronzeKeys = 0, silverKeys = 0, goldKeys = 0;
+        var afflictions = new List<string>();
+        var rawTexts = new List<string>(visibleTexts.Count);
+        var seenAfflictions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < visibleTexts.Count; i++)
+        {
+            var raw = visibleTexts[i]?.Trim();
+            if (string.IsNullOrEmpty(raw)) continue;
+            rawTexts.Add(raw);
+
+            var hm = SanctumHonourRegex.Match(raw);
+            if (hm.Success
+                && int.TryParse(hm.Groups[1].Value, out var cur)
+                && int.TryParse(hm.Groups[2].Value, out var max)
+                && max > 0)
+            {
+                honourCur = cur;
+                honourMax = max;
+                hasHonour = true;
+                continue;
+            }
+
+            var wm = SanctumWaterRegex.Match(raw);
+            if (wm.Success && int.TryParse(wm.Groups[1].Value, out var water))
+            {
+                sacredWater = water;
+                hasWater = true;
+                continue;
+            }
+
+            var km = SanctumKeyCountRegex.Match(raw);
+            if (km.Success)
+            {
+                var tier = !string.IsNullOrEmpty(km.Groups[2].Value) ? km.Groups[2].Value : km.Groups[3].Value;
+                var cntStr = !string.IsNullOrEmpty(km.Groups[1].Value) ? km.Groups[1].Value : km.Groups[4].Value;
+                if (int.TryParse(cntStr, out var cnt))
+                {
+                    if (tier.StartsWith("Bronze", StringComparison.OrdinalIgnoreCase) || tier.Contains('青'))
+                        bronzeKeys = cnt;
+                    else if (tier.StartsWith("Silver", StringComparison.OrdinalIgnoreCase) || tier.Contains('銀') || tier.Contains('银'))
+                        silverKeys = cnt;
+                    else if (tier.StartsWith("Gold", StringComparison.OrdinalIgnoreCase) || tier.Contains('金'))
+                        goldKeys = cnt;
+                    continue;
+                }
+            }
+
+            // Skip bare numeric HUD badges (e.g. "125") and collect readable affliction/boon descriptors
+            if (raw.Length >= 2 && !raw.All(c => char.IsDigit(c) || c == '/' || c == '%' || c == ' '))
+            {
+                if (seenAfflictions.Add(raw))
+                    afflictions.Add(raw);
+            }
+        }
+
+        if (!hasHonour && !hasWater && bronzeKeys == 0 && silverKeys == 0 && goldKeys == 0 && afflictions.Count == 0)
+            return SanctumHudSnapshot.Empty;
+
+        var pct = hasHonour && honourMax > 0
+            ? Math.Round(honourCur * 100.0 / honourMax, 1)
+            : 0.0;
+
+        return new SanctumHudSnapshot(
+            HasData: hasHonour || hasWater || bronzeKeys > 0 || silverKeys > 0 || goldKeys > 0 || afflictions.Count > 0,
+            HonourCur: honourCur,
+            HonourMax: honourMax,
+            HonourPct: pct,
+            SacredWater: sacredWater,
+            BronzeKeys: bronzeKeys,
+            SilverKeys: silverKeys,
+            GoldKeys: goldKeys,
+            Afflictions: afflictions,
+            RawTexts: rawTexts);
+    }
+
+    /// <summary>
+    /// Strictly read-only memory reader for the Trial of the Sekhemas HUD (<c>UiRoot[13]</c>).
+    /// Exposes live Honour, Sacred Water, Keys, and active Afflictions without any writes or hooks.
+    /// </summary>
+    public SanctumHudSnapshot ReadSanctumHud(nint inGameState)
+    {
+        if (inGameState == 0 || Poe2.UiElementTextAndRect.TextStdWString <= 0)
+            return SanctumHudSnapshot.Empty;
+
+        var uiRoot = Ptr(inGameState + Poe2.InGameState.UiRoot);
+        if (uiRoot == 0) return SanctumHudSnapshot.Empty;
+
+        var rootKids = ReadUiChildPtrs(uiRoot, 64);
+        var idx = Poe2.UiElementTextAndRect.SanctumHudPanelIndex;
+        if (idx < 0 || idx >= rootKids.Count)
+            return SanctumHudSnapshot.Empty;
+
+        var panel = rootKids[idx];
+        if (panel == 0 || !IsVisible(panel))
+            return SanctumHudSnapshot.Empty;
+
+        var nodes = CollectVisibleUiTextNodes(panel, maxNodes: 64, maxDepth: 7);
+        if (nodes.Count == 0)
+            return SanctumHudSnapshot.Empty;
+
+        var texts = new string[nodes.Count];
+        for (var i = 0; i < nodes.Count; i++)
+            texts[i] = nodes[i].Text;
+
+        return ParseSanctumHudTexts(texts);
+    }
+
     /// <summary>
     /// Scans visible top-level UiRoot children for blocking non-combat modal overlays (Checkpoint travel,
     /// Waypoint/WorldMap, Pause/Escape menu) so combat can dismiss them via closed-loop Esc instead of
@@ -2383,6 +2699,8 @@ public sealed partial class Poe2Live
         var vendorSellIdx = Poe2.UiElementTextAndRect.VendorSellWindowIndex;
         var worldScreenIdx = Poe2.UiElementTextAndRect.WorldScreenPanelIndex;
         var hudIdx = Poe2.UiElementTextAndRect.HudPanelIndex;
+        var sanctumHudIdx = Poe2.UiElementTextAndRect.SanctumHudPanelIndex;
+        var achievementToastIdx = Poe2.UiElementTextAndRect.AchievementToastPanelIndex;
         var treeIdx = Poe2.UiElementTextAndRect.PassiveTreePanelIndex;
         var skillsIdx = Poe2.UiElementTextAndRect.SkillsPanelIndex;
         var gemSkillIdx = Poe2.UiElementTextAndRect.GemCutSkillPanelIndex;
@@ -2398,7 +2716,7 @@ public sealed partial class Poe2Live
         ulong visSig = 14695981039346656037UL;
         for (var i = 0; i < limit; i++)
         {
-            if (i == 8 || i == 103 || i == hudIdx || i == npcIdx || i == questIdx || i == resIdx
+            if (i == 8 || i == 103 || i == hudIdx || i == sanctumHudIdx || i == achievementToastIdx || i == npcIdx || i == questIdx || i == resIdx
                 || i == invIdx || i == vendorIdx || i == vendorSellIdx || i == treeIdx || i == skillsIdx
                 || i == gemSkillIdx || i == gemSupportIdx || i == gemSpiritIdx)
                 continue;

@@ -1,4 +1,5 @@
 using POE2Radar.Core.Cheats;
+using POE2Radar.Core.Domain;
 using POE2Radar.Core.Game;
 using NumVec2 = System.Numerics.Vector2;
 
@@ -44,4 +45,5 @@ public sealed record RenderContext(
     string? ZoneGuideTitle = null,
     string? ZoneGuideNotes = null,
     float PlayerWorldZ = 0f,
-    (int X, int Y)? PathLookahead = null);
+    (int X, int Y)? PathLookahead = null,
+    SessionTelemetrySnapshot? Telemetry = null);

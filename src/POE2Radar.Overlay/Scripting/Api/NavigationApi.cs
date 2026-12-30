@@ -44,8 +44,11 @@ public sealed class NavApi
     private int _cachedTerrainRev = -1;
     private bool _cachedPathIsGateBridge;
     private bool _cachedPathReachedGoal;
+    private PathCorridor? _cachedCorridor;
     private List<(int X, int Y)>? _cachedPoints;
     private int _cachedPathIdx;
+    private int _latchedRecoverySide = 1;
+    private int _sameSideRecoveryCount;
 
     internal NavApi(
         ScriptHostContext ctx,
@@ -143,41 +146,49 @@ public sealed class NavApi
         var isCaravanTown = IsCaravanTown(s.AreaCode);
         if (isCaravanTown)
         {
-            // Look further down Ardura Caravan gangplanks so fresh LMB holds land past deck guards/NPCs.
-            stepGrid = dist > 30f ? Math.Max(stepGrid, 38.0) : Math.Max(stepGrid, 24.0);
+            // G2_town (Ardura Caravan) has a 4-cell-wide gangplank (x=380..385, y=289..313):
+            // keep lookahead tight (16 cells) so corner cuts never overshoot into the south alcove (415,338).
+            stepGrid = Math.Min(stepGrid, 16.0);
         }
 
         double nextX = destX, nextY = destY;
+        var activeStartIdx = 0;
+        var onNarrowCorridor = false;
         if (s.Terrain is { } t)
         {
             var points = GetOrComputePath(s, t, destVec, out var startIdx, out var projPos);
-            if (points != null && points.Count > 1)
+            activeStartIdx = startIdx;
+            if (points != null && points.Count > 1 && _cachedCorridor is { Nodes.Count: > 1 } corridor)
             {
                 // Single-source Route Telemetry: render remaining global route from player position to destination
                 var remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
                 _ctx.Runtime.SetScriptPathHighlight(remaining, label);
 
-                var chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out var hadVisibleLookahead);
-                if (!hadVisibleLookahead && (_ctx.Clock.UtcNow - _lastBlindReplanUtc).TotalMilliseconds >= 2500.0)
+                var lookahead = CorridorPurePursuit.SelectLookahead(
+                    t.Walkable, t.Width, t.Height, corridor, startIdx, projPos, s.PlayerGrid, (float)stepGrid);
+                if (!lookahead.HadVisibleLos && (_ctx.Clock.UtcNow - _lastBlindReplanUtc).TotalMilliseconds >= 2500.0)
                 {
                     // Cached route vertex was behind a wall/cliff (e.g. U-turn corridor or client knockback);
                     // throttle replans so narrow bridges/catwalks never trigger full-map A* storms every tick.
                     _lastBlindReplanUtc = _ctx.Clock.UtcNow;
                     InvalidateCache();
                     var freshPts = GetOrComputePath(s, t, destVec, out var freshIdx, out var freshProj);
-                    if (freshPts != null && freshPts.Count > 1)
+                    if (freshPts != null && freshPts.Count > 1 && _cachedCorridor is { Nodes.Count: > 1 } freshCorridor)
                     {
                         points = freshPts;
                         startIdx = freshIdx;
+                        activeStartIdx = freshIdx;
                         projPos = freshProj;
                         remaining = BuildRemainingRouteForOverlay(s.PlayerGrid, points, startIdx);
                         _ctx.Runtime.SetScriptPathHighlight(remaining, label);
-                        chosen = SelectPurePursuitLookahead(t, points, startIdx, projPos, s.PlayerGrid, (float)stepGrid, out _);
+                        lookahead = CorridorPurePursuit.SelectLookahead(
+                            t.Walkable, t.Width, t.Height, freshCorridor, startIdx, projPos, s.PlayerGrid, (float)stepGrid);
                     }
                 }
-                nextX = chosen.X;
-                nextY = chosen.Y;
-                _ctx.Runtime.SetScriptLookahead(chosen);
+                nextX = lookahead.X;
+                nextY = lookahead.Y;
+                onNarrowCorridor = lookahead.IsNarrow;
+                _ctx.Runtime.SetScriptLookahead((lookahead.X, lookahead.Y));
             }
             else
             {
@@ -196,27 +207,26 @@ public sealed class NavApi
         }
 
         _lastStepTarget = new NumVec2((float)nextX, (float)nextY);
-        var onNarrowChoke = !isCaravanTown
-            && s.Terrain is { } ht
-            && IsNarrowWalkableChoke(ht, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.62f);
+        var onNarrowChoke = onNarrowCorridor
+            || (s.Terrain is { } ht && PathCorridor.IsNarrowChoke(ht.Walkable, ht.Width, ht.Height, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y)));
         if (isCaravanTown)
         {
-            // G2_town (Ardura Caravan) gangplanks pause/snap PlayerGrid on rapid cursor re-targeting;
-            // steady fixed-cursor LMB holds (no 95ms MouseMove jitter) cross seams cleanly.
-            holdMs = dist > 30f ? Math.Max(holdMs, 950) : Math.Max(holdMs, 450);
+            // Short discrete holds (220-290ms) thread Ardura Caravan narrow gangplanks cleanly without overshooting.
+            holdMs = Math.Clamp(holdMs, 220, 290);
         }
         else if (onNarrowChoke)
         {
-            // Narrow hairpin bridges (e.g. G2_10_1 catwalks) stall under 95ms hold-drag cursor jitter;
-            // discrete >=320ms LMB holds match diag_bridge.js (cleared 135 cells in 2.1s).
-            holdMs = Math.Max(holdMs, 320);
+            // Narrow hairpin bridges/doorways stall under short hold-drag cursor jitter; discrete holds track centerlines cleanly.
+            holdMs = Math.Max(holdMs, 300);
         }
-        var effectiveHoldDrag = holdDragMode && !onNarrowChoke;
+        var effectiveHoldDrag = holdDragMode && _ctx.IsLiveNativeInput && !onNarrowChoke && !isCaravanTown;
         var (clickSx, clickSy) = ComputeSafeMoveScreenPoint(
             s, nextX, nextY,
             holdingMoveDrag: holdingLmb,
             skipAvoidNearGx: allowApproachTarget ? destX : double.NaN,
-            skipAvoidNearGy: allowApproachTarget ? destY : double.NaN);
+            skipAvoidNearGy: allowApproachTarget ? destY : double.NaN,
+            activeCorridor: _cachedCorridor,
+            corridorSegIdx: activeStartIdx);
         var needPreRelease = holdingLmb && (
             !s.IsFocused
             || s.ModalOverlay is { IsOpen: true }
@@ -340,6 +350,7 @@ public sealed class NavApi
         }
         var netAnchorRemArc = ComputeRemainingArcLength(startSnap.PlayerGrid);
         var bestRemArc = netAnchorRemArc;
+        var lastProgressRemArc = netAnchorRemArc;
 
         var moveKeyOpt = ScriptHostContext.OptString(opts, "moveKey", "LMB");
         var useHoldDrag = !_ctx.DryRun && !isCaravanTown && string.Equals(moveKeyOpt, "LMB", StringComparison.OrdinalIgnoreCase);
@@ -458,6 +469,8 @@ public sealed class NavApi
                     netAnchorPos = s.PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
                     netAnchorRemArc = ComputeRemainingArcLength(s.PlayerGrid);
+                    bestRemArc = netAnchorRemArc;
+                    lastProgressRemArc = netAnchorRemArc;
                     lastEnRouteTickAt = _ctx.Clock.UtcNow;
 
                     // Never rush forward past surviving reachable monsters: re-engage up to 3 consecutive clear passes.
@@ -488,6 +501,8 @@ public sealed class NavApi
                     netAnchorPos = s.PlayerGrid;
                     netAnchorAt = _ctx.Clock.UtcNow;
                     netAnchorRemArc = ComputeRemainingArcLength(s.PlayerGrid);
+                    bestRemArc = netAnchorRemArc;
+                    lastProgressRemArc = netAnchorRemArc;
                 }
             }
 
@@ -552,13 +567,15 @@ public sealed class NavApi
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", dist = Math.Round(dist, 1), steps };
                     }
-                    var onChoke = s.Terrain is { } act && IsNarrowWalkableChoke(act, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y), maxRatio: 0.62f);
-                    // On #1 recovery (or narrow bridges/chokes), avoid stamping a dynamic wall that could seal
-                    // the sole forward path during a transient PoE2 server rubberband/desync.
-                    if (circleRecoveries >= 2 && !onChoke)
+                    var onChoke = s.Terrain is { } act
+                        && PathCorridor.IsNarrowChoke(act.Walkable, act.Width, act.Height, (int)MathF.Round(s.PlayerGrid.X), (int)MathF.Round(s.PlayerGrid.Y));
+                    // On #1 recovery (or narrow bridges/chokes), never stamp a dynamic wall that could seal
+                    // the sole forward path; recover cleanly via corridor walk hierarchy.
+                    if (circleRecoveries >= 2)
                     {
                         ReleaseHeldLmb();
-                        MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
+                        if (!onChoke && !isCaravanTown)
+                            MarkDynamicObstacleAhead(s, destX, destY, radius: 3);
                         PerformCornerUnstuck(s, destX, destY, circleRecoveries);
                     }
                     _ctx.Runtime.RequestTerrainRefresh();
@@ -572,11 +589,26 @@ public sealed class NavApi
                 }
             }
 
-            if ((s.PlayerGrid - lastPos).Length() >= 2.5f)
+            var remArcForProgress = ComputeRemainingArcLength(s.PlayerGrid);
+            var progressDisp = (s.PlayerGrid - lastPos).Length();
+            var progressArcGain = float.IsFinite(remArcForProgress) && float.IsFinite(lastProgressRemArc)
+                ? lastProgressRemArc - remArcForProgress
+                : 0f;
+            // Hysteresis + Arc-Length Progress Checker: exit stuck state only on sustained displacement or arc progress.
+            var progressReqDisp = stuckRecoveries > 0 ? NavRecoveryController.ExitProgressDisp : 2.5f;
+            var progressReqArc = stuckRecoveries > 0 ? NavRecoveryController.ExitArcGain : NavRecoveryController.EnterArcGain;
+            if (progressDisp >= progressReqDisp || (float.IsFinite(remArcForProgress) && progressArcGain >= progressReqArc))
             {
                 lastPos = s.PlayerGrid;
                 lastProgressAt = _ctx.Clock.UtcNow;
+                if (float.IsFinite(remArcForProgress))
+                    lastProgressRemArc = remArcForProgress;
                 stuckRecoveries = 0;
+                _sameSideRecoveryCount = 0;
+            }
+            else if (!float.IsFinite(lastProgressRemArc) && float.IsFinite(remArcForProgress))
+            {
+                lastProgressRemArc = remArcForProgress;
             }
             else if (!_ctx.DryRun && (
                 ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
@@ -823,7 +855,7 @@ public sealed class NavApi
                         clearHighlight();
                         return new { arrived = false, reason = "circling_aborted", entity = target };
                     }
-                    if (!isCaravanTown || circleRecoveries >= 2)
+                    if (!isCaravanTown)
                         MarkDynamicObstacleAhead(s, target.x, target.y, radius: 2);
                     _ctx.Runtime.RequestTerrainRefresh();
                     if (circleRecoveries >= 2)
@@ -840,11 +872,15 @@ public sealed class NavApi
                 }
             }
 
-            if ((s.PlayerGrid - lastProgressPos).Length() >= 2.0f)
+            var entityRemArc = ComputeRemainingArcLength(s.PlayerGrid);
+            var entityProgressDisp = (s.PlayerGrid - lastProgressPos).Length();
+            var entityReqDisp = stuckRecoveries > 0 ? NavRecoveryController.ExitProgressDisp : 2.0f;
+            if (entityProgressDisp >= entityReqDisp)
             {
                 lastProgressPos = s.PlayerGrid;
                 lastProgressUtc = _ctx.Clock.UtcNow;
                 stuckRecoveries = 0;
+                _sameSideRecoveryCount = 0;
             }
             else if (!_ctx.DryRun && (
                 ((_ctx.EffectiveInput.Capabilities.RequiresFocusFor(needsMouse: true)
@@ -1487,54 +1523,14 @@ public sealed class NavApi
             && (destVec - _cachedDest).Length() <= CacheDestTolerance
             && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs;
 
-        if (cacheValid && _cachedPoints != null)
+        if (cacheValid && _cachedCorridor is { Nodes.Count: >= 2 } cachedCorr && _cachedPoints != null)
         {
-            // Monotonic arc-length projection with strict arc-length window (<= 75 cells ahead) AND walkable LOS!
-            // Without arc-length cap + LOS, U-turn corridors / cliffs allow bestSeg to jump across a thin wall
-            // onto a far-future segment (<36 cells Euclidean) and permanently lock _cachedPathIdx across the wall.
-            var rawPx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
-            var rawPy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
-            var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-
-            var searchStart = Math.Clamp(_cachedPathIdx, 0, Math.Max(0, _cachedPoints.Count - 2));
-            var bestSeg = searchStart;
-            var bestCte = float.MaxValue;
-            var bestProj = new NumVec2(_cachedPoints[searchStart].X, _cachedPoints[searchStart].Y);
-            var foundVisibleSeg = false;
-            var scannedArc = 0f;
-
-            for (int i = searchStart; i <= _cachedPoints.Count - 2; i++)
+            var proj = cachedCorr.Project(t.Walkable, t.Width, t.Height, s.PlayerGrid, _cachedPathIdx, maxForwardArc: 75f);
+            if (proj.CrossTrackError <= CrossTrackReplanThreshold)
             {
-                var a = new NumVec2(_cachedPoints[i].X, _cachedPoints[i].Y);
-                var b = new NumVec2(_cachedPoints[i + 1].X, _cachedPoints[i + 1].Y);
-                if (i > searchStart && scannedArc > 75f)
-                    break;
-                scannedArc += (b - a).Length();
-
-                var proj = ProjectPointOnSegment(s.PlayerGrid, a, b);
-                var cte = (proj - s.PlayerGrid).Length();
-                if (cte > CrossTrackReplanThreshold)
-                    continue;
-
-                var gx = Math.Clamp((int)MathF.Round(proj.X), 0, t.Width - 1);
-                var gy = Math.Clamp((int)MathF.Round(proj.Y), 0, t.Height - 1);
-                if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, gx, gy))
-                    continue;
-
-                if (cte < bestCte)
-                {
-                    bestCte = cte;
-                    bestSeg = i;
-                    bestProj = proj;
-                    foundVisibleSeg = true;
-                }
-            }
-
-            if (foundVisibleSeg && bestCte <= CrossTrackReplanThreshold)
-            {
-                _cachedPathIdx = Math.Max(_cachedPathIdx, bestSeg);
+                _cachedPathIdx = Math.Max(_cachedPathIdx, proj.SegmentIndex);
                 startIdx = _cachedPathIdx;
-                projectedPos = bestProj;
+                projectedPos = proj.ClosestPoint;
                 return _cachedPoints;
             }
         }
@@ -1550,8 +1546,9 @@ public sealed class NavApi
         projectedPos = s.PlayerGrid;
         if (partial is { Path.Points.Count: > 1 } pr)
         {
-            var simplified = SimplifyPath(t, pr.Path.Points);
-            if (simplified.Count < 2) simplified = pr.Path.Points;
+            var corridor = PathCorridor.Build(t.Walkable, t.Width, t.Height, pr.Path.Points, maxSegmentGrid: 20);
+            var simplified = corridor.Points.Count >= 2 ? corridor.Points : pr.Path.Points;
+            _cachedCorridor = corridor;
             _cachedPoints = simplified;
             _cachedPathIdx = 0;
             _cachedAreaHash = s.AreaHash;
@@ -1571,7 +1568,7 @@ public sealed class NavApi
     private static List<(int X, int Y)> SimplifyPath(Poe2Live.TerrainData t, List<(int X, int Y)> points)
         => points.Count <= 2
             ? points
-            : AStarPathfinder.SimplifyLos(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 20, clearanceRadius: 1);
+            : PathCorridor.Build(t.Walkable, t.Width, t.Height, points, maxSegmentGrid: 20).Points;
 
     private static List<(int X, int Y)> BuildRemainingRouteForOverlay(
         NumVec2 playerGrid,
@@ -1588,15 +1585,6 @@ public sealed class NavApi
         if (rem.Count < 2 && points.Count >= 1)
             rem.Add(points[^1]);
         return rem;
-    }
-
-    private static NumVec2 ProjectPointOnSegment(NumVec2 p, NumVec2 a, NumVec2 b)
-    {
-        var ab = b - a;
-        var lenSq = ab.LengthSquared();
-        if (lenSq < 1e-4f) return a;
-        var t = Math.Clamp(NumVec2.Dot(p - a, ab) / lenSq, 0f, 1f);
-        return a + ab * t;
     }
 
     private void EnsureDynamicBlockedFresh(uint areaHash, int terrainRev)
@@ -1676,6 +1664,8 @@ public sealed class NavApi
 
     private float ComputeRemainingArcLength(NumVec2 playerGrid)
     {
+        if (_cachedCorridor is { Nodes.Count: >= 2 } corridor)
+            return corridor.Project(null, 0, 0, playerGrid, _cachedPathIdx, maxForwardArc: 75f).RemainingArcLength;
         if (_cachedPoints is not { Count: > 1 } pts)
             return float.NaN;
         var idx = Math.Clamp(_cachedPathIdx, 0, pts.Count - 1);
@@ -1701,25 +1691,22 @@ public sealed class NavApi
         dir /= len;
 
         var expireAt = _ctx.Clock.UtcNow.AddSeconds(DynamicBlockedTtlSec);
-        var cx = (int)MathF.Round(s.PlayerGrid.X + dir.X * 6f);
-        var cy = (int)MathF.Round(s.PlayerGrid.Y + dir.Y * 6f);
-        // Never stamp a dynamic obstacle across a narrow bridge/catwalk/doorway choke point
-        // (would block the sole forward path and bounce the character backward).
-        int probeTotal = 0, probeWalkable = 0;
-        for (int pdy = -3; pdy <= 3; pdy++)
-        {
-            var py = cy + pdy;
-            if ((uint)py >= (uint)t.Height) continue;
-            var prow = py * t.Width;
-            for (int pdx = -3; pdx <= 3; pdx++)
-            {
-                var px = cx + pdx;
-                if ((uint)px >= (uint)t.Width) continue;
-                probeTotal++;
-                if (t.Walkable[prow + px] != 0) probeWalkable++;
-            }
-        }
-        if (probeTotal > 0 && probeWalkable / (float)probeTotal < 0.55f)
+        var cx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X + dir.X * 6f), 0, t.Width - 1);
+        var cy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y + dir.Y * 6f), 0, t.Height - 1);
+        var px = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
+        var py = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
+        var fwdX = Math.Clamp((int)MathF.Round(s.PlayerGrid.X + dir.X * 14f), 0, t.Width - 1);
+        var fwdY = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y + dir.Y * 14f), 0, t.Height - 1);
+        var localHw = PathCorridor.MeasureLocalHalfWidth(t.Walkable, t.Width, t.Height, cx, cy, dir);
+        var wouldSever = PathCorridor.WouldBlockSoleCorridor(
+            t.Walkable, t.Width, t.Height, cx, cy, radius, px, py, fwdX, fwdY);
+        var blockCtx = new NavFeasibilityContext(
+            IsCombatEvasion: false,
+            IsTownArea: !string.IsNullOrEmpty(s.AreaCode) && s.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase),
+            IsNarrowCorridor: localHw <= PathCorridor.DefaultNarrowHalfWidth,
+            LocalHalfWidth: localHw,
+            WouldSeverCorridor: wouldSever);
+        if (!NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.StampDynamicBlock, blockCtx))
             return;
         for (int dy = -radius; dy <= radius; dy++)
         {
@@ -1750,182 +1737,11 @@ public sealed class NavApi
         float stepGrid,
         out bool hadVisibleLookahead)
     {
-        hadVisibleLookahead = false;
-        var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, t.Width - 1);
-        var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, t.Height - 1);
-        var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-        var start = Math.Clamp(startIdx, 0, Math.Max(0, points.Count - 2));
-        var goalPt = points[^1];
-        var distToGoal = (new NumVec2(goalPt.X, goalPt.Y) - playerGrid).Length();
-        var minLookahead = distToGoal <= 9f ? 2.0f : 6.0f;
-
-        // Curvature regulation: never cut straight across a sharp corner/hairpin (> ~50 deg),
-        // because on elevated bridges/catwalks that projects the click into the chasm/railing inside the turn.
-        // On narrow bridges/catwalks (7x7 walk ratio < 55% or player on low-clearance cell), cap lookahead to <= 14
-        // cells so clicks never pierce railings onto an underlying/return walkway.
-        var desiredLookahead = Math.Clamp(stepGrid, 14f, 28f);
-        var onNarrowBridge = t.Walkable[py * t.Width + px] <= 2;
-        if (!onNarrowBridge)
-        {
-            int pTot = 0, pWalk = 0;
-            for (int dy = -3; dy <= 3; dy++)
-            {
-                var ny = py + dy;
-                if ((uint)ny >= (uint)t.Height) continue;
-                var row = ny * t.Width;
-                for (int dx = -3; dx <= 3; dx++)
-                {
-                    var nx = px + dx;
-                    if ((uint)nx >= (uint)t.Width) continue;
-                    pTot++;
-                    if (t.Walkable[row + nx] != 0) pWalk++;
-                }
-            }
-            onNarrowBridge = pTot > 0 && pWalk / (float)pTot < 0.55f;
-        }
-        if (onNarrowBridge)
-            desiredLookahead = Math.Min(desiredLookahead, 14f);
-        var hasSharpCornerStop = false;
-        var cornerStopIdx = points.Count - 1;
-        var accumForCorner = 0f;
-        var cornerCursor = projectedPos;
-        for (int i = start + 1; i < points.Count - 1 && accumForCorner <= desiredLookahead + 6f; i++)
-        {
-            var pCur = new NumVec2(points[i].X, points[i].Y);
-            var segLen = (pCur - cornerCursor).Length();
-            accumForCorner += segLen;
-            cornerCursor = pCur;
-
-            var dPlayerCorner = (pCur - playerGrid).Length();
-            if (dPlayerCorner < 7.0f)
-                continue;
-
-            var v1 = pCur - new NumVec2(points[i - 1].X, points[i - 1].Y);
-            var v2 = new NumVec2(points[i + 1].X, points[i + 1].Y) - pCur;
-            var l1 = v1.Length();
-            var l2 = v2.Length();
-            if (l1 >= 10f && l2 >= 10f)
-            {
-                var cos = Math.Clamp(NumVec2.Dot(v1, v2) / (l1 * l2), -1f, 1f);
-                if (cos < 0.65f)
-                {
-                    hasSharpCornerStop = true;
-                    cornerStopIdx = i;
-                    desiredLookahead = Math.Min(desiredLookahead, Math.Max(minLookahead, accumForCorner));
-                    break;
-                }
-            }
-        }
-
-        // Sample candidate lookahead points forward along the route polyline every ~3 cells up to desiredLookahead
-        var candidates = new List<(int X, int Y, float Dist)>(16);
-        var curPos = projectedPos;
-        var accumArc = 0f;
-        var maxSegIdx = hasSharpCornerStop ? cornerStopIdx : points.Count - 1;
-        for (int i = start + 1; i <= maxSegIdx && accumArc <= desiredLookahead + 6f; i++)
-        {
-            var nextPos = new NumVec2(points[i].X, points[i].Y);
-            var seg = nextPos - curPos;
-            var segLen = seg.Length();
-            if (segLen < 0.5f) continue;
-
-            var subSteps = Math.Max(1, (int)MathF.Ceiling(segLen / 3.5f));
-            for (int s = 1; s <= subSteps; s++)
-            {
-                var frac = s / (float)subSteps;
-                var pt = curPos + seg * frac;
-                var stepArc = accumArc + segLen * frac;
-                if (stepArc > desiredLookahead && accumArc < desiredLookahead)
-                {
-                    frac = (desiredLookahead - accumArc) / segLen;
-                    pt = curPos + seg * frac;
-                    stepArc = desiredLookahead;
-                }
-                var gx = Math.Clamp((int)MathF.Round(pt.X), 0, t.Width - 1);
-                var gy = Math.Clamp((int)MathF.Round(pt.Y), 0, t.Height - 1);
-                if (t.Walkable[gy * t.Width + gx] == 0)
-                    (gx, gy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, gx, gy, minValue: 2, maxRadius: 4);
-                var dPlayer = (new NumVec2(gx, gy) - playerGrid).Length();
-                if (dPlayer >= minLookahead || (i == maxSegIdx && s == subSteps))
-                    candidates.Add((gx, gy, dPlayer));
-                if (stepArc >= desiredLookahead)
-                    break;
-            }
-
-            accumArc += segLen;
-            curPos = nextPos;
-            if (hasSharpCornerStop && i == cornerStopIdx)
-                break;
-        }
-
-        // 1) Prefer farthest candidate with 1-cell clearance LOS (regulated pure pursuit carrot)
-        var maxAcceptDist = onNarrowBridge ? desiredLookahead + 1.5f : desiredLookahead + 6f;
-        for (int i = candidates.Count - 1; i >= 0; i--)
-        {
-            var c = candidates[i];
-            if (c.Dist > maxAcceptDist) continue;
-            if (t.Walkable[c.Y * t.Width + c.X] < 2) continue;
-            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
-            {
-                hadVisibleLookahead = true;
-                return (c.X, c.Y);
-            }
-        }
-        for (int i = candidates.Count - 1; i >= 0; i--)
-        {
-            var c = candidates[i];
-            if (c.Dist > maxAcceptDist) continue;
-            if (AStarPathfinder.HasClearLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y, clearanceRadius: 1))
-            {
-                hadVisibleLookahead = true;
-                return (c.X, c.Y);
-            }
-        }
-
-        // 2) Fallback: farthest candidate with standard walkable LOS (narrow doorways)
-        for (int i = candidates.Count - 1; i >= 0; i--)
-        {
-            var c = candidates[i];
-            if (c.Dist > maxAcceptDist) continue;
-            if (t.Walkable[c.Y * t.Width + c.X] < 2) continue;
-            if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
-            {
-                hadVisibleLookahead = true;
-                return (c.X, c.Y);
-            }
-        }
-        for (int i = candidates.Count - 1; i >= 0; i--)
-        {
-            var c = candidates[i];
-            if (c.Dist > maxAcceptDist) continue;
-            if (AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, c.X, c.Y))
-            {
-                hadVisibleLookahead = true;
-                return (c.X, c.Y);
-            }
-        }
-
-        // 3) Corner-pinched/narrow-bridge fallback: honor sharp-corner stop if set; otherwise walk
-        //    forward ~14 cells along the catwalk rather than clicking our own feet/hitbox.
-        if (hasSharpCornerStop)
-            return points[cornerStopIdx];
-
-        var bridgeMinLookahead = distToGoal <= 16f ? minLookahead : Math.Max(minLookahead, 14f);
-        for (int i = candidates.Count - 1; i >= 0; i--)
-        {
-            var c = candidates[i];
-            if (c.Dist >= bridgeMinLookahead && c.Dist <= desiredLookahead + 4f)
-                return (c.X, c.Y);
-        }
-        for (int i = start + 1; i <= maxSegIdx; i++)
-        {
-            var pt = points[i];
-            var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
-            if (d >= bridgeMinLookahead || i == maxSegIdx)
-                return pt;
-        }
-
-        return points[maxSegIdx];
+        var corridor = PathCorridor.FromWaypoints(t.Walkable, t.Width, t.Height, points);
+        var res = CorridorPurePursuit.SelectLookahead(
+            t.Walkable, t.Width, t.Height, corridor, startIdx, projectedPos, playerGrid, stepGrid);
+        hadVisibleLookahead = res.HadVisibleLos;
+        return (res.X, res.Y);
     }
 
     private void PerformCornerUnstuck(ScriptGameSnapshot s, double destX, double destY, int attempt)
@@ -1933,6 +1749,7 @@ public sealed class NavApi
         double escapeX = s.PlayerGrid.X;
         double escapeY = s.PlayerGrid.Y;
         var foundOpen = false;
+        var onNarrowChoke = false;
 
         if (s.Terrain is { } t)
         {
@@ -1943,120 +1760,116 @@ public sealed class NavApi
             var blen = blockedDir.Length();
             blockedDir = blen > 0.01f ? blockedDir / blen : NumVec2.UnitX;
 
-            var bestScore = float.NegativeInfinity;
             var rawPx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, t.Width - 1);
             var rawPy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, t.Height - 1);
-            // Critical fix: snap player cell out of [0] wall edge before testing escape LOS rays!
-            var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-            var sideSign = (attempt % 2 == 1) ? 1f : -1f;
+            var (px, py) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 1, maxRadius: 8);
+            onNarrowChoke = PathCorridor.IsNarrowChoke(t.Walkable, t.Width, t.Height, px, py, tangentHint: blockedDir);
 
-            for (int k = 0; k < 16; k++)
+            // Recovery Hierarchy inside narrow corridors:
+            // - Tier 1: pull cleanly onto corridor Medial Axis centerline ahead
+            // - Tier 4+ (attempt >= 3): walk cleanly back along the corridor centerline
+            if (onNarrowChoke && _cachedCorridor is { Nodes.Count: >= 2 } narrowCorr)
             {
-                var angle = k * (MathF.PI * 2f / 16f);
-                var dir = new NumVec2(MathF.Cos(angle), MathF.Sin(angle));
-                foreach (var dist in new[] { 18f, 12f, 7f })
+                if (attempt >= 3)
                 {
-                    var cx = (int)MathF.Round(px + dir.X * dist);
-                    var cy = (int)MathF.Round(py + dir.Y * dist);
-                    if ((uint)cx >= (uint)t.Width || (uint)cy >= (uint)t.Height) continue;
-                    // Avoid kicking the character into G2_town's false-walkable side wagon (378..415, 320..360)
-                    if (string.Equals(s.AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase)
-                        && cx >= 378 && cx <= 415 && cy >= 320 && cy <= 360)
-                        continue;
-                    var idx = cy * t.Width + cx;
-                    var walkVal = t.Walkable[idx];
-                    if (walkVal == 0) continue;
-                    if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, cx, cy)) continue;
+                    var back = narrowCorr.SampleBacktrackPoint(s.PlayerGrid, _cachedPathIdx, backCells: 7f);
+                    escapeX = back.X;
+                    escapeY = back.Y;
+                    foundOpen = true;
+                }
+                else
+                {
+                    var proj = narrowCorr.Project(t.Walkable, t.Width, t.Height, s.PlayerGrid, _cachedPathIdx, maxForwardArc: 24f);
+                    var medial = proj.ClosestPoint + blockedDir * 5.5f;
+                    var mx = Math.Clamp((int)MathF.Round(medial.X), 0, t.Width - 1);
+                    var my = Math.Clamp((int)MathF.Round(medial.Y), 0, t.Height - 1);
+                    if (t.Walkable[my * t.Width + mx] == 0)
+                        (mx, my) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, mx, my, minValue: 1, maxRadius: 4);
+                    escapeX = mx;
+                    escapeY = my;
+                    foundOpen = true;
+                }
+            }
 
-                    var wallPenalty = clearance is not null && idx < clearance.Length ? clearance[idx] : 0;
-                    var dynPenalty = _dynamicBlocked.ContainsKey(idx) ? 20f : 0f;
-                    // Prefer open cells (high native clearance nibble 4/5, low wall penalty), perpendicular or backing away from wall
-                    var dotBlocked = NumVec2.Dot(dir, blockedDir);
-                    var cross = blockedDir.X * dir.Y - blockedDir.Y * dir.X;
-                    var score = walkVal * 4f + (14f - wallPenalty) * 2.5f - dynPenalty
-                        + (1f - MathF.Abs(dotBlocked)) * 6f
-                        + cross * sideSign * 3f
-                        - MathF.Max(0f, dotBlocked) * 12f;
-                    if (score > bestScore)
+            if (!foundOpen)
+            {
+                // Hysteresis side latch: hold chosen clearance direction across consecutive attempts instead of
+                // alternating attempt % 2; flip only after 2 consecutive failures on the same latched side.
+                if (_sameSideRecoveryCount >= 2)
+                {
+                    _latchedRecoverySide = -_latchedRecoverySide;
+                    _sameSideRecoveryCount = 0;
+                }
+                _sameSideRecoveryCount++;
+                var sideSign = (float)_latchedRecoverySide;
+
+                var bestScore = float.NegativeInfinity;
+                var dists = onNarrowChoke ? new[] { 9f, 6f, 4f } : new[] { 16f, 11f, 7f };
+                for (int k = 0; k < 16; k++)
+                {
+                    var angle = k * (MathF.PI * 2f / 16f);
+                    var dir = new NumVec2(MathF.Cos(angle), MathF.Sin(angle));
+                    foreach (var dist in dists)
                     {
-                        bestScore = score;
-                        escapeX = cx;
-                        escapeY = cy;
+                        var cx = (int)MathF.Round(px + dir.X * dist);
+                        var cy = (int)MathF.Round(py + dir.Y * dist);
+                        if ((uint)cx >= (uint)t.Width || (uint)cy >= (uint)t.Height) continue;
+                        // Avoid kicking the character into G2_town's false-walkable side wagon (378..415, 320..360)
+                        if (string.Equals(s.AreaCode, "G2_town", StringComparison.OrdinalIgnoreCase)
+                            && cx >= 378 && cx <= 415 && cy >= 320 && cy <= 360)
+                            continue;
+                        var idx = cy * t.Width + cx;
+                        var walkVal = t.Walkable[idx];
+                        if (walkVal == 0) continue;
+                        if (!AStarPathfinder.HasLineOfSight(t.Walkable, t.Width, t.Height, px, py, cx, cy)) continue;
+
+                        var wallPenalty = clearance is not null && idx < clearance.Length ? clearance[idx] : 0;
+                        var dynPenalty = _dynamicBlocked.ContainsKey(idx) ? 20f : 0f;
+                        var dotBlocked = NumVec2.Dot(dir, blockedDir);
+                        var cross = blockedDir.X * dir.Y - blockedDir.Y * dir.X;
+                        var score = walkVal * 4f + (14f - wallPenalty) * 2.5f - dynPenalty
+                            + (1f - MathF.Abs(dotBlocked)) * 6f
+                            + cross * sideSign * 3.5f
+                            - MathF.Max(0f, dotBlocked) * 12f;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            escapeX = cx;
+                            escapeY = cy;
+                            foundOpen = true;
+                        }
+                    }
+                }
+
+                if (!foundOpen)
+                {
+                    var (ox, oy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 2, maxRadius: 20);
+                    if (t.Walkable[oy * t.Width + ox] != 0 && (ox != rawPx || oy != rawPy))
+                    {
+                        escapeX = ox;
+                        escapeY = oy;
                         foundOpen = true;
                     }
                 }
             }
-
-            // Secondary fallback if every ray was blocked (tight alcove): head straight to nearest high-clearance open cell.
-            if (!foundOpen)
-            {
-                var (ox, oy) = AStarPathfinder.NearestWalkable(t.Walkable, t.Width, t.Height, rawPx, rawPy, minValue: 4, maxRadius: 20);
-                if (t.Walkable[oy * t.Width + ox] != 0 && (ox != rawPx || oy != rawPy))
-                {
-                    escapeX = ox;
-                    escapeY = oy;
-                    foundOpen = true;
-                }
-            }
         }
 
-        var isTownArea = !string.IsNullOrEmpty(s.AreaCode)
-            && s.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase);
-
-        if (foundOpen)
+        // Action Feasibility Filtering: DodgeRoll (0x20) is STRICTLY FORBIDDEN in all non-combat navigation
+        // (towns, narrow bridges/doorways/caravans, and open-field navigation). Always walk cleanly!
+        if (!foundOpen)
         {
-            var onNarrowChoke = false;
-            if (s.Terrain is { } ct)
-            {
-                int total = 0, walk = 0;
-                var cpx = Math.Clamp((int)MathF.Round(s.PlayerGrid.X), 0, ct.Width - 1);
-                var cpy = Math.Clamp((int)MathF.Round(s.PlayerGrid.Y), 0, ct.Height - 1);
-                for (int dy = -3; dy <= 3; dy++)
-                {
-                    var ny = cpy + dy;
-                    if ((uint)ny >= (uint)ct.Height) continue;
-                    var row = ny * ct.Width;
-                    for (int dx = -3; dx <= 3; dx++)
-                    {
-                        var nx = cpx + dx;
-                        if ((uint)nx >= (uint)ct.Width) continue;
-                        total++;
-                        if (ct.Walkable[row + nx] != 0) walk++;
-                    }
-                }
-                onNarrowChoke = total > 0 && walk / (float)total < 0.60f;
-            }
-            var (sx, sy) = ComputeSafeMoveScreenPoint(s, escapeX, escapeY);
-            if (_ctx.EnsureInputReady($"cornerUnstuck -> ({escapeX:F0},{escapeY:F0})", needsMouse: true))
-            {
-                _ctx.EffectiveInput.MouseMove(sx, sy);
-                if (attempt >= 2 && !onNarrowChoke && !isTownArea)
-                {
-                    _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken); // Space roll toward open floor
-                    _ctx.Sleep(120);
-                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 220, _ctx.CancellationToken);
-                }
-                else
-                {
-                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 240, _ctx.CancellationToken);
-                }
-            }
+            escapeX = s.PlayerGrid.X - (destX - s.PlayerGrid.X);
+            escapeY = s.PlayerGrid.Y - (destY - s.PlayerGrid.Y);
         }
-        else
+
+        var (sx, sy) = ComputeSafeMoveScreenPoint(
+            s, escapeX, escapeY,
+            activeCorridor: _cachedCorridor,
+            corridorSegIdx: _cachedPathIdx);
+        if (_ctx.EnsureInputReady($"cornerUnstuckWalk -> ({escapeX:F0},{escapeY:F0})", needsMouse: true))
         {
-            // Never dodge-roll blindly toward the wall! Point opposite to blocked direction first.
-            // In town areas, walk only (never trigger Space dodge-roll in towns/caravans).
-            var oppositeX = s.PlayerGrid.X - (destX - s.PlayerGrid.X);
-            var oppositeY = s.PlayerGrid.Y - (destY - s.PlayerGrid.Y);
-            var (sx, sy) = ComputeSafeMoveScreenPoint(s, oppositeX, oppositeY);
-            if (_ctx.EnsureInputReady($"cornerUnstuckFallback -> ({oppositeX:F0},{oppositeY:F0})", needsMouse: true))
-            {
-                _ctx.EffectiveInput.MouseMove(sx, sy);
-                if (isTownArea)
-                    _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, 240, _ctx.CancellationToken);
-                else
-                    _ctx.EffectiveInput.Tap(0x20, 45, _ctx.CancellationToken);
-            }
+            _ctx.EffectiveInput.MouseMove(sx, sy);
+            _ctx.EffectiveInput.MouseClick(sx, sy, MouseButton.Left, onNarrowChoke ? 260 : 240, _ctx.CancellationToken);
         }
     }
 
@@ -2320,31 +2133,9 @@ public sealed class NavApi
         => string.Equals(areaCode, "G2_town", StringComparison.OrdinalIgnoreCase)
             || string.Equals(areaCode, "C_G2_town", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsNarrowWalkableChoke(Poe2Live.TerrainData t, int cx, int cy, float maxRatio = 0.55f)
-    {
-        if (cx < 0 || cy < 0 || cx >= t.Width || cy >= t.Height)
-            return false;
-        if (t.Walkable[cy * t.Width + cx] <= 2)
-            return true;
-        int total = 0, walk = 0;
-        for (int dy = -3; dy <= 3; dy++)
-        {
-            var ny = cy + dy;
-            if ((uint)ny >= (uint)t.Height) continue;
-            var row = ny * t.Width;
-            for (int dx = -3; dx <= 3; dx++)
-            {
-                var nx = cx + dx;
-                if ((uint)nx >= (uint)t.Width) continue;
-                total++;
-                if (t.Walkable[row + nx] != 0) walk++;
-            }
-        }
-        return total > 0 && walk / (float)total < maxRatio;
-    }
-
     private void InvalidateCache()
     {
+        _cachedCorridor = null;
         _cachedPoints = null;
         _cachedPathIdx = 0;
         _cachedTerrainRev = -1;
@@ -2359,6 +2150,9 @@ public sealed class NavApi
         double targetGy,
         bool holdingMoveDrag = false,
         double skipAvoidNearGx = double.NaN,
-        double skipAvoidNearGy = double.NaN)
-        => Modules.NavigatorService.ComputeSafeScreenPoint(s, targetGx, targetGy, holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
+        double skipAvoidNearGy = double.NaN,
+        PathCorridor? activeCorridor = null,
+        int corridorSegIdx = 0)
+        => Modules.NavigatorService.ComputeSafeScreenPoint(
+            s, targetGx, targetGy, holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy, activeCorridor, corridorSegIdx);
 }

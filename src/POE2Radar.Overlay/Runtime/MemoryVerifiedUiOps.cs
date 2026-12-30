@@ -140,17 +140,45 @@ public sealed class MemoryVerifiedUiOps
                 isBound = s.IsBound,
                 iconStem = SkillAliasCatalog.ExtractIconStem(s.IconPath),
             }).ToArray(),
-            skillsPanelRows = (prog.SkillsPanel?.Rows ?? Array.Empty<Poe2Live.SkillPanelRowInfo>()).Select(r => new
+            spiritAvailable = prog.SkillsPanel?.SpiritAvailable ?? -1,
+            spiritMax = prog.SkillsPanel?.SpiritMax ?? -1,
+            passiveTree = new
             {
-                rowIndex = r.RowIndex,
-                title = r.Title,
-                gemLevel = r.GemLevel,
-                commandSubSkill = r.CommandSubSkillTitle,
-                isItemGranted = r.IsItemGranted,
-                isMinionRow = r.IsMinionRow,
-                minionCount = r.MinionCount,
-                openSupportSockets = r.SupportSockets.Count(s => !s.IsOccupied),
-                totalSupportSockets = r.SupportSockets.Count,
+                isOpen = prog.IsPassiveTreeOpen,
+                unspent = prog.UnspentPassivePoints,
+                unconfirmed = prog.UnconfirmedPassiveChanges,
+                viewportAvail = prog.PassiveViewport?.Available ?? false,
+                posX = prog.PassiveViewport?.CanvasPosX ?? 0f,
+                posY = prog.PassiveViewport?.CanvasPosY ?? 0f,
+                zoom = prog.PassiveViewport?.CanvasScale ?? 0f,
+            },
+            skillsPanelRows = (prog.SkillsPanel?.Rows ?? Array.Empty<Poe2Live.SkillPanelRowInfo>()).Select(r =>
+            {
+                var canvasH = prog.SkillsPanel?.CanvasHeight ?? 1600f;
+                int plusX = 0, plusY = 0, minusX = 0, minusY = 0;
+                if (r.PlusButtonRect is { IsValid: true } pr)
+                {
+                    var (px, py) = Poe2Live.UiRectToClientPixel(pr, snap.WindowWidth, snap.WindowHeight, canvasH);
+                    plusX = snap.WindowX + px; plusY = snap.WindowY + py;
+                }
+                if (r.MinusButtonRect is { IsValid: true } mr)
+                {
+                    var (mx, my) = Poe2Live.UiRectToClientPixel(mr, snap.WindowWidth, snap.WindowHeight, canvasH);
+                    minusX = snap.WindowX + mx; minusY = snap.WindowY + my;
+                }
+                return new
+                {
+                    rowIndex = r.RowIndex,
+                    title = r.Title,
+                    gemLevel = r.GemLevel,
+                    commandSubSkill = r.CommandSubSkillTitle,
+                    isItemGranted = r.IsItemGranted,
+                    isMinionRow = r.IsMinionRow,
+                    minionCount = r.MinionCount,
+                    openSupportSockets = r.SupportSockets.Count(s => !s.IsOccupied),
+                    totalSupportSockets = r.SupportSockets.Count,
+                    plusX, plusY, minusX, minusY,
+                };
             }).ToArray(),
         };
     }
@@ -1143,11 +1171,16 @@ public sealed class MemoryVerifiedUiOps
             var prevY = rect.Value.AbsY;
             var scrollDown = prevY > 1220f;
             var (scx, scy) = CanvasRectToScreenPixel(snap, new Poe2Live.UiRect(340f, 650f, 120f, 120f), ch);
-            _arbiter.ExecuteDetailed(InputPriority.Dialog, inp => inp.MouseMove(scx, scy), _ct, requiresMouse: true);
-            Sleep(25);
-            SendInputNative.MouseWheel(scrollDown ? -240 : 240);
-            Sleep(35);
-            SendInputNative.MouseWheel(scrollDown ? -240 : 240);
+            // Keep MouseWheel INSIDE ExecuteDetailed so Hybrid cursor-restore never snaps the mouse back
+            // over the 3D game world before scrolling (which otherwise zooms the game camera in/out!).
+            _arbiter.ExecuteDetailed(InputPriority.Dialog, inp =>
+            {
+                inp.MouseMove(scx, scy);
+                Sleep(25);
+                SendInputNative.MouseWheel(scrollDown ? -240 : 240);
+                Sleep(35);
+                SendInputNative.MouseWheel(scrollDown ? -240 : 240);
+            }, _ct, requiresMouse: true);
             var moved = WaitUntil(s =>
             {
                 var next = resolveRect(s.ProgressionUi?.SkillsPanel);

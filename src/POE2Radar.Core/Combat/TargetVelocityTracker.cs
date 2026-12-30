@@ -18,7 +18,9 @@ public sealed class TargetVelocityTracker
     private readonly Dictionary<uint, long> _lastReversalMs = new();
     private readonly Dictionary<uint, (float MinX, float MaxX, float MinY, float MaxY)> _oscBounds = new();
     private readonly HashSet<uint> _bossTargetedFeetEffects = new();
-    private readonly Dictionary<uint, NumVec2> _latchedHazardDirs = new();
+    private readonly Dictionary<uint, (NumVec2 Dir, long LatchedMs)> _latchedHazardDirs = new();
+    private (float MinX, float MaxX, float MinY, float MaxY)? _cachedAzarianCenserBounds;
+    private byte _azarianLitBrazierMask;
     private long _latestObservedMs;
     private bool _hasObserved;
 
@@ -104,8 +106,31 @@ public sealed class TargetVelocityTracker
         _oscBounds.Clear();
         _bossTargetedFeetEffects.Clear();
         _latchedHazardDirs.Clear();
+        _cachedAzarianCenserBounds = null;
+        _azarianLitBrazierMask = 0;
         _latestObservedMs = 0;
         _hasObserved = false;
+    }
+
+    public void UpdateAzarianCenserBounds(float minX, float maxX, float minY, float maxY)
+        => _cachedAzarianCenserBounds = (minX, maxX, minY, maxY);
+
+    public (float MinX, float MaxX, float MinY, float MaxY)? GetAzarianCenserBounds()
+        => _cachedAzarianCenserBounds;
+
+    /// <summary>
+    /// Monotonically latches lit Azarian corner braziers (bit0=NW, bit1=NE, bit2=SW, bit3=SE) across the
+    /// encounter so a lit corner's burning ground never falsely resets to unlit when its FillGroundFire
+    /// entity temporarily leaves the ~85-cell memory AOI (live-verified on V52 Att 1 t=3s -> t=9s).
+    /// Cleared on zone change / player death via <see cref="Clear"/>.
+    /// </summary>
+    public byte UpdateAndGetAzarianLitBrazierMask(bool nw, bool ne, bool sw, bool se)
+    {
+        if (nw) _azarianLitBrazierMask |= 1;
+        if (ne) _azarianLitBrazierMask |= 2;
+        if (sw) _azarianLitBrazierMask |= 4;
+        if (se) _azarianLitBrazierMask |= 8;
+        return _azarianLitBrazierMask;
     }
 
     /// <summary>
@@ -143,20 +168,24 @@ public sealed class TargetVelocityTracker
     }
 
     /// <summary>
-    /// Returns a fixed directional axis for a fresh wave hazard (e.g. Lachlann Surge), latching
+    /// Returns a fixed directional axis for a fresh wave hazard (e.g. Lachlann Surge / Azarian Slam), latching
     /// <paramref name="candidateDir"/> on first observation so subsequent ticks do not rotate the corridor
-    /// to chase the player after a clean perpendicular sidestep.
+    /// to chase the player after a clean perpendicular sidestep. When <paramref name="maxLatchMs"/> &gt; 0,
+    /// the latch expires after that duration so repeated attacks on a reused entity ID re-aim cleanly.
     /// </summary>
-    public NumVec2 GetOrLatchHazardDirection(uint entityId, NumVec2 candidateDir)
+    public NumVec2 GetOrLatchHazardDirection(uint entityId, NumVec2 candidateDir, long maxLatchMs = 0)
     {
         if (entityId == 0)
             return candidateDir;
         if (_latchedHazardDirs.TryGetValue(entityId, out var latched))
-            return latched;
+        {
+            if (maxLatchMs <= 0 || !_hasObserved || (_latestObservedMs - latched.LatchedMs) <= maxLatchMs)
+                return latched.Dir;
+        }
         if (candidateDir.LengthSquared() > 1e-4f)
         {
             var norm = NumVec2.Normalize(candidateDir);
-            _latchedHazardDirs[entityId] = norm;
+            _latchedHazardDirs[entityId] = (norm, _latestObservedMs);
             return norm;
         }
         return candidateDir;

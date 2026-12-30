@@ -154,6 +154,85 @@ public sealed class PlayerApi
     public string name() => _ctx.Snap().PlayerName;
     public int level() => _ctx.Snap().PlayerLevel;
 
+    public long experience()
+    {
+        var s = _ctx.Snap();
+        if (s.Telemetry is { HasData: true } tel)
+            return tel.CurrentXp;
+        return s.CharacterMemory?.Experience ?? 0L;
+    }
+
+    public double xpPct()
+    {
+        var s = _ctx.Snap();
+        if (s.Telemetry is { HasData: true } tel)
+            return Math.Round(tel.LevelProgressPct, 2);
+        if (s.CharacterMemory is { HasData: true } cm && cm.Level > 0)
+            return Math.Round(POE2Radar.Core.Domain.ExperienceTable.ComputeProgress(cm.Level, cm.Experience).ProgressPct, 2);
+        return 0.0;
+    }
+
+    public object telemetry()
+    {
+        var t = _ctx.Snap().Telemetry ?? POE2Radar.Core.Domain.SessionTelemetrySnapshot.Empty;
+        return new
+        {
+            hasData = t.HasData,
+            characterName = t.CharacterName,
+            level = t.Level,
+            currentXp = t.CurrentXp,
+            levelStartXp = t.LevelStartXp,
+            nextLevelXp = t.NextLevelXp,
+            xpIntoLevel = t.XpIntoLevel,
+            xpRequiredForLevel = t.XpRequiredForLevel,
+            xpToNextLevel = t.XpToNextLevel,
+            levelProgressPct = Math.Round(t.LevelProgressPct, 2),
+            sessionStartXp = t.SessionStartXp,
+            sessionXpGained = t.SessionXpGained,
+            sessionXpLost = t.SessionXpLost,
+            netSessionXp = t.NetSessionXp,
+            totalXpGained = t.TotalXpGained,
+            xpPerHour = Math.Round(t.XpPerHour, 1),
+            recentXpPerHour = Math.Round(t.RecentXpPerHour, 1),
+            etaNextLevelMinutes = t.EtaNextLevelMinutes.HasValue ? Math.Round(t.EtaNextLevelMinutes.Value, 1) : (double?)null,
+            sessionDeaths = t.SessionDeaths,
+            totalDeaths = t.TotalDeaths,
+            lastDeathUtc = t.LastDeathUtc,
+            lastDeathArea = t.LastDeathArea,
+            recentDeaths = t.RecentDeaths.Select(d => (object)new
+            {
+                utc = d.Utc,
+                areaCode = d.AreaCode,
+                level = d.Level,
+                xpAtDeath = d.XpAtDeath,
+            }).ToArray(),
+            sessionStartedUtc = t.SessionStartedUtc,
+            sessionWallSeconds = Math.Round(t.SessionWallSeconds, 1),
+            sessionOnlineSeconds = Math.Round(t.SessionOnlineSeconds, 1),
+            totalOnlineSeconds = Math.Round(t.TotalOnlineSeconds, 1),
+            currentAreaSeconds = Math.Round(t.CurrentAreaSeconds, 1),
+            clientUptimeSeconds = Math.Round(t.ClientUptimeSeconds, 1),
+            lifePhase = t.LifePhase.ToString(),
+        };
+    }
+
+    public object sanctum()
+    {
+        var sh = _ctx.Snap().SanctumHud ?? POE2Radar.Core.Game.SanctumHudSnapshot.Empty;
+        return new
+        {
+            hasData = sh.HasData,
+            honourCur = sh.HonourCur,
+            honourMax = sh.HonourMax,
+            honourPct = sh.HonourPct,
+            sacredWater = sh.SacredWater,
+            bronzeKeys = sh.BronzeKeys,
+            silverKeys = sh.SilverKeys,
+            goldKeys = sh.GoldKeys,
+            afflictions = sh.Afflictions.ToArray(),
+        };
+    }
+
     public object vitals()
     {
         var v = _ctx.Snap().Vitals;
@@ -182,11 +261,16 @@ public sealed class PlayerApi
     public object stats()
     {
         var cm = _ctx.Snap().CharacterMemory ?? POE2Radar.Core.Game.CharacterMemorySnapshot.Empty;
+        var xpProg = cm.HasData && cm.Level > 0
+            ? POE2Radar.Core.Domain.ExperienceTable.ComputeProgress(cm.Level, cm.Experience)
+            : default;
         return new
         {
             hasData = cm.HasData,
             name = cm.Name,
             level = cm.Level,
+            experience = cm.Experience,
+            xpPct = Math.Round(xpProg.ProgressPct, 2),
             strength = cm.Strength,
             dexterity = cm.Dexterity,
             intelligence = cm.Intelligence,

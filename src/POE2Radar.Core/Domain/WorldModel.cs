@@ -863,7 +863,7 @@ public sealed class WorldModel
                             || hazard.Metadata.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase));
                     var isSoulOrbLarge = !string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase);
-                    var chaseRadius = MathF.Max(hazard.Radius, isSoulOrbLarge ? 15.0f : (isDaemonNova ? 13.5f : 10.5f));
+                    var chaseRadius = MathF.Max(hazard.Radius, isSoulOrbLarge ? 13.0f : (isDaemonNova ? 13.5f : 10.5f));
                     var chaseWeight = MathF.Max(hazard.ThreatWeight, 4.2f);
                     var vel = velocityTracker is not null && hazard.EntityId != 0
                         ? velocityTracker.GetVelocity(hazard.EntityId)
@@ -1030,6 +1030,16 @@ public sealed class WorldModel
                         continue;
                     }
                     if (!string.IsNullOrEmpty(hazard.Metadata)
+                        && (hazard.Metadata.Contains("StormcallArenaMarker", StringComparison.OrdinalIgnoreCase)
+                            || hazard.Metadata.Contains("MeteorMarker", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        result.Add(hazard with
+                        {
+                            TimeToImpactMs = MathF.Max(180f, 1500f - trackedAgeMs),
+                        });
+                        continue;
+                    }
+                    if (!string.IsNullOrEmpty(hazard.Metadata)
                         && hazard.Metadata.Contains("InvisibleProj", StringComparison.OrdinalIgnoreCase)
                         && speed < 4f && trackedAgeMs > 2500)
                         continue;
@@ -1104,11 +1114,15 @@ public sealed class WorldModel
                             // (ignores the 7/8 shards in a 360-degree RustKing fan that are flying away from us!).
                             var isMastodonBall = hazard.Metadata.Contains("MastodonNecroBossBall", StringComparison.OrdinalIgnoreCase);
                             shape = HazardShapeKind.Line;
+                            // Live-verified on inc_20261229_044612 (HIT118 perp=5.24, HIT163 perp=4.74):
+                            // SoulOrbLarge emits a 10-ball 360-deg nova (15.7 cells between balls at d=25).
+                            // 4.6f missed perp=4.74..5.24 ("hz=clear"); 8.0f sealed the ring.
+                            // 5.8f x 30f catches perp<=5.8 while leaving a 4.1-cell clear lane between balls!
                             length = isMastodonBall
-                                ? Math.Clamp(speed * 0.45f, 18f, 36f)
+                                ? Math.Clamp(speed * 0.36f, 16f, 30f)
                                 : Math.Clamp(speed * 0.75f, 16f, 38f);
                             radius = isMastodonBall
-                                ? MathF.Max(hazard.Radius, 4.6f)
+                                ? MathF.Max(hazard.Radius, 5.8f)
                                 : MathF.Max(MathF.Min(hazard.Radius, 5.2f), 4.4f);
                             threatWeight = MathF.Max(hazard.ThreatWeight, isMastodonBall ? 4.3f : 3.6f);
                         }
@@ -1205,6 +1219,15 @@ public sealed class WorldModel
             if (e.Action is { } act
                 && (act.Phase == Poe2Live.ActorActionPhase.Startup || act.Phase == Poe2Live.ActorActionPhase.Active))
             {
+                var isPosWindup = string.Equals(act.SkillName, "boss_windup", StringComparison.OrdinalIgnoreCase);
+                // Positioned heavy windup (e.g. Azarian 1.70s DoubleSlam / 1.90s LacerateFire):
+                // During the early windup (> 680ms remaining), the Boss is still tracking/turning; let the player
+                // calmly strafe in midfield without burning Roll early. In the final 680ms before impact, emit a
+                // crisp perpendicular-escapable Line along Boss -> Player so the character dodges/rolls 90 deg
+                // sideways (never straight back into corner braziers!) right before the lethal slam/fire wave lands!
+                if (isPosWindup && act.Phase == Poe2Live.ActorActionPhase.Startup && act.RemainingStartupMs > 780f)
+                    continue;
+
                 Vector2 dir;
                 if (act.DestinationGrid is { } dst && Vector2.DistanceSquared(dst, e.Grid) > 1f)
                     dir = Vector2.Normalize(dst - e.Grid);
@@ -1222,6 +1245,66 @@ public sealed class WorldModel
                 var isBossActor = IsBossLike(e);
                 var distToActor = Vector2.Distance(playerGrid, e.Grid);
                 var shape = ResolveActionShape(act.ShapeHint, act.SkillName);
+                if (isPosWindup)
+                {
+                    var isForsakenSonWindup = !string.IsNullOrEmpty(e.Metadata)
+                        && e.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase);
+                    if (isForsakenSonWindup)
+                    {
+                        const float lineLen = 95f;
+                        const float lineRadius = 13.0f;
+                        if (distToActor <= lineLen)
+                        {
+                            // Single source of truth for Azarian's real ActorAction windup (final <=780ms or Active):
+                            // latch for 1500ms so one clean perpendicular escape clears it without mid-slam latch expiry.
+                            var latchedDir = velocityTracker is not null
+                                ? velocityTracker.GetOrLatchHazardDirection(e.Id ^ 0x5A5A0000u, dir, maxLatchMs: 1500)
+                                : dir;
+                            var distToLine = DistanceToRaySegment(playerGrid - e.Grid, latchedDir, lineLen);
+                            result.Add(new GroundHazard(
+                                EntityId: e.Id,
+                                Metadata: e.Metadata ?? "",
+                                ShortName: "ForsakenSonSlamLine",
+                                Grid: e.Grid,
+                                Radius: lineRadius,
+                                ThreatWeight: 5.4f,
+                                DistanceFromPlayer: distToLine,
+                                Shape: HazardShapeKind.Line,
+                                Direction: latchedDir,
+                                Length: lineLen,
+                                HalfAngleRad: 0f,
+                                TimeToImpactMs: MathF.Max(60f, MathF.Min(ttcMs, 460f)),
+                                Velocity: Vector2.Zero,
+                                IsFromActorAction: true));
+                        }
+                        continue;
+                    }
+                    var slamLineLen = 56f;
+                    var slamLineRadius = 12.0f;
+                    if (distToActor <= slamLineLen)
+                    {
+                        var latchedDir = velocityTracker is not null
+                            ? velocityTracker.GetOrLatchHazardDirection(e.Id ^ 0x5A5A0000u, dir, maxLatchMs: 2200)
+                            : dir;
+                        var distToLine = DistanceToRaySegment(playerGrid - e.Grid, latchedDir, slamLineLen);
+                        result.Add(new GroundHazard(
+                            EntityId: e.Id,
+                            Metadata: e.Metadata ?? "",
+                            ShortName: "BossWindupLine",
+                            Grid: e.Grid,
+                            Radius: slamLineRadius,
+                            ThreatWeight: 4.6f,
+                            DistanceFromPlayer: distToLine,
+                            Shape: HazardShapeKind.Line,
+                            Direction: latchedDir,
+                            Length: slamLineLen,
+                            HalfAngleRad: 0f,
+                            TimeToImpactMs: MathF.Max(60f, ttcMs),
+                            Velocity: Vector2.Zero,
+                            IsFromActorAction: true));
+                    }
+                    continue;
+                }
                 // Universal Boss-metadata fallback when SkillId is randomized/unmapped and ShapeHint is absent:
                 // synthesize a directional 36-cell / 50-deg Cone at mid-long range or a 15-cell melee Circle when close.
                 if (isBossActor
@@ -1339,8 +1422,36 @@ public sealed class WorldModel
                 var speed = vel.Length();
                 var isMastodonBoss = !string.IsNullOrEmpty(e.Metadata)
                     && e.Metadata.Contains("MastodonBoss", StringComparison.OrdinalIgnoreCase);
+                var isForsakenSonActor = !string.IsNullOrEmpty(e.Metadata)
+                    && e.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase);
                 var toPlayer = playerGrid - e.Grid;
                 var dist = toPlayer.Length();
+                // Live-verified on V37 Att 1 & V39 Att 1 (inc_20261229_124553 -415HP):
+                // When Azarian sprints/charges at >=22 cells/s, BossCharge:ForsakenSon ALREADY models his directed
+                // spinning rush as a Line hazard; emitting a simultaneous 26-cell Circle vetoed 90-deg perpendicular
+                // sidesteps and forced collinear South retreat down his charge lane! Suppress the Circle while charging.
+                var azarianIsCharging = speed >= 22f && dist <= 52f && toPlayer.LengthSquared() > 1f
+                    && Vector2.Dot(vel / speed, toPlayer / dist) >= 0.45f;
+                var azarianSpinTriggerDist = speed >= 10f ? 28.5f : 25.5f;
+                var azarianSpinRadius = speed >= 10f ? 26.0f : 23.0f;
+                if (isForsakenSonActor && !azarianIsCharging && dist <= azarianSpinTriggerDist)
+                {
+                    result.Add(new GroundHazard(
+                        EntityId: e.Id,
+                        Metadata: e.Metadata ?? "",
+                        ShortName: "ForsakenSonMeleeSpin",
+                        Grid: e.Grid,
+                        Radius: azarianSpinRadius,
+                        ThreatWeight: 4.7f,
+                        DistanceFromPlayer: dist,
+                        Shape: HazardShapeKind.Circle,
+                        Direction: default,
+                        Length: 0f,
+                        HalfAngleRad: 0f,
+                        TimeToImpactMs: 140f,
+                        Velocity: vel,
+                        IsFromActorAction: true));
+                }
                 // Live-verified on G2_5_2 Blackrib Pit dual-boss (inc_20261229_040427): while player focuses Iktab,
                 // MastodonBoss walks/tramples into melee (5x -469 HP + 2x -209 HP charge). Keep a 14.5f cleave bubble
                 // around the nearest MastodonBoss anchor once it closes within 20f (dedup across its 5 sub-entities!).
@@ -1374,19 +1485,20 @@ public sealed class WorldModel
                             IsFromActorAction: true));
                     }
                 }
-                if (speed < 20f)
+                var minChargeSpeed = isForsakenSonActor ? 14f : 20f;
+                if (speed < minChargeSpeed)
                     continue;
-                if (dist < 4f || dist > 44f)
+                if (dist < 4f || dist > (isForsakenSonActor ? 54f : 44f))
                     continue;
 
                 var velDir = vel / speed;
                 var align = Vector2.Dot(velDir, toPlayer / dist);
-                if (align < 0.78f)
+                if (align < (isForsakenSonActor ? 0.50f : 0.78f))
                     continue;
 
                 var start = velocityTracker.EstimatePositionWithLatency(e.Id, e.Grid, effLatencyMs, 14f);
-                var length = Math.Clamp(speed * 0.9f, 18f, 38f);
-                var chargeRadius = isMastodonBoss ? 11.5f : 6.5f;
+                var length = Math.Clamp(speed * 0.95f, 20f, isForsakenSonActor ? 46f : 38f);
+                var chargeRadius = isMastodonBoss ? 11.5f : (isForsakenSonActor ? 17.5f : 6.5f);
                 var ttcMs = MathF.Max(0f, ((dist - chargeRadius) / speed) * 1000f - effLatencyMs);
 
                 result.Add(new GroundHazard(
@@ -1427,32 +1539,57 @@ public sealed class WorldModel
                 var isMastodonFrame1Ball = h.Metadata.Contains("MastodonNecroBossBall", StringComparison.OrdinalIgnoreCase);
                 var toPlayer = playerGrid - h.Grid;
                 var distToPlayer = toPlayer.Length();
-                if (distToPlayer < 0.5f || distToPlayer > (isMastodonFrame1Ball ? 40f : 36f))
+                if (distToPlayer < 0.5f || distToPlayer > 36f)
                     continue;
 
-                var bestBoss = activeBosses[0];
-                var bestBossDist = Vector2.Distance(h.Grid, bestBoss.Grid);
-                for (var bIdx = 1; bIdx < activeBosses.Count; bIdx++)
+                Vector2 originGrid = activeBosses[0].Grid;
+                var bestOriginDist = Vector2.Distance(h.Grid, originGrid);
+                var usedSoulOrbOrigin = false;
+                // Live-verified on G2_5_2 inc_20261229_044612 f#117: MastodonNecroBossBall spawns as a
+                // 10-ball radial nova from BoneCultist_NecromancerBossSoulOrbLarge, NOT from Iktab himself.
+                if (isMastodonFrame1Ball)
                 {
-                    var bd = Vector2.Distance(h.Grid, activeBosses[bIdx].Grid);
-                    if (bd < bestBossDist)
+                    var bestOrbDist = float.MaxValue;
+                    for (var eIdx = 0; eIdx < entities.Count; eIdx++)
                     {
-                        bestBossDist = bd;
-                        bestBoss = activeBosses[bIdx];
+                        var orb = entities[eIdx];
+                        if (!orb.IsAlive || string.IsNullOrEmpty(orb.Metadata)
+                            || !orb.Metadata.Contains("SoulOrbLarge", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var od = Vector2.Distance(h.Grid, orb.Grid);
+                        if (od >= 1.5f && od <= 22f && od < bestOrbDist)
+                        {
+                            bestOrbDist = od;
+                            originGrid = orb.Grid;
+                            bestOriginDist = od;
+                            usedSoulOrbOrigin = true;
+                        }
                     }
                 }
-                if (bestBossDist < 2.0f || bestBossDist > 34f)
+                if (!usedSoulOrbOrigin)
+                {
+                    for (var bIdx = 1; bIdx < activeBosses.Count; bIdx++)
+                    {
+                        var bd = Vector2.Distance(h.Grid, activeBosses[bIdx].Grid);
+                        if (bd < bestOriginDist)
+                        {
+                            bestOriginDist = bd;
+                            originGrid = activeBosses[bIdx].Grid;
+                        }
+                    }
+                }
+                if (bestOriginDist < 1.5f || bestOriginDist > 34f)
                     continue;
 
-                var outDir = Vector2.Normalize(h.Grid - bestBoss.Grid);
+                var outDir = Vector2.Normalize(h.Grid - originGrid);
                 if (Vector2.Dot(outDir, toPlayer / distToPlayer) >= 0.52f)
                 {
                     result[i] = h with
                     {
                         Shape = HazardShapeKind.Line,
                         Direction = outDir,
-                        Length = 36f,
-                        Radius = MathF.Max(h.Radius, isMastodonFrame1Ball ? 4.6f : 4.8f),
+                        Length = isMastodonFrame1Ball ? 30f : 36f,
+                        Radius = MathF.Max(h.Radius, isMastodonFrame1Ball ? 5.8f : 4.8f),
                         ThreatWeight = MathF.Max(h.ThreatWeight, isMastodonFrame1Ball ? 4.3f : 3.8f),
                         TimeToImpactMs = h.TimeToImpactMs > 0f ? MathF.Min(h.TimeToImpactMs, 110f) : 110f,
                     };
@@ -1635,10 +1772,15 @@ public sealed class WorldModel
                 // Live-verified on Asinia (G1_9) & Rathbreaker V3/V5/V9: 60ms over-promoted transient spawn flashes
                 // into arena-wide BossEffect escapes. On Rathbreaker, 36 simultaneous scale=1 blood/spear decals
                 // tiled the floor with 12.5-cell circles (V9: 79 HazardEscape vs 2 Attack, 0.04%/s DPS).
+                // Live-verified on G2_5_2 V8 (inc_20261229_050307 HIT48 -95HP at d=4.3, HIT78 -127HP at d=0.3->8.8;
+                // inc_20261229_050624 f15 -92HP at d=1.1): Iktab spawns stationary feet-targeted Effect detonations
+                // directly under the player (d<=5.0 at spawn, blasting out to ~9.5 cells 240-360ms later).
+                // Allow ONLY strict feet-targeted Effects (d<=5.0f at spawn) on hasExplicitArenaHazards while keeping
+                // all ambient distant particles suppressed (no persistentDelayedAoE / freshBossRayWave inflation!).
                 var targetedAtPlayerFeet = velocityTracker is not null
-                    && !hasExplicitArenaHazards
                     && (bossCausalLink || effectAgeMs >= 140)
-                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(e.Id, distToPlayer, isRathbreakerBoss ? 5.0f : 6.5f);
+                    && velocityTracker.MarkOrCheckBossTargetedFeetEffect(
+                        e.Id, distToPlayer, (isRathbreakerBoss || hasExplicitArenaHazards) ? 5.0f : 6.5f);
                 var persistentDelayedAoE = !suppressGenericEffectInflation
                     && velocityTracker is not null
                     && effectAgeMs >= 350
@@ -1653,44 +1795,72 @@ public sealed class WorldModel
                     : -1f;
                 var isForsakenSonBoss = !string.IsNullOrEmpty(nearestBoss.Metadata)
                     && nearestBoss.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase);
-                // Live-verified on Azarian V3 (inc_20261229_032243 f212->f228): Azarian's lethal 357+ HP fire slam
-                // spawns a stationary Effect #9820 at dB=11.4 (~1.0s before impact) and #9823 at dB=22.0 along the
-                // exact same ray. Because the player was orbiting from north (rayAlign=0.56 < 0.72), freshBossRayWave
-                // ignored #9820 and let OrbitStrafe walk straight into the ray at detonation. Project a 42-cell ray
-                // (radius 9.5f, lifetime 2200ms) from ForsakenSon through ANY stationary Effect at dB in [4, 26]
-                // regardless of current rayAlign so orbiting NEVER crosses into a telegraphed slam ray!
+                // Live-verified across Azarian deaths (inc_100711 -232/-209HP, inc_100855 -346HP, inc_101656 -242HP,
+                // inc_101836 -279HP):
+                // - Ambient dual-blade charge visuals sit at db<=13.2; erupted Flame Shot / Twin Wave nodes spawn at
+                //   db=13.5..28.0 (inc_101656 fatal -242HP had BOTH waves at db=14.3 and 14.4!).
+                // - Single waves need Radius=11.0f (8.5f missed inc_100711 at perp=8.7); 2+ simultaneous fresh waves
+                //   are additionally unified into a full ForsakenSonFlameFan Cone below to seal the center blind hole.
                 if (isForsakenSonBoss
                     && effectSpeed < 16f
-                    && effectAgeMs <= 2200
                     && bteLen >= 4.0f
-                    && bteLen <= 26.0f
-                    && btpLen <= 60.0f)
+                    && ((bteLen <= 28.0f && effectAgeMs <= 950)
+                        || (bteLen <= 65.0f && rayAlign >= 0.82f && effectAgeMs <= 650))
+                    && btpLen <= 120.0f)
                 {
+                    if (bteLen < 13.5f)
+                    {
+                        // Live-verified across 6 fatal Flame Fans (including V44 inc_20261229_132057 -499EHP):
+                        // Azarian's 3-spin overhead flail charge spawns 2-3 stationary Effect nodes at db=8.5..13.5
+                        // at the SAME angle (~30-68 deg offset from body facing, rayAlign=0.37..0.90) every ~540ms
+                        // for 1,345ms BEFORE the 115-deg 3-wave Flame Fan erupts! Collect front-hemisphere charge
+                        // nodes here and promote ONLY when >=2 SAME-ANGLE nodes (pairwise dot>=0.85) coexist below
+                        // (rejecting 103-deg opposite-side dual-flail melee swings against skeletons).
+                        if (bteLen >= 10.0f && bteLen <= 13.2f && effectSpeed < 12f && rayAlign >= 0.08f && effectAgeMs <= 800)
+                        {
+                            result.Add(new GroundHazard(
+                                EntityId: e.Id,
+                                Metadata: e.Metadata ?? "",
+                                ShortName: "AzarianChargeNode",
+                                Grid: nearestBoss.Grid,
+                                Radius: 8.5f,
+                                ThreatWeight: 4.4f,
+                                DistanceFromPlayer: DistanceToRaySegment(bossToPlayer, bossToEffect / bteLen, 70.0f),
+                                Shape: HazardShapeKind.Line,
+                                Direction: bossToEffect / bteLen,
+                                Length: 70.0f,
+                                HalfAngleRad: 0f,
+                                TimeToImpactMs: 520f,
+                                Velocity: default,
+                                IsFromActorAction: true));
+                        }
+                        continue;
+                    }
                     var slamDir = bossToEffect / bteLen;
-                    var distToRay = DistanceToRaySegment(bossToPlayer, slamDir, 44.0f);
+                    var distToRay = DistanceToRaySegment(bossToPlayer, slamDir, 105.0f);
                     result.Add(new GroundHazard(
                         EntityId: e.Id,
                         Metadata: e.Metadata ?? "",
                         ShortName: "BossEffectWave",
                         Grid: nearestBoss.Grid,
-                        Radius: 9.5f,
-                        ThreatWeight: 4.5f,
+                        Radius: 11.0f,
+                        ThreatWeight: 5.2f,
                         DistanceFromPlayer: distToRay,
                         Shape: HazardShapeKind.Line,
                         Direction: slamDir,
-                        Length: 44.0f,
+                        Length: 105.0f,
                         HalfAngleRad: 0f,
-                        TimeToImpactMs: distToPlayer <= 14f ? 140f : 220f,
+                        TimeToImpactMs: 60f,
                         Velocity: default,
-                        IsFromActorAction: false));
+                        IsFromActorAction: true));
                     continue;
                 }
                 var isTitanBoss = !string.IsNullOrEmpty(nearestBoss.Metadata)
                     && nearestBoss.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase);
                 var isLongRangeUntrackedBoss = isForsakenSonBoss || isTitanBoss;
                 var closeFreshBossEffect = isLongRangeUntrackedBoss
-                    && distToPlayer <= (isTitanBoss ? 11.0f : 9.0f)
-                    && effectAgeMs <= (isTitanBoss ? 2800 : 1600)
+                    && distToPlayer <= (isTitanBoss ? 11.0f : 6.5f)
+                    && effectAgeMs <= (isTitanBoss ? 2800 : 650)
                     && minBossDist <= 75f;
                 var directImpactZone = (!hasExplicitArenaHazards && distToPlayer <= (isRathbreakerBoss ? 5.0f : 6.5f) && bossCausalLink)
                     || closeFreshBossEffect
@@ -1782,11 +1952,15 @@ public sealed class WorldModel
                 // detonate out to ~13 cells (-62 HP at d=13.0 after stopping dodge at d=10.8 > r=9.0).
                 if (!suppressGenericEffectInflation && (targetedAtPlayerFeet || persistentDelayedAoE))
                     circleRadius = MathF.Max(circleRadius, 12.5f);
-                var threatWeight = suppressGenericEffectInflation
-                    ? 3.2f
-                    : ((targetedAtPlayerFeet || persistentDelayedAoE)
-                        ? 4.4f
-                        : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f));
+                else if (hasExplicitArenaHazards && targetedAtPlayerFeet)
+                    circleRadius = MathF.Max(circleRadius, 10.5f);
+                var threatWeight = hasExplicitArenaHazards && targetedAtPlayerFeet
+                    ? 4.2f
+                    : suppressGenericEffectInflation
+                        ? 3.2f
+                        : ((targetedAtPlayerFeet || persistentDelayedAoE)
+                            ? 4.4f
+                            : ((anyBossCasting || nearestBossCasting) ? 3.8f : 3.4f));
 
                 if (freshBossRayWave || incomingRayNodeClose)
                 {
@@ -1868,13 +2042,172 @@ public sealed class WorldModel
 
             // Live-verified on Azarian (G2_4_3 inc_20261229_030902 & inc_20261229_031800): the 100x100 arena has
             // 4 corner braziers (ForsakenSonCenser) with ~22-cell alleys behind them to the stone walls. Placing a
-            // hazard centered AT the brazier line pushed the player OUTWARD behind the braziers (x=2806 / y=880)
-            // and sealed them against the wall for 188/209 frames. Shift each lit brazier & lit same-wall pair
-            // OUTWARD past the stone wall relative to the 4-brazier arena center so the escape vector ALWAYS points
-            // strictly INWARD toward the safe central core.
+            // Live-verified on G2_4_3 Azarian (inc_20261229_054515 / 055704): the 4 ForsakenSonCenser braziers
+            // define an exact 101x100 wide-open safe central square. Keep all 4 sealed outer walls active so the
+            // player stays strictly in the central midfield and never breaks corner braziers.
+            // Ambient db=7..15.5 blade Effects exist on 77.5% of frames (proven in V22 inc_092018) and are NOT a
+            // reliable slam trigger; real slams are handled by isPosWindup + BossEffectWave + continuous one-way orbit.
             if (activeBosses.Any(b => b.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)))
             {
-                Vector2 censerSum = Vector2.Zero;
+                var azarian = activeBosses.First(b => b.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase));
+
+                // Promote >=2 simultaneous SAME-ANGLE AzarianChargeNode pre-warnings (pairwise dot>=0.85,
+                // eliminating 103-deg opposite-side dual-flail melee attacks) while Azarian is stationary into
+                // an early ~800ms-advance full 115-deg (+/-58.5 deg) ForsakenSonFlameFan cone aimed toward the
+                // player's current sector (the real 3-wave fan centers on the player, NOT on the offset flail arm!).
+                List<Vector2>? chargeDirs = null;
+                List<int>? chargeIndices = null;
+                uint chargeAnchorId = azarian.Id;
+                for (var rIdx = 0; rIdx < result.Count; rIdx++)
+                {
+                    var rh = result[rIdx];
+                    if (rh.ShortName == "AzarianChargeNode" && rh.Direction.LengthSquared() > 0.5f)
+                    {
+                        chargeDirs ??= new List<Vector2>(4);
+                        chargeIndices ??= new List<int>(4);
+                        chargeDirs.Add(Vector2.Normalize(rh.Direction));
+                        chargeIndices.Add(rIdx);
+                        chargeAnchorId = rh.EntityId;
+                    }
+                }
+                if (chargeIndices is not null)
+                {
+                    for (var mIdx = chargeIndices.Count - 1; mIdx >= 0; mIdx--)
+                        result.RemoveAt(chargeIndices[mIdx]);
+                    var azarianSpeedNow = velocityTracker?.GetVelocity(azarian.Id).Length() ?? 0f;
+                    bool hasSameAngleChargePair = false;
+                    // Live-verified on V45 Att 1 (inc_20261229_133034 -341HP): #405(-114 deg) + #406(-56 deg)
+                    // were 58 deg apart (dot=0.53), whereas opposite-side dual-flail melee swings are ~103 deg
+                    // apart (dot=-0.22). Threshold 0.42 (<=65 deg) catches all 3-wave Flame Fan charges 630-810ms early!
+                    if (chargeDirs is { Count: >= 2 } && azarianSpeedNow < 10f)
+                    {
+                        for (var i = 0; i < chargeDirs.Count && !hasSameAngleChargePair; i++)
+                        {
+                            for (var j = i + 1; j < chargeDirs.Count; j++)
+                            {
+                                if (Vector2.Dot(chargeDirs[i], chargeDirs[j]) >= 0.50f)
+                                {
+                                    hasSameAngleChargePair = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (hasSameAngleChargePair)
+                    {
+                        var toPlayerVec = playerGrid - azarian.Grid;
+                        var toPlayerLen = toPlayerVec.Length();
+                        var fanAxis = toPlayerLen > 1f
+                            ? toPlayerVec / toPlayerLen
+                            : Vector2.Normalize(chargeDirs![0]);
+                        result.Add(new GroundHazard(
+                            EntityId: chargeAnchorId,
+                            Metadata: azarian.Metadata ?? "",
+                            ShortName: "ForsakenSonFlameFan",
+                            Grid: azarian.Grid,
+                            Radius: 12.0f,
+                            ThreatWeight: 5.2f,
+                            DistanceFromPlayer: toPlayerLen,
+                            Shape: HazardShapeKind.Cone,
+                            Direction: fanAxis,
+                            Length: 105.0f,
+                            HalfAngleRad: 1.02f,
+                            TimeToImpactMs: 520f,
+                            Velocity: default,
+                            IsFromActorAction: true));
+                    }
+                }
+
+                // Unify 2+ simultaneous BossEffectWave lines from Azarian into a single full-sector ForsakenSonFlameFan Cone
+                // and REMOVE the merged child BossEffectWave lines so lateral escape never gets blocked/flipped by
+                // sibling rays (with EntityId != exitingHazardId) inside EvaluateContextSteering!
+                List<Vector2>? fanDirs = null;
+                List<int>? mergedWaveIndices = null;
+                uint fanAnchorId = azarian.Id;
+                for (var rIdx = 0; rIdx < result.Count; rIdx++)
+                {
+                    var rh = result[rIdx];
+                    if (rh.ShortName == "BossEffectWave"
+                        && rh.Shape == HazardShapeKind.Line
+                        && rh.Direction.LengthSquared() > 0.5f
+                        && Vector2.DistanceSquared(rh.Grid, azarian.Grid) <= 4.0f)
+                    {
+                        fanDirs ??= new List<Vector2>(4);
+                        mergedWaveIndices ??= new List<int>(4);
+                        fanDirs.Add(Vector2.Normalize(rh.Direction));
+                        mergedWaveIndices.Add(rIdx);
+                        fanAnchorId = rh.EntityId;
+                    }
+                }
+                if (fanDirs is { Count: >= 2 } && mergedWaveIndices is not null)
+                {
+                    var sumDir = Vector2.Zero;
+                    for (var fIdx = 0; fIdx < fanDirs.Count; fIdx++)
+                        sumDir += fanDirs[fIdx];
+                    if (sumDir.LengthSquared() > 0.04f)
+                    {
+                        var bisector = Vector2.Normalize(sumDir);
+                        float maxHalfAngle = 0f;
+                        for (var fIdx = 0; fIdx < fanDirs.Count; fIdx++)
+                        {
+                            var dot = Math.Clamp(Vector2.Dot(fanDirs[fIdx], bisector), -1f, 1f);
+                            var ang = MathF.Acos(dot);
+                            if (ang > maxHalfAngle) maxHalfAngle = ang;
+                        }
+                        if (maxHalfAngle <= 1.25f)
+                        {
+                            // Remove merged child BossEffectWave entries in reverse index order
+                            for (var mIdx = mergedWaveIndices.Count - 1; mIdx >= 0; mIdx--)
+                                result.RemoveAt(mergedWaveIndices[mIdx]);
+
+                            var coneHalf = Math.Clamp(maxHalfAngle + 0.16f, 0.30f, 1.15f);
+                            var toPlayer = playerGrid - azarian.Grid;
+                            result.Add(new GroundHazard(
+                                EntityId: fanAnchorId,
+                                Metadata: azarian.Metadata ?? "",
+                                ShortName: "ForsakenSonFlameFan",
+                                Grid: azarian.Grid,
+                                Radius: 12.0f,
+                                ThreatWeight: 5.5f,
+                                DistanceFromPlayer: toPlayer.Length(),
+                                Shape: HazardShapeKind.Cone,
+                                Direction: bisector,
+                                Length: 105.0f,
+                                HalfAngleRad: coneHalf,
+                                TimeToImpactMs: 60f,
+                                Velocity: default,
+                                IsFromActorAction: true));
+                        }
+                    }
+                }
+
+                // Live-verified on V51 Att 1 (tick 195->196 -403HP): when an erupted lethal wave (FlameFan /
+                // BossEffectWave / SlamLine with ttc <= 200ms) is active, suppress ForsakenSonMeleeSpin so it
+                // never overrides the wave's i-frame roll or U-turns the player back into the wave!
+                bool hasEruptedAzarianWave = false;
+                for (var rIdx = 0; rIdx < result.Count; rIdx++)
+                {
+                    var rh = result[rIdx];
+                    if (rh.TimeToImpactMs > 0f && rh.TimeToImpactMs <= 200f
+                        && (rh.ShortName == "ForsakenSonFlameFan"
+                            || rh.ShortName == "BossEffectWave"
+                            || rh.ShortName == "ForsakenSonSlamLine"))
+                    {
+                        hasEruptedAzarianWave = true;
+                        break;
+                    }
+                }
+                if (hasEruptedAzarianWave)
+                {
+                    for (var rIdx = result.Count - 1; rIdx >= 0; rIdx--)
+                    {
+                        if (result[rIdx].ShortName == "ForsakenSonMeleeSpin")
+                            result.RemoveAt(rIdx);
+                    }
+                }
+
+                float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+                float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
                 int censerCount = 0;
                 List<Vector2>? litBraziers = null;
                 for (var i = 0; i < entities.Count; i++)
@@ -1883,7 +2216,10 @@ public sealed class WorldModel
                     if (fe.Metadata is null) continue;
                     if (fe.Metadata.Contains("ForsakenSonCenser", StringComparison.OrdinalIgnoreCase))
                     {
-                        censerSum += fe.Grid;
+                        if (fe.Grid.X < minX) minX = fe.Grid.X;
+                        if (fe.Grid.X > maxX) maxX = fe.Grid.X;
+                        if (fe.Grid.Y < minY) minY = fe.Grid.Y;
+                        if (fe.Grid.Y > maxY) maxY = fe.Grid.Y;
                         censerCount++;
                     }
                     else if (fe.Metadata.Contains("ForsakenSonFillGroundFire", StringComparison.OrdinalIgnoreCase))
@@ -1892,76 +2228,98 @@ public sealed class WorldModel
                         litBraziers.Add(fe.Grid);
                     }
                 }
-                if (litBraziers is { Count: > 0 } && censerCount >= 2)
+                var hasValidCenserBox = censerCount >= 4 && (maxX - minX) >= 55f && (maxY - minY) >= 55f;
+                if (hasValidCenserBox)
                 {
-                    var arenaCenter = censerSum / censerCount;
-                    // Outward-shifted corner guards: anchor 26 cells outside each lit brazier (radius 38f -> reaches
-                    // 12 cells inward of brazier and 64 cells outward behind it) so escaping ALWAYS moves inward.
-                    for (var a = 0; a < litBraziers.Count; a++)
+                    velocityTracker?.UpdateAzarianCenserBounds(minX, maxX, minY, maxY);
+                }
+                else if (velocityTracker?.GetAzarianCenserBounds() is { } cachedBox)
+                {
+                    var cx = (cachedBox.MinX + cachedBox.MaxX) * 0.5f;
+                    var cy = (cachedBox.MinY + cachedBox.MaxY) * 0.5f;
+                    if (MathF.Abs(azarian.Grid.X - cx) <= 140f && MathF.Abs(azarian.Grid.Y - cy) <= 140f)
                     {
-                        var outVec = litBraziers[a] - arenaCenter;
-                        var outLen = outVec.Length();
-                        if (outLen > 10f)
+                        minX = cachedBox.MinX;
+                        maxX = cachedBox.MaxX;
+                        minY = cachedBox.MinY;
+                        maxY = cachedBox.MaxY;
+                        hasValidCenserBox = true;
+                    }
+                }
+                if (hasValidCenserBox)
+                {
+                    var cxBox = (minX + maxX) * 0.5f;
+                    var cyBox = (minY + maxY) * 0.5f;
+                    bool nwCornerLit = false, neCornerLit = false, swCornerLit = false, seCornerLit = false;
+                    if (litBraziers is not null)
+                    {
+                        for (var a = 0; a < litBraziers.Count; a++)
                         {
-                            var shifted = litBraziers[a] + (outVec / outLen) * 26f;
-                            result.Add(new GroundHazard(
-                                EntityId: 0,
-                                Metadata: "ForsakenSonLitBrazierOuter",
-                                ShortName: "ForsakenSonLitBrazierOuter",
-                                Grid: shifted,
-                                Radius: 38.0f,
-                                ThreatWeight: 3.4f,
-                                DistanceFromPlayer: Vector2.Distance(playerGrid, shifted),
-                                Shape: HazardShapeKind.Circle,
-                                Direction: default,
-                                Length: 0f,
-                                HalfAngleRad: 0f,
-                                TimeToImpactMs: 220f,
-                                Velocity: default,
-                                IsFromActorAction: false));
+                            var lb = litBraziers[a];
+                            if (lb.X <= cxBox && lb.Y <= cyBox) nwCornerLit = true;
+                            else if (lb.X > cxBox && lb.Y <= cyBox) neCornerLit = true;
+                            else if (lb.X <= cxBox && lb.Y > cyBox) swCornerLit = true;
+                            else seCornerLit = true;
                         }
                     }
-
-                    // Outward-shifted burning wall edges: anchor 36 cells outside any lit same-wall brazier pair
-                    // (strictly beyond the stone wall, radius 46f -> covers from 10 cells inside the brazier line all
-                    // the way past the stone wall) so ANY position on/behind that burning edge escapes straight inward.
-                    for (var a = 0; a < litBraziers.Count; a++)
+                    if (velocityTracker is not null)
                     {
-                        for (var b = a + 1; b < litBraziers.Count; b++)
-                        {
-                            var delta = litBraziers[b] - litBraziers[a];
-                            var ax = MathF.Abs(delta.X);
-                            var ay = MathF.Abs(delta.Y);
-                            var len = delta.Length();
-                            var isSameWallEdge = len is >= 55f and <= 135f
-                                && ((ax <= 14f && ay >= 55f) || (ay <= 14f && ax >= 55f));
-                            if (!isSameWallEdge) continue;
-
-                            var mid = (litBraziers[a] + litBraziers[b]) * 0.5f;
-                            var wallOut = mid - arenaCenter;
-                            var wallOutLen = wallOut.Length();
-                            if (wallOutLen < 10f) continue;
-                            var shift = (wallOut / wallOutLen) * 36f;
-                            var shiftedStart = litBraziers[a] + shift;
-                            var dir = delta / len;
-                            var distToEdge = DistanceToRaySegment(playerGrid - shiftedStart, dir, len);
-                            result.Add(new GroundHazard(
-                                EntityId: 0,
-                                Metadata: "ForsakenSonBurningWallEdge",
-                                ShortName: "ForsakenSonBurningWallEdge",
-                                Grid: shiftedStart,
-                                Radius: 46.0f,
-                                ThreatWeight: 3.8f,
-                                DistanceFromPlayer: distToEdge,
-                                Shape: HazardShapeKind.Line,
-                                Direction: dir,
-                                Length: len,
-                                HalfAngleRad: 0f,
-                                TimeToImpactMs: 200f,
-                                Velocity: default,
-                                IsFromActorAction: false));
-                        }
+                        var mask = velocityTracker.UpdateAndGetAzarianLitBrazierMask(nwCornerLit, neCornerLit, swCornerLit, seCornerLit);
+                        nwCornerLit = (mask & 1) != 0;
+                        neCornerLit = (mask & 2) != 0;
+                        swCornerLit = (mask & 4) != 0;
+                        seCornerLit = (mask & 8) != 0;
                     }
+                    var westLit = nwCornerLit || swCornerLit;
+                    var eastLit = neCornerLit || seCornerLit;
+                    var northLit = nwCornerLit || neCornerLit;
+                    var southLit = swCornerLit || seCornerLit;
+
+                    // Keep ALL 4 outer borders active so the player NEVER drifts past unlit braziers into corner alleys
+                    // (V18 walked to y=876 past y=854, luring Azarian to smash 2 braziers for -352HP!).
+                    // Unlit walls sit +6f outside the brazier line (shift=40, r=34 -> zero false escapes inside the
+                    // 100x100 open room even with +4..5 safetyMargin, yet blocks stepping past the braziers!);
+                    // lit walls tighten to +3f (shift=37, r=34, weight=6.5) flush with the burning ground edge.
+                    const float wallInset = 0.0f;
+                    const float wallRadius = 34.0f;
+                    void AddBorderWall(Vector2 start, Vector2 dir, float len, bool isLit)
+                    {
+                        var distToEdge = DistanceToRaySegment(playerGrid - start, dir, len);
+                        result.Add(new GroundHazard(
+                            EntityId: 0,
+                            Metadata: "ForsakenSonBurningWallEdge",
+                            ShortName: "ForsakenSonBurningWallEdge",
+                            Grid: start,
+                            Radius: wallRadius,
+                            ThreatWeight: isLit ? 6.5f : 3.2f,
+                            DistanceFromPlayer: distToEdge,
+                            Shape: HazardShapeKind.Line,
+                            Direction: dir,
+                            Length: len,
+                            HalfAngleRad: 0f,
+                            TimeToImpactMs: isLit ? 950f : 1100f,
+                            Velocity: default,
+                            IsFromActorAction: false));
+                    }
+
+                    var innerMinX = minX + wallInset;
+                    var innerMaxX = maxX - wallInset;
+                    var innerMinY = minY + wallInset;
+                    var innerMaxY = maxY - wallInset;
+                    // Calibrated to ResolveEffectiveTriggerMargin("ForsakenSonBurningWallEdge") = 0.5f (exact geometric edge):
+                    // - Unlit: shift=32, r=34 -> inner trigger = minX + 2.5 (96x95 open midfield, never steps past braziers!).
+                    // - Lit:   shift=27, r=34 -> inner trigger = minX + 7.5 (86x85 fire-free center; V34 proved minX+5 took 0 fire dmg!).
+                    const float cornerExt = 45.0f;
+                    var spanX = (innerMaxX - innerMinX) + cornerExt * 2f;
+                    var spanY = (innerMaxY - innerMinY) + cornerExt * 2f;
+                    var westShift = westLit ? 27.0f : 32.0f;
+                    var eastShift = eastLit ? 27.0f : 32.0f;
+                    var northShift = northLit ? 27.0f : 32.0f;
+                    var southShift = southLit ? 27.0f : 32.0f;
+                    AddBorderWall(new Vector2(innerMinX - westShift, innerMinY - cornerExt), Vector2.UnitY, spanY, westLit);
+                    AddBorderWall(new Vector2(innerMaxX + eastShift, innerMinY - cornerExt), Vector2.UnitY, spanY, eastLit);
+                    AddBorderWall(new Vector2(innerMinX - cornerExt, innerMinY - northShift), Vector2.UnitX, spanX, northLit);
+                    AddBorderWall(new Vector2(innerMinX - cornerExt, innerMaxY + southShift), Vector2.UnitX, spanX, southLit);
                 }
             }
         }
@@ -2048,8 +2406,10 @@ public sealed class WorldModel
             // with hpMax<=1 and hasTargetableComponent=false, yet deal lethal damage. Use tight measured radii.
             if (meta.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase))
             {
-                baseRadius = 4.2f;
-                threatWeight = 3.6f;
+                // Live-verified on Azarian V4 Att 2 (inc_20261229_055123 f#205->f#206): 5 flame wall pillars
+                // spaced 8 cells apart one-shotted 404 HP + 21% ES at dp=3.0 when baseRadius was only 4.2f!
+                baseRadius = 8.0f;
+                threatWeight = 4.2f;
             }
             else if (meta.Contains("TitanBossFissureLine", StringComparison.OrdinalIgnoreCase))
             {
@@ -2074,16 +2434,16 @@ public sealed class WorldModel
             }
             else if (meta.Contains("MeteorMarker", StringComparison.OrdinalIgnoreCase))
             {
-                // Live-verified in G2_5_2 V5/V6: -234 HP at d=13.8 and -56 HP at d=17.3; 18.5f pinned player
-                // against north wall into Mastodon melee (6x -490 HP), so 15.8f clears the lethal core safely.
-                baseRadius = 15.8f;
-                threatWeight = 4.6f;
+                // Live-verified in G2_5_2 V5/V6/V14: 13.5f clears the lethal core without suffocating the 70-cell room.
+                baseRadius = 13.5f;
+                threatWeight = 4.5f;
             }
             else if (meta.Contains("StormcallArenaMarker", StringComparison.OrdinalIgnoreCase))
             {
-                // Live-verified on G2_5_2 V3 (inc_20261229_041104 f33): -80 HP at d=17.9!
-                baseRadius = 17.5f;
-                threatWeight = 4.4f;
+                // Live-verified on G2_5_2 Att 3 (inc_20261229_074842): 17.5f (+margin=20.5f) filled 95% of the arena
+                // causing 30/120 Stormcall escapes & 0.41 RagingSpirits! 11.5f clears the lightning strike cleanly.
+                baseRadius = 11.5f;
+                threatWeight = 4.2f;
             }
             else
             {
@@ -2419,6 +2779,7 @@ public sealed class WorldModel
         {
             var e = entities[i];
             if (!TryClassifyGroundHazard(e, out var radius, out var threatWeight)) continue;
+            if (IsAsalaProtectiveShieldDome(entities, e)) continue;
             var distSq = Vector2.DistanceSquared(e.Grid, player);
             if (distSq > maxDistSq) continue;
 
@@ -2452,6 +2813,7 @@ public sealed class WorldModel
         {
             var e = entities[i];
             if (!TryClassifyGroundHazard(e, out var radius, out var threatWeight)) continue;
+            if (IsAsalaProtectiveShieldDome(entities, e)) continue;
             var dist = Vector2.Distance(e.Grid, player);
             if (dist > radius + safetyMargin) continue;
 
@@ -2472,6 +2834,32 @@ public sealed class WorldModel
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// Live-verified on G2_12 Jamanra (inc_20261229_194525_612): Asala's protective Sandstorm shield
+    /// spawns a <c>ServerResumingEffect</c> directly at <c>MarakethMatriarchDreadnought</c>'s feet.
+    /// Never classify that friendly shelter dome as a hostile ground hazard (which otherwise causes
+    /// <c>HazardDodgePlugin</c> to roll the player out of Asala's shield into the lethal Sandstorm).
+    /// </summary>
+    private static bool IsAsalaProtectiveShieldDome(IReadOnlyList<Poe2Live.EntityDot> entities, Poe2Live.EntityDot candidate)
+    {
+        if (string.IsNullOrEmpty(candidate.Metadata)
+            || !candidate.Metadata.Contains("ServerResumingEffect", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var other = entities[i];
+            if (other.Metadata is { Length: > 0 } meta
+                && meta.Contains("MarakethMatriarchDreadnought", StringComparison.OrdinalIgnoreCase)
+                && Vector2.DistanceSquared(other.Grid, candidate.Grid) <= 100f)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool ContainsAnyIgnoreCase(string value, string[] keywords)
@@ -2552,6 +2940,23 @@ public sealed class WorldModel
             || meta.Contains("BaronBossCorruptedWolfFogDaemon", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("WallAnimated", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("InvisibleWall", StringComparison.OrdinalIgnoreCase)
+            // Live-verified in G2_4_3 Buried Shrines: dozens of dormant terracotta statues line hallways with
+            // targetable=true, alive=true, HpCur==HpMax (0 damage on 6 hits -> wasted 4+ min blacklisting one by one).
+            // Skip untouched full-HP Ambush statues; if awakened and damaged by minions (HpCur < HpMax), engage normally.
+            || (e.HpMax > 0 && e.HpCur >= e.HpMax
+                && meta.Contains("TerracottaGuardian", StringComparison.OrdinalIgnoreCase)
+                && meta.Contains("Ambush", StringComparison.OrdinalIgnoreCase))
+            // Live-verified in G2_9_1 Path of Mourning (Shifting Vases): dormant VaseMonster_ statues take 0 damage
+            // until triggered; skip untouched full-HP vases and engage normally if awakened/damaged (HpCur < HpMax).
+            || (e.HpMax > 0 && e.HpCur >= e.HpMax
+                && meta.Contains("VaseMonster", StringComparison.OrdinalIgnoreCase))
+            // Live-verified in G2_9_2 Spires of Deshar: wall-perched VultureDemonWall starts dormant at full HP
+            // taking 0 damage until swooping down; skip untouched full-HP perched gargoyles.
+            || (e.HpMax > 0 && e.HpCur >= e.HpMax
+                && meta.Contains("VultureDemonWall", StringComparison.OrdinalIgnoreCase))
+            // Live-verified in G2_9_2 Spires of Deshar: KinarhaSpawner lines walkways as Category=Monster with
+            // HpMax==0, HpCur==0, IsTargetable==true, causing combat to shoot 0-HP spawner triggers forever.
+            || (e.HpMax <= 0 && meta.Contains("Spawner", StringComparison.OrdinalIgnoreCase))
             || (e.HpMax <= 0 && meta.Contains("/Objects/", StringComparison.OrdinalIgnoreCase)
                 && !IsPodOrBombHazardMetadata(meta)
                 && !IsBaronObjectHazardMetadata(meta))
@@ -2683,7 +3088,11 @@ public sealed class WorldModel
         return meta.Contains("VoodooKing", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("MistKing", StringComparison.OrdinalIgnoreCase)
             || meta.Contains("KingInTheMists", StringComparison.OrdinalIgnoreCase)
-            || meta.Contains("CanopyBoss", StringComparison.OrdinalIgnoreCase);
+            || meta.Contains("CanopyBoss", StringComparison.OrdinalIgnoreCase)
+            // Live-verified on G2_9_2 Tor Gul (inc_20261229_165830): Tor Gul's burning/toxic
+            // VisibleServerGroundEffect pools deal lethal DoT out to 15-20+ cells (-1,997 HP when shrunk to 5.8f).
+            || meta.Contains("GiantSkeletonSnakeBoss", StringComparison.OrdinalIgnoreCase)
+            || meta.Contains("GiantSnakeSkeletonBoss", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsChasingHazardMetadata(string? meta)

@@ -1544,8 +1544,14 @@ public static class CombatPrepPlanner
             var isCommand = alias?.IsCommandSkill == true;
             var isSniperCommand = string.Equals(alias?.SkillId, "skeletal_sniper", StringComparison.OrdinalIgnoreCase);
             var isArsonistCommand = string.Equals(alias?.SkillId, "skeletal_arsonist", StringComparison.OrdinalIgnoreCase);
+            // Live-verified on G2_4_3 Azarian (inc_20261229_064248): Command: Explosive Demise (W) detonates
+            // our own skeletons and resets PoE2's global 7.5s minion revival timer across ALL reviving skeletons!
+            // Skip auto-casting Arsonist self-detonation in rotation so Arsonists & Warriors stay alive continuously.
+            if (isArsonistCommand)
+                continue;
             var isUnearth = string.Equals(alias?.SkillId, "unearth", StringComparison.OrdinalIgnoreCase);
             var isFlameWall = string.Equals(alias?.SkillId, "flame_wall", StringComparison.OrdinalIgnoreCase);
+            var isFrostBomb = string.Equals(alias?.SkillId, "frost_bomb", StringComparison.OrdinalIgnoreCase);
             var isEssenceDrain = string.Equals(alias?.SkillId, "essence_drain", StringComparison.OrdinalIgnoreCase);
             var isContagion = string.Equals(alias?.SkillId, "contagion", StringComparison.OrdinalIgnoreCase);
             var isCurse = gemSpec?.Tags.Any(t => t.Equals("Curse", StringComparison.OrdinalIgnoreCase)) == true;
@@ -1562,12 +1568,12 @@ public static class CombatPrepPlanner
                 Name = displayName,
                 Key = key,
                 Role = isDefaultBasic ? "clear" : role,
-                CooldownMs = isFlameWall ? 1250
-                    : isArsonistCommand ? 6500
+                CooldownMs = isFlameWall ? 750
+                    : isFrostBomb ? 3800
                     : isCommand ? 2200
                     : isOffering ? 5500
-                    : isEssenceDrain ? 1800
-                    : isContagion ? 2800
+                    : isEssenceDrain ? 3000
+                    : isContagion ? 4200
                     : isCurse ? 5000
                     : isUnearth ? 2200
                     : role switch
@@ -1579,21 +1585,19 @@ public static class CombatPrepPlanner
                     },
                 MinManaPct = role == "clear" ? 0f : (isUnearth ? 12f : 8f),
                 MinTargets = 1,
-                // Keep Flame Wall at 54f usable range so it casts 12..14 cells in front of the player at long range
-                // (36..54f) to ignite Snipers' Gas Arrows & Chaos Bolts without ever walking into Boss chilled ground!
-                MaxRange = isCommand || isFlameWall ? MathF.Max(defaultRange, 54f) : defaultRange,
+                // Keep Flame Wall at 85f usable range so Raging Spirits spawn & fly across the arena even when Boss leaps!
+                MaxRange = isFlameWall ? MathF.Max(defaultRange, 85f)
+                    : isCommand ? MathF.Max(defaultRange, 54f)
+                    : (isEssenceDrain || isContagion || isFrostBomb) ? MathF.Max(defaultRange, 56f)
+                    : defaultRange,
                 HoldMs = 80,
-                // Live PoE2 Witch rotation order: Pain Offering (92) > Flame Wall FIRST (90, Setup: ignites/buffs projectiles + spawns Raging Spirits)
-                // > Command: Gas Arrow (88, Sniper only) > Curse (84) > Essence Drain (82) > Contagion (74)
-                // > Unearth (68, raises Bone Constructs from add corpses to body-block & AoE!) > Chaos Bolt clear filler (55)
-                // > Command: Explosive Demise (26, Arsonist only detonates low-HP minions).
-                Priority = isOffering ? 92
-                    : isFlameWall ? 90
-                    : isArsonistCommand ? 26
-                    : isCommand ? 88
+                Priority = isOffering ? 94
+                    : isFlameWall ? 92
+                    : isCommand ? 90
+                    : isFrostBomb ? 89
+                    : isEssenceDrain ? 88
+                    : isContagion ? 86
                     : isCurse ? 84
-                    : isEssenceDrain ? 82
-                    : isContagion ? 74
                     : isUnearth ? 68
                     : role switch
                     {
@@ -1603,7 +1607,7 @@ public static class CombatPrepPlanner
                         _ => 60,
                     },
                 BossOrRareOnly = false,
-                AimMode = isCommand || isCurse || isFlameWall || isContagion ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
+                AimMode = isCommand || isCurse || isFlameWall || isContagion || isFrostBomb ? SkillAimMode.GroundAoE : SkillAimMode.BallisticLead,
                 SynergyGroup = wireFlameGasSetup || wireFlameGasTrigger ? "witch_flame_gas" : "",
                 SynergyRole = wireFlameGasSetup ? "Setup" : (wireFlameGasTrigger ? "Trigger" : "None"),
                 SynergyMinSetups = wireFlameGasSetup || wireFlameGasTrigger ? 1 : 0,

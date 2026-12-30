@@ -22,7 +22,7 @@ namespace POE2Radar.Overlay.Scripting;
 public sealed class MissionApi
 {
     private const string DefaultDialogAdvancePattern =
-        "Continue|Accept|Complete|Reward|Take|Claim|Help|Talk|Forge|Reforge|Runic|Rune|Spike|Travel|East|Caravan|Vastiri|Act 2|Beast|Confirm|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|拿取|魔符|尖刺|鍛造|锻造|符文|重鑄|重铸|旅行|前往|啟程|启程|起程|出發|出发|向東|向东|往東|前往東方|商隊|商队|第二章|第二幕|追尋巨獸|追寻巨兽|確認|确认";
+        "Continue|Accept|Complete|Reward|Take|Claim|Help|Talk|Forge|Reforge|Runic|Rune|Spike|Travel|East|Caravan|Vastiri|Act 2|Beast|Confirm|Retry|繼續|继续|接受|完成|獎勵|奖励|交付|領取|领取|拿取|魔符|尖刺|鍛造|锻造|符文|重鑄|重铸|旅行|前往|啟程|启程|起程|出發|出发|向東|向东|往東|前往東方|商隊|商队|第二章|第二幕|追尋巨獸|追寻巨兽|確認|确认|再次嘗試試煉|絲克瑪試煉";
     private const string DefaultDialogClosePattern =
         "Goodbye|Farewell|Leave|Close|再會|再見|再见|離開|离开|關閉|关闭";
     private const string DefaultStashPattern = "Stash|倉庫|仓库";
@@ -1587,7 +1587,24 @@ public sealed class MissionApi
         if (mapTable is null)
             return false;
 
-        if (!(wm.IsWorldScreenOpen))
+        // If regular U WorldMap is open instead of the caravan MapTable Desert Map, DesertDockPins
+        // only exposes at most 1 dock wheel. Close it with Esc first so we cleanly open MapTable!
+        if (wm.IsWorldScreenOpen && (wm.DesertDockPins?.Count ?? 0) <= 1)
+        {
+            _ctx.Log($"[MISSION][DESERT-MAP] 检测到普通世界地图开启(docks={wm.DesertDockPins?.Count ?? 0})，先按 Esc 关闭再点击沙漠地圖 MapTable");
+            _ctx.Arbiter.ExecuteDetailed(InputPriority.Survival, inp => inp.Tap(EscapeVk, 35, _ctx.CancellationToken), _ctx.CancellationToken, requiresMouse: false);
+            var closeUntil = _ctx.Clock.UtcNow.AddMilliseconds(1200);
+            while (_ctx.Clock.UtcNow < closeUntil && _ctx.IsRunning())
+            {
+                _ctx.Sleep(100);
+                snap = _ctx.Snap();
+                wm = snap.WorldMap;
+                if (wm is not { IsWorldScreenOpen: true })
+                    break;
+            }
+        }
+
+        if (wm is not { IsWorldScreenOpen: true })
         {
             _ctx.Log($"[MISSION][DESERT-MAP] 前往沙漠地圖 MapTable 选择目标 [{pin.AreaCode}] {pin.AreaName}");
             var mv = _nav.moveTo(mapTable.x, mapTable.y, new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -1991,6 +2008,13 @@ public sealed class MissionApi
 
         if (needVendorVisit)
         {
+            var curAreaBeforeVendor = _ctx.Snap().AreaCode ?? "";
+            if (!curAreaBeforeVendor.Contains("town", StringComparison.OrdinalIgnoreCase))
+            {
+                _ctx.Log($"[MISSION][SELL] 当前区域已离开城镇 ({curAreaBeforeVendor})，中止商人交互避免误点野外 NPC");
+                return new { ok = false, identified = identifiedCount, equipped = equippedCount, sold = 0, returned = false, reason = "left_town_before_vendor" };
+            }
+
             static bool IsNonVendorStoryNpc(ScriptEntity n)
             {
                 var meta = n.metadata ?? "";
@@ -5081,14 +5105,18 @@ public sealed class MissionApi
 
             // 2b) Check whether we need Skills panel (G) open for Cut Skill Equip or Cut Support Socketing.
             // CRITICAL: when G is closed, curSkillsPanel.EmptySkillGemSlots may be empty (0) until G is opened!
-            // Never short-circuit when bagGems contains any Cut Skill/Spirit/Support gem — open G first, then plan!
-            var hasCutBagGem = bagGems.Any(b => b.Parsed.IsCutGem);
+            // Never short-circuit when bagGems contains a Cut Skill/Spirit gem; for Cut Support gems only,
+            // once SkillsPanel rows are already known and every row rejected them, skip re-opening G.
+            var hasCutSkillGem = bagGems.Any(b => b.Parsed.GemKind is Poe2GemKind.CutSkill or Poe2GemKind.CutSpirit);
+            var hasCutSupportGem = bagGems.Any(b => b.Parsed.GemKind == Poe2GemKind.CutSupport);
             var curSnapForSup = _ctx.Snap();
             var curSkillsPanel = curSnapForSup.ProgressionUi?.SkillsPanel;
             var equipPlan = CombatPrepPlanner.PlanCutSkillEquipping(profile, stage, curSkillsPanel, bagGems);
             var supportPlan = CombatPrepPlanner.PlanSupportSocketing(profile, stage, curSkillsPanel, bagGems, GetRejectedSupportRowPairs(curSnapForSup));
 
-            if (!hasCutBagGem && equipPlan.Count == 0 && supportPlan.Count == 0)
+            var knownSkillsPanel = curSkillsPanel is { Rows.Count: > 0 };
+            if (!hasCutSkillGem && equipPlan.Count == 0 && supportPlan.Count == 0
+                && (!hasCutSupportGem || knownSkillsPanel))
                 return;
 
             // Open Skills panel (G) on the left while Inventory (I) stays open on the right
@@ -6401,6 +6429,9 @@ public sealed class MissionApi
         {
             var e = s.Entities[i];
             if (attemptedIds.Contains(e.Id)) continue;
+            if (!string.IsNullOrEmpty(e.Metadata)
+                && e.Metadata.Contains("Inert", StringComparison.OrdinalIgnoreCase))
+                continue;
 
             var kind = POE2Radar.Core.Agent.PerceptionProjection.ClassifyInteractable(e, s.AreaCode, out var interactableNow);
             if (!interactableNow || kind is POE2Radar.Core.Agent.InteractableKind.None

@@ -33,20 +33,18 @@ public sealed class NavigatorService
     private const float CacheDestTolerance = 6f;
     private const float CachePlayerDeviationTolerance = 15f;
     private const double CacheMaxAgeMs = 1500.0;
-    private const float StuckMoveThreshold = 2.0f;
     private const float StepLookaheadGrid = 18f;
     private const int DefaultMoveHoldMs = 140;
     private const int AStarMaxNodes = 300_000;
-    private const ushort DodgeRollVk = 0x20;
 
     private readonly object _lock = new();
     private readonly IClock _clock;
     private readonly Action<List<(int X, int Y)>?, string?>? _setPathHighlight;
-    private readonly double _stuckThresholdMs;
     private readonly HashSet<(int X, int Y)> _blockedCells = new();
     private int _blockedTerrainRev = -1;
     private readonly KnownMapCoveragePlanner _knownMapPlanner = new();
     private readonly FrontierCommitmentController _frontier = new();
+    private readonly NavRecoveryController _recovery;
 
     private uint _areaHash;
     private byte[]? _wallClearanceCost;
@@ -56,13 +54,9 @@ public sealed class NavigatorService
     private int _cachedTerrainRev = -1;
     private NumVec2 _cachedDest;
     private DateTime _cachedAtUtc = DateTime.MinValue;
-    private List<(int X, int Y)>? _cachedPath;
+    private PathCorridor? _cachedCorridor;
     private int _cachedPathIdx;
 
-    private bool _hasProgressSample;
-    private NumVec2 _lastProgressPos;
-    private DateTime _lastProgressAtUtc = DateTime.MinValue;
-    private int _stuckTier;
     private uint _lastTargetEntityId;
 
     public NavigatorService(
@@ -72,7 +66,7 @@ public sealed class NavigatorService
     {
         _clock = clock ?? SystemClock.Instance;
         _setPathHighlight = setPathHighlight;
-        _stuckThresholdMs = Math.Max(100.0, stuckThresholdMs);
+        _recovery = new NavRecoveryController(stuckThresholdMs);
     }
 
     public NavStepResult StepToward(
@@ -216,7 +210,7 @@ public sealed class NavigatorService
     {
         lock (_lock)
         {
-            _cachedPath = null;
+            _cachedCorridor = null;
             _cachedPathIdx = 0;
             _cachedTerrainRev = -1;
             _cachedAtUtc = DateTime.MinValue;
@@ -224,8 +218,7 @@ public sealed class NavigatorService
             _blockedTerrainRev = -1;
             _knownMapPlanner.Reset();
             _frontier.Reset();
-            _hasProgressSample = false;
-            _stuckTier = 0;
+            _recovery.Reset();
             _lastTargetEntityId = 0;
         }
         _frontier.Reset();
@@ -264,10 +257,7 @@ public sealed class NavigatorService
             if (targetEntityId != 0 && targetEntityId != _lastTargetEntityId)
             {
                 _lastTargetEntityId = targetEntityId;
-                _stuckTier = 0;
-                _lastProgressPos = snap.PlayerGrid;
-                _lastProgressAtUtc = now;
-                _hasProgressSample = true;
+                _recovery.Reset();
             }
         }
 
@@ -275,8 +265,7 @@ public sealed class NavigatorService
         {
             lock (_lock)
             {
-                _stuckTier = 0;
-                _hasProgressSample = false;
+                _recovery.Reset();
             }
 
             _setPathHighlight?.Invoke(null, null);
@@ -289,71 +278,66 @@ public sealed class NavigatorService
         }
 
         var terrain = snap.Terrain!;
-        var triggeredTier = EvaluateStuckTier(snap.PlayerGrid, now);
+        var corridor = GetOrComputeCorridor(snap, terrain, destVec, now, forceReplan: false, out var startIdx, out var proj);
+        var remArc = corridor is not null ? proj.RemainingArcLength : float.NaN;
+        var isTownArea = !string.IsNullOrEmpty(snap.AreaCode)
+            && snap.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase);
 
-        if (triggeredTier > 0)
+        NavRecoveryDecision recoveryDec;
+        lock (_lock)
         {
-            return ExecuteStuckRecovery(
-                triggeredTier, snap, world, arbiter, terrain, destVec, dist, moveKey, targetEntityId, label, priority, now, ct);
+            recoveryDec = _recovery.UpdateAndEvaluate(
+                now,
+                snap.PlayerGrid,
+                remArc,
+                terrain.Walkable,
+                terrain.Width,
+                terrain.Height,
+                corridor,
+                startIdx,
+                destVec,
+                isTownArea,
+                maxTierBeforeAbort: 4);
         }
 
-        var path = GetOrComputePath(snap, terrain, destVec, now, forceReplan: false, out var startIdx);
-        if (path is null || path.Count == 0)
+        if (recoveryDec.Action != NavRecoveryActionKind.None)
+        {
+            return ExecuteStuckRecovery(
+                recoveryDec, snap, world, arbiter, terrain, corridor, startIdx, destVec, dist, moveKey, targetEntityId, label, priority, now, ct);
+        }
+
+        if (corridor is null || corridor.Points.Count == 0)
         {
             _setPathHighlight?.Invoke(null, null);
             return new NavStepResult(NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "no_path");
         }
 
+        var path = corridor.Points;
         var remaining = startIdx > 0 && startIdx < path.Count - 1
             ? path.GetRange(startIdx, path.Count - startIdx)
             : path;
         _setPathHighlight?.Invoke(remaining, label ?? $"Nav ({destIx},{destIy})");
 
-        var nextPt = SelectLookaheadPoint(terrain, path, startIdx, snap.PlayerGrid);
-        var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
+        var lookahead = CorridorPurePursuit.SelectLookahead(
+            terrain.Walkable, terrain.Width, terrain.Height, corridor, startIdx, proj.ClosestPoint, snap.PlayerGrid, StepLookaheadGrid);
+        var (sx, sy) = ComputeSafeScreenPoint(
+            snap, lookahead.X, lookahead.Y,
+            skipAvoidNearGx: targetEntityId != 0 ? destX : double.NaN,
+            skipAvoidNearGy: targetEntityId != 0 ? destY : double.NaN,
+            activeCorridor: corridor, corridorSegIdx: startIdx);
         DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
 
-        return new NavStepResult(NavStepStatus.Moving, dist, nextPt.X, nextPt.Y, sx, sy, label ?? "moving");
-    }
-
-    private int EvaluateStuckTier(NumVec2 playerGrid, DateTime now)
-    {
-        lock (_lock)
-        {
-            if (!_hasProgressSample)
-            {
-                _hasProgressSample = true;
-                _lastProgressPos = playerGrid;
-                _lastProgressAtUtc = now;
-                _stuckTier = 0;
-                return 0;
-            }
-
-            if ((playerGrid - _lastProgressPos).Length() >= StuckMoveThreshold)
-            {
-                _lastProgressPos = playerGrid;
-                _lastProgressAtUtc = now;
-                _stuckTier = 0;
-                return 0;
-            }
-
-            if ((now - _lastProgressAtUtc).TotalMilliseconds < _stuckThresholdMs)
-            {
-                return 0;
-            }
-
-            _lastProgressAtUtc = now;
-            _stuckTier++;
-            return _stuckTier;
-        }
+        return new NavStepResult(NavStepStatus.Moving, dist, lookahead.X, lookahead.Y, sx, sy, label ?? "moving");
     }
 
     private NavStepResult ExecuteStuckRecovery(
-        int tier,
+        NavRecoveryDecision decision,
         ScriptGameSnapshot snap,
         WorldModel world,
         InputArbiter arbiter,
         Poe2Live.TerrainData terrain,
+        PathCorridor? corridor,
+        int corridorSegIdx,
         NumVec2 destVec,
         float dist,
         string moveKey,
@@ -366,86 +350,69 @@ public sealed class NavigatorService
         var destIx = (int)MathF.Round(destVec.X);
         var destIy = (int)MathF.Round(destVec.Y);
 
-        switch (tier)
+        switch (decision.Action)
         {
-            case 1:
+            case NavRecoveryActionKind.MedialRecenter:
             {
-                var side = FindPerpendicularSidestep(terrain, snap.PlayerGrid, destVec);
-                var (sx, sy) = ComputeSafeScreenPoint(snap, side.X, side.Y);
+                var (sx, sy) = ComputeSafeScreenPoint(snap, decision.TargetX, decision.TargetY, activeCorridor: corridor, corridorSegIdx: corridorSegIdx);
                 DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
                 return new NavStepResult(
-                    NavStepStatus.StuckRecovering, dist, side.X, side.Y, sx, sy, "stuck_tier1_sidestep");
+                    NavStepStatus.StuckRecovering, dist, decision.TargetX, decision.TargetY, sx, sy, "stuck_tier1_medial_recenter");
             }
-            case 2:
+            case NavRecoveryActionKind.LateralSidestep:
             {
-                MarkStalledCellBlocked(terrain, snap.PlayerGrid, destVec);
-                var path = GetOrComputePath(snap, terrain, destVec, now, forceReplan: true, out var startIdx);
-                if (path is null || path.Count == 0)
+                var (sx, sy) = ComputeSafeScreenPoint(snap, decision.TargetX, decision.TargetY, activeCorridor: corridor, corridorSegIdx: corridorSegIdx);
+                DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
+                return new NavStepResult(
+                    NavStepStatus.StuckRecovering, dist, decision.TargetX, decision.TargetY, sx, sy, "stuck_tier2_latched_sidestep");
+            }
+            case NavRecoveryActionKind.SoftReplan:
+            {
+                if (decision.CanStampDynamicBlock)
+                    MarkStalledCellBlocked(terrain, snap.PlayerGrid, destVec);
+
+                var replanned = GetOrComputeCorridor(snap, terrain, destVec, now, forceReplan: true, out var startIdx, out var proj);
+                if (replanned is null || replanned.Points.Count == 0)
                 {
                     return new NavStepResult(
-                        NavStepStatus.StuckRecovering, dist, destIx, destIy, 0, 0, "stuck_tier2_no_alt_path");
+                        NavStepStatus.StuckRecovering, dist, destIx, destIy, 0, 0, "stuck_tier3_no_alt_path");
                 }
 
+                var path = replanned.Points;
                 var remaining = startIdx > 0 && startIdx < path.Count - 1
                     ? path.GetRange(startIdx, path.Count - startIdx)
                     : path;
                 _setPathHighlight?.Invoke(remaining, label ?? $"Replan ({destIx},{destIy})");
 
-                var nextPt = SelectLookaheadPoint(terrain, path, startIdx, snap.PlayerGrid);
-                var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y);
+                var nextPt = CorridorPurePursuit.SelectLookahead(
+                    terrain.Walkable, terrain.Width, terrain.Height, replanned, startIdx, proj.ClosestPoint, snap.PlayerGrid, StepLookaheadGrid);
+                var (sx, sy) = ComputeSafeScreenPoint(snap, nextPt.X, nextPt.Y, activeCorridor: replanned, corridorSegIdx: startIdx);
                 DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
                 return new NavStepResult(
-                    NavStepStatus.StuckRecovering, dist, nextPt.X, nextPt.Y, sx, sy, "stuck_tier2_replan");
+                    NavStepStatus.StuckRecovering, dist, nextPt.X, nextPt.Y, sx, sy,
+                    decision.CanStampDynamicBlock ? "stuck_tier3_replan" : "stuck_tier3_replan_choke_protected");
             }
-            case 3:
+            case NavRecoveryActionKind.BacktrackAlongCorridor:
             {
+                // Walk cleanly back along the corridor Medial Axis — DodgeRoll is structurally forbidden in non-combat navigation.
                 lock (_lock)
                 {
-                    _cachedPath = null;
+                    _cachedCorridor = null;
                     _cachedAtUtc = DateTime.MinValue;
                 }
 
-                var (sx, sy) = ComputeSafeScreenPoint(snap, destVec.X, destVec.Y);
-                var isTownArea = !string.IsNullOrEmpty(snap.AreaCode)
-                    && snap.AreaCode.Contains("town", StringComparison.OrdinalIgnoreCase);
-                if (isTownArea)
-                {
-                    DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
-                    return new NavStepResult(
-                        NavStepStatus.StuckRecovering, dist, destIx, destIy, sx, sy, "stuck_tier3_town_walk");
-                }
-                var liveMouse = arbiter.Capabilities.OccupiesPhysicalMouse;
-                var hybrid = arbiter.Capabilities.Mode == InputExecutionMode.HybridBackgroundKeys;
-                arbiter.Execute(priority, inp =>
-                {
-                    inp.MouseMove(sx, sy);
-                    if (liveMouse)
-                    {
-                        if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(24);
-                        else Thread.Sleep(24);
-                        ct.ThrowIfCancellationRequested();
-                        inp.MouseMove(sx, sy);
-                        if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(6);
-                        else Thread.Sleep(6);
-                        ct.ThrowIfCancellationRequested();
-                    }
-                    if (liveMouse && hybrid)
-                        SendInputNative.Tap(DodgeRollVk, 45, ct);
-                    else
-                        inp.Tap(DodgeRollVk, 40, ct);
-                }, ct);
-
+                var (sx, sy) = ComputeSafeScreenPoint(snap, decision.TargetX, decision.TargetY, activeCorridor: corridor, corridorSegIdx: corridorSegIdx);
+                DispatchMove(arbiter, moveKey, sx, sy, priority, ct);
                 return new NavStepResult(
-                    NavStepStatus.StuckRecovering, dist, destIx, destIy, sx, sy, "stuck_tier3_dodge_roll");
+                    NavStepStatus.StuckRecovering, dist, decision.TargetX, decision.TargetY, sx, sy, "stuck_tier4_corridor_backtrack");
             }
             default:
             {
                 lock (_lock)
                 {
-                    _cachedPath = null;
+                    _cachedCorridor = null;
                     _cachedAtUtc = DateTime.MinValue;
-                    _stuckTier = 0;
-                    _hasProgressSample = false;
+                    _recovery.Reset();
                 }
 
                 _setPathHighlight?.Invoke(null, null);
@@ -454,11 +421,11 @@ public sealed class NavigatorService
                 {
                     world.Blacklist(targetEntityId, TimeSpan.FromSeconds(30), "nav_stuck");
                     return new NavStepResult(
-                        NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier4_blacklisted");
+                        NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier5_blacklisted");
                 }
 
                 return new NavStepResult(
-                    NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier4_unreachable");
+                    NavStepStatus.Unreachable, dist, destIx, destIy, 0, 0, "stuck_tier5_unreachable");
             }
         }
     }
@@ -473,25 +440,40 @@ public sealed class NavigatorService
         var blockY = Math.Clamp((int)MathF.Round(playerGrid.Y + step.Y * 2f), 0, terrain.Height - 1);
         var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
         var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
-        var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
+        var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 1, maxRadius: 8);
+        var fwdX = Math.Clamp((int)MathF.Round(playerGrid.X + step.X * 12f), 0, terrain.Width - 1);
+        var fwdY = Math.Clamp((int)MathF.Round(playerGrid.Y + step.Y * 12f), 0, terrain.Height - 1);
+
+        var localHw = PathCorridor.MeasureLocalHalfWidth(terrain.Walkable, terrain.Width, terrain.Height, blockX, blockY, step);
+        var wouldSever = PathCorridor.WouldBlockSoleCorridor(
+            terrain.Walkable, terrain.Width, terrain.Height, blockX, blockY, blockRadius: 2, px, py, fwdX, fwdY);
+        var ctx = new NavFeasibilityContext(
+            IsCombatEvasion: false,
+            IsTownArea: false,
+            IsNarrowCorridor: localHw <= PathCorridor.DefaultNarrowHalfWidth,
+            LocalHalfWidth: localHw,
+            WouldSeverCorridor: wouldSever);
+        if (!NavigationActionFeasibilityFilter.IsAllowed(NavMotionPrimitive.StampDynamicBlock, ctx))
+            return;
 
         lock (_lock)
         {
             EnsureBlockedCellsRevLocked(terrain.Revision);
             _blockedCells.Add((px, py));
             _blockedCells.Add((blockX, blockY));
-            _cachedPath = null;
+            _cachedCorridor = null;
             _cachedAtUtc = DateTime.MinValue;
         }
     }
 
-    private List<(int X, int Y)>? GetOrComputePath(
+    private PathCorridor? GetOrComputeCorridor(
         ScriptGameSnapshot snap,
         Poe2Live.TerrainData terrain,
         NumVec2 destVec,
         DateTime now,
         bool forceReplan,
-        out int startIdx)
+        out int startIdx,
+        out CorridorProjection projection)
     {
         HashSet<(int X, int Y)>? blockedSnapshot = null;
 
@@ -499,47 +481,18 @@ public sealed class NavigatorService
         {
             EnsureBlockedCellsRevLocked(terrain.Revision);
 
-            if (!forceReplan && _cachedPath is { Count: > 0 } cached
+            if (!forceReplan && _cachedCorridor is { Nodes.Count: >= 2 } cached
                 && _areaHash == snap.AreaHash
                 && _cachedTerrainRev == terrain.Revision
                 && (destVec - _cachedDest).Length() <= CacheDestTolerance
                 && (now - _cachedAtUtc).TotalMilliseconds < CacheMaxAgeMs)
             {
-                // Monotonic Pure Pursuit progress search with strict arc-length cap (<= 75 cells) + walkable LOS
-                // so U-turns / cliff walls never snap _cachedPathIdx across a wall onto a far-future segment.
-                var rawPx = Math.Clamp((int)MathF.Round(snap.PlayerGrid.X), 0, terrain.Width - 1);
-                var rawPy = Math.Clamp((int)MathF.Round(snap.PlayerGrid.Y), 0, terrain.Height - 1);
-                var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-                var searchStart = Math.Clamp(_cachedPathIdx, 0, cached.Count - 1);
-                var nearestIdx = searchStart;
-                var nearestDist = float.MaxValue;
-                var scannedArc = 0f;
-                for (var i = searchStart; i < cached.Count; i++)
+                var proj = cached.Project(terrain.Walkable, terrain.Width, terrain.Height, snap.PlayerGrid, _cachedPathIdx, maxForwardArc: 75f);
+                if (proj.CrossTrackError <= CachePlayerDeviationTolerance)
                 {
-                    var pt = cached[i];
-                    if (i > searchStart)
-                    {
-                        var prev = cached[i - 1];
-                        scannedArc += MathF.Sqrt((pt.X - prev.X) * (pt.X - prev.X) + (pt.Y - prev.Y) * (pt.Y - prev.Y));
-                        if (scannedArc > 75f)
-                            break;
-                    }
-                    var d = (new NumVec2(pt.X, pt.Y) - snap.PlayerGrid).Length();
-                    if (d > CachePlayerDeviationTolerance)
-                        continue;
-                    if (!AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y))
-                        continue;
-                    if (d < nearestDist)
-                    {
-                        nearestDist = d;
-                        nearestIdx = i;
-                    }
-                }
-
-                if (nearestDist <= CachePlayerDeviationTolerance)
-                {
-                    _cachedPathIdx = Math.Max(_cachedPathIdx, nearestIdx);
+                    _cachedPathIdx = Math.Max(_cachedPathIdx, proj.SegmentIndex);
                     startIdx = _cachedPathIdx;
+                    projection = proj;
                     return cached;
                 }
             }
@@ -562,32 +515,30 @@ public sealed class NavigatorService
             dangerCost: clearance, dangerWeight: 1.5f, maxNodes: AStarMaxNodes);
 
         startIdx = 0;
+        projection = new CorridorProjection(0, snap.PlayerGrid, float.NaN, 0f, 14f, false);
         if (pathResult is not { Path: var pr } || pr.Points.Count == 0)
         {
             lock (_lock)
             {
-                _cachedPath = null;
+                _cachedCorridor = null;
                 _cachedAtUtc = DateTime.MinValue;
             }
             return null;
         }
 
-        var simplified = AStarPathfinder.SimplifyLos(walkable, terrain.Width, terrain.Height, pr.Points, maxSegmentGrid: 20, clearanceRadius: 1);
-        if (simplified.Count == 0)
-        {
-            simplified = pr.Points;
-        }
+        var corridor = PathCorridor.Build(walkable, terrain.Width, terrain.Height, pr.Points, maxSegmentGrid: 20);
+        projection = corridor.Project(walkable, terrain.Width, terrain.Height, snap.PlayerGrid, 0, maxForwardArc: 75f);
 
         lock (_lock)
         {
-            _cachedPath = simplified;
+            _cachedCorridor = corridor;
             _cachedPathIdx = 0;
             _cachedTerrainRev = terrain.Revision;
             _cachedDest = destVec;
             _cachedAtUtc = now;
         }
 
-        return simplified;
+        return corridor;
     }
 
     private static byte[] BuildEffectiveWalkable(
@@ -698,96 +649,13 @@ public sealed class NavigatorService
         return computed;
     }
 
-    private static (int X, int Y) SelectLookaheadPoint(
-        Poe2Live.TerrainData terrain,
-        List<(int X, int Y)> path,
-        int startIdx,
-        NumVec2 playerGrid)
-    {
-        var rawPx = Math.Clamp((int)MathF.Round(playerGrid.X), 0, terrain.Width - 1);
-        var rawPy = Math.Clamp((int)MathF.Round(playerGrid.Y), 0, terrain.Height - 1);
-        var (px, py) = AStarPathfinder.NearestWalkable(terrain.Walkable, terrain.Width, terrain.Height, rawPx, rawPy, minValue: 2, maxRadius: 8);
-        var start = Math.Clamp(startIdx, 0, path.Count - 1);
-        var bestVisible = path[Math.Min(start + 1, path.Count - 1)];
-        var foundClear = false;
-        var foundLos = false;
-
-        for (var i = start + 1; i < path.Count; i++)
-        {
-            var pt = path[i];
-            var d = (new NumVec2(pt.X, pt.Y) - playerGrid).Length();
-            if (d < 2.0f && i < path.Count - 1)
-                continue;
-            if (d > StepLookaheadGrid && (foundClear || foundLos))
-                break;
-
-            if (AStarPathfinder.HasClearLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y, clearanceRadius: 1))
-            {
-                bestVisible = pt;
-                if (d >= 2.0f)
-                    foundClear = true;
-                if (d >= StepLookaheadGrid)
-                    break;
-            }
-            else if (!foundClear && AStarPathfinder.HasLineOfSight(terrain.Walkable, terrain.Width, terrain.Height, px, py, pt.X, pt.Y))
-            {
-                bestVisible = pt;
-                if (d >= 2.0f)
-                    foundLos = true;
-                if (d >= StepLookaheadGrid * 0.65f)
-                    break;
-            }
-            else if (foundClear || foundLos)
-            {
-                // Path bends around a wall corner — stop at the last visible apex first
-                break;
-            }
-        }
-
-        return bestVisible;
-    }
-
-    private static (int X, int Y) FindPerpendicularSidestep(Poe2Live.TerrainData terrain, NumVec2 playerGrid, NumVec2 destVec)
-    {
-        var dir = destVec - playerGrid;
-        var len = dir.Length();
-        var forward = len > 0.01f ? dir / len : NumVec2.UnitX;
-
-        ReadOnlySpan<NumVec2> candidates =
-        [
-            new NumVec2(-forward.Y, forward.X),
-            new NumVec2(forward.Y, -forward.X),
-            -forward,
-        ];
-
-        ReadOnlySpan<float> distances = [14f, 10f, 6f];
-
-        foreach (var d in distances)
-        {
-            foreach (var cand in candidates)
-            {
-                var cx = (int)MathF.Round(playerGrid.X + cand.X * d);
-                var cy = (int)MathF.Round(playerGrid.Y + cand.Y * d);
-                if ((uint)cx < (uint)terrain.Width && (uint)cy < (uint)terrain.Height
-                    && terrain.Walkable[cy * terrain.Width + cx] != 0)
-                {
-                    return (cx, cy);
-                }
-            }
-        }
-
-        var fallbackX = Math.Clamp((int)MathF.Round(playerGrid.X - forward.Y * 10f), 0, terrain.Width - 1);
-        var fallbackY = Math.Clamp((int)MathF.Round(playerGrid.Y + forward.X * 10f), 0, terrain.Height - 1);
-        return (fallbackX, fallbackY);
-    }
-
     private void EnsureZoneLocked(uint areaHash)
     {
         if (areaHash == _areaHash)
             return;
 
         _areaHash = areaHash;
-        _cachedPath = null;
+        _cachedCorridor = null;
         _cachedPathIdx = 0;
         _wallClearanceCost = null;
         _wallClearanceRev = -1;
@@ -795,8 +663,7 @@ public sealed class NavigatorService
         _cachedAtUtc = DateTime.MinValue;
         _blockedCells.Clear();
         _blockedTerrainRev = -1;
-        _hasProgressSample = false;
-        _stuckTier = 0;
+        _recovery.Reset();
         _lastTargetEntityId = 0;
         _frontier.Reset();
     }
@@ -824,7 +691,9 @@ public sealed class NavigatorService
         double targetGy,
         bool holdingMoveDrag = false,
         double skipAvoidNearGx = double.NaN,
-        double skipAvoidNearGy = double.NaN)
+        double skipAvoidNearGy = double.NaN,
+        PathCorridor? activeCorridor = null,
+        int corridorSegIdx = 0)
     {
         var w = Math.Max(800, snap.WindowWidth);
         var h = Math.Max(600, snap.WindowHeight);
@@ -843,6 +712,38 @@ public sealed class NavigatorService
         {
             cx = projected.ClientX;
             cy = projected.ClientY;
+
+            // Live-verified on G2_town caravan gangplank (g2_wp_diag + ztest2):
+            // Narrow-corridor lookahead (6-8 cells) projects only 40-60px from the player's projected position,
+            // landing inside the character model's ~60px click deadzone (or shifted backward by stair Z-elevation)
+            // and producing 0.0 movement. Push short movement clicks out to >=135px along the exact screen ray!
+            var gridDist = Math.Sqrt(
+                (targetGx - snap.PlayerGrid.X) * (targetGx - snap.PlayerGrid.X) +
+                (targetGy - snap.PlayerGrid.Y) * (targetGy - snap.PlayerGrid.Y));
+            if (gridDist >= 3.0)
+            {
+                var pSelf = CameraProjection.GridToScreen(
+                    snap.PlayerGrid.X,
+                    snap.PlayerGrid.Y,
+                    snap.PlayerWorld.Z,
+                    snap.CameraMatrix,
+                    snap.WindowX,
+                    snap.WindowY,
+                    snap.WindowWidth,
+                    snap.WindowHeight);
+                var originX = pSelf.OnScreen ? pSelf.ClientX : w / 2;
+                var originY = pSelf.OnScreen ? pSelf.ClientY : (int)(h * 0.46f);
+                var vx = (double)(cx - originX);
+                var vy = (double)(cy - originY);
+                var vLen = Math.Sqrt(vx * vx + vy * vy);
+                const double minMoveClickRadiusPx = 135.0;
+                if (vLen >= 2.0 && vLen < minMoveClickRadiusPx)
+                {
+                    var scale = minMoveClickRadiusPx / vLen;
+                    cx = (int)Math.Round(originX + vx * scale);
+                    cy = (int)Math.Round(originY + vy * scale);
+                }
+            }
         }
         else
         {
@@ -864,13 +765,60 @@ public sealed class NavigatorService
 
         (cx, cy) = AvoidInteractableScreenHitboxes(
             snap, w, h, minX, maxX, minY, maxY, cx, cy,
-            holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
+            holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy,
+            activeCorridor, corridorSegIdx);
         return (snap.WindowX + cx, snap.WindowY + cy);
     }
 
     /// <summary>
+    /// Checks that a deflected click point back-projects onto walkable terrain and stays inside the
+    /// active <see cref="PathCorridor"/> when navigating narrow bridges/doorways/caravan gangplanks.
+    /// </summary>
+    private static bool IsDeflectedScreenPointInCorridor(
+        ScriptGameSnapshot snap,
+        int clientX,
+        int clientY,
+        PathCorridor? activeCorridor,
+        int corridorSegIdx,
+        bool isNarrow)
+    {
+        if (snap.Terrain is not { } t || !HasValidTerrain(t) || snap.CameraMatrix is not { Length: >= 16 })
+            return true;
+
+        var gridOpt = CameraProjection.ScreenToGridApprox(
+            snap.WindowX + clientX,
+            snap.WindowY + clientY,
+            snap.PlayerGrid.X,
+            snap.PlayerGrid.Y,
+            snap.PlayerWorld.Z,
+            snap.CameraMatrix,
+            snap.WindowX,
+            snap.WindowY,
+            snap.WindowWidth,
+            snap.WindowHeight);
+        if (gridOpt is not { } g)
+            return !isNarrow;
+
+        var gx = (int)MathF.Round((float)g.GridX);
+        var gy = (int)MathF.Round((float)g.GridY);
+        if ((uint)gx >= (uint)t.Width || (uint)gy >= (uint)t.Height)
+            return false;
+        if (t.Walkable[gy * t.Width + gx] == 0)
+            return false;
+
+        if (activeCorridor is { Nodes.Count: >= 2 })
+        {
+            var slack = isNarrow ? 0.5f : 2.5f;
+            return activeCorridor.IsPointInsideCorridor(t.Walkable, t.Width, t.Height, gx, gy, corridorSegIdx, slack);
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Deflects movement/kite LMB click points off Checkpoints, Waypoints, Area Transitions, Portals,
-    /// NPCs, Chests, Shrines, and floating UiRoot[8] labels so combat movement never misclicks them.
+    /// NPCs, Chests, Shrines, and floating UiRoot[8] labels while constraining every deflected landing
+    /// point to remain on walkable floor inside the active <see cref="PathCorridor"/>.
     /// </summary>
     private static (int ClientX, int ClientY) AvoidInteractableScreenHitboxes(
         ScriptGameSnapshot snap,
@@ -884,11 +832,73 @@ public sealed class NavigatorService
         int cy,
         bool holdingMoveDrag = false,
         double skipAvoidNearGx = double.NaN,
-        double skipAvoidNearGy = double.NaN)
+        double skipAvoidNearGy = double.NaN,
+        PathCorridor? activeCorridor = null,
+        int corridorSegIdx = 0)
     {
         var forbidden = CollectInteractableScreenRects(snap, w, h, holdingMoveDrag, skipAvoidNearGx, skipAvoidNearGy);
         if (forbidden.Count == 0 || !HitsAnyRect(forbidden, cx, cy))
             return (cx, cy);
+
+        var isNarrow = false;
+        if (activeCorridor is { Nodes.Count: > 0 })
+        {
+            var clampedIdx = Math.Clamp(corridorSegIdx, 0, activeCorridor.Nodes.Count - 1);
+            isNarrow = activeCorridor.Nodes[clampedIdx].IsNarrow
+                || (clampedIdx + 1 < activeCorridor.Nodes.Count && activeCorridor.Nodes[clampedIdx + 1].IsNarrow);
+        }
+        if (!isNarrow && snap.Terrain is { } nt && HasValidTerrain(nt))
+        {
+            isNarrow = PathCorridor.IsNarrowChoke(
+                nt.Walkable, nt.Width, nt.Height,
+                (int)MathF.Round(snap.PlayerGrid.X),
+                (int)MathF.Round(snap.PlayerGrid.Y));
+        }
+
+        // 0) Narrow-corridor centerline deflection: inside narrow bridges/doorways/gangplanks, sample clean
+        //    FORWARD Medial-Axis centerline points that stay clear of interactable entities BEFORE trying off-axis pixels.
+        if (isNarrow && activeCorridor is { Nodes.Count: >= 2 } && snap.CameraMatrix is { Length: >= 16 })
+        {
+            var lo = Math.Clamp(corridorSegIdx, 0, activeCorridor.Nodes.Count - 2);
+            var hi = Math.Min(activeCorridor.Nodes.Count - 1, lo + 5);
+            var desiredGridOpt = CameraProjection.ScreenToGridApprox(
+                snap.WindowX + cx, snap.WindowY + cy,
+                snap.PlayerGrid.X, snap.PlayerGrid.Y, snap.PlayerWorld.Z,
+                snap.CameraMatrix, snap.WindowX, snap.WindowY, snap.WindowWidth, snap.WindowHeight);
+            var desiredDir = desiredGridOpt is { } dg
+                ? new NumVec2((float)dg.GridX, (float)dg.GridY) - snap.PlayerGrid
+                : new NumVec2(activeCorridor.Nodes[lo + 1].X, activeCorridor.Nodes[lo + 1].Y) - snap.PlayerGrid;
+            var hasForwardDir = desiredDir.LengthSquared() > 1f;
+            if (hasForwardDir) desiredDir = NumVec2.Normalize(desiredDir);
+
+            for (int i = lo; i < hi; i++)
+            {
+                var a = new NumVec2(activeCorridor.Nodes[i].X, activeCorridor.Nodes[i].Y);
+                var b = new NumVec2(activeCorridor.Nodes[i + 1].X, activeCorridor.Nodes[i + 1].Y);
+                ReadOnlySpan<float> fracs = [0.5f, 0.75f, 1.0f, 0.25f];
+                for (int f = 0; f < fracs.Length; f++)
+                {
+                    var sample = a + (b - a) * fracs[f];
+                    var delta = sample - snap.PlayerGrid;
+                    var distSq = delta.LengthSquared();
+                    if (distSq < 6.25f) // >= 2.5 cells from player
+                        continue;
+                    if (hasForwardDir && NumVec2.Dot(delta, desiredDir) < 0.35f * MathF.Sqrt(distSq))
+                        continue;
+                    var sp = CameraProjection.GridToScreen(
+                        sample.X, sample.Y, snap.PlayerWorld.Z,
+                        snap.CameraMatrix, snap.WindowX, snap.WindowY, snap.WindowWidth, snap.WindowHeight);
+                    if (!sp.OnScreen) continue;
+                    var tx = Math.Clamp(sp.ClientX, minX, maxX);
+                    var ty = Math.Clamp(sp.ClientY, minY, maxY);
+                    if (!HitsAnyRect(forbidden, tx, ty)
+                        && IsDeflectedScreenPointInCorridor(snap, tx, ty, activeCorridor, corridorSegIdx, isNarrow))
+                    {
+                        return (tx, ty);
+                    }
+                }
+            }
+        }
 
         var originX = w * 0.5f;
         var originY = h * 0.46f;
@@ -921,56 +931,66 @@ public sealed class NavigatorService
         }
         var baseAngle = MathF.Atan2(vy, vx);
 
-        // 1) Try shorter or vaulting steps along the exact same movement ray first (keeps intended direction
-        //    and vaults past an adjacent Checkpoint/Waypoint whose modal hitbox blankets the ray).
+        // 1) Try shorter or vaulting steps along the exact same movement ray first (corridor-checked).
         ReadOnlySpan<float> sameRayScales = [0.72f, 0.52f, 0.36f, 1.22f, 1.75f, 2.4f];
         for (int i = 0; i < sameRayScales.Length; i++)
         {
             var tx = Math.Clamp((int)MathF.Round(originX + vx * sameRayScales[i]), minX, maxX);
             var ty = Math.Clamp((int)MathF.Round(originY + vy * sameRayScales[i]), minY, maxY);
-            if (!HitsAnyRect(forbidden, tx, ty))
+            if (!HitsAnyRect(forbidden, tx, ty)
+                && IsDeflectedScreenPointInCorridor(snap, tx, ty, activeCorridor, corridorSegIdx, isNarrow))
                 return (tx, ty);
         }
 
-        // 2) Try symmetric forward angular deflections only (never steer >=75 deg sideways/backwards
-        //    on dense town decks like G2_town, which causes ping-pong oscillation).
-        ReadOnlySpan<float> angleOffsetsDeg = [18f, -18f, 36f, -36f, 54f, -54f];
-        ReadOnlySpan<float> radialScales = [1.0f, 0.72f, 0.50f, 1.25f, 1.8f, 2.5f];
+        // 2) Try symmetric forward angular deflections — narrowed to +-12/+-22 deg inside narrow corridors
+        //    so deflections never leave the bridge/catwalk/caravan gangplank.
+        ReadOnlySpan<float> narrowAnglesDeg = [12f, -12f, 22f, -22f];
+        ReadOnlySpan<float> openAnglesDeg = [18f, -18f, 36f, -36f, 54f, -54f];
+        var angleOffsetsDeg = isNarrow ? narrowAnglesDeg : openAnglesDeg;
+        ReadOnlySpan<float> radialScales = isNarrow
+            ? [0.85f, 0.65f, 0.45f, 1.0f, 1.20f]
+            : [1.0f, 0.72f, 0.50f, 1.25f, 1.8f, 2.5f];
         for (int rIdx = 0; rIdx < radialScales.Length; rIdx++)
         {
-            var rad = MathF.Max(64f, dist * radialScales[rIdx]);
+            var rad = MathF.Max(52f, dist * radialScales[rIdx]);
             for (int aIdx = 0; aIdx < angleOffsetsDeg.Length; aIdx++)
             {
                 var ang = baseAngle + angleOffsetsDeg[aIdx] * (MathF.PI / 180f);
                 var tx = Math.Clamp((int)MathF.Round(originX + MathF.Cos(ang) * rad), minX, maxX);
                 var ty = Math.Clamp((int)MathF.Round(originY + MathF.Sin(ang) * rad), minY, maxY);
-                if (!HitsAnyRect(forbidden, tx, ty))
+                if (!HitsAnyRect(forbidden, tx, ty)
+                    && IsDeflectedScreenPointInCorridor(snap, tx, ty, activeCorridor, corridorSegIdx, isNarrow))
                     return (tx, ty);
             }
         }
 
-        // 3) Last-resort fallback: if every forward ray hit a crowded NPC/object deck, try shorter
-        //    same-ray steps or +-72 deg deflections so we never click dead-center onto an NPC hitbox.
+        // 3) Last-resort fallback: shorter same-ray steps (still corridor-checked); only try wide +-72 deg
+        //    in open areas when NOT inside a narrow corridor.
         ReadOnlySpan<float> fallbackShortScales = [0.28f, 0.20f];
         for (int i = 0; i < fallbackShortScales.Length; i++)
         {
             var tx = Math.Clamp((int)MathF.Round(originX + vx * fallbackShortScales[i]), minX, maxX);
             var ty = Math.Clamp((int)MathF.Round(originY + vy * fallbackShortScales[i]), minY, maxY);
-            if (!HitsAnyRect(forbidden, tx, ty))
+            if (!HitsAnyRect(forbidden, tx, ty)
+                && IsDeflectedScreenPointInCorridor(snap, tx, ty, activeCorridor, corridorSegIdx, isNarrow))
                 return (tx, ty);
         }
-        ReadOnlySpan<float> fallbackAnglesDeg = [72f, -72f];
-        ReadOnlySpan<float> fallbackRadScales = [1.0f, 0.72f, 0.45f];
-        for (int rIdx = 0; rIdx < fallbackRadScales.Length; rIdx++)
+        if (!isNarrow)
         {
-            var rad = MathF.Max(64f, dist * fallbackRadScales[rIdx]);
-            for (int aIdx = 0; aIdx < fallbackAnglesDeg.Length; aIdx++)
+            ReadOnlySpan<float> fallbackAnglesDeg = [72f, -72f];
+            ReadOnlySpan<float> fallbackRadScales = [1.0f, 0.72f, 0.45f];
+            for (int rIdx = 0; rIdx < fallbackRadScales.Length; rIdx++)
             {
-                var ang = baseAngle + fallbackAnglesDeg[aIdx] * (MathF.PI / 180f);
-                var tx = Math.Clamp((int)MathF.Round(originX + MathF.Cos(ang) * rad), minX, maxX);
-                var ty = Math.Clamp((int)MathF.Round(originY + MathF.Sin(ang) * rad), minY, maxY);
-                if (!HitsAnyRect(forbidden, tx, ty))
-                    return (tx, ty);
+                var rad = MathF.Max(64f, dist * fallbackRadScales[rIdx]);
+                for (int aIdx = 0; aIdx < fallbackAnglesDeg.Length; aIdx++)
+                {
+                    var ang = baseAngle + fallbackAnglesDeg[aIdx] * (MathF.PI / 180f);
+                    var tx = Math.Clamp((int)MathF.Round(originX + MathF.Cos(ang) * rad), minX, maxX);
+                    var ty = Math.Clamp((int)MathF.Round(originY + MathF.Sin(ang) * rad), minY, maxY);
+                    if (!HitsAnyRect(forbidden, tx, ty)
+                        && IsDeflectedScreenPointInCorridor(snap, tx, ty, activeCorridor, corridorSegIdx, isNarrow: false))
+                        return (tx, ty);
+                }
             }
         }
 

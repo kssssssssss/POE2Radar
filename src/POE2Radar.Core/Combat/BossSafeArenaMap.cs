@@ -476,7 +476,7 @@ public sealed class BossSafeArenaMap
             if (curBossDist >= 16f && PointToSegmentDistance(bossPos, playerGrid, p) < sweptBossBlockDist)
                 continue;
 
-            // Reject anchors inside or right next to active high-threat hazards
+            // Reject anchors inside, right next to, or whose straight walking line cuts through active hazards / floor fire!
             var hazardBlocked = false;
             var nearbyPools = 0;
             for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
@@ -484,7 +484,8 @@ public sealed class BossSafeArenaMap
                 var h = hazards[hIdx];
                 if (h.ThreatWeight >= 1.5f)
                 {
-                    if (WorldModel.ComputeHazardClearance(p, h) <= safetyMargin)
+                    if (WorldModel.ComputeHazardClearance(p, h) <= safetyMargin
+                        || SegmentCrossesHazard(playerGrid, p, h, 1.0f))
                     {
                         hazardBlocked = true;
                         break;
@@ -670,7 +671,8 @@ public sealed class BossSafeArenaMap
                     var h = hazards[hIdx];
                     if (h.ThreatWeight >= 1.5f)
                     {
-                        if (WorldModel.ComputeHazardClearance(p, h) <= safetyMargin)
+                        if (WorldModel.ComputeHazardClearance(p, h) <= safetyMargin
+                            || SegmentCrossesHazard(playerGrid, p, h, 1.0f))
                         {
                             hazardBlocked = true;
                             break;
@@ -755,6 +757,18 @@ public sealed class BossSafeArenaMap
                 count++;
         }
         return count;
+    }
+
+    private static bool SegmentCrossesHazard(Vector2 from, Vector2 to, GroundHazard h, float clearanceFloor)
+    {
+        if (WorldModel.ComputeHazardClearance(from, h) <= clearanceFloor)
+            return false; // Already inside this hazard; let escape logic move out rather than blocking all anchors
+        var ab = to - from;
+        if (ab.LengthSquared() < 16f)
+            return false;
+        return WorldModel.ComputeHazardClearance(from + ab * 0.25f, h) <= clearanceFloor
+            || WorldModel.ComputeHazardClearance(from + ab * 0.50f, h) <= clearanceFloor
+            || WorldModel.ComputeHazardClearance(from + ab * 0.75f, h) <= clearanceFloor;
     }
 
     private static float PointToSegmentDistance(Vector2 pt, Vector2 a, Vector2 b)

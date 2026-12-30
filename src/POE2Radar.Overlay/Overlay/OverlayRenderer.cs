@@ -196,6 +196,8 @@ public sealed class OverlayRenderer : IDisposable
         rt.FillRectangle(new Vortice.RawRectF(6, 6, 6 + lineW + 14, 6 + lh), _bPanel!);
         rt.DrawText(line, stf, new Rect(12, 8, 1400, 8 + lh), _bText!, DrawTextOptions.Clip);
 
+        var nextY = 6 + lh + 2f;
+
         if (ctx.InGame)
         {
             var segs = new List<(string Text, ID2D1SolidColorBrush Brush)>
@@ -217,7 +219,7 @@ public sealed class OverlayRenderer : IDisposable
                     segs.Add(($"  {L10n.LeagueName(league, style.Label, zh)}:{count}", GetLeagueBrush(rt, league)));
             }
 
-            var hudY = 6 + lh + 2f;
+            var hudY = nextY;
             var hudTotalW = segs.Sum(s => L10n.EstimateTextWidth(s.Text, fs));
             rt.FillRectangle(new Vortice.RawRectF(6, hudY, 6 + hudTotalW + 14, hudY + lh), _bPanel!);
 
@@ -228,11 +230,45 @@ public sealed class OverlayRenderer : IDisposable
                 rt.DrawText(text, stf, new Rect(cx, hudY + 2, cx + w + 24, hudY + lh), brush);
                 cx += w;
             }
+            nextY += lh + 2f;
+
+            if (ctx.Telemetry is { HasData: true } tel)
+            {
+                var xpRate = tel.RecentXpPerHour > 0.0 ? tel.RecentXpPerHour : tel.XpPerHour;
+                var xpText = zh
+                    ? $"经验:{tel.LevelProgressPct:F1}% (+{FormatCompactXp(tel.SessionXpGained)}, {FormatCompactXp((long)Math.Round(xpRate))}/h)"
+                    : $"XP:{tel.LevelProgressPct:F1}% (+{FormatCompactXp(tel.SessionXpGained)}, {FormatCompactXp((long)Math.Round(xpRate))}/h)";
+                var deathText = zh
+                    ? $"  死亡:{tel.SessionDeaths}/{tel.TotalDeaths}"
+                    : $"  Deaths:{tel.SessionDeaths}/{tel.TotalDeaths}";
+                var onlineText = zh
+                    ? $"  在线:{FormatDuration(tel.SessionOnlineSeconds)}"
+                    : $"  Online:{FormatDuration(tel.SessionOnlineSeconds)}";
+
+                var telSegs = new (string Text, ID2D1SolidColorBrush Brush)[]
+                {
+                    (xpText, _bPlayer!),
+                    (deathText, tel.SessionDeaths > 0 ? _bMonster! : _bText!),
+                    (onlineText, _bTrans!),
+                };
+                var telY = nextY;
+                var telW = telSegs.Sum(s => L10n.EstimateTextWidth(s.Text, fs));
+                rt.FillRectangle(new Vortice.RawRectF(6, telY, 6 + telW + 14, telY + lh), _bPanel!);
+
+                var tx = 12f;
+                foreach (var (text, brush) in telSegs)
+                {
+                    var w = L10n.EstimateTextWidth(text, fs);
+                    rt.DrawText(text, stf, new Rect(tx, telY + 2, tx + w + 24, telY + lh), brush, DrawTextOptions.Clip);
+                    tx += w;
+                }
+                nextY += lh + 2f;
+            }
         }
 
         if (ctx.CheatStatus is { Count: > 0 } cheats)
         {
-            var cy = 6 + lh * 2 + 4f;
+            var cy = nextY;
             var cheatSegs = new List<(string Text, ID2D1SolidColorBrush Brush)>
             {
                 (zh ? "功能: " : "cheats: ", _bText!),
@@ -244,21 +280,22 @@ public sealed class OverlayRenderer : IDisposable
                 cheatSegs.Add(($"{L10n.CheatName(cname, info.ShortName, zh)}[{tag}] ", brush));
             }
             var cheatW = cheatSegs.Sum(s => L10n.EstimateTextWidth(s.Text, fs));
-            rt.FillRectangle(new Vortice.RawRectF(6, cy - 2, 6 + cheatW + 14, cy + lh), _bPanel!);
+            rt.FillRectangle(new Vortice.RawRectF(6, cy, 6 + cheatW + 14, cy + lh), _bPanel!);
 
             var cx = 12f;
             foreach (var (text, brush) in cheatSegs)
             {
                 var w = L10n.EstimateTextWidth(text, fs);
-                rt.DrawText(text, stf, new Rect(cx, cy, cx + w + 24, cy + lh), brush, DrawTextOptions.Clip);
+                rt.DrawText(text, stf, new Rect(cx, cy + 2, cx + w + 24, cy + lh), brush, DrawTextOptions.Clip);
                 cx += w;
             }
+            nextY += lh + 2f;
         }
 
-        // POI IN MAP panel — landmarks, exits, quest pins, bosses — all at a glance below cheats
+        // POI IN MAP panel — landmarks, exits, quest pins, bosses — all at a glance below status rows
         if (ctx.InGame)
         {
-            var poiY = 6 + lh * 3 + 8f;
+            var poiY = nextY + 4f;
             var poiFs = fs * 0.9f;
             var poiTf = GetTextFormat(poiFs, ref _tfTransition, ref _lastTrFs);
             var lines = new List<(string text, ID2D1SolidColorBrush brush)>();
@@ -303,6 +340,24 @@ public sealed class OverlayRenderer : IDisposable
                 }
             }
         }
+    }
+
+    private static string FormatDuration(double seconds)
+    {
+        var totalSec = (long)Math.Max(0.0, Math.Floor(seconds));
+        var h = totalSec / 3600;
+        var m = (totalSec % 3600) / 60;
+        var s = totalSec % 60;
+        return $"{h:D2}:{m:D2}:{s:D2}";
+    }
+
+    private static string FormatCompactXp(long value)
+    {
+        var abs = Math.Abs(value);
+        if (abs >= 1_000_000_000) return $"{value / 1_000_000_000.0:F2}B";
+        if (abs >= 1_000_000) return $"{value / 1_000_000.0:F2}M";
+        if (abs >= 1_000) return $"{value / 1_000.0:F1}k";
+        return value.ToString();
     }
 
     /// <summary>

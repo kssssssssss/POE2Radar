@@ -140,20 +140,33 @@ public static class TacticalPositioningEngine
         var safetyMargin = Math.Clamp(evasionPolicy.BaseHazardMargin, 1.5f, evasionPolicy.MaxHazardMargin);
         var rollDist = Math.Clamp(evasionPolicy.DodgeRollDistance, 5f, 12f);
         var currentMinMob = MinMonsterDist(playerGrid, monsterPositions);
-        ReadOnlySpan<float> stepDistances = [rollDist, 12f, 16f, 22f];
+        var isStaticGroundTrigger = IsStaticGroundFireHazard(triggerHazard);
+        // Never waste Dodge Roll on Azarian's static perimeter wall edges (especially unlit virtual walls):
+        // reserve Space roll 100% for incoming Flame Fans, Slam Lines, and Melee Spin!
+        if (string.Equals(triggerHazard.ShortName, "ForsakenSonBurningWallEdge", StringComparison.OrdinalIgnoreCase))
+            canDodgeRoll = false;
+        ReadOnlySpan<float> stepDistances = isStaticGroundTrigger
+            ? [rollDist, 12f, 16f, 22f, 28f]
+            : [rollDist, 12f, 16f, 22f];
 
-        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase);
+        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase)
+            || triggerHazard.ShortName.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase);
         var isFeetTargetedCircle = !isGroundTrail
             && triggerHazard.Shape == HazardShapeKind.Circle
             && triggerHazard.Radius <= 12.5f
             && Vector2.Distance(playerGrid, triggerHazard.Grid) <= 4.5f
             && arenaOriginPos.HasValue
             && Vector2.Distance(playerGrid, arenaOriginPos.Value) > 24f;
+        var isActiveLineThreat = !isStaticGroundTrigger
+            && (triggerHazard.Shape == HazardShapeKind.Line
+                || (triggerHazard.Shape == HazardShapeKind.Cone && triggerHazard.Length > 45f));
         var awayDir = ComputePreferredEscapeDir(
             playerGrid, triggerHazard, monsterPositions, bossAnchorPos, terrain, arenaOriginPos, preferredOrbitSign, hazards);
-        var prefWeight = triggerHazard.Shape == HazardShapeKind.Cone
-            ? 36f
-            : (isGroundTrail ? 42f : (isFeetTargetedCircle ? 38f : 12f));
+        var prefWeight = isActiveLineThreat
+            ? 46f
+            : (triggerHazard.Shape == HazardShapeKind.Cone
+                ? 36f
+                : (isGroundTrail ? 42f : (isFeetTargetedCircle ? 38f : 12f)));
 
         // A roll has fixed travel. A safe walking target 16 cells away can still leave
         // an 8-cell roll inside an incoming attack. Test the actual landing first when requested.
@@ -172,8 +185,8 @@ public static class TacticalPositioningEngine
             currentMinMonsterDist: currentMinMob,
             keepoutPoints: keepoutPoints,
             preferredDirWeight: prefWeight,
-            penalizeCollinearRetreat: isFeetTargetedCircle && bossAnchorPos.HasValue,
-            primaryTargetPos: isFeetTargetedCircle ? bossAnchorPos : null,
+            penalizeCollinearRetreat: (isFeetTargetedCircle || isActiveLineThreat) && bossAnchorPos.HasValue,
+            primaryTargetPos: (isFeetTargetedCircle || isActiveLineThreat) ? bossAnchorPos : null,
             bossAnchorPos: bossAnchorPos,
             unpulledMobPositions: unpulledMobPositions,
             arenaOriginPos: arenaOriginPos,
@@ -200,8 +213,8 @@ public static class TacticalPositioningEngine
                 currentMinMonsterDist: currentMinMob,
                 keepoutPoints: keepoutPoints,
                 preferredDirWeight: prefWeight,
-                penalizeCollinearRetreat: isFeetTargetedCircle && bossAnchorPos.HasValue,
-                primaryTargetPos: isFeetTargetedCircle ? bossAnchorPos : null,
+                penalizeCollinearRetreat: (isFeetTargetedCircle || isActiveLineThreat) && bossAnchorPos.HasValue,
+                primaryTargetPos: (isFeetTargetedCircle || isActiveLineThreat) ? bossAnchorPos : null,
                 bossAnchorPos: bossAnchorPos,
                 unpulledMobPositions: unpulledMobPositions,
                 arenaOriginPos: arenaOriginPos,
@@ -251,6 +264,7 @@ public static class TacticalPositioningEngine
                 unpulledMobPositions: unpulledMobPositions,
                 arenaOriginPos: arenaOriginPos,
                 enforceBossSweptKeepout: false,
+                safeArenaMap: safeArenaMap,
                 cliffHazardPoints: cliffHazardPoints);
 
             if (partial is { } p
@@ -267,9 +281,12 @@ public static class TacticalPositioningEngine
 
         // TTC-tiered decision:
         // Compute tightest Time-To-Impact and worst walk-exit time across all threatening hazards.
+        // Static ground fire / burning borders are walked around calmly; reserve Space roll strictly
+        // for fast projectiles, Boss charges, imminent detonations, or genuine stall/body-block breakouts.
         var minTtcMs = float.PositiveInfinity;
         var maxWalkExitMs = 0f;
         var anyThreat = false;
+        var anyUrgentNonStaticThreat = false;
         var hasFastLineChargeThreat = false;
 
         for (int i = 0; i < hazards.Count; i++)
@@ -278,23 +295,33 @@ public static class TacticalPositioningEngine
             if (WorldModel.ComputeHazardClearance(playerGrid, h) > safetyMargin)
                 continue;
             anyThreat = true;
-            var ttc = ResolveEffectiveTtcMs(h);
+            var isStatic = IsStaticGroundFireHazard(h);
+            var ttc = isStatic ? MathF.Max(ResolveEffectiveTtcMs(h), 900f) : ResolveEffectiveTtcMs(h);
             var exitMs = WorldModel.ComputeHazardExitTimeMs(playerGrid, h, moveSpeedCellsPerSec: 26f, safetyMarginCells: 2.5f);
             if (ttc < minTtcMs) minTtcMs = ttc;
             if (exitMs > maxWalkExitMs) maxWalkExitMs = exitMs;
-            if ((h.Shape == HazardShapeKind.Line || h.Velocity.LengthSquared() >= 300f) && ttc <= 1050f)
-                hasFastLineChargeThreat = true;
+            if (!isStatic)
+            {
+                anyUrgentNonStaticThreat = true;
+                var isUrgentLineOrFast = (h.Velocity.LengthSquared() >= 300f && ttc <= 1050f)
+                    || (h.Shape == HazardShapeKind.Line && (h.IsFromActorAction ? ttc <= 480f : ttc <= 380f));
+                if (isUrgentLineOrFast)
+                    hasFastLineChargeThreat = true;
+            }
         }
 
         if (!anyThreat)
         {
-            minTtcMs = ResolveEffectiveTtcMs(triggerHazard);
+            minTtcMs = isStaticGroundTrigger ? MathF.Max(ResolveEffectiveTtcMs(triggerHazard), 900f) : ResolveEffectiveTtcMs(triggerHazard);
             maxWalkExitMs = WorldModel.ComputeHazardExitTimeMs(playerGrid, triggerHazard, moveSpeedCellsPerSec: 26f, safetyMarginCells: 2.5f);
+            anyUrgentNonStaticThreat = !isStaticGroundTrigger;
         }
 
+        var triggerEffTtc = ResolveEffectiveTtcMs(triggerHazard);
         var isFastLineCharge = hasFastLineChargeThreat
-            || ((triggerHazard.Shape == HazardShapeKind.Line || triggerHazard.Velocity.LengthSquared() >= 300f)
-                && ResolveEffectiveTtcMs(triggerHazard) <= 1050f);
+            || (!isStaticGroundTrigger
+                && ((triggerHazard.Velocity.LengthSquared() >= 300f && triggerEffTtc <= 1050f)
+                    || (triggerHazard.Shape == HazardShapeKind.Line && (triggerHazard.IsFromActorAction ? triggerEffTtc <= 480f : triggerEffTtc <= 380f))));
 
         var curBossDistForRoll = bossAnchorPos is { } bAnchRoll
             ? Vector2.Distance(playerGrid, bAnchRoll)
@@ -304,15 +331,15 @@ public static class TacticalPositioningEngine
                 ? curBossDistForRoll >= 10f
                 : CountMonstersWithin(playerGrid, monsterPositions, 7.5f) >= 2);
 
-        var walkOutAmple = minTtcMs > maxWalkExitMs + 140f && minTtcMs > 430f;
-        // Control Effort Cost: never burn a Dodge Roll on a tiny edge graze (exitMs <= 35ms, ~0.9 cells)
-        // or low-threat pool with ample time; roll immediately on genuine imminent BossEffect/Boss projectiles
-        // (ThreatWeight >= 3.2 && ttc <= 260ms && exitMs > 35ms).
-        var isHighThreatImminent = triggerHazard.ThreatWeight >= 3.2f && minTtcMs <= 260f && maxWalkExitMs > 35f;
+        var walkOutAmple = !anyUrgentNonStaticThreat
+            || (minTtcMs > maxWalkExitMs + 140f && minTtcMs > 430f);
+        // Control Effort Cost: never burn a Dodge Roll on static floor fire, a tiny edge graze (exitMs <= 35ms),
+        // or a burst with ample walk-out time; roll ONLY on genuine imminent Boss bursts / projectiles.
+        var isHighThreatImminent = anyUrgentNonStaticThreat && triggerHazard.ThreatWeight >= 3.2f && minTtcMs <= 260f && maxWalkExitMs > 35f;
         if (!isFastLineCharge && !isHighThreatImminent && maxWalkExitMs <= 80f && minTtcMs > maxWalkExitMs + 45f
             && (triggerHazard.ThreatWeight < 3.2f || maxWalkExitMs <= 35f))
             walkOutAmple = true;
-        var ttcUrgent = minTtcMs <= 430f || maxWalkExitMs + 130f >= minTtcMs || isHighThreatImminent;
+        var ttcUrgent = anyUrgentNonStaticThreat && (minTtcMs <= 430f || maxWalkExitMs + 130f >= minTtcMs || isHighThreatImminent);
         if (isHighThreatImminent)
             walkOutAmple = false;
         if (isFastLineCharge && minTtcMs <= 1050f)
@@ -320,8 +347,7 @@ public static class TacticalPositioningEngine
             walkOutAmple = false;
             ttcUrgent = true;
         }
-        // Escalate immediately to Space roll when walk_escape stalled (moved < 1.5) or pinned by small
-        // body-blocking non-Boss adds inside an urgent hazard (in PoE2 Space roll phases past small mobs).
+        // Escalate to Space roll when walk_escape stalled (moved < 1.5) or pinned by small body-blocking adds.
         if (forceRollEscalation || (isBodyBlockedByNonBossAdds && (maxWalkExitMs >= minTtcMs || minTtcMs <= 260f)))
         {
             walkOutAmple = false;
@@ -745,14 +771,31 @@ public static class TacticalPositioningEngine
         toBoss /= len;
         var perp = new Vector2(-toBoss.Y * orbitSign, toBoss.X * orbitSign);
         var desiredDir = len < rangePolicy.IdealBandMin
-            ? Vector2.Normalize(perp - toBoss * 0.55f)
-            : (len > rangePolicy.IdealBandMax ? Vector2.Normalize(perp + toBoss * 0.25f) : perp);
+            ? Vector2.Normalize(perp * 0.85f - toBoss * 0.45f)
+            : (len > rangePolicy.IdealBandMax + 8f
+                ? Vector2.Normalize(perp * 0.78f + toBoss * 0.62f)
+                : (len > rangePolicy.IdealBandMax
+                    ? Vector2.Normalize(perp * 0.88f + toBoss * 0.35f)
+                    : perp));
         if (safeZoneTarget is { } szOrbit && Vector2.DistanceSquared(szOrbit, playerGrid) > 25f)
         {
             var szDir = Vector2.Normalize(szOrbit - playerGrid);
             var blendOrbit = szDir * (continuousArenaKite ? 0.78f : 0.68f) + desiredDir * (continuousArenaKite ? 0.22f : 0.32f);
             if (blendOrbit.LengthSquared() > 1e-4f)
                 desiredDir = Vector2.Normalize(blendOrbit);
+        }
+        else if (arenaOriginPos is { } originPt)
+        {
+            var toOrigin = originPt - playerGrid;
+            var distOrigin = toOrigin.Length();
+            if (distOrigin > 28f)
+            {
+                var inward = toOrigin / distOrigin;
+                var inwardW = distOrigin > 34f ? 0.45f : 0.28f;
+                var blendIn = desiredDir * (1f - inwardW) + inward * inwardW;
+                if (blendIn.LengthSquared() > 1e-4f)
+                    desiredDir = Vector2.Normalize(blendIn);
+            }
         }
 
         ReadOnlySpan<float> stepDistances = continuousArenaKite ? [18f, 24f, 12f] : [10f, 14f, 7f];
@@ -1597,6 +1640,11 @@ public static class TacticalPositioningEngine
                 for (int hIdx = 0; hIdx < hazards.Count; hIdx++)
                 {
                     var h = hazards[hIdx];
+                    // Static border walls / floor fire (e.g. Azarian's 4 ForsakenSonBurningWallEdge lines along UnitX/UnitY)
+                    // are NOT moving velocity obstacles; penalizing directions collinear with both X and Y walls blocks all
+                    // 4 cardinal directions (-5850 score) and forces escapes straight down a 45-deg Boss slam ray!
+                    if (IsStaticGroundFireHazard(h))
+                        continue;
                     var hasVelocity = h.Velocity.LengthSquared() > 9f;
                     var isDirectionalThreat = hasVelocity || h.Shape is HazardShapeKind.Line or HazardShapeKind.Cone;
                     if (!isDirectionalThreat)
@@ -1931,21 +1979,41 @@ public static class TacticalPositioningEngine
                     var hasWildPacks = unpulledMobPositions is { Count: > 0 } || hasCliffs;
                     var arenaSoftRadius = hasWildPacks ? 64f : 125f;
                     var arenaHardRadius = hasWildPacks ? 88f : 155f;
+                    var compactSafeZone = false;
+                    if (safeArenaMap is not null)
+                    {
+                        var mapHalfExtent = 0.5f * MathF.Max(
+                            safeArenaMap.BoundsMax.X - safeArenaMap.BoundsMin.X,
+                            safeArenaMap.BoundsMax.Y - safeArenaMap.BoundsMin.Y);
+                        if (mapHalfExtent >= 18f && mapHalfExtent < 44f)
+                        {
+                            arenaSoftRadius = MathF.Min(arenaSoftRadius, MathF.Max(24f, mapHalfExtent - 2f));
+                            arenaHardRadius = MathF.Min(arenaHardRadius, mapHalfExtent + 6f);
+                            compactSafeZone = true;
+                        }
+                    }
                     var curArenaDist = Vector2.Distance(playerGrid, arenaCenter);
                     var candArenaDist = Vector2.Distance(cand, arenaCenter);
+                    if (compactSafeZone && requireExitHazards && candArenaDist > arenaHardRadius && candArenaDist > curArenaDist + 0.5f)
+                    {
+                        dangerMap[a] = 1.0f;
+                        continue;
+                    }
                     if (candArenaDist > arenaSoftRadius && candArenaDist > curArenaDist + 0.5f)
                     {
                         var outwardDelta = candArenaDist - curArenaDist;
-                        var outwardWeight = candArenaDist > arenaHardRadius ? 260f : 115f;
-                        score -= (candArenaDist - arenaSoftRadius) * 28f + outwardDelta * outwardWeight;
-                        slotDanger += candArenaDist > arenaHardRadius ? 0.80f : 0.45f;
+                        var outwardWeight = candArenaDist > arenaHardRadius
+                            ? (compactSafeZone ? 380f : 260f)
+                            : (compactSafeZone ? 165f : 115f);
+                        score -= (candArenaDist - arenaSoftRadius) * (compactSafeZone ? 42f : 28f) + outwardDelta * outwardWeight;
+                        slotDanger += candArenaDist > arenaHardRadius ? 0.85f : 0.45f;
                     }
                     else if (curArenaDist > arenaSoftRadius
                         && candArenaDist < curArenaDist - 0.5f
                         && minMobDist >= MathF.Max(rangePolicy.PreferredMinRange * 0.65f, 15f))
                     {
-                        score += 155f + MathF.Min(curArenaDist - candArenaDist, 16f) * 22f;
-                        slotInterest += 0.40f;
+                        score += (compactSafeZone ? 240f : 155f) + MathF.Min(curArenaDist - candArenaDist, 16f) * (compactSafeZone ? 30f : 22f);
+                        slotInterest += 0.45f;
                     }
                 }
 
@@ -2259,6 +2327,21 @@ public static class TacticalPositioningEngine
         return new TacticalMovePlan(PositioningMoveKind.NoSafeEscape, playerGrid, false, false, 0f, 0, 0f, "no_los_reposition_found");
     }
 
+    private static bool IsStaticGroundFireHazard(GroundHazard h)
+    {
+        if (h.IsFromActorAction || h.Velocity.LengthSquared() >= 16f)
+            return false;
+        var name = h.ShortName ?? "";
+        return name.Contains("BurningWallEdge", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("LitBrazierOuter", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("FillGroundFire", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("GroundDegen:VSGE", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("BloodPool:VSGE", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("TitanBossFlameWalk", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("FireWake", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static float ResolveEffectiveTtcMs(GroundHazard hazard)
     {
         if (hazard.TimeToImpactMs > 0f)
@@ -2286,7 +2369,8 @@ public static class TacticalPositioningEngine
         // Multi-segment ground burn trail rule (e.g. Draven's FireWake line of 5-8 consecutive circles):
         // Live blackbox proved tangential arena orbit can run PARALLEL down the entire 50-cell FireWake trail (-63 HP)!
         // Fit the trail axis across nearby same-name circles and step PERPENDICULAR to clear all segments in 1 step.
-        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase);
+        var isGroundTrail = triggerHazard.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase)
+            || triggerHazard.ShortName.Contains("ForsakenSonFlameWall", StringComparison.OrdinalIgnoreCase);
         if (isGroundTrail && allHazards is { Count: > 1 })
         {
             var axisSum = Vector2.Zero;
@@ -2389,8 +2473,43 @@ public static class TacticalPositioningEngine
             var cross = dir.X * rel.Y - dir.Y * rel.X;
             var perpA = new Vector2(-dir.Y, dir.X);
             var perpB = new Vector2(dir.Y, -dir.X);
+            // When player is near the centerline (|cross| <= 5.0), keep consistent one-way orbit continuity
+            // (preferredOrbitSign) instead of flipping back and forth on sub-cell sign noise, only overriding
+            // inward when the preferred side would push past the safe central ring around arenaOriginPos.
+            if (MathF.Abs(cross) <= 1.2f)
+            {
+                var orbitPerp = preferredOrbitSign >= 0 ? perpA : perpB;
+                var otherPerp = preferredOrbitSign >= 0 ? perpB : perpA;
+                if (arenaOriginPos is { } aCenter)
+                {
+                    var dOrbit = Vector2.Distance(playerGrid + orbitPerp * 14f, aCenter);
+                    var dOther = Vector2.Distance(playerGrid + otherPerp * 14f, aCenter);
+                    if (dOrbit > 34f && dOther + 4f < dOrbit)
+                        return otherPerp;
+                }
+                return orbitPerp;
+            }
             if (MathF.Abs(cross) > 0.25f)
-                return cross > 0f ? perpA : perpB;
+            {
+                var wallNormal = cross > 0f ? perpA : perpB;
+                // Azarian perimeter border glide: never walk straight radially toward Azarian when grazing a border
+                // (V34 Att3 inc_120054 -393HP: pure +X wall escape locked ang=133->129.5 deg straight into Flame Fan!).
+                // Blend 55% inward wall normal + 45% one-way tangential glide around Azarian!
+                if (string.Equals(triggerHazard.ShortName, "ForsakenSonBurningWallEdge", StringComparison.OrdinalIgnoreCase)
+                    && bossAnchorPos is { } bWall)
+                {
+                    var fromBoss = playerGrid - bWall;
+                    if (fromBoss.LengthSquared() > 1f)
+                    {
+                        var rad = Vector2.Normalize(fromBoss);
+                        var tan = preferredOrbitSign >= 0 ? new Vector2(-rad.Y, rad.X) : new Vector2(rad.Y, -rad.X);
+                        var glide = wallNormal * 0.55f + tan * 0.45f;
+                        if (glide.LengthSquared() > 0.04f)
+                            return Vector2.Normalize(glide);
+                    }
+                }
+                return wallNormal;
+            }
             if (hasFarBoss)
                 return Vector2.Dot(perpA, toBossAnchor) >= Vector2.Dot(perpB, toBossAnchor) ? perpA : perpB;
             var awayMobs = ComputeAwayFromMonstersDir(playerGrid, monsterPositions);
@@ -2409,6 +2528,21 @@ public static class TacticalPositioningEngine
                 var cross = dir.X * rel.Y - dir.Y * rel.X;
                 var perpA = new Vector2(-dir.Y, dir.X);
                 var perpB = new Vector2(dir.Y, -dir.X);
+                // Match Line centerline tie-breaking: commit to preferredOrbitSign inside the middle band
+                // (|cross| <= 5.0) while respecting compact arena bounds so cone escapes roll cleanly 90-deg sideways.
+                if (preferredOrbitSign != 0 && MathF.Abs(cross) <= 1.2f)
+                {
+                    var orbitPerp = preferredOrbitSign > 0 ? perpA : perpB;
+                    var otherPerp = preferredOrbitSign > 0 ? perpB : perpA;
+                    if (arenaOriginPos is { } aCenter)
+                    {
+                        var dOrbit = Vector2.Distance(playerGrid + orbitPerp * 14f, aCenter);
+                        var dOther = Vector2.Distance(playerGrid + otherPerp * 14f, aCenter);
+                        if (dOrbit > 34f && dOther + 4f < dOrbit)
+                            return otherPerp;
+                    }
+                    return orbitPerp;
+                }
                 if (MathF.Abs(cross) > 0.35f)
                     return cross > 0f ? perpA : perpB;
                 if (hasFarBoss)
@@ -2422,6 +2556,24 @@ public static class TacticalPositioningEngine
         if (awayFromTrigger.LengthSquared() > 1e-4f)
         {
             var rawAway = Vector2.Normalize(awayFromTrigger);
+            // Azarian close-range spin bubble: NEVER retreat purely radially along the Boss's aim line
+            // (inc_20261229_111833 -297HP: angular velocity stayed ~0 deg/s for 963ms while backing straight out,
+            // eating a 0ms-spawn Flame Fan dead-center!). Combine 72% one-way tangential orbit + 28% radial separation.
+            if (string.Equals(triggerHazard.ShortName, "ForsakenSonMeleeSpin", StringComparison.OrdinalIgnoreCase))
+            {
+                var perpA = new Vector2(-rawAway.Y, rawAway.X);
+                var perpB = new Vector2(rawAway.Y, -rawAway.X);
+                var orbitPerp = preferredOrbitSign >= 0 ? perpA : perpB;
+                var otherPerp = preferredOrbitSign >= 0 ? perpB : perpA;
+                if (arenaOriginPos is { } aCenterSpin)
+                {
+                    var dOrbit = Vector2.Distance(playerGrid + orbitPerp * 14f, aCenterSpin);
+                    var dOther = Vector2.Distance(playerGrid + otherPerp * 14f, aCenterSpin);
+                    if (dOrbit > 36f && dOther + 4f < dOrbit)
+                        orbitPerp = otherPerp;
+                }
+                return Vector2.Normalize(orbitPerp * 0.72f + rawAway * 0.28f);
+            }
             if (hasFarBoss && Vector2.Dot(rawAway, toBossAnchor) < -0.35f)
             {
                 var perpA = new Vector2(-toBossAnchor.Y, toBossAnchor.X);

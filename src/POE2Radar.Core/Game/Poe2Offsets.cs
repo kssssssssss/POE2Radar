@@ -152,12 +152,13 @@ public static class Poe2
         public const int ModelBounds          = 0x144; // candidate (3 floats right after world pos)
     }
 
-    /// <summary>Player component — character name + level. ✓ validated (name StdWString @ +0x1B0, level byte @ +0x20C = 91).</summary>
+    /// <summary>Player component — character name, cumulative XP, level, quest/waypoint bitsets.</summary>
     public static class PlayerComponent
     {
-        public const int Name                = 0x1B0; // ✓ StdWString
-        public const int Level               = 0x20C; // ✓ byte (was 0x204; shifted +0x08 on 2026-12-13)
-        public const int QuestFlagsVec       = 0x250; // ✓ StdVector<byte> quest flags bitset (504B live validated 2026-12-27)
+        public const int Name                 = 0x1B0; // ✓ StdWString
+        public const int Experience           = 0x1E0; // ✓ uint32 cumulative XP (live validated 2026-12-30)
+        public const int Level                = 0x20C; // ✓ byte (was 0x204; shifted +0x08 on 2026-12-13)
+        public const int QuestFlagsVec        = 0x250; // ✓ StdVector<byte> quest flags bitset (504B live validated 2026-12-27)
         public const int UnlockedWaypointsVec = 0x268; // ✓ StdVector<byte> unlocked waypoints bitset (27B live validated 2026-12-27)
     }
 
@@ -210,6 +211,12 @@ public static class Poe2
         public const int Rotation    = 0x1E8;
         // ✓ validated live: player (friendly) = 0x01, hostile MastodonBoss = 0x00.
         public const int Reaction    = 0x1E0;
+        // ✓ Live-validated 2026-12-29 on G2_4_3 ForsakenSon@27 (20Hz azarian_deep_probe):
+        // Boss heavy windups (e.g. 1.70s DoubleSlam / 1.90s LacerateFire) run with Actor.ActionFlags=0x400002
+        // (casting bit 0x0080 clear!) while Positioned+0x280 holds the exact total action duration in seconds
+        // and Positioned+0x28C ticks up at 30Hz (0.033s steps) until impact!
+        public const int ActionDurationSec = 0x280;
+        public const int ActionElapsedSec  = 0x28C;
     }
 
     /// <summary>
@@ -460,6 +467,7 @@ public static class Poe2
         public const int Width                  = 0x270; // ✓ live validated (screen pixels)
         public const int Height                 = 0x274; // ✓ live validated
         public const int Scale                  = 0;     // Pos/Size are already scaled pixels; keep 0 (1.0x)
+        public const int SanctumHudPanelIndex          = 13;    // ✓ live validated 2026-12-30 (UiRoot[13], Trial of the Sekhemas Honour/Water/Keys/Afflictions HUD)
         public const int WorldScreenPanelIndex  = 23;    // ✓ live validated 2026-12-26 (rootChildIndex=23, "WorldScreen" World Map / Waypoint panel)
         public const int NpcDialogPanelIndex    = 24;    // ✓ live validated 2026-12-18 (rootChildIndex=24, NPC "Una" dialog)
         public const int PassiveTreePanelIndex         = 25;    // ✓ live validated 2026-12-21 (rootChildIndex=25, "天賦技能")
@@ -471,12 +479,17 @@ public static class Poe2
         public const int InventoryPanelIndex           = 36;    // ✓ live validated 2026-12-24 (UiRoot[36], "背包", client_area=[36.2], 12x5 grid=[36.5.39], gold=[36.5.6.1])
         public const int StashPanelIndex               = 37;    // ✓ live validated 2026-12-27 (UiRoot[37], "倉庫")
         public const int VendorSellWindowIndex         = 38;    // ✓ live validated 2026-12-27 (UiRoot[38], "商人" NPC trade/sell/disenchant panel)
+        public const int AchievementToastPanelIndex    = 46;    // ✓ live validated 2026-12-30 (UiRoot[46], non-blocking "Achievement Complete!" / "成就達成" toast)
         public const int SkillsPanelIndex              = 50;    // ✓ live validated 2026-12-26 (UiRoot[50], "技能", support cap=[50.2.0.0], rows=[50.2.0.1.1.0])
+        public const int SanctumRelicAltarPanelIndex   = 54;    // ✓ live validated 2026-12-30 (UiRoot[54], "聖物祭壇" Trial of the Sekhemas Relic Altar)
         public const int GemCutSkillPanelIndex         = 57;    // ✓ live validated 2026-12-26 (UiRoot[57], "寶石切割 / 技能寶石")
         public const int GemCutSupportPanelIndex       = 58;    // ✓ live validated 2026-12-26 (UiRoot[58], "寶石切割 / 輔助寶石")
         public const int GemCutSpiritPanelIndex        = 59;    // ✓ live validated 2026-12-26 (UiRoot[59], "寶石切割 / 精魂技能寶石")
-        public const int QuestRewardPanelIndex         = 67;    // ✓ live validated 2026-12-26 (UiRoot[67], "獎勵" / "請選擇一個獎勵")
+        public const int AscendancySelectPanelIndex    = 64;    // ✓ live validated 2026-12-30 (UiRoot[64], "Choose your Ascendancy Class" Altar of Ascendancy)
+        public const int QuestRewardPanelIndex         = 67;    // ✓ live validated 2026-12-26 (UiRoot[67], "獎勵" / "請選擇一個獎勵" / "Select One Reward")
         public const int NpcBuyWindowIndex             = 86;    // ✓ live validated 2026-12-24 (UiRoot[86], "NPCBuyWindow" vendor buy/sell panel)
+        public const int SanctumEnterPanelIndex        = 90;    // ✓ live validated 2026-12-30 (UiRoot[90], active Trial of the Sekhemas "Enter" / "Test of Strength" panel)
+        public const int SanctumTrialResultPanelIndex  = 92;    // ✓ live validated 2026-12-30 (UiRoot[92], "絲克瑪試煉失敗" Trial of the Sekhemas failure overlay)
         public const int HudPanelIndex          = 103;   // ✓ live validated 2026-12-21 (UiRoot[103] -> available_points_button / num_points / HUDRight)
         public const int UiImageIconHolderOff   = 0x240; // ✓ live validated 2026-12-26 (ptr to icon path struct on skills_bar, skills_list, GemCut cards)
         public const int UiImagePathPtrOff      = 0x08;  // ✓ live validated 2026-12-26 (UTF-16 Art/...dds path inside *(el + 0x240))

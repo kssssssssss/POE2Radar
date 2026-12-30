@@ -367,6 +367,568 @@ internal static class MemoryStructProbe
         return 0;
     }
 
+    public static int RunGroundEffectsProbe(
+        MemoryReader reader,
+        nint gameStateSlot,
+        nint inGameState,
+        nint areaInstance,
+        nint localPlayer)
+    {
+        var live = new Poe2Live(reader, gameStateSlot);
+        var area = live.AreaCode(areaInstance);
+        var pGrid = live.PlayerGrid(localPlayer) ?? System.Numerics.Vector2.Zero;
+        Console.WriteLine($"=== GROUND EFFECTS MEMORY PROBE (read-only) area={area} player=({pGrid.X:F1},{pGrid.Y:F1}) ai=0x{areaInstance:X} ===");
+
+        var allCompHist = new Dictionary<string, int>(StringComparer.Ordinal);
+        var interesting = new List<(string Map, uint Id, nint Addr, string Meta, float X, float Y, List<(string Name, nint Ptr)> Comps)>();
+
+        void ScanMap(string mapName, int mapOff)
+        {
+            var head = ReadPtr(reader, areaInstance + mapOff);
+            reader.TryReadStruct<int>(areaInstance + mapOff + 8, out var mapSize);
+            Console.WriteLine($"  Map {mapName} (+0x{mapOff:X}): head=0x{head:X} size={mapSize}");
+            if (head == 0) return;
+            var root = ReadPtr(reader, head + Poe2.StdMapNode.Parent);
+            var q = new Queue<nint>();
+            var vis = new HashSet<nint>();
+            q.Enqueue(root);
+            while (q.Count > 0 && vis.Count < 8192)
+            {
+                var node = q.Dequeue();
+                if (node == 0 || node == head || !vis.Add(node)) continue;
+                var nbuf = new byte[0x30];
+                if (reader.TryReadBytes(node, nbuf) < 0x30 || nbuf[Poe2.StdMapNode.IsNil] != 0) continue;
+                q.Enqueue((nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.Left));
+                q.Enqueue((nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.Right));
+                var id = BitConverter.ToUInt32(nbuf, Poe2.StdMapNode.KeyId);
+                var ent = (nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.ValueEntityPtr);
+                if (ent == 0) continue;
+
+                var det = ReadPtr(reader, ent + Poe2.Entity.EntityDetailsPtr);
+                var meta = det != 0 ? ReadWStr(reader, det + Poe2.EntityDetails.Name) : "";
+                var comps = ReadEntityComponents(reader, ent);
+                foreach (var (cn, _) in comps)
+                    allCompHist[cn] = allCompHist.GetValueOrDefault(cn) + 1;
+
+                bool hasGroundComp = comps.Any(c =>
+                    c.Name.Contains("Ground", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("Effect", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("Fire", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("Sector", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("ControlZone", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("Shape", StringComparison.OrdinalIgnoreCase)
+                    || c.Name.Contains("TriggerableBlockage", StringComparison.OrdinalIgnoreCase));
+                bool metaMatch = meta.Contains("GroundFire", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("FlameWall", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("ground_effects", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("Effects/Effect", StringComparison.OrdinalIgnoreCase)
+                    || meta.Contains("PermanentEffect", StringComparison.OrdinalIgnoreCase);
+                if (hasGroundComp || metaMatch)
+                {
+                    float gx = 0, gy = 0;
+                    var rend = comps.FirstOrDefault(c => c.Name == "Render").Ptr;
+                    if (rend != 0 && reader.TryReadStruct<System.Numerics.Vector3>(rend + Poe2.Render.CurrentWorldPosition, out var wp))
+                    {
+                        gx = wp.X / Poe2.WorldToGridRatio;
+                        gy = wp.Y / Poe2.WorldToGridRatio;
+                    }
+                    interesting.Add((mapName, id, ent, meta, gx, gy, comps));
+                }
+            }
+        }
+
+        ScanMap("Awake", Poe2.AreaInstance.AwakeEntities);
+        ScanMap("Sleeping", Poe2.AreaInstance.SleepingEntities);
+
+        Console.WriteLine($"\n=== 1) ALL COMPONENT NAMES SEEN ({allCompHist.Count}) ===");
+        foreach (var kv in allCompHist.OrderByDescending(x => x.Value))
+            Console.WriteLine($"  {kv.Key,-32} count={kv.Value}");
+
+        Console.WriteLine($"\n=== 2) MATCHED GROUND/EFFECT ENTITIES ({interesting.Count}) ===");
+        var printedPerMeta = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var it in interesting)
+        {
+            var cnt = printedPerMeta.GetValueOrDefault(it.Meta);
+            int limit = it.Meta.Contains("GroundFire", StringComparison.OrdinalIgnoreCase)
+                || it.Meta.Contains("FlameWall", StringComparison.OrdinalIgnoreCase)
+                || it.Meta.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase) ? 6 : 2;
+            if (cnt >= limit) continue;
+            printedPerMeta[it.Meta] = cnt + 1;
+            var dist = MathF.Sqrt((it.X - pGrid.X) * (it.X - pGrid.X) + (it.Y - pGrid.Y) * (it.Y - pGrid.Y));
+            Console.WriteLine($"  [{it.Map}] id=0x{it.Id:X} pos=({it.X:F1},{it.Y:F1}) d={dist:F1} meta={it.Meta}");
+            Console.WriteLine($"    comps=[{string.Join(", ", it.Comps.Select(c => $"{c.Name}@0x{c.Ptr:X}"))}]");
+            foreach (var (cname, cptr) in it.Comps)
+            {
+                if (cname is "Render" or "Positioned" or "Monster" or "Life" or "Actor" or "Targetable" or "Pathfinding" or "ClientAnimationController" or "Animated" or "ObjectMagicProperties")
+                {
+                    if (cname != "Positioned" || !it.Meta.Contains("GroundFire", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+                DumpComponentFields(reader, cname, cptr, 0x160);
+            }
+        }
+
+        // 3) Snapshot AreaInstance [0x000..0x2000) for StdVectors and StdMaps, wait 4s, diff!
+        Console.WriteLine("\n=== 3) AreaInstance [0x000..0x2000) CONTAINERS & 4s DIFF ===");
+        var snap0 = ScanAreaContainers(reader, areaInstance, 0x2000);
+        // Also snapshot the 4 2.28MB terrain layers inside the boss arena window around player
+        var layerOffs = new[] { 0xA10, 0xA28, 0xA40, 0xA58 };
+        byte[][]? layers0 = ReadTerrainLayerCopies(reader, areaInstance, layerOffs);
+        System.Threading.Thread.Sleep(4000);
+        var snap1 = ScanAreaContainers(reader, areaInstance, 0x2000);
+        byte[][]? layers1 = ReadTerrainLayerCopies(reader, areaInstance, layerOffs);
+        foreach (var kv in snap1.OrderBy(k => k.Key))
+        {
+            var had0 = snap0.TryGetValue(kv.Key, out var v0);
+            var changed = !had0 || v0 != kv.Value;
+            if (changed || (kv.Key >= 0x700 && kv.Key <= 0xC00))
+                Console.WriteLine($"  +0x{kv.Key:X3} {(changed ? "[CHG]" : "     ")} {kv.Value}{(changed && had0 ? $" (was {v0})" : "")}");
+        }
+        Console.WriteLine("\n=== 3b) TERRAIN 4 LAYERS 4s BYTE DIFF ===");
+        if (layers0 is not null && layers1 is not null)
+        {
+            for (int li = 0; li < layerOffs.Length; li++)
+            {
+                var a = layers0[li]; var b = layers1[li];
+                int diffCnt = 0;
+                int firstIdx = -1;
+                int len = Math.Min(a.Length, b.Length);
+                for (int i = 0; i < len; i++)
+                {
+                    if (a[i] != b[i]) { if (firstIdx < 0) firstIdx = i; diffCnt++; }
+                }
+                Console.WriteLine($"  Layer +0x{layerOffs[li]:X3} (len={len}): changedBytes={diffCnt}{(firstIdx >= 0 ? $" first@{firstIdx} (0x{a[firstIdx]:X2}->0x{b[firstIdx]:X2})" : "")}");
+            }
+        }
+
+        // 4) Dump TerrainMetadata (+0x940 .. +0xA60) raw 8-byte slots
+        Console.WriteLine("\n=== 4) TerrainMetadata (+0x940..+0xA60) ===");
+        var tbuf = new byte[0x120];
+        if (reader.TryReadBytes(areaInstance + Poe2.AreaInstance.TerrainMetadata, tbuf) >= 0x120)
+        {
+            for (int off = 0; off < 0x120; off += 8)
+            {
+                long qv = BitConverter.ToInt64(tbuf, off);
+                int i0 = BitConverter.ToInt32(tbuf, off);
+                int i1 = BitConverter.ToInt32(tbuf, off + 4);
+                if (qv != 0)
+                    Console.WriteLine($"  +0x{off:X3} (ai+0x{Poe2.AreaInstance.TerrainMetadata + off:X3}): q=0x{qv:X16} i=({i0},{i1})");
+            }
+        }
+
+        return 0;
+    }
+
+    public static int RunBossDeepProbe(
+        MemoryReader reader,
+        nint gameStateSlot,
+        nint inGameState,
+        nint areaInstance,
+        nint localPlayer,
+        int durationSec = 14)
+    {
+        var live = new Poe2Live(reader, gameStateSlot);
+        var area = live.AreaCode(areaInstance);
+        Console.WriteLine($"=== BOSS DEEP MEMORY PROBE (read-only) area={area} dur={durationSec}s ai=0x{areaInstance:X} ===");
+
+        // Helper: find primary boss entity (ForsakenSon or highest-HP unique monster with Actor)
+        (uint Id, nint Ent, string Meta, List<(string Name, nint Ptr)> Comps)? FindBoss()
+        {
+            var head = ReadPtr(reader, areaInstance + Poe2.AreaInstance.AwakeEntities);
+            if (head == 0) return null;
+            var root = ReadPtr(reader, head + Poe2.StdMapNode.Parent);
+            var q = new Queue<nint>();
+            var vis = new HashSet<nint>();
+            q.Enqueue(root);
+            (uint Id, nint Ent, string Meta, List<(string Name, nint Ptr)> Comps)? best = null;
+            while (q.Count > 0 && vis.Count < 4096)
+            {
+                var node = q.Dequeue();
+                if (node == 0 || node == head || !vis.Add(node)) continue;
+                var nbuf = new byte[0x30];
+                if (reader.TryReadBytes(node, nbuf) < 0x30 || nbuf[Poe2.StdMapNode.IsNil] != 0) continue;
+                q.Enqueue((nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.Left));
+                q.Enqueue((nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.Right));
+                var id = BitConverter.ToUInt32(nbuf, Poe2.StdMapNode.KeyId);
+                var ent = (nint)BitConverter.ToInt64(nbuf, Poe2.StdMapNode.ValueEntityPtr);
+                if (ent == 0) continue;
+                var det = ReadPtr(reader, ent + Poe2.Entity.EntityDetailsPtr);
+                var meta = det != 0 ? ReadWStr(reader, det + Poe2.EntityDetails.Name) : "";
+                if (!meta.Contains("Act2/ForsakenSon", StringComparison.OrdinalIgnoreCase)
+                    && !meta.Contains("MastodonBoss", StringComparison.OrdinalIgnoreCase)
+                    && !meta.Contains("NecromancerBoss", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var comps = ReadEntityComponents(reader, ent);
+                if (comps.Any(c => c.Name == "Actor"))
+                {
+                    best = (id, ent, meta, comps);
+                    if (meta.Contains("Act2/ForsakenSon", StringComparison.OrdinalIgnoreCase))
+                        return best;
+                }
+            }
+            return best;
+        }
+
+        var boss = FindBoss();
+        if (boss is null)
+        {
+            Console.WriteLine("Boss entity not found in AwakeEntities.");
+            return 1;
+        }
+        var actorPtr = boss.Value.Comps.FirstOrDefault(c => c.Name == "Actor").Ptr;
+        var posPtr = boss.Value.Comps.FirstOrDefault(c => c.Name == "Positioned").Ptr;
+        var renderPtr = boss.Value.Comps.FirstOrDefault(c => c.Name == "Render").Ptr;
+        Console.WriteLine($"Found Boss id=0x{boss.Value.Id:X} meta={boss.Value.Meta} ent=0x{boss.Value.Ent:X} actor=0x{actorPtr:X} pos=0x{posPtr:X}");
+
+        // 1) Dump ActorSkillsVec (+0xB28)
+        Console.WriteLine("\n=== 1) BOSS ACTOR SKILLS (+0xB28) ===");
+        var skFirst = ReadPtr(reader, actorPtr + Poe2.ActorComponent.ActorSkillsVec);
+        var skLast = ReadPtr(reader, actorPtr + Poe2.ActorComponent.ActorSkillsVec + 8);
+        var skCount = (int)Math.Clamp(((long)skLast - (long)skFirst) / Poe2.ActorComponent.ActorSkillStride, 0, 128);
+        Console.WriteLine($"ActorSkillsVec: first=0x{skFirst:X} last=0x{skLast:X} count={skCount}");
+        var skillNames = new Dictionary<int, string>();
+        var skillByPtr = new Dictionary<nint, string>();
+        for (int i = 0; i < skCount; i++)
+        {
+            var entryPtr = ReadPtr(reader, skFirst + i * Poe2.ActorComponent.ActorSkillStride);
+            if (entryPtr < 0x10000) continue;
+            reader.TryReadStruct<ushort>(entryPtr + Poe2.ActorComponent.ActorSkillId, out var sid);
+            var actTypeRow = ReadPtr(reader, entryPtr + Poe2.ActorComponent.ActorSkillActionTypePtr);
+            var actTypeNamePtr = actTypeRow > 0x10000 ? ReadPtr(reader, actTypeRow) : 0;
+            var actTypeName = actTypeNamePtr > 0x10000 ? ReadNullWStr(reader, actTypeNamePtr, 64) : "";
+            var geDetails = ReadPtr(reader, entryPtr + Poe2.ActorComponent.ActorSkillGeDetailsPtr);
+            int castMs = 0;
+            if (geDetails > 0x10000)
+                reader.TryReadStruct<int>(geDetails + Poe2.ActorComponent.GeDetailsCastTimeMs, out castMs);
+            var gepl = ReadPtr(reader, entryPtr + Poe2.ActorComponent.ActorSkillGeplPtr);
+            var geRow = gepl > 0x10000 ? ReadPtr(reader, gepl + Poe2.ActorComponent.GeplGrantedEffectPtr) : 0;
+            var geNamePtr = geRow > 0x10000 ? ReadPtr(reader, geRow) : 0;
+            var geName = geNamePtr > 0x10000 ? ReadNullWStr(reader, geNamePtr, 64) : "";
+            Console.WriteLine($"  [{i,2}] ptr=0x{entryPtr:X} skillId={sid,-6} castMs={castMs,-5} actType=\"{actTypeName}\" ge=\"{geName}\"");
+            var label = !string.IsNullOrEmpty(geName) ? geName : actTypeName;
+            skillByPtr[entryPtr] = label;
+            if (sid > 0 && !skillNames.ContainsKey(sid))
+                skillNames[sid] = label;
+        }
+
+        // 2) Inspect AreaInstance +0x088 and +0xB10 containers
+        Console.WriteLine("\n=== 2) AreaInstance +0x088 & +0xB10 SNAPSHOT ===");
+        void DumpVec(string label, int aiOff, int maxBytes)
+        {
+            var a = ReadPtr(reader, areaInstance + aiOff);
+            var b = ReadPtr(reader, areaInstance + aiOff + 8);
+            long len = (long)b - (long)a;
+            Console.WriteLine($"  {label} (+0x{aiOff:X3}): first=0x{a:X} bytes={len}");
+            if (a > 0x10000 && len > 0)
+            {
+                int rd = (int)Math.Min(len, maxBytes);
+                var buf = new byte[rd];
+                reader.TryReadBytes(a, buf);
+                for (int off = 0; off + 8 <= rd; off += 8)
+                {
+                    long qv = BitConverter.ToInt64(buf, off);
+                    int i0 = BitConverter.ToInt32(buf, off);
+                    int i1 = BitConverter.ToInt32(buf, off + 4);
+                    float f0 = BitConverter.ToSingle(buf, off);
+                    float f1 = BitConverter.ToSingle(buf, off + 4);
+                    Console.WriteLine($"    +0x{off:X3}: q=0x{qv:X16} i=({i0},{i1}) f=({f0:F2},{f1:F2})");
+                }
+            }
+        }
+        DumpVec("ai+0x088", 0x088, 128);
+        DumpVec("ai+0xB10", 0xB10, 128);
+
+        // 3) 20Hz live capture of Boss Actor + Positioned + rotation scan + HP drops
+        Console.WriteLine($"\n=== 3) {durationSec}s 20Hz LIVE BOSS ACTION & ROTATION PROBE ===");
+        int ticks = Math.Clamp(durationSec * 20, 20, 400);
+        const int posSize = 0x300;
+        const int actSize = 0x300;
+        var posHist = new List<(int Ms, float IdealAngle, byte[] Buf)>();
+        var seenActPtrs = new HashSet<nint>();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int prevHp = -1;
+        string prevSummary = "";
+        for (int t = 0; t < ticks; t++)
+        {
+            int ms = (int)sw.ElapsedMilliseconds;
+            var pGrid = live.PlayerGrid(localPlayer) ?? System.Numerics.Vector2.Zero;
+            var vit = live.PlayerVitals(localPlayer);
+            int curHp = vit?.HpCur ?? 0;
+            System.Numerics.Vector3 bWorld = default;
+            if (renderPtr > 0x10000)
+                reader.TryReadStruct<System.Numerics.Vector3>(renderPtr + Poe2.Render.CurrentWorldPosition, out bWorld);
+            float bx = bWorld.X / Poe2.WorldToGridRatio;
+            float by = bWorld.Y / Poe2.WorldToGridRatio;
+            float bd = MathF.Sqrt((pGrid.X - bx) * (pGrid.X - bx) + (pGrid.Y - by) * (pGrid.Y - by));
+            float idealAng = MathF.Atan2(pGrid.Y - by, pGrid.X - bx);
+
+            var pBuf = new byte[posSize];
+            var aBuf = new byte[actSize];
+            reader.TryReadBytes(posPtr, pBuf);
+            reader.TryReadBytes(actorPtr, aBuf);
+            posHist.Add((ms, idealAng, pBuf));
+
+            uint actFlags = BitConverter.ToUInt32(aBuf, Poe2.ActorComponent.ActionFlags);
+            uint actSeq = BitConverter.ToUInt32(aBuf, Poe2.ActorComponent.ActionSeq);
+            float actEl = BitConverter.ToSingle(aBuf, Poe2.ActorComponent.ElapsedSec);
+            ushort actSk = BitConverter.ToUInt16(aBuf, Poe2.ActorComponent.SkillId);
+            nint curActPtr = (nint)BitConverter.ToInt64(aBuf, 0x260);
+            nint curActPtr250 = (nint)BitConverter.ToInt64(aBuf, 0x250);
+            float posDur = BitConverter.ToSingle(pBuf, 0x280);
+            float posEl = BitConverter.ToSingle(pBuf, 0x28C);
+            float posProg = BitConverter.ToSingle(pBuf, 0x298);
+            float posRot1E8 = BitConverter.ToSingle(pBuf, Poe2.Positioned.Rotation);
+
+            string matchedSkill = "";
+            // Check EVERY 8-byte slot in Actor [0x000..0x300) for a direct pointer or 1-hop pointer to ActorSkill*!
+            for (int ao = 0x10; ao + 8 <= actSize; ao += 8)
+            {
+                nint ap = (nint)BitConverter.ToInt64(aBuf, ao);
+                if (ap > 0x10000 && skillByPtr.TryGetValue(ap, out var directNm))
+                    matchedSkill += $" [A+0x{ao:X}={directNm}]";
+            }
+            if (curActPtr > 0x10000 && curActPtr < 0x7FFFFFFFFFFFL)
+            {
+                var cb = new byte[0xA0];
+                if (reader.TryReadBytes(curActPtr, cb) >= 0x60)
+                {
+                    for (int o = 0; o < 0xA0; o += 8)
+                    {
+                        nint sub = (nint)BitConverter.ToInt64(cb, o);
+                        if (sub > 0x10000 && skillByPtr.TryGetValue(sub, out var sname))
+                            matchedSkill += $" [*260+0x{o:X}={sname}]";
+                    }
+                    // Look for grid/world coords near Player or Boss inside *Actor+0x260
+                    string coordsFound = "";
+                    for (int o = 0; o + 8 <= 0xA0; o += 4)
+                    {
+                        int gx = BitConverter.ToInt32(cb, o);
+                        int gy = BitConverter.ToInt32(cb, o + 4);
+                        if (gx >= 950 && gx <= 1220 && gy >= 1980 && gy <= 2250)
+                            coordsFound += $" i@+0x{o:X}=({gx},{gy})";
+                        float fx = BitConverter.ToSingle(cb, o);
+                        float fy = BitConverter.ToSingle(cb, o + 4);
+                        if (fx >= 950f && fx <= 1220f && fy >= 1980f && fy <= 2250f)
+                            coordsFound += $" fg@+0x{o:X}=({fx:F0},{fy:F0})";
+                        if (fx >= 10000f && fx <= 14000f && fy >= 21000f && fy <= 25000f)
+                            coordsFound += $" fw@+0x{o:X}=({fx / Poe2.WorldToGridRatio:F0},{fy / Poe2.WorldToGridRatio:F0})";
+                    }
+                    if (!string.IsNullOrEmpty(coordsFound))
+                        matchedSkill += $" DST({coordsFound.Trim()})";
+                    if (seenActPtrs.Add(curActPtr))
+                    {
+                        var hexParts = new List<string>();
+                        for (int o = 0; o < 0xA0; o += 4)
+                        {
+                            int iv = BitConverter.ToInt32(cb, o);
+                            float fv = BitConverter.ToSingle(cb, o);
+                            if (iv == 0) continue;
+                            if (o % 8 == 0)
+                            {
+                                long qv = BitConverter.ToInt64(cb, o);
+                                if (qv > 0x10000000000L && qv < 0x7FFFFFFFFFFFL)
+                                {
+                                    string tag = skillByPtr.TryGetValue((nint)qv, out var sn) ? $"({sn})" : "";
+                                    hexParts.Add($"+0x{o:X2}=0x{qv:X}{tag}");
+                                    o += 4;
+                                    continue;
+                                }
+                            }
+                            hexParts.Add($"+0x{o:X2}=i:{iv}/f:{fv:F2}");
+                        }
+                        Console.WriteLine($"  [NEW *Actor+0x260=0x{curActPtr:X}] {string.Join(" ", hexParts)}");
+                    }
+                }
+            }
+            if (curActPtr250 > 0x10000 && curActPtr250 < 0x7FFFFFFFFFFFL && seenActPtrs.Add(curActPtr250))
+            {
+                var cb = new byte[0xA0];
+                if (reader.TryReadBytes(curActPtr250, cb) >= 0x60)
+                {
+                    var hexParts = new List<string>();
+                    for (int o = 0; o < 0xA0; o += 4)
+                    {
+                        int iv = BitConverter.ToInt32(cb, o);
+                        if (iv == 0) continue;
+                        if (o % 8 == 0)
+                        {
+                            long qv = BitConverter.ToInt64(cb, o);
+                            if (qv > 0x10000000000L && qv < 0x7FFFFFFFFFFFL)
+                            {
+                                string tag = skillByPtr.TryGetValue((nint)qv, out var sn) ? $"({sn})" : "";
+                                hexParts.Add($"+0x{o:X2}=0x{qv:X}{tag}");
+                                o += 4;
+                                continue;
+                            }
+                        }
+                        hexParts.Add($"+0x{o:X2}=i:{iv}");
+                    }
+                    Console.WriteLine($"  [NEW *Actor+0x250=0x{curActPtr250:X}] {string.Join(" ", hexParts)}");
+                }
+            }
+
+            bool hpDropped = prevHp > 0 && curHp < prevHp - 15;
+            string skTag = skillNames.TryGetValue(actSk, out var nm) ? $"{actSk}({nm})" : $"{actSk}";
+            string summary = $"fl=0x{actFlags:X} seq=0x{actSeq:X} sk={skTag} ptr260=0x{curActPtr:X} dur={posDur:F2}{matchedSkill}";
+            if (summary != prevSummary || hpDropped || t % 4 == 0)
+            {
+                string hpNote = hpDropped ? $" ***HP_DROP {prevHp}->{curHp} (-{prevHp - curHp})***" : "";
+                Console.WriteLine($"  t={ms,5}ms P({pGrid.X:F0},{pGrid.Y:F0}) B({bx:F0},{by:F0}) bd={bd:F1} ang={idealAng:F2} | fl=0x{actFlags:X} sk={skTag} aEl={actEl:F2} | pDur={posDur:F2} pEl={posEl:F2} pPr={posProg:F2}{matchedSkill}{hpNote}");
+                prevSummary = summary;
+            }
+            prevHp = curHp;
+            System.Threading.Thread.Sleep(50);
+        }
+
+        // 4) Scan Positioned [0x000..0x300) for float offsets that vary in [-6.3..6.3] and correlate with atan2(P-B)!
+        Console.WriteLine("\n=== 4) POSITIONED ROTATION CANDIDATE SCAN ===");
+        for (int off = 0x10; off + 4 <= posSize; off += 4)
+        {
+            int changes = 0;
+            float minV = float.MaxValue, maxV = float.MinValue;
+            float prevV = BitConverter.ToSingle(posHist[0].Buf, off);
+            bool allFiniteInRange = true;
+            double cosSum = 0;
+            int validAngCnt = 0;
+            var samples = new List<string>();
+            for (int k = 0; k < posHist.Count; k++)
+            {
+                float v = BitConverter.ToSingle(posHist[k].Buf, off);
+                if (!float.IsFinite(v) || MathF.Abs(v) > 6.5f) { allFiniteInRange = false; break; }
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+                if (k > 0 && MathF.Abs(v - prevV) > 0.01f)
+                {
+                    changes++;
+                    if (samples.Count < 8) samples.Add($"{v:F2}(ideal={posHist[k].IdealAngle:F2})");
+                }
+                prevV = v;
+                // Check angle alignment (allowing constant offset or sign flip)
+                cosSum += Math.Cos(v - posHist[k].IdealAngle);
+                validAngCnt++;
+            }
+            if (allFiniteInRange && changes >= 3)
+            {
+                double meanCos = validAngCnt > 0 ? cosSum / validAngCnt : 0;
+                Console.WriteLine($"  pos+0x{off:X3}: chg={changes,3} range=[{minV:F2},{maxV:F2}] meanCos(v-ideal)={meanCos:F2} samples=[{string.Join(", ", samples)}]");
+            }
+        }
+
+        Console.WriteLine("\n=== 5) AreaInstance +0x088 & +0xB10 AFTER FIGHT ===");
+        DumpVec("ai+0x088", 0x088, 128);
+        DumpVec("ai+0xB10", 0xB10, 128);
+        return 0;
+    }
+
+    private static List<(string Name, nint Ptr)> ReadEntityComponents(MemoryReader reader, nint entAddr)
+    {
+        var list = new List<(string, nint)>();
+        var details = ReadPtr(reader, entAddr + Poe2.Entity.EntityDetailsPtr);
+        var compArr = ReadPtr(reader, entAddr + Poe2.Entity.ComponentList);
+        var compArrEnd = ReadPtr(reader, entAddr + Poe2.Entity.ComponentList + 8);
+        var lookup = details != 0 ? ReadPtr(reader, details + Poe2.EntityDetails.ComponentLookUpPtr) : 0;
+        if (lookup == 0 || compArr == 0) return list;
+        var bFirst = ReadPtr(reader, lookup + Poe2.ComponentLookUp.NameAndIndexBucket);
+        var bLast = ReadPtr(reader, lookup + Poe2.ComponentLookUp.NameAndIndexBucket + 8);
+        var nEntries = (int)Math.Clamp(((long)bLast - (long)bFirst) / Poe2.ComponentLookUp.EntryStride, 0, 128);
+        var compCount = (int)Math.Clamp(((long)compArrEnd - (long)compArr) / 8, 0, 128);
+        for (int i = 0; i < nEntries; i++)
+        {
+            var nPtr = ReadPtr(reader, bFirst + i * Poe2.ComponentLookUp.EntryStride);
+            reader.TryReadStruct<int>(bFirst + i * Poe2.ComponentLookUp.EntryStride + 8, out var idx);
+            if (nPtr > 0x10000 && idx >= 0 && idx < compCount)
+            {
+                var nm = ReadAscii(reader, nPtr, 48);
+                if (!string.IsNullOrEmpty(nm))
+                    list.Add((nm, ReadPtr(reader, compArr + idx * 8)));
+            }
+        }
+        return list;
+    }
+
+    private static void DumpComponentFields(MemoryReader reader, string cname, nint cptr, int size)
+    {
+        if (cptr < 0x10000) return;
+        var buf = new byte[size];
+        int n = reader.TryReadBytes(cptr, buf);
+        if (n < 16) return;
+        var parts = new List<string>();
+        for (int off = 0x10; off + 8 <= n; off += 4)
+        {
+            int iv = BitConverter.ToInt32(buf, off);
+            float fv = BitConverter.ToSingle(buf, off);
+            if (iv == 0) continue;
+            if (off % 8 == 0)
+            {
+                long qv = BitConverter.ToInt64(buf, off);
+                if (qv > 0x10000000000L && qv < 0x7FFFFFFFFFFFL)
+                {
+                    parts.Add($"+0x{off:X2}=ptr(0x{qv:X})");
+                    off += 4;
+                    continue;
+                }
+            }
+            if (float.IsFinite(fv) && MathF.Abs(fv) is >= 0.01f and <= 100000f)
+                parts.Add($"+0x{off:X2}=f:{fv:F2}/i:{iv}");
+            else if (iv is >= -100000 and <= 100000)
+                parts.Add($"+0x{off:X2}=i:{iv}");
+        }
+        Console.WriteLine($"      [{cname}] {string.Join(" ", parts.Take(24))}");
+    }
+
+    private static byte[][] ReadTerrainLayerCopies(MemoryReader reader, nint ai, int[] offs)
+    {
+        var outArr = new byte[offs.Length][];
+        for (int i = 0; i < offs.Length; i++)
+        {
+            var first = ReadPtr(reader, ai + offs[i]);
+            var last = ReadPtr(reader, ai + offs[i] + 8);
+            long len = (long)last - (long)first;
+            if (first > 0x10000 && len > 0 && len <= 8 * 1024 * 1024)
+            {
+                var buf = new byte[len];
+                reader.TryReadBytes(first, buf);
+                outArr[i] = buf;
+            }
+            else
+            {
+                outArr[i] = Array.Empty<byte>();
+            }
+        }
+        return outArr;
+    }
+
+    private static Dictionary<int, string> ScanAreaContainers(MemoryReader reader, nint ai, int maxOff)
+    {
+        var res = new Dictionary<int, string>();
+        var buf = new byte[maxOff];
+        if (reader.TryReadBytes(ai, buf) < maxOff) return res;
+        for (int off = 0; off + 24 <= maxOff; off += 8)
+        {
+            long a = BitConverter.ToInt64(buf, off);
+            long b = BitConverter.ToInt64(buf, off + 8);
+            long c = BitConverter.ToInt64(buf, off + 16);
+            // StdVector<T>: a,b,c are valid user heap ptrs with a < b <= c and (b-a) <= 16MB
+            if (a > 0x10000000000L && a < 0x7FFFFFFFFFFFL
+                && b > a && b < 0x7FFFFFFFFFFFL
+                && c >= b && c < 0x7FFFFFFFFFFFL
+                && (b - a) <= 16 * 1024 * 1024 && (c - a) <= 32 * 1024 * 1024)
+            {
+                res[off] = $"Vec(first=0x{a:X},bytes={b - a},cap={c - a})";
+            }
+            // StdMap: head ptr + int size in [1..50000]
+            else if (a > 0x10000000000L && a < 0x7FFFFFFFFFFFL)
+            {
+                int sz = BitConverter.ToInt32(buf, off + 8);
+                int pad = BitConverter.ToInt32(buf, off + 12);
+                if (sz >= 1 && sz <= 50000 && pad == 0)
+                    res[off] = $"Map?(head=0x{a:X},sz={sz})";
+            }
+        }
+        return res;
+    }
+
     private static string ReadNullWStr(MemoryReader r, nint addr, int maxChars)
     {
         var buf = new byte[maxChars * 2];

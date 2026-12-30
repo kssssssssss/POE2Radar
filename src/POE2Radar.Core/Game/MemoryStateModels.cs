@@ -432,7 +432,8 @@ public sealed record CharacterMemorySnapshot(
     int DeployedObjectCount = 0,
     IReadOnlyList<string>? ActiveActionSkills = null,
     IReadOnlyList<MemoryActorSkillSnapshot>? ActorSkills = null,
-    IReadOnlyList<MemoryDeployedObjectSnapshot>? DeployedObjects = null)
+    IReadOnlyList<MemoryDeployedObjectSnapshot>? DeployedObjects = null,
+    long Experience = 0)
 {
     public static readonly CharacterMemorySnapshot Empty = new(
         HasData: false,
@@ -670,6 +671,31 @@ public sealed record WorldMapSnapshot(
         }
         return false;
     }
+}
+
+public sealed record SanctumHudSnapshot(
+    bool HasData,
+    int HonourCur,
+    int HonourMax,
+    double HonourPct,
+    int SacredWater,
+    int BronzeKeys,
+    int SilverKeys,
+    int GoldKeys,
+    IReadOnlyList<string> Afflictions,
+    IReadOnlyList<string> RawTexts)
+{
+    public static readonly SanctumHudSnapshot Empty = new(
+        HasData: false,
+        HonourCur: 0,
+        HonourMax: 0,
+        HonourPct: 0.0,
+        SacredWater: 0,
+        BronzeKeys: 0,
+        SilverKeys: 0,
+        GoldKeys: 0,
+        Afflictions: Array.Empty<string>(),
+        RawTexts: Array.Empty<string>());
 }
 
 public interface IGameMemoryInventoryReader

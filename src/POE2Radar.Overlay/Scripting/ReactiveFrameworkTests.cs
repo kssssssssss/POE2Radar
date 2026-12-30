@@ -499,7 +499,7 @@ internal static class ReactiveFrameworkTests
             Assert(traces.Any(t => t.Actor == "ReactiveAct1"),
                 "StrategyRunner traces must record ticks driven by ReactiveMissionMode");
             Assert(metrics.ZonesVisited.Contains("G1_town") && metrics.ZonesVisited.Contains("G1_2"),
-                $"ReactiveMissionMode must transition G1_town -> G1_2, got [{string.Join(",", metrics.ZonesVisited)}]");
+                $"ReactiveMissionMode must transition G1_town -> G1_2, got [{string.Join(",", metrics.ZonesVisited)}] pos=({sim.GetSnapshot().PlayerGrid.X:F1},{sim.GetSnapshot().PlayerGrid.Y:F1}) dlg={metrics.DialogOptionsSelected} last={mode.LastTickResult?.Band}/{mode.LastTickResult?.Intent.Kind}:{mode.LastTickResult?.Summary}");
             Assert(metrics.DialogOptionsSelected >= 1,
                 $"ReactiveMissionMode must select Una dialog option, got {metrics.DialogOptionsSelected}");
             Assert(metrics.Kills >= 1,

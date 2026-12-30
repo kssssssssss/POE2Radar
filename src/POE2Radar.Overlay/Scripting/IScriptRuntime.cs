@@ -62,7 +62,9 @@ public sealed record ScriptGameSnapshot(
     PersistentInventorySnapshot? PersistentInventory = null,
     CharacterMemorySnapshot? CharacterMemory = null,
     WorldMapSnapshot? WorldMap = null,
-    ZoneFloorGraphSnapshot? FloorGraph = null);
+    ZoneFloorGraphSnapshot? FloorGraph = null,
+    POE2Radar.Core.Domain.SessionTelemetrySnapshot? Telemetry = null,
+    SanctumHudSnapshot? SanctumHud = null);
 
 /// <summary>
 /// Input backend abstraction so ScriptEngine can drive SendInputNative in production

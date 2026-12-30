@@ -119,6 +119,8 @@ public sealed class UiApi
 
     public bool isDialogOpen() => _ctx.Snap().NpcDialog?.IsOpen ?? false;
 
+    public string modalKind() => _ctx.Snap().ModalOverlay is { IsOpen: true } m ? m.Kind : "";
+
     public string dialogTitle() => _ctx.Snap().NpcDialog?.Title ?? "";
 
     public ScriptUiOption[] dialogOptions()

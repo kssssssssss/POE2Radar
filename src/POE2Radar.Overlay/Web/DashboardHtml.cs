@@ -15,6 +15,18 @@ h1{font-size:18px;color:#78b4ff;margin:0}
 h2{font-size:14px;color:#78b4ff;margin:12px 0 6px}
 .status{background:#252530;padding:8px 12px;border-radius:6px;margin-bottom:12px;font-size:13px;color:#aaa}
 .status span{color:#fff}
+.telemetry-bar{background:#212332;border:1px solid #32374d;border-radius:6px;padding:7px 12px;margin:-6px 0 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#c8d4e8}
+.tel-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tel-lbl{color:#8a99b5;font-size:11px}
+.tel-val{color:#eef4ff;font-weight:bold;font-family:Consolas,'Cascadia Code',monospace}
+.tel-xp-wrap{display:flex;align-items:center;gap:7px}
+.tel-xp-track{width:96px;height:8px;background:#141622;border:1px solid #38405a;border-radius:4px;overflow:hidden;flex-shrink:0}
+.tel-xp-fill{height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#38bdf8);transition:width 0.25s ease}
+.tel-sep{color:#3c435c}
+.tel-dead{color:#ff7b86}
+.tel-ok{color:#7ee8a8}
+.tel-reset{margin-left:auto;padding:2px 9px;background:#2f3448;border:1px solid #495272;color:#b8c9e6;border-radius:4px;cursor:pointer;font-size:11px}
+.tel-reset:hover{background:#404866;color:#fff}
 .tabs{display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap}
 .tab{padding:6px 16px;background:#252530;border:none;color:#aaa;cursor:pointer;border-radius:6px 6px 0 0;font-size:13px}
 .tab.active{background:#2a2a3a;color:#78b4ff}
@@ -240,6 +252,28 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
   <button class="lang-btn" id="langToggle" onclick="toggleLang()">EN / 中文</button>
 </div>
 <div class="status" id="status" data-i18n="connecting">正在连接...</div>
+<div class="telemetry-bar" id="telemetryBar" style="display:none">
+  <div class="tel-group tel-xp-wrap">
+    <span class="tel-lbl" data-i18n="tel_xp">经验</span>
+    <span class="tel-val" id="telLv">Lv-</span>
+    <div class="tel-xp-track"><div class="tel-xp-fill" id="telXpFill"></div></div>
+    <span class="tel-val" id="telXpPct">0.0%</span>
+    <span id="telXpMeta" style="color:#9eb5d6"></span>
+  </div>
+  <span class="tel-sep">|</span>
+  <div class="tel-group">
+    <span class="tel-lbl" data-i18n="tel_deaths">死亡</span>
+    <span class="tel-val" id="telDeaths">0 / 0</span>
+    <span id="telDeathMeta" style="color:#9aa"></span>
+  </div>
+  <span class="tel-sep">|</span>
+  <div class="tel-group">
+    <span class="tel-lbl" data-i18n="tel_online">在线</span>
+    <span class="tel-val" id="telOnline">00:00:00</span>
+    <span id="telOnlineMeta" style="color:#9eb5d6"></span>
+  </div>
+  <button class="tel-reset" id="telResetBtn" data-i18n="tel_reset" onclick="resetTelemetrySession()">重置本次</button>
+</div>
 
 <div class="tabs">
   <button class="tab active" data-tab="entities" data-i18n="tab_entities" onclick="showTab('entities')">实时实体</button>
@@ -605,7 +639,7 @@ input[type=password]{background:#1e1e28;border:1px solid #444;color:#fff;padding
         <pre style="margin-top:6px;white-space:pre-wrap;font-family:Consolas,monospace;line-height:1.5">Global / 全局: log(msg) | sleep(ms) | waitUntil(() =&gt; cond, timeoutMs, pollMs) | isRunning() | debugger;
 game:     inGame() | isFocused() | areaCode() | areaLevel() | areaHash() | isMapOpen() | windowRect()
           waitInGame(ms) | waitForZoneChange(fromHash, ms) | waitForArea(pattern, ms)
-player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | distanceTo(x, y)
+player:   grid() | world() | hpPct() | manaPct() | esPct() | vitals() | name() | level() | experience() | xpPct() | telemetry() | distanceTo(x, y)
           stats() | buffs() | hasBuff(f) | isLifeFlaskActive() | isManaFlaskActive() | hasDangerousAilment() | deployedObjects() | flasks() | skills() | deployedMinions()
 world:    entities(filter?) | findNearest(patOrFilter) | findMonsters(maxDist) | findTransitions(pat?)
           findNpcs(pat?) | findQuestNpcs(pat?) | findBosses(maxDist) | findChests(onlyClosed) | landmarks(pat?) | nearestLandmark(pat?) | terrainInfo()
@@ -1391,6 +1425,8 @@ const I18N={
     al_st_Paused:'已暂停',al_st_SelectingCharacter:'选择角色',al_st_EnteringGame:'进入游戏中',
     al_st_WaitingInGame:'等待进入世界',al_st_InGame:'已进入游戏',al_st_Completed:'已完成',al_st_Succeeded:'已完成',
     al_st_Stopped:'已停止',al_st_Cancelled:'已取消',al_st_Failed:'失败',al_st_Error:'错误',
+    tel_xp:'经验',tel_deaths:'死亡',tel_online:'在线',tel_reset:'重置本次',
+    tel_total:'累计',tel_client:'客户端',tel_eta:'升级约',tel_last_death:'上次',tel_lost:'损失',
     lang_btn:'Switch to EN',
   },
   en:{
@@ -1581,6 +1617,8 @@ const I18N={
     al_st_Paused:'Paused',al_st_SelectingCharacter:'Selecting Character',al_st_EnteringGame:'Entering Game',
     al_st_WaitingInGame:'Waiting In-Game',al_st_InGame:'In-Game',al_st_Completed:'Completed',al_st_Succeeded:'Succeeded',
     al_st_Stopped:'Stopped',al_st_Cancelled:'Cancelled',al_st_Failed:'Failed',al_st_Error:'Error',
+    tel_xp:'XP',tel_deaths:'Deaths',tel_online:'Online',tel_reset:'Reset Session',
+    tel_total:'Total',tel_client:'Client',tel_eta:'ETA',tel_last_death:'Last',tel_lost:'Lost',
     lang_btn:'切换中文',
   }
 };
@@ -1754,8 +1792,57 @@ function showTab(name){
 }
 
 // ── LIVE ENTITIES ──
+function fmtDur(sec){
+  const s=Math.max(0,Math.floor(Number(sec)||0));
+  const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;
+  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`;
+}
+function fmtCompact(n){
+  const v=Number(n)||0,a=Math.abs(v);
+  if(a>=1e9)return (v/1e9).toFixed(2)+'B';
+  if(a>=1e6)return (v/1e6).toFixed(2)+'M';
+  if(a>=1e3)return (v/1e3).toFixed(1)+'k';
+  return String(Math.round(v));
+}
+function fmtEta(min){
+  if(min==null||!isFinite(min)||min<=0)return '';
+  return min>=60?`${(min/60).toFixed(1)}h`:`${Math.max(1,Math.round(min))}m`;
+}
+function renderTelemetryBar(s){
+  const bar=$('telemetryBar');
+  if(!bar)return;
+  const tel=s&&s.telemetry;
+  if(!tel||(!tel.hasData&&!s.inGame)){bar.style.display='none';return;}
+  bar.style.display='flex';
+  const pct=Math.max(0,Math.min(100,Number(tel.levelProgressPct)||0));
+  $('telLv').textContent=`Lv${tel.level||0}`;
+  $('telXpFill').style.width=pct.toFixed(1)+'%';
+  $('telXpPct').textContent=pct.toFixed(1)+'%';
+  const rate=tel.recentXpPerHour>0?tel.recentXpPerHour:(tel.xpPerHour||0);
+  const xpParts=[`+${fmtCompact(tel.sessionXpGained||0)}`,`${fmtCompact(rate)}/h`];
+  if((tel.sessionXpLost||0)>0)xpParts.push(`${t('tel_lost')} -${fmtCompact(tel.sessionXpLost)}`);
+  const etaStr=fmtEta(tel.etaNextLevelMinutes);
+  if(etaStr)xpParts.push(`${t('tel_eta')} ${etaStr}`);
+  $('telXpMeta').textContent=`(${xpParts.join(' · ')})`;
+  const sd=tel.sessionDeaths||0,td=tel.totalDeaths||0;
+  const dEl=$('telDeaths');
+  dEl.textContent=`${sd} / ${td}`;
+  dEl.className='tel-val '+(sd>0?'tel-dead':'tel-ok');
+  $('telDeathMeta').textContent=tel.lastDeathArea?`(${t('tel_last_death')}: ${tel.lastDeathArea})`:'';
+  $('telOnline').textContent=fmtDur(tel.sessionOnlineSeconds||0);
+  $('telOnlineMeta').textContent=`(${t('tel_total')} ${fmtDur(tel.totalOnlineSeconds||0)} · ${t('tel_client')} ${fmtDur(tel.clientUptimeSeconds||0)})`;
+}
+async function resetTelemetrySession(){
+  try{
+    const res=await fetch('/api/telemetry/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({includeTotals:false})});
+    if(res.ok){
+      const data=await res.json();
+      if(lastLiveState){lastLiveState.telemetry=data;renderTelemetryBar(lastLiveState);}
+    }
+  }catch{}
+}
 function renderStatusBar(s){
-  if(!s){$('status').textContent=t('waiting');return;}
+  if(!s){$('status').textContent=t('waiting');renderTelemetryBar(null);return;}
   const actStr=s.act?` · ${t('lbl_act').replace('{n}',s.act)}`:'';
   const townStr=s.isTown?` · ${t('lbl_town')}`:'';
   const wpStr=s.hasWaypoint?(lang==='zh'?' · 传送点':' · WP'):'';
@@ -1764,6 +1851,7 @@ function renderStatusBar(s){
   $('status').innerHTML=s.inGame
     ?`<span style="color:#fff">${areaLbl}</span> <span style="color:#888">(${s.areaCode}${actStr} · ${t('lbl_lvl')} ${s.areaLevel}${townStr}${wpStr})</span> | ${t('lbl_hp')} ${s.hpPct.toFixed(0)}% · ${t('lbl_mp')} ${(s.manaPct??100).toFixed(0)}% | ${t('lbl_flask')}: ${flaskLbl} | ${t('lbl_entities')}: ${s.entityCount}`
     :t('waiting');
+  renderTelemetryBar(s);
 }
 async function refresh(){
   try{

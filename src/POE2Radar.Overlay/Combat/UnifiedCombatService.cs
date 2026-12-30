@@ -140,6 +140,8 @@ public sealed class CombatSessionState
     public DateTime LastHazardDodgeUtc { get; set; } = DateTime.MinValue;
     public DateTime LastKiteUtc { get; set; } = DateTime.MinValue;
     internal DateTime CastLockUntilUtc { get; set; } = DateTime.MinValue;
+    internal DateTime LastReactiveBurstEvadeUtc { get; set; } = DateTime.MinValue;
+    internal List<(DateTime Utc, int Hp)> RecentHpWindow { get; } = new(16);
     internal int ConsecutiveKitesWithoutCast { get; set; }
     public DateTime LastOrbitUtc { get; set; } = DateTime.MinValue;
     public DateTime LastStutterStrafeUtc { get; set; } = DateTime.MinValue;
@@ -180,6 +182,7 @@ public sealed class CombatSessionState
     internal int ConsecutiveZeroMoveNearInteractable { get; set; }
     internal DateTime ZeroMoveStreakStartUtc { get; set; } = DateTime.MinValue;
     internal NumVec2? LastMoveCommandOriginGrid { get; set; }
+    internal long LastTickVMs { get; set; }
     public int ModalWatchdogTriggers { get; set; }
     internal uint LastRollEscapeHazardId { get; set; }
     internal DateTime LastRollEscapeUtc { get; set; } = DateTime.MinValue;
@@ -196,6 +199,8 @@ public sealed class CombatSessionState
     internal List<(uint Id, NumVec2 Origin, NumVec2 Direction, DateTime SpawnUtc)> ActiveWolfFogLunges { get; } = new();
     internal DateTime LastWolfFogLungeSpawnUtc { get; set; } = DateTime.MinValue;
     internal BossSafeArenaMap? SafeArenaMap { get; set; }
+    internal int AzarianRailSide { get; set; } = -1;
+    internal int AzarianTubeSidestepSign { get; set; } = 1;
     internal int ConsecutiveStalledWalkEscapes { get; set; }
     public int RollInFlightDedupSkips { get; set; }
     public int PreemptedMovesCount { get; set; }
@@ -466,6 +471,8 @@ public sealed class CombatSessionState
         LastBossFightPlayerHp = -1;
         LastModalDismissUtc = DateTime.MinValue;
         CastLockUntilUtc = DateTime.MinValue;
+        LastReactiveBurstEvadeUtc = DateTime.MinValue;
+        RecentHpWindow.Clear();
         ConsecutiveKitesWithoutCast = 0;
         ModalDismissCount = 0;
         ConsecutiveModalDismissAttempts = 0;
@@ -487,6 +494,8 @@ public sealed class CombatSessionState
         ActiveWolfFogLunges.Clear();
         LastWolfFogLungeSpawnUtc = DateTime.MinValue;
         SafeArenaMap = null;
+        AzarianRailSide = -1;
+        AzarianTubeSidestepSign = 1;
         ConsecutiveStalledWalkEscapes = 0;
         RollInFlightDedupSkips = 0;
         PreemptedMovesCount = 0;
@@ -544,6 +553,8 @@ public sealed class CombatSessionState
         ConsecutiveStalledApproaches = 0;
         LastModalDismissUtc = DateTime.MinValue;
         CastLockUntilUtc = DateTime.MinValue;
+        LastReactiveBurstEvadeUtc = DateTime.MinValue;
+        RecentHpWindow.Clear();
         ConsecutiveKitesWithoutCast = 0;
         LastWatchdogEscUtc = DateTime.MinValue;
         ConsecutiveZeroMoveNearInteractable = 0;
@@ -562,6 +573,8 @@ public sealed class CombatSessionState
         ActiveWolfFogLunges.Clear();
         LastWolfFogLungeSpawnUtc = DateTime.MinValue;
         SafeArenaMap = null;
+        AzarianRailSide = -1;
+        AzarianTubeSidestepSign = 1;
         ConsecutiveStalledWalkEscapes = 0;
         KiteHysteresisActive = false;
         lock (_sessionBlacklistedTargets)
@@ -1229,6 +1242,7 @@ public sealed class UnifiedCombatService
             return Finish(false, CombatDecisionKind.None, CombatEncounterOutcome.PlayerDied, "", "not_alive", "none", null, "", 0f, null, "none", 50);
         }
 
+        session.LastTickVMs = vMs;
         ObserveEntities(snap, vMs, session);
 
         var isTown = (snap.AreaCode ?? "").Contains("_town", StringComparison.OrdinalIgnoreCase);
@@ -1504,7 +1518,74 @@ public sealed class UnifiedCombatService
                 }
             }
 
-            var flaskDec = session.Flasks.Evaluate(profile.Flasks, new SmartFlaskTelemetry(
+            var isAntiOverhealBoss = spec.IsBossEncounter
+                && (string.Equals(spec.OverrideBossProfile?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(spec.OverrideBossProfile?.Id, "a2_tor_gul", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(spec.OverrideBossProfile?.Id, "a2_jamanra", StringComparison.OrdinalIgnoreCase)
+                    || session.TrackedTargetName.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)
+                    || session.TrackedTargetName.Contains("GiantSkeletonSnakeBoss", StringComparison.OrdinalIgnoreCase)
+                    || session.TrackedTargetName.Contains("PerennialKing", StringComparison.OrdinalIgnoreCase)
+                    || snap.Entities.Any(e =>
+                    {
+                        var em = e.Metadata ?? "";
+                        return em.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)
+                            || em.Contains("GiantSkeletonSnakeBoss", StringComparison.OrdinalIgnoreCase)
+                            || em.Contains("PerennialKing", StringComparison.OrdinalIgnoreCase);
+                    }));
+            // V54 (live-verified V53 Att 1: 1,032 HP total dmg burned 7 x 400 HP Giant Life Flasks = 1,768 HP wasted on overheals):
+            // Never drink a 400 HP flask on a -98 HP graze at 76% HP! Drink at <=56% HP (plus ES buffer) or >=35% sharp burst,
+            // extending 7 charges from ~1,032 HP to ~2,500+ HP on multi-minute Act 2 bosses (Azarian, Tor Gul, Jamanra).
+            var effectiveFlaskPolicy = isAntiOverhealBoss
+                ? new SmartFlaskPolicy
+                {
+                    Enabled = profile.Flasks.Enabled,
+                    CombatOnly = profile.Flasks.CombatOnly,
+                    LifeFlaskKey = profile.Flasks.LifeFlaskKey,
+                    LifeEmergencyHpPct = 40f,
+                    LifeCombatHpPct = 56f,
+                    LifeOutOfCombatHpPct = profile.Flasks.LifeOutOfCombatHpPct,
+                    LifeBurstDropPct = 35f,
+                    LifeRecoveryWindowMs = profile.Flasks.LifeRecoveryWindowMs,
+                    LifeMinCooldownMs = profile.Flasks.LifeMinCooldownMs,
+                    ManaFlaskKey = profile.Flasks.ManaFlaskKey,
+                    ManaCombatPct = profile.Flasks.ManaCombatPct,
+                    ManaEmergencyPct = profile.Flasks.ManaEmergencyPct,
+                    ManaRecoveryWindowMs = profile.Flasks.ManaRecoveryWindowMs,
+                    ManaMinCooldownMs = profile.Flasks.ManaMinCooldownMs,
+                    GuardSkillKey = profile.Flasks.GuardSkillKey,
+                    GuardTriggerHpPct = profile.Flasks.GuardTriggerHpPct,
+                    GuardCooldownMs = profile.Flasks.GuardCooldownMs,
+                    UtilityFlasks = profile.Flasks.UtilityFlasks,
+                }
+                : profile.Flasks;
+
+            // Never delay Bucket 2 HazardEscape inside an active lethal AoE to drink a Mana flask;
+            // keep Guard, Life, and hazard-triggered Utility flasks active, and drink Mana once clear.
+            var bucket1FlaskPolicy = inHazard && !string.IsNullOrWhiteSpace(effectiveFlaskPolicy.ManaFlaskKey)
+                ? new SmartFlaskPolicy
+                {
+                    Enabled = effectiveFlaskPolicy.Enabled,
+                    CombatOnly = effectiveFlaskPolicy.CombatOnly,
+                    LifeFlaskKey = effectiveFlaskPolicy.LifeFlaskKey,
+                    LifeEmergencyHpPct = effectiveFlaskPolicy.LifeEmergencyHpPct,
+                    LifeCombatHpPct = effectiveFlaskPolicy.LifeCombatHpPct,
+                    LifeOutOfCombatHpPct = effectiveFlaskPolicy.LifeOutOfCombatHpPct,
+                    LifeBurstDropPct = effectiveFlaskPolicy.LifeBurstDropPct,
+                    LifeRecoveryWindowMs = effectiveFlaskPolicy.LifeRecoveryWindowMs,
+                    LifeMinCooldownMs = effectiveFlaskPolicy.LifeMinCooldownMs,
+                    ManaFlaskKey = "",
+                    ManaCombatPct = effectiveFlaskPolicy.ManaCombatPct,
+                    ManaEmergencyPct = effectiveFlaskPolicy.ManaEmergencyPct,
+                    ManaRecoveryWindowMs = effectiveFlaskPolicy.ManaRecoveryWindowMs,
+                    ManaMinCooldownMs = effectiveFlaskPolicy.ManaMinCooldownMs,
+                    GuardSkillKey = effectiveFlaskPolicy.GuardSkillKey,
+                    GuardTriggerHpPct = effectiveFlaskPolicy.GuardTriggerHpPct,
+                    GuardCooldownMs = effectiveFlaskPolicy.GuardCooldownMs,
+                    UtilityFlasks = effectiveFlaskPolicy.UtilityFlasks,
+                }
+                : effectiveFlaskPolicy;
+
+            var flaskDec = session.Flasks.Evaluate(bucket1FlaskPolicy, new SmartFlaskTelemetry(
                 hpPct, manaPct, esPct, IsDead: false, IsTown: isTown,
                 NearbyEnemies: hostileMonsters.Count, BossNearby: hasBossNearby, InHazard: inHazard));
             if (flaskDec.ShouldUse && SendInputNative.TryParseKey(flaskDec.Key, out var fvk, out _))
@@ -1671,14 +1752,49 @@ public sealed class UnifiedCombatService
         BossSafeArenaMap.SafeZoneSelection? safeZoneSelection = null;
         if (spec.IsBossEncounter && snap.Terrain is not null && bossAnchorGrid is { } szBossAnchor)
         {
+            var preSafeStratEarly = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(session.TrackedTargetName, snap.AreaCode);
+            var isAzarianBossEarly = string.Equals(preSafeStratEarly?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase)
+                || session.TrackedTargetName.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase);
+            var censerSum = NumVec2.Zero;
+            var censerCnt = 0;
+            for (int ci = 0; ci < snap.Entities.Count; ci++)
+            {
+                var ce = snap.Entities[ci];
+                if (ce.Metadata is not null
+                    && ce.Metadata.Contains("ForsakenSonCenser", StringComparison.OrdinalIgnoreCase))
+                {
+                    censerSum += ce.Grid;
+                    censerCnt++;
+                }
+            }
+            var isAzarianCenserRoom = censerCnt >= 4;
+            NumVec2? azarianCenserCenter = isAzarianCenserRoom ? (censerSum / censerCnt) : null;
+            if (azarianCenserCenter is { } azCen)
+            {
+                session.BossArenaOriginGrid = azCen;
+                arenaOriginGrid = azCen;
+            }
+            else if (isAzarianBossEarly && session.Velocity.GetAzarianCenserBounds() is { } cachedAzBox)
+            {
+                var cachedCen = new NumVec2((cachedAzBox.MinX + cachedAzBox.MaxX) * 0.5f, (cachedAzBox.MinY + cachedAzBox.MaxY) * 0.5f);
+                session.BossArenaOriginGrid = cachedCen;
+                arenaOriginGrid = cachedCen;
+                azarianCenserCenter = cachedCen;
+            }
+            var existingAzarianTooWide = isAzarianBossEarly
+                && session.SafeArenaMap is { } curAzMap
+                && ((curAzMap.BoundsMax.X - curAzMap.BoundsMin.X) > 96f
+                    || (azarianCenserCenter is { } azCenChk && NumVec2.Distance(curAzMap.BuildSeedGrid, azCenChk) > 8f));
             var needRebuildSafeMap = session.SafeArenaMap is null
                 || session.SafeArenaMap.AreaHash != snap.AreaHash
+                || existingAzarianTooWide
                 || Math.Abs(session.SafeArenaMap.WildPackCountAtBuild - unpulledMapMobs.Length) >= 4
-                || Math.Abs(session.SafeArenaMap.CliffHazardCountAtBuild - cliffTurrets.Count) >= 1
+                || cliffTurrets.Count > session.SafeArenaMap.CliffHazardCountAtBuild
                 || NumVec2.Distance(snap.PlayerGrid, session.SafeArenaMap.BuildSeedGrid) > 85f;
             if (needRebuildSafeMap)
             {
-                var seed = arenaOriginGrid ?? snap.PlayerGrid;
+                var useCompactAzarianMap = isAzarianCenserRoom || isAzarianBossEarly;
+                var seed = azarianCenserCenter ?? (arenaOriginGrid ?? snap.PlayerGrid);
                 var gateBlockers = snap.Entities
                     .Where(e => (e.Category == Poe2Live.EntityCategory.Transition
                             || (e.Metadata ?? "").Contains("Gate", StringComparison.OrdinalIgnoreCase)
@@ -1690,38 +1806,48 @@ public sealed class UnifiedCombatService
                     .Select(e => e.Grid)
                     .ToArray();
                 session.SafeArenaMap = BossSafeArenaMap.Build(snap.AreaHash, snap.Terrain, seed, unpulledMapMobs,
-                    maxRadiusCells: 128, wildAggroExcludeRadius: 52f, anchorStride: 8, gateBlockers: gateBlockers,
-                    cliffHazardPoints: cliffTurrets, cliffExcludeRadius: 42f);
+                    maxRadiusCells: useCompactAzarianMap ? 45 : 128,
+                    wildAggroExcludeRadius: 52f,
+                    anchorStride: useCompactAzarianMap ? 5 : 8,
+                    gateBlockers: gateBlockers,
+                    cliffHazardPoints: cliffTurrets,
+                    cliffExcludeRadius: useCompactAzarianMap ? 28f : 42f);
             }
             if (session.SafeArenaMap is { } activeSafeMap)
             {
                 var preSafeStrat = spec.OverrideBossProfile ?? BossStrategyRegistry.Match(session.TrackedTargetName, snap.AreaCode);
+                var isAzarianPreSafe = string.Equals(preSafeStrat?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase);
+                var preSafeTight = preSafeStrat is { PreferredMaxRange: <= 36f };
                 var preSafeMinRange = preSafeStrat is not null && profile.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner
-                    ? MathF.Max(profile.Range.PreferredMinRange, preSafeStrat.PreferredMinRange)
+                    ? (preSafeTight ? preSafeStrat.PreferredMinRange : MathF.Max(profile.Range.PreferredMinRange, preSafeStrat.PreferredMinRange))
                     : profile.Range.PreferredMinRange;
                 var preSafeMaxRange = preSafeStrat is not null && profile.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner
-                    ? MathF.Max(profile.Range.PreferredMaxRange, preSafeStrat.PreferredMaxRange)
+                    ? (preSafeTight ? preSafeStrat.PreferredMaxRange : MathF.Max(profile.Range.PreferredMaxRange, preSafeStrat.PreferredMaxRange))
                     : profile.Range.PreferredMaxRange;
                 var safeQueryPolicy = new CombatRangePolicy
                 {
                     EngageRadius = profile.Range.EngageRadius,
                     PreferredMinRange = preSafeMinRange,
                     PreferredMaxRange = preSafeMaxRange,
-                    IdealBandMin = MathF.Max(preSafeMinRange, profile.Range.IdealBandMin),
-                    IdealBandMax = MathF.Min(preSafeMaxRange, MathF.Max(profile.Range.IdealBandMax, preSafeMinRange + 12f)),
+                    IdealBandMin = preSafeTight ? preSafeMinRange + 1f : MathF.Max(preSafeMinRange, profile.Range.IdealBandMin),
+                    IdealBandMax = preSafeTight ? MathF.Max(preSafeMinRange + 4f, preSafeMaxRange - 2f) : MathF.Min(preSafeMaxRange, MathF.Max(profile.Range.IdealBandMax, preSafeMinRange + 12f)),
                     MinLandingMonsterClearance = profile.Range.MinLandingMonsterClearance,
                 };
                 safeZoneSelection = activeSafeMap.SelectBestSafeZoneTarget(
                     snap.Terrain, snap.PlayerGrid, szBossAnchor, hazards, monsterCoords, safeQueryPolicy, session.OrbitSign, effHazardMargin);
-                var preRacetrack = activeSafeMap.SelectFullArenaRacetrackWaypoint(
-                    snap.Terrain, snap.PlayerGrid, szBossAnchor, hazards, monsterCoords,
-                    safeQueryPolicy, session.OrbitSign, out var preRaceSign, effHazardMargin);
-                if (preRacetrack is { } pr)
+                // Azarian rule: oscillate strictly inside the central 64x64 midfield (never lap outer walls/braziers!)
+                if (!isAzarianPreSafe)
                 {
-                    session.OrbitSign = preRaceSign;
-                    safeZoneSelection = safeZoneSelection is { } baseSz
-                        ? baseSz with { AnchorGrid = pr.AnchorGrid, MoveDir = pr.MoveDir, AnchorNearbyPools = pr.AnchorNearbyPools }
-                        : pr;
+                    var preRacetrack = activeSafeMap.SelectFullArenaRacetrackWaypoint(
+                        snap.Terrain, snap.PlayerGrid, szBossAnchor, hazards, monsterCoords,
+                        safeQueryPolicy, session.OrbitSign, out var preRaceSign, effHazardMargin);
+                    if (preRacetrack is { } pr)
+                    {
+                        session.OrbitSign = preRaceSign;
+                        safeZoneSelection = safeZoneSelection is { } baseSz
+                            ? baseSz with { AnchorGrid = pr.AnchorGrid, MoveDir = pr.MoveDir, AnchorNearbyPools = pr.AnchorNearbyPools }
+                            : pr;
+                    }
                 }
             }
         }
@@ -1782,8 +1908,37 @@ public sealed class UnifiedCombatService
         var postRollElapsedMs = session.LastRollEscapeUtc != DateTime.MinValue
             ? (now - session.LastRollEscapeUtc).TotalMilliseconds
             : double.MaxValue;
+        var azarianFixture = spec.IsBossEncounter
+            && (string.Equals(spec.OverrideBossProfile?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(BossStrategyRegistry.Match(session.TrackedTargetName, snap.AreaCode)?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase)
+                || snap.Entities.Any(e => (e.Metadata ?? "").Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase)))
+            ? AzarianArenaFixture.TryCreate(snap.Entities, session.Velocity, bossAnchorGrid)
+            : null;
+        // Extract Azarian's active db=9..14 glowing flail charge Effect unit directions (~1.1s advance Flame Fan cue!)
+        List<NumVec2>? azarianChargeDirs = null;
+        if (azarianFixture.HasValue && bossAnchorGrid is { } azChgBossPos && snap.Entities is { Count: > 0 })
+        {
+            for (int ci = 0; ci < snap.Entities.Count; ci++)
+            {
+                var ce = snap.Entities[ci];
+                if (ce.Metadata is null
+                    || !ce.Metadata.Contains("Effect", StringComparison.OrdinalIgnoreCase)
+                    || ce.Metadata.Contains("FillGroundFire", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (ce.Grid.X == 0f && ce.Grid.Y == 0f)
+                    continue;
+                var delta = ce.Grid - azChgBossPos;
+                var db = delta.Length();
+                if (db >= 9.0f && db <= 14.0f)
+                {
+                    azarianChargeDirs ??= new List<NumVec2>(4);
+                    azarianChargeDirs.Add(delta / db);
+                }
+            }
+        }
         var suppressPostRollWalk = !IsOfflineSimulator(runtime)
             && ((wolfFogCenter.HasValue && postRollElapsedMs < 330.0)
+                || (azarianFixture.HasValue && postRollElapsedMs < 380.0 && rollDispSinceOrigin < 28.0f)
                 || (inHazard
                     && !canRoll
                     && rollStillInFlight
@@ -1852,16 +2007,23 @@ public sealed class UnifiedCombatService
             var preBossStratForEscape = spec.IsBossEncounter
                 ? (spec.OverrideBossProfile ?? BossStrategyRegistry.Match(session.TrackedTargetName, snap.AreaCode))
                 : null;
+            var preBossTightForEscape = preBossStratForEscape is { PreferredMaxRange: <= 36f };
             var hazardRangePolicy = preBossStratForEscape is not null
                 && profile.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner
-                && preBossStratForEscape.PreferredMinRange > profile.Range.PreferredMinRange
+                && (preBossTightForEscape || preBossStratForEscape.PreferredMinRange > profile.Range.PreferredMinRange)
                 ? new CombatRangePolicy
                 {
                     EngageRadius = profile.Range.EngageRadius,
                     PreferredMinRange = preBossStratForEscape.PreferredMinRange,
-                    PreferredMaxRange = MathF.Max(profile.Range.PreferredMaxRange, preBossStratForEscape.PreferredMaxRange),
-                    IdealBandMin = MathF.Max(profile.Range.IdealBandMin, preBossStratForEscape.PreferredMinRange),
-                    IdealBandMax = MathF.Max(profile.Range.IdealBandMax, preBossStratForEscape.PreferredMaxRange - 4f),
+                    PreferredMaxRange = preBossTightForEscape
+                        ? preBossStratForEscape.PreferredMaxRange
+                        : MathF.Max(profile.Range.PreferredMaxRange, preBossStratForEscape.PreferredMaxRange),
+                    IdealBandMin = preBossTightForEscape
+                        ? preBossStratForEscape.PreferredMinRange + 1f
+                        : MathF.Max(profile.Range.IdealBandMin, preBossStratForEscape.PreferredMinRange),
+                    IdealBandMax = preBossTightForEscape
+                        ? MathF.Max(preBossStratForEscape.PreferredMinRange + 4f, preBossStratForEscape.PreferredMaxRange - 2f)
+                        : MathF.Max(profile.Range.IdealBandMax, preBossStratForEscape.PreferredMaxRange - 4f),
                     KiteHpPct = profile.Range.KiteHpPct,
                     KiteCooldownMs = profile.Range.KiteCooldownMs,
                     ForbidRollIntoMonsters = profile.Range.ForbidRollIntoMonsters,
@@ -1869,32 +2031,51 @@ public sealed class UnifiedCombatService
                     MaxAcceptableLandingEnemies = profile.Range.MaxAcceptableLandingEnemies,
                 }
                 : profile.Range;
-            var escape = TacticalPositioningEngine.PlanHazardEscape(
-                snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
-                hazardRangePolicy, evasionPolicy, escapeCanRoll, checkRollLanding: !isChilledGroundStepOff && checkForecastLanding,
-                keepoutPoints: keepoutPoints, bossAnchorPos: bossAnchorGrid,
-                forceRollEscalation: !isChilledGroundStepOff && session.ConsecutiveStalledWalkEscapes >= 1,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                preferredOrbitSign: session.OrbitSign,
-                safeZoneTarget: safeZoneGoal,
-                safeArenaMap: session.SafeArenaMap,
-                cliffHazardPoints: cliffTurrets);
-
-            if (!isChilledGroundStepOff
-                && (escape.Kind == PositioningMoveKind.NoSafeEscape
-                    || (session.ConsecutiveStalledWalkEscapes >= 2 && escape.Kind == PositioningMoveKind.WalkKite))
-                && snap.Terrain is not null
-                && (session.ConsecutiveStalledWalkEscapes >= 2
-                    || TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)))
+            TacticalMovePlan escape;
+            if (azarianFixture is { } azEscapeFix)
             {
-                var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
-                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
-                    profile.Range, evasionPolicy, escapeCanRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                var azTubeSign = session.AzarianTubeSidestepSign;
+                // Enforce >= 620ms roll cooldown on Azarian (> 380ms post-roll recovery & > 550ms in-flight dedup,
+                // while covering back-to-back ~650-750ms Flame Fan waves & follow-up BossCharge cleanly),
+                // approving Space i-frame roll ONLY for erupted ttc<=200ms waves & ttc<=260ms BossCharge!
+                var azCanIFrameRoll = escapeCanRoll
+                    && (session.LastRollEscapeUtc == DateTime.MinValue
+                        || (now - session.LastRollEscapeUtc).TotalMilliseconds >= 620.0);
+                escape = azEscapeFix.PlanSafeEscape(
+                    snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
+                    bossAnchorGrid, effHazardMargin, azCanIFrameRoll, ref azTubeSign,
+                    allowBallisticRoll: true, chargeEffectDirs: azarianChargeDirs);
+                session.AzarianTubeSidestepSign = azTubeSign;
+            }
+            else
+            {
+                escape = TacticalPositioningEngine.PlanHazardEscape(
+                    snap.PlayerGrid, snap.Terrain, hazards, triggerHazard, monsterCoords,
+                    hazardRangePolicy, evasionPolicy, escapeCanRoll, checkRollLanding: !isChilledGroundStepOff && checkForecastLanding,
+                    keepoutPoints: keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                    forceRollEscalation: !isChilledGroundStepOff && session.ConsecutiveStalledWalkEscapes >= 1,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                    preferredOrbitSign: session.OrbitSign,
+                    safeZoneTarget: safeZoneGoal,
+                    safeArenaMap: session.SafeArenaMap,
                     cliffHazardPoints: cliffTurrets);
-                if (cornerEscape.Kind == PositioningMoveKind.RollEscape
-                    || (escape.Kind == PositioningMoveKind.NoSafeEscape && cornerEscape.Kind == PositioningMoveKind.WalkKite))
-                    escape = cornerEscape;
+
+                if (!isChilledGroundStepOff
+                    && (escape.Kind == PositioningMoveKind.NoSafeEscape
+                        || (session.ConsecutiveStalledWalkEscapes >= 2 && escape.Kind == PositioningMoveKind.WalkKite))
+                    && snap.Terrain is not null
+                    && (session.ConsecutiveStalledWalkEscapes >= 2
+                        || TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)))
+                {
+                    var cornerEscape = TacticalPositioningEngine.PlanCornerBreakout(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, triggerHazard.Grid,
+                        profile.Range, evasionPolicy, escapeCanRoll, keepoutPoints, bossAnchorPos: bossAnchorGrid,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                        cliffHazardPoints: cliffTurrets);
+                    if (cornerEscape.Kind == PositioningMoveKind.RollEscape
+                        || (escape.Kind == PositioningMoveKind.NoSafeEscape && cornerEscape.Kind == PositioningMoveKind.WalkKite))
+                        escape = cornerEscape;
+                }
             }
 
             var insideSevereHazard = triggerHazard.ThreatWeight >= 1.5f
@@ -1906,10 +2087,12 @@ public sealed class UnifiedCombatService
             // EXCEPTION (live blackbox inc_20261228_200928_334): NEVER yield to standing casts while actively
             // sitting inside a lethal moving hazard/Boss AoE (e.g. ObsidianStorm at clear=-13.4)! Force a Space
             // roll escape (or tangential walk step if roll is on CD) so we break out of wall+add traps alive.
-            var yieldToAttack = escape.Kind == PositioningMoveKind.WalkKite
+            var yieldToAttack = !azarianFixture.HasValue
+                && escape.Kind == PositioningMoveKind.WalkKite
                 && session.ConsecutiveStalledWalkEscapes >= 4
                 && !insideSevereHazard;
-            if (escape.Kind == PositioningMoveKind.WalkKite
+            if (!azarianFixture.HasValue
+                && escape.Kind == PositioningMoveKind.WalkKite
                 && session.ConsecutiveStalledWalkEscapes >= 4
                 && insideSevereHazard)
             {
@@ -2021,9 +2204,10 @@ public sealed class UnifiedCombatService
                 var intent = new StrictActionIntent(actionId, null, moveInit, null, moveInit, escape.Reason);
 
                 var preemptedMove = false;
+                var walkEscapeHoldMs = isChilledGroundStepOff ? 160 : (azarianFixture.HasValue ? 190 : 135);
                 ActionDispatchResult dRes = isRollEscape
                     ? DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, hx, hy, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, $"dodge_roll:{triggerHazard.ShortName}", ct, actionId)
-                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, hx, hy, isChilledGroundStepOff ? 160 : 135, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId,
+                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, hx, hy, walkEscapeHoldMs, intent, intentSink, ensureFocused, dryRun, $"dodge_walk:{triggerHazard.ShortName}", ct, actionId,
                         runtime, world, session, effHazardMargin, playerHpCur, triggerHazard.EntityId, out preemptedMove);
 
                 candidates.Add(new CombatCandidateRecord("Hazard", CombatDecisionKind.HazardEscape, isRollEscape ? "Space" : "LMB", triggerHazard.ShortName, escape.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
@@ -2067,7 +2251,7 @@ public sealed class UnifiedCombatService
                     return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress,
                         isRollEscape ? "Space" : "LMB",
                         isChilledGroundStepOff ? $"chilled_ground_step_off:{escape.Reason}" : escape.Reason, moveInit, null, triggerHazard.ShortName, 0f, dRes, hazardState,
-                        sleepMs: preemptedMove ? 16 : (IsOfflineSimulator(runtime) ? 55 : 30), moved: true, dodged: true, pending: pendingHaz);
+                        sleepMs: preemptedMove ? 8 : (IsOfflineSimulator(runtime) ? 55 : (azarianFixture.HasValue ? 8 : 30)), moved: true, dodged: true, pending: pendingHaz);
                 }
                 return Finish(false, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, "",
                     $"hazard_dodge_rejected:{dRes.Reason}", "none", null, triggerHazard.ShortName, 0f, dRes, hazardState, sleepMs: IsOfflineSimulator(runtime) ? 60 : 35);
@@ -2257,9 +2441,10 @@ public sealed class UnifiedCombatService
                 // otherwise only switch to melee body-blockers (<= 12 cells).
                 // During Count Geonor Phase 2 Wolf Fog, prioritize werewolf adds inside the safe clearing up to 42 cells
                 // while the Boss stands on the mist rim so we never starve add clear or wait until melee contact.
+                var isOfflineAddPriority = IsOfflineSimulator(runtime) || runtime.Clock is POE2Radar.Core.Time.VirtualClock;
                 var maxAddPriorityRadius = wolfFogCenter.HasValue
                     ? 42f
-                    : (IsOfflineSimulator(runtime)
+                    : (isOfflineAddPriority
                         ? (bossHpRatio <= 0.22f ? 9f : (bossDistNow <= 60f ? 20f : 12f))
                         : (bossHpRatio <= 0.22f
                             ? (nearbyAddCount >= 3 ? 26f : 12f)
@@ -2322,8 +2507,12 @@ public sealed class UnifiedCombatService
 
         var isMinionSummoner = profile.Archetype == CombatArchetype.MinionSummoner;
         var isRangedArchetype = profile.Archetype is CombatArchetype.RangedKite or CombatArchetype.MinionSummoner;
-        var bossInRecovery = (bossEntity?.Action is { Phase: Poe2Live.ActorActionPhase.Recovery })
-            || (primary.Action is { Phase: Poe2Live.ActorActionPhase.Recovery });
+        var primaryIsAzarian = !string.IsNullOrEmpty(primary.Metadata)
+            && primary.Metadata.Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase);
+        var bossInRecovery = !primaryIsAzarian
+            && session.Velocity.GetVelocity(primary.Id).Length() < 4.0f
+            && ((bossEntity?.Action is { Phase: Poe2Live.ActorActionPhase.Recovery })
+                || (primary.Action is { Phase: Poe2Live.ActorActionPhase.Recovery }));
         var primaryDist = (primary.Grid - snap.PlayerGrid).Length();
         var primaryName = ExtractShortName(primary.Metadata);
         var maxUsableSkillRange = ResolveMaxUsableOffensiveSkillRange(profile, observedBar, session, now);
@@ -2332,7 +2521,7 @@ public sealed class UnifiedCombatService
         // Respect Boss strategies that explicitly request LONGER spacing (>= 32f, e.g. Lachlann's chilled ground
         // at 36..54f) instead of clamping them down to the profile's shorter default 26f floor!
         var baseMinRange = !isOfflineSim && bossStrat is not null && isRangedArchetype && bossStrat.PreferredMinRange >= 20f
-            ? ((bossStrat.PreferredMinRange >= 32f || (isMinionSummoner && bossStrat.PreferredMaxRange > 36f))
+            ? (bossStrat.PreferredMinRange >= 30f
                 ? MathF.Max(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange)
                 : MathF.Min(profile.Range.PreferredMinRange, bossStrat.PreferredMinRange))
             : MathF.Max(profile.Range.PreferredMinRange, isRangedArchetype ? (bossStrat?.PreferredMinRange ?? 0f) : 0f);
@@ -2340,7 +2529,7 @@ public sealed class UnifiedCombatService
         if (isMinionSummoner && !spec.OverrideMinRange.HasValue)
             effMinRange = MathF.Max(effMinRange, primaryIsBossLike ? (isOfflineSim ? 26f : 20f) : 14f);
         if (spec.IsBossEncounter && !primaryIsBossLike && !spec.OverrideMinRange.HasValue)
-            effMinRange = isRangedArchetype ? MathF.Max(effMinRange, 19f) : MathF.Min(effMinRange, 14f);
+            effMinRange = MathF.Min(effMinRange, 14f);
         if (isRangedArchetype
             && primaryIsBossLike
             && primary.Action is null
@@ -2380,8 +2569,8 @@ public sealed class UnifiedCombatService
             EngageRadius = profile.Range.EngageRadius,
             PreferredMinRange = effMinRange,
             PreferredMaxRange = effMaxRange,
-            IdealBandMin = MathF.Max(effMinRange, profile.Range.IdealBandMin),
-            IdealBandMax = MathF.Min(effMaxRange, profile.Range.IdealBandMax),
+            IdealBandMin = tightBossStrat ? effMinRange + 1f : MathF.Max(effMinRange, profile.Range.IdealBandMin),
+            IdealBandMax = tightBossStrat ? MathF.Max(effMinRange + 4f, effMaxRange - 2f) : MathF.Min(effMaxRange, profile.Range.IdealBandMax),
             KiteHpPct = effKiteHp,
             KiteCooldownMs = profile.Range.KiteCooldownMs,
             ForbidRollIntoMonsters = isMinionSummoner || profile.Range.ForbidRollIntoMonsters,
@@ -2417,11 +2606,14 @@ public sealed class UnifiedCombatService
             cliffHazardPoints: cliffTurrets);
 
         var isBossOrRare = primary.IsBoss || primary.Rarity is Poe2Live.Rarity.Rare or Poe2Live.Rarity.Unique;
-        // Live-verified on G2_7 Zalmarath (inc_20261229_033748): TitanBoss hovers over the unwalkable cliff
-        // edge of Dais of Reckoning (open arena, zero pillars), causing Walkable-grid LOS to falsely report
-        // blocked (25 wasted los_blocked_sidestep ticks & 0 Essence Drain casts).
+        // Live-verified on G2_7 Zalmarath (inc_20261229_033748) & G2_9_2 Tor Gul (inc_20261229_163653):
+        // TitanBoss hovers over the unwalkable cliff edge of Dais of Reckoning and GiantSkeletonSnakeBoss_ sits
+        // inside the unwalkable central pit (WALK_AT_BOSS==0) of PillarArena, causing Walkable-grid LOS to falsely
+        // report blocked (16-25 wasted los_blocked_sidestep ticks & 0 Chaos Bolt / Essence Drain casts).
         var isOpenLedgeBoss = !string.IsNullOrEmpty(primary.Metadata)
-            && primary.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase);
+            && (primary.Metadata.Contains("TitanBoss", StringComparison.OrdinalIgnoreCase)
+                || primary.Metadata.Contains("GiantSkeletonSnakeBoss", StringComparison.OrdinalIgnoreCase)
+                || primary.Metadata.Contains("GiantSnakeSkeletonBoss", StringComparison.OrdinalIgnoreCase));
         var hasLos = isOpenLedgeBoss || snap.Terrain is null || AStarPathfinder.HasProjectileLineOfSight(
             snap.Terrain.Walkable, snap.Terrain.Width, snap.Terrain.Height,
             (int)MathF.Round(snap.PlayerGrid.X), (int)MathF.Round(snap.PlayerGrid.Y),
@@ -2558,6 +2750,7 @@ public sealed class UnifiedCombatService
         // ── BUCKET 6: CORNER BREAKOUT & SPACING / KITING (Deadband + Hysteresis + Minimum Intervention) ──
         // Never fire corner_breakout_roll when safely far from the Boss (e.g. dist >= 22); walk out at 15..22 and reserve Space roll for < 15.
         if (snap.Terrain is not null
+            && !azarianFixture.HasValue
             && !bossInRecovery
             && (primaryDist <= 42f || nearestMobDist < 12f)
             && TacticalPositioningEngine.IsCornerTrapped(snap.Terrain, snap.PlayerGrid, out _, out _)
@@ -2649,13 +2842,17 @@ public sealed class UnifiedCombatService
         else if (primaryDist >= kiteExitDist)
             session.KiteHysteresisActive = false;
 
+        var compactSafeMapReloc = session.SafeArenaMap is { } smReloc
+            && (smReloc.BoundsMax.X - smReloc.BoundsMin.X) <= 76f;
+        var safeZoneWallClearThresh = compactSafeMapReloc ? 3f : 7f;
         var needsSafeZoneRelocate = !IsOfflineSimulator(runtime)
             && !wolfFogCenter.HasValue
+            && !primaryIsAzarian
             && spec.IsBossEncounter
             && isRangedArchetype
             && !bossInRecovery
             && safeZoneSelection is { } szSel
-            && (szSel.CurrentWallClearance <= 7f || (szSel.CurrentNearbyPools >= 3 && szSel.AnchorNearbyPools == 0))
+            && (szSel.CurrentWallClearance <= safeZoneWallClearThresh || (szSel.CurrentNearbyPools >= 3 && szSel.AnchorNearbyPools == 0))
             && (now - session.LastKiteUtc).TotalMilliseconds >= 650;
         if (needsSafeZoneRelocate && safeZoneSelection is { } szReloc)
         {
@@ -2679,6 +2876,7 @@ public sealed class UnifiedCombatService
                 {
                     session.LastKiteUtc = now;
                     session.LastOrbitUtc = now;
+                    session.AttacksSinceLastStrafe = 0;
                     TrackMoveCommandForWatchdog(session, snap, now, szMove.TargetGrid);
                     return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
                         $"safe_zone_relocate(wc={szReloc.CurrentWallClearance:F0},pools={szReloc.CurrentNearbyPools}->{szReloc.AnchorNearbyPools})",
@@ -2716,10 +2914,22 @@ public sealed class UnifiedCombatService
 
         if (!suppressKiteForWhiffPunish
             && needsSpacingKite
-            && kitePlan.Kind is PositioningMoveKind.WalkKite or PositioningMoveKind.RollEscape
+            && (azarianFixture.HasValue || kitePlan.Kind is PositioningMoveKind.WalkKite or PositioningMoveKind.RollEscape)
             && (now - session.LastKiteUtc).TotalMilliseconds >= effKiteCooldownMs)
         {
-            var kiteTarget = kitePlan.TargetGrid;
+            var effectiveKitePlan = kitePlan;
+            if (azarianFixture is { } azKiteFix)
+            {
+                var kRailSide = session.AzarianRailSide;
+                var kTubeSign = session.AzarianTubeSidestepSign;
+                var kWindingUp = primary.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+                effectiveKitePlan = azKiteFix.PlanCentralRailMove(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    kWindingUp, effHazardMargin, ref kRailSide, ref kTubeSign, azarianChargeDirs);
+                session.AzarianRailSide = kRailSide;
+                session.AzarianTubeSidestepSign = kTubeSign;
+            }
+            var kiteTarget = effectiveKitePlan.TargetGrid;
             if (wolfFogCenter is { } fcKite)
             {
                 kiteTarget = ResolveWolfFogSafePoint(
@@ -2728,16 +2938,17 @@ public sealed class UnifiedCombatService
             }
             var (kx, ky) = NavigatorService.ComputeSafeScreenPoint(snap, kiteTarget.X, kiteTarget.Y);
             var actId = ++session.ActionSeq;
-            var useKiteRoll = kitePlan.Kind == PositioningMoveKind.RollEscape && !wolfFogCenter.HasValue;
+            var useKiteRoll = !azarianFixture.HasValue && effectiveKitePlan.Kind == PositioningMoveKind.RollEscape && !wolfFogCenter.HasValue;
             var initName = useKiteRoll ? "kite_roll" : "kite_walk";
-            var intent = new StrictActionIntent(actId, primary.Id, initName, null, initName, kitePlan.Reason);
+            var intent = new StrictActionIntent(actId, primary.Id, initName, null, initName, effectiveKitePlan.Reason);
             var preemptedKite = false;
+            var effKiteHoldMs = azarianFixture.HasValue ? 190 : kiteWalkHoldMs;
             ActionDispatchResult dRes = useKiteRoll
                 ? DispatchAimAndTapAtomic(arbiter, InputPriority.Combat, kx, ky, DodgeRollVk, 40, intent, intentSink, ensureFocused, dryRun, "kite_roll", ct, actId)
-                : DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, kx, ky, kiteWalkHoldMs, intent, intentSink, ensureFocused, dryRun, "kite_walk", ct, actId,
+                : DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, kx, ky, effKiteHoldMs, intent, intentSink, ensureFocused, dryRun, "kite_walk", ct, actId,
                     runtime, world, session, effHazardMargin, playerHpCur, 0, out preemptedKite);
 
-            candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, useKiteRoll ? "Space" : "LMB", primaryName, kitePlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+            candidates.Add(new CombatCandidateRecord("Positioning", CombatDecisionKind.Kite, useKiteRoll ? "Space" : "LMB", primaryName, effectiveKitePlan.Reason, dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
             if (dRes.Accepted)
             {
                 session.LastKiteUtc = now;
@@ -2754,7 +2965,8 @@ public sealed class UnifiedCombatService
                     session.OrbitSign = -session.OrbitSign;
                 return Finish(true, CombatDecisionKind.Kite, CombatEncounterOutcome.InProgress,
                     useKiteRoll ? "Space" : "LMB",
-                    kitePlan.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedKite ? 16 : 45, moved: true);
+                    effectiveKitePlan.Reason, initName, primary.Id, primaryName, primaryDist, dRes, hazardState,
+                    preemptedKite ? 8 : (azarianFixture.HasValue ? 8 : 45), moved: true);
             }
         }
 
@@ -2935,6 +3147,91 @@ public sealed class UnifiedCombatService
             }
         }
 
+        // Reactive Burst-Hit Animation-Cancel Evade (live-verified G2_9_2 Tor Gul inc_20261229_164327):
+        // Tor Gul's untracked sweeping fire breath dealt 4x -120 HP ticks over 480ms while cast_in_progress_wait
+        // kept the player rooted for 550ms! On any sharp >=12% max-HP drop within 350ms during a boss fight,
+        // immediately cancel cast lock and tangential-roll/strafe perpendicular to the boss so hits #2-#4 whiff.
+        var playerHpMax = snap.Vitals?.HpUnreserved ?? 0;
+        if (playerHpMax > 0 && playerHpCur > 0)
+        {
+            session.RecentHpWindow.Add((now, playerHpCur));
+            while (session.RecentHpWindow.Count > 1 && (now - session.RecentHpWindow[0].Utc).TotalMilliseconds > 400.0)
+                session.RecentHpWindow.RemoveAt(0);
+        }
+        var recentBurstDrop = 0;
+        for (int hi = 0; hi < session.RecentHpWindow.Count; hi++)
+        {
+            if ((now - session.RecentHpWindow[hi].Utc).TotalMilliseconds <= 360.0)
+                recentBurstDrop = Math.Max(recentBurstDrop, session.RecentHpWindow[hi].Hp - playerHpCur);
+        }
+        var burstEvadeThreshold = Math.Max(50, (int)MathF.Ceiling(playerHpMax * 0.12f));
+        if (spec.IsBossEncounter && primaryIsBossLike && !azarianFixture.HasValue
+            && !dryRun && playerHpMax > 0 && recentBurstDrop >= burstEvadeThreshold
+            && (now - session.LastReactiveBurstEvadeUtc).TotalMilliseconds >= 850.0)
+        {
+            session.CastLockUntilUtc = DateTime.MinValue;
+            var burstEvade = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
+            if (burstEvade.Kind != PositioningMoveKind.OrbitStrafe)
+            {
+                session.OrbitSign = -session.OrbitSign;
+                burstEvade = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                    unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                    safeZoneTarget: safeZoneGoal, safeArenaMap: session.SafeArenaMap, cliffHazardPoints: cliffTurrets);
+            }
+            if (burstEvade.Kind != PositioningMoveKind.None)
+            {
+                var (bx, by) = NavigatorService.ComputeSafeScreenPoint(snap, burstEvade.TargetGrid.X, burstEvade.TargetGrid.Y);
+                var actId = ++session.ActionSeq;
+                var bIntent = new StrictActionIntent(actId, primary.Id, "burst_hit_cancel_evade", null, "burst_hit_cancel_evade");
+                var useBurstRoll = canRoll;
+                var dRes = useBurstRoll
+                    ? DispatchAimAndTapAtomic(arbiter, InputPriority.HazardDodge, bx, by, DodgeRollVk, 40, bIntent, intentSink, ensureFocused, dryRun, "burst_hit_cancel_roll", ct, actId)
+                    : DispatchPreemptibleMoveClick(arbiter, InputPriority.HazardDodge, bx, by, 180, bIntent, intentSink, ensureFocused, dryRun, "burst_hit_cancel_walk", ct, actId,
+                        runtime, world, session, effHazardMargin, playerHpCur, 0, out _);
+                candidates.Add(new CombatCandidateRecord("Survival", CombatDecisionKind.HazardEscape, useBurstRoll ? "Space" : "LMB", primaryName, $"burst_hit_cancel(-{recentBurstDrop}HP)", dRes.Accepted, dRes.Accepted ? "" : dRes.Reason));
+                if (dRes.Accepted)
+                {
+                    session.LastReactiveBurstEvadeUtc = now;
+                    session.LastHazardDodgeUtc = now;
+                    session.LastOrbitUtc = now;
+                    session.LastStutterStrafeUtc = now;
+                    session.AttacksSinceLastStrafe = 0;
+                    if (useBurstRoll)
+                    {
+                        session.LastRollEscapeUtc = now;
+                        session.LastRollEscapeOriginGrid = snap.PlayerGrid;
+                    }
+                    session.RecentHpWindow.Clear();
+                    TrackMoveCommandForWatchdog(session, snap, now, burstEvade.TargetGrid);
+                    return Finish(true, CombatDecisionKind.HazardEscape, CombatEncounterOutcome.InProgress, useBurstRoll ? "Space" : "LMB",
+                        $"burst_hit_cancel_evade(-{recentBurstDrop}HP)", "burst_hit_cancel_evade", primary.Id, primaryName, primaryDist, dRes, hazardState,
+                        useBurstRoll ? 30 : 40, moved: true, dodged: true);
+                }
+            }
+        }
+
+        // Protect in-progress non-hazard spell casts (Flame Wall / Essence Drain / Contagion ~500ms cast time)
+        // from being self-cancelled 50ms later by non-emergency approach / continuous_arena_kite / orbit LMB clicks!
+        // Bucket 2 HazardEscape already ran above, so real incoming hazards STILL preempt casts with 0ms delay.
+        var useLiveCastLock = IsLiveGameRuntime(runtime, arbiter)
+            && arbiter.Capabilities.OccupiesPhysicalMouse
+            && runtime.Clock is not POE2Radar.Core.Time.VirtualClock;
+        if (useLiveCastLock && !dryRun && !hazardState.StartsWith("in_hazard", StringComparison.Ordinal)
+            && now < session.CastLockUntilUtc
+            && !(primaryIsBossLike && primaryDist < MathF.Max(20f, effMinRange - 1f))
+            && !(azarianFixture.HasValue && primary.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active }))
+        {
+            var waitMs = Math.Clamp((int)(session.CastLockUntilUtc - now).TotalMilliseconds, 16, 65);
+            return Finish(true, CombatDecisionKind.WaitCooldownOrMana, CombatEncounterOutcome.InProgress, "",
+                $"cast_in_progress_wait({waitMs}ms)", "none", primary.Id, primaryName, primaryDist, null, hazardState, waitMs);
+        }
+
         // Never walk inward in Bucket 7 when a higher-range offensive skill (e.g. 54-range W Gas Arrow / R Flame Wall)
         // is ALREADY ready within the profile's max kite band even though effMaxRange was clamped to a shorter clear
         // filler (e.g. 44-range Chaos Bolt). Only approach once those ready long-range skills are on cooldown.
@@ -2962,15 +3259,33 @@ public sealed class UnifiedCombatService
 
         var suppressApproachForWolfFog = wolfFogCenter is { } fcApp
             && NumVec2.Distance(primary.Grid, fcApp) > 34f;
+        // Azarian midfield rule: NEVER chase Azarian out of the central r<=32 safe zone into corner braziers!
+        // Stay centered casting Flame Wall (spawns Raging Spirits up to 85f) + E/T until Azarian walks back to center.
+        var isAzarianBossFight = spec.IsBossEncounter
+            && (string.Equals(bossStrat?.Id, "a2_azarian", StringComparison.OrdinalIgnoreCase)
+                || (primary.Metadata ?? "").Contains("ForsakenSon", StringComparison.OrdinalIgnoreCase));
+        var suppressApproachForAzarianMidfield = isAzarianBossFight
+            && (azarianFixture.HasValue
+                || (arenaOriginGrid is { } azAppCenter
+                    && NumVec2.Distance(snap.PlayerGrid, azAppCenter) <= 32f
+                    && (NumVec2.Distance(primary.Grid, azAppCenter) > 30f || primaryDist <= 64f)));
+        var maxReadyOffensiveRange = evaluatedSkills
+            .Where(s => s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
+                && !s.Rule.Role.Equals("buff", StringComparison.OrdinalIgnoreCase)
+                && !s.Rule.Role.Equals("movement", StringComparison.OrdinalIgnoreCase))
+            .Select(s => MathF.Min(s.EffectiveRange, s.Rule.MaxRange > 0f ? s.Rule.MaxRange : effMaxRange))
+            .DefaultIfEmpty(effMaxRange)
+            .Max();
         var approachTriggerDist = isRangedArchetype && primaryIsBossLike
-            ? MathF.Max(effMaxRange, MathF.Min(maxUsableSkillRange, 52f))
+            ? MathF.Min(MathF.Max(effMaxRange, MathF.Min(maxUsableSkillRange, 52f)), MathF.Max(effMaxRange, maxReadyOffensiveRange))
             : effMaxRange;
         if ((primaryDist > approachTriggerDist
                 && !hasReadyInRangeOffensiveSkill
                 && !suppressApproachForFullArenaKite
                 && !suppressApproachForWolfFog
+                && !suppressApproachForAzarianMidfield
                 && !(isMinionSummoner && minionsActivelyEngaging && primaryDist <= MathF.Max(effMaxRange + 10f, 54f)))
-            || (losUnblockNeedsApproach && !suppressApproachForWolfFog))
+            || (losUnblockNeedsApproach && !suppressApproachForWolfFog && !suppressApproachForAzarianMidfield))
         {
             if (!spec.AllowChase)
             {
@@ -3042,12 +3357,27 @@ public sealed class UnifiedCombatService
         // around the entire Boss Safe Action Zone racetrack so 90%+ of Boss slams/chilled ground whiff behind us!
         var hasRagingSpiritsBuff = snap.CharacterMemory?.ActiveBuffs.Any(b =>
             b.Name.Contains("raging_spirits", StringComparison.OrdinalIgnoreCase)) == true;
+        var activeRagingSpirits = 0;
+        if (hasRagingSpiritsBuff)
+        {
+            for (int ri = 0; ri < snap.Entities.Count; ri++)
+            {
+                var re = snap.Entities[ri];
+                if (re.IsFriendly && (re.Metadata ?? "").Contains("RagingSpirit", StringComparison.OrdinalIgnoreCase))
+                    activeRagingSpirits++;
+            }
+        }
         var hasFireMinionLoopInRotation = isMinionSummoner
             && evaluatedSkills.Any(s =>
                 s.State is not (SkillBindingState.Empty or SkillBindingState.MovementSkill)
                 && (IsFlameWallSkill(s)
                     || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase)
                     || MatchesSkillToken(s, "arsonist")));
+        var needsRagingSpiritRefill = isMinionSummoner
+            && hasRagingSpiritsBuff
+            && activeRagingSpirits < 8
+            && evaluatedSkills.Any(s => IsFlameWallSkill(s)
+                && s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified);
         // Live-verified player strategy (Act 2 Halani Jamanra): keep Flame Wall (spawns Raging Spirits +
         // ignites arrows) and Arsonist commands prioritized over Contagion/ED setup, and skip only the low-value
         // RMB Chaos Bolt filler cast (keep high-DPS Contagion + Essence Drain DoT synergy intact!).
@@ -3070,64 +3400,134 @@ public sealed class UnifiedCombatService
                 || s.Rule.Priority >= 70
                 || string.Equals(s.Rule.SkillCategory, "MinionCommand", StringComparison.OrdinalIgnoreCase))
             && primaryDist <= MathF.Min(s.EffectiveRange, s.Rule.MaxRange > 0f ? s.Rule.MaxRange : effMaxRange) + 1.5f);
+        var bossIsFireResistant = primaryIsBossLike
+            && string.Equals(bossStrat?.PrimaryElement, "Fire", StringComparison.OrdinalIgnoreCase);
+        var azarianOffCenter = isAzarianBossFight
+            && (azarianFixture is { } azFixCheck
+                ? (!azFixCheck.IsInsideSafeArena(snap.PlayerGrid)
+                    || azFixCheck.ViolatesBrazierLineOfFire(primary.Grid, snap.PlayerGrid))
+                : (arenaOriginGrid is { } azCenter && NumVec2.Distance(snap.PlayerGrid, azCenter) > 38f));
+        var azarianBossWindingUp = isAzarianBossFight
+            && primary.Action is { Phase: Poe2Live.ActorActionPhase.Startup or Poe2Live.ActorActionPhase.Active };
+        var azarianClosePressure = isAzarianBossFight && primaryDist < 24.5f;
+        var azarianTooFarFromRail = isAzarianBossFight && azarianFixture.HasValue && primaryDist > AzarianArenaFixture.IdealRailDistMax + 4f;
+        // Live-verified across V47-V51: ZERO Flame Wall (R) casts have caused a death, while sustaining 6-10
+        // Lv-9 Raging Spirits (2 SRS per R cast) + 2 Lv-10 Arsonists cuts kill time from ~250s to ~140-165s!
+        var azarianBossSpeedNow = isAzarianBossFight ? session.Velocity.GetVelocity(primary.Id).Length() : 0f;
+        var azarianSafeCastPos = !isAzarianBossFight
+            || azarianFixture is not { } azCastPosFix
+            || azCastPosFix.ComputeSafeArenaClearance(snap.PlayerGrid) >= -4.0f;
+        var azarianSafeFlameWallWindow = isAzarianBossFight
+            && azarianSafeCastPos
+            && !azarianBossWindingUp
+            && !azarianClosePressure
+            && !hazardState.StartsWith("in_hazard", StringComparison.Ordinal)
+            && primaryDist >= 25.0f
+            && primaryDist <= 82.0f
+            && azarianBossSpeedNow < 16.0f;
+        // PoE2 Flame Wall spawns 2 Lv-9 Raging Spirits per cast (~7s lifetime): rebuild rapidly (450ms glide, 950ms CD)
+        // when SRS < 6, then glide comfortably (1100ms) once 6-10 SRS are already chewing Azarian!
+        var azarianFlameWallCadenceMs = activeRagingSpirits < 6 ? 950.0 : 1400.0;
+        var azarianFlameWallOnThrottle = isAzarianBossFight
+            && evaluatedSkills.Any(s =>
+                IsFlameWallSkill(s)
+                && session.SkillLastUsedUtc.TryGetValue(s.Rule.Key, out var lastFwUtc)
+                && (now - lastFwUtc).TotalMilliseconds < azarianFlameWallCadenceMs);
+        var azarianSweepHoldMs = activeRagingSpirits < 6 ? 450.0 : 1100.0;
+        var azarianHasReadySafeCast = azarianSafeFlameWallWindow
+            && !session.SkillLastUsedUtc.Values.Any(ts => (now - ts).TotalMilliseconds < azarianSweepHoldMs)
+            && evaluatedSkills.Any(s =>
+                s.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified
+                && IsFlameWallSkill(s)
+                && activeRagingSpirits < 10
+                && !azarianFlameWallOnThrottle);
+        var azarianRecentCastOrbit = isAzarianBossFight && !azarianHasReadySafeCast;
         var playerInHazard = hazardState.StartsWith("in_hazard", StringComparison.Ordinal);
-        var safeToWeaveFiller = !preferPureFireMinionKite
+        var safeToWeaveFiller = (!preferPureFireMinionKite || (bossIsFireResistant && !isAzarianBossFight))
             && !playerInHazard
-            && primaryDist >= effMinRange + 3f
+            && !azarianOffCenter
+            && !azarianBossWindingUp
+            && !azarianClosePressure
+            && primaryDist >= effMinRange + 2f
             && primaryDist <= maxUsableSkillRange
             && (!isMinionSummoner || !spec.IsBossEncounter || nearestMobDist >= effMinRange)
-            && session.AttacksSinceLastStrafe <= (isMinionSummoner && spec.IsBossEncounter ? 0 : (primaryDist >= effMinRange + 5f ? 2 : 1));
-        var continuousKiteIntervalMs = playerInHazard || primaryDist < effMinRange + 3f
-            ? 165
-            : (isMinionSummoner && spec.IsBossEncounter ? 550 : 950);
-        var continuousArenaKiteActive = liveMinimalWeave
-            && isMinionSummoner
-            && spec.IsBossEncounter
-            && primaryIsBossLike
-            && hasAnyHighValueBurstInRotation
-            && !hasReadyHighValueSkill
-            && !safeToWeaveFiller
-            && (primaryDist <= maxUsableSkillRange || hasReadyInRangeOffensiveSkill)
+            && session.AttacksSinceLastStrafe <= (isAzarianBossFight ? 0 : (bossIsFireResistant ? 3 : (isMinionSummoner && spec.IsBossEncounter ? 0 : (primaryDist >= effMinRange + 5f ? 2 : 1))));
+        var continuousKiteIntervalMs = isAzarianBossFight
+            ? 70
+            : (playerInHazard || primaryDist < effMinRange + 3f
+                ? 155
+                : (isMinionSummoner && spec.IsBossEncounter ? 550 : 950));
+        var azarianPostCastSidestep = isAzarianBossFight && azarianFixture.HasValue && session.AttacksSinceLastStrafe >= 1;
+        var azarianPostCastOrbit = isAzarianBossFight
+            && !azarianHasReadySafeCast
+            && (azarianBossWindingUp || azarianClosePressure || azarianTooFarFromRail || azarianPostCastSidestep || azarianRecentCastOrbit)
+            && primaryDist <= 74f;
+        var continuousArenaKiteActive = ((azarianOffCenter && !azarianHasReadySafeCast)
+                || azarianPostCastOrbit
+                || (!azarianFixture.HasValue
+                    && liveMinimalWeave
+                    && isMinionSummoner
+                    && spec.IsBossEncounter
+                    && primaryIsBossLike
+                    && hasAnyHighValueBurstInRotation
+                    && !hasReadyHighValueSkill
+                    && !safeToWeaveFiller
+                    && (primaryDist <= maxUsableSkillRange || hasReadyInRangeOffensiveSkill)))
             && !bossInRecovery
-            && primaryDist <= 74f
+            && primaryDist <= 78f
             && (now - session.LastOrbitUtc).TotalMilliseconds >= continuousKiteIntervalMs;
 
         if (continuousArenaKiteActive)
         {
-            // Prefer the 12-sector 360-degree arena racetrack waypoint so the character smoothly laps
-            // around central monuments/pillars across ALL 4 quadrants (E -> NE -> N -> NW -> W -> SW -> S -> SE)
-            // instead of bouncing inside one corner!
-            NumVec2? racetrackGoal = safeZoneGoal;
-            if (session.SafeArenaMap is { } raceMap)
+            TacticalMovePlan contOrb;
+            if (azarianFixture is { } azRailFix)
             {
-                var raceSel = raceMap.SelectFullArenaRacetrackWaypoint(
-                    snap.Terrain, snap.PlayerGrid, primary.Grid, hazards, monsterCoords,
-                    effRangePolicy, session.OrbitSign, out var resolvedSign, effHazardMargin);
-                if (raceSel is { } rs)
-                {
-                    racetrackGoal = rs.AnchorGrid;
-                    session.OrbitSign = resolvedSign;
-                }
+                var rSide = session.AzarianRailSide;
+                var tSign = session.AzarianTubeSidestepSign;
+                contOrb = azRailFix.PlanCentralRailMove(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    azarianBossWindingUp || azarianPostCastSidestep, effHazardMargin, ref rSide, ref tSign, azarianChargeDirs);
+                session.AzarianRailSide = rSide;
+                session.AzarianTubeSidestepSign = tSign;
             }
-
-            var contOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
-                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                safeZoneTarget: racetrackGoal,
-                safeArenaMap: session.SafeArenaMap,
-                continuousArenaKite: true,
-                cliffHazardPoints: cliffTurrets);
-            if (contOrb.Kind != PositioningMoveKind.OrbitStrafe)
+            else
             {
-                session.OrbitSign = -session.OrbitSign;
+                // Prefer the 12-sector 360-degree arena racetrack waypoint so the character smoothly laps
+                // around central monuments/pillars across ALL 4 quadrants (E -> NE -> N -> NW -> W -> SW -> S -> SE)
+                // instead of bouncing inside one corner!
+                NumVec2? racetrackGoal = isAzarianBossFight ? null : safeZoneGoal;
+                if (!isAzarianBossFight && !azarianOffCenter && session.SafeArenaMap is { } raceMap)
+                {
+                    var raceSel = raceMap.SelectFullArenaRacetrackWaypoint(
+                        snap.Terrain, snap.PlayerGrid, primary.Grid, hazards, monsterCoords,
+                        effRangePolicy, session.OrbitSign, out var resolvedSign, effHazardMargin);
+                    if (raceSel is { } rs)
+                    {
+                        racetrackGoal = rs.AnchorGrid;
+                        session.OrbitSign = resolvedSign;
+                    }
+                }
+
                 contOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                     session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                     safeZoneTarget: racetrackGoal,
                     safeArenaMap: session.SafeArenaMap,
-                    continuousArenaKite: true);
+                    continuousArenaKite: true,
+                    cliffHazardPoints: cliffTurrets);
+                if (contOrb.Kind != PositioningMoveKind.OrbitStrafe)
+                {
+                    session.OrbitSign = -session.OrbitSign;
+                    contOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                        safeZoneTarget: racetrackGoal,
+                        safeArenaMap: session.SafeArenaMap,
+                        continuousArenaKite: true,
+                        cliffHazardPoints: cliffTurrets);
+                }
             }
             if (contOrb.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -3140,7 +3540,10 @@ public sealed class UnifiedCombatService
                 }
                 var (cx, cy) = NavigatorService.ComputeSafeScreenPoint(snap, orbitTarget.X, orbitTarget.Y);
                 var actId = ++session.ActionSeq;
-                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, cx, cy, 185,
+                // DispatchPreemptibleMoveClick polls urgent threats every 20ms, so 220ms hold with 8ms sleep
+                // achieves ~85% walk duty cycle (45+ cells/s continuous gliding) with <=20ms hazard preemption!
+                var contHoldMs = isAzarianBossFight ? 220 : 185;
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, cx, cy, contHoldMs,
                     new StrictActionIntent(actId, primary.Id, "continuous_arena_kite", null, "continuous_arena_kite", contOrb.Reason),
                     intentSink, ensureFocused, dryRun, "continuous_arena_kite", ct, actId,
                     runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedCont);
@@ -3151,9 +3554,10 @@ public sealed class UnifiedCombatService
                     TrackMoveCommandForWatchdog(session, snap, now, orbitTarget);
                     session.LastOrbitUtc = now;
                     session.LastStutterStrafeUtc = now;
+                    session.AttacksSinceLastStrafe = 0;
                     return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
                         $"continuous_arena_kite({contOrb.Reason},to={orbitTarget.X:F0},{orbitTarget.Y:F0})", "continuous_arena_kite", primary.Id, primaryName, primaryDist,
-                        dRes, hazardState, preemptedCont ? 16 : 30, moved: true);
+                        dRes, hazardState, preemptedCont ? 8 : (isAzarianBossFight ? 8 : 30), moved: true);
                 }
             }
         }
@@ -3177,21 +3581,37 @@ public sealed class UnifiedCombatService
             && (now - session.LastStutterStrafeUtc).TotalMilliseconds >= minStutterStrafeMs
             && (now - session.LastOrbitUtc).TotalMilliseconds >= effOrbitIntervalMs)
         {
-            var orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
-                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                safeZoneTarget: safeZoneGoal,
-                safeArenaMap: session.SafeArenaMap);
-            if (orb.Kind != PositioningMoveKind.OrbitStrafe)
+            TacticalMovePlan orb;
+            if (azarianFixture is { } azBossOrbFix)
             {
-                session.OrbitSign = -session.OrbitSign;
+                var rSide = session.AzarianRailSide;
+                var tSign = session.AzarianTubeSidestepSign;
+                orb = azBossOrbFix.PlanCentralRailMove(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    azarianBossWindingUp, effHazardMargin, ref rSide, ref tSign, azarianChargeDirs);
+                session.AzarianRailSide = rSide;
+                session.AzarianTubeSidestepSign = tSign;
+            }
+            else
+            {
                 orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
                     snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
                     session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
                     unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
                     safeZoneTarget: safeZoneGoal,
-                    safeArenaMap: session.SafeArenaMap);
+                    safeArenaMap: session.SafeArenaMap,
+                    cliffHazardPoints: cliffTurrets);
+                if (orb.Kind != PositioningMoveKind.OrbitStrafe)
+                {
+                    session.OrbitSign = -session.OrbitSign;
+                    orb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                        safeZoneTarget: safeZoneGoal,
+                        safeArenaMap: session.SafeArenaMap,
+                        cliffHazardPoints: cliffTurrets);
+                }
             }
             if (orb.Kind == PositioningMoveKind.OrbitStrafe)
             {
@@ -3287,6 +3707,18 @@ public sealed class UnifiedCombatService
             session.PendingStutterSubSteps = 0;
         }
 
+        // Never throw a spell cast into the void while a Dodge Roll is still mid-animation (~380ms in PoE2):
+        // live trace V26 t=112846 proved pressing R 139ms after Space dropped the cast completely (0 mana spent, 0 spirits)
+        // and then locked us in cast_in_progress_wait for 430ms! Wait cleanly until roll finishes, then cast.
+        if (IsLiveGameRuntime(runtime, arbiter) && !dryRun
+            && session.LastRollEscapeUtc != DateTime.MinValue
+            && (now - session.LastRollEscapeUtc).TotalMilliseconds < 360)
+        {
+            var remRollMs = Math.Clamp(360 - (int)(now - session.LastRollEscapeUtc).TotalMilliseconds, 16, 45);
+            return Finish(true, CombatDecisionKind.WaitCooldownOrMana, CombatEncounterOutcome.InProgress, "",
+                $"roll_recovery_before_cast_wait({remRollMs}ms)", "none", primary.Id, primaryName, primaryDist, null, hazardState, remRollMs);
+        }
+
         // ── BUCKET 9: VERIFIED SKILL SELECTION (SYNERGY-AWARE) & ATOMIC LEAD-AIM CAST ──
         VerifiedSkillSlot? chosenSkill = null;
         EffectiveSynergyInfo chosenSynergy = default;
@@ -3319,6 +3751,7 @@ public sealed class UnifiedCombatService
             .ToList();
 
         var preferAntiAddAoeOverContagion = isMinionSummoner
+            && (!bossIsFireResistant || isAzarianBossFight || needsRagingSpiritRefill)
             && (!primaryIsBossLike || preferPureFireMinionKite || (hasRagingSpiritsBuff && hasFireMinionLoopInRotation))
             && usableSkills.Any(s =>
                 IsFlameWallSkill(s)
@@ -3327,6 +3760,10 @@ public sealed class UnifiedCombatService
 
         foreach (var grp in synergyGroups)
         {
+            // Azarian uses dedicated central-ring orbit + throttled Flame Wall + Chaos DoT cadence below;
+            // never let witch_flame_gas synergy bypass the windup/close-pressure/cadence gate!
+            if (isAzarianBossFight)
+                continue;
             if (preferAntiAddAoeOverContagion && string.Equals(grp, "witch_ed_contagion", StringComparison.OrdinalIgnoreCase))
                 continue;
             var setupSkill = usableSkills.FirstOrDefault(s =>
@@ -3352,10 +3789,12 @@ public sealed class UnifiedCombatService
 
             if (setupSkill is not null && activeNear < maxSetups)
             {
-                var allowSetupOnTarget = (!setupSkill.Rule.BossOrRareOnly && !string.Equals(grp, "la_rod_chain", StringComparison.OrdinalIgnoreCase))
-                    || spec.IsBossEncounter
-                    || primary.IsBoss
-                    || primary.Rarity >= Poe2Live.Rarity.Rare;
+                var setupMaxR = setupSkill.Rule.MaxRange > 0f ? setupSkill.Rule.MaxRange : effMaxRange;
+                var allowSetupOnTarget = primaryDist <= setupMaxR + 1.5f
+                    && ((!setupSkill.Rule.BossOrRareOnly && !string.Equals(grp, "la_rod_chain", StringComparison.OrdinalIgnoreCase))
+                        || spec.IsBossEncounter
+                        || primary.IsBoss
+                        || primary.Rarity >= Poe2Live.Rarity.Rare);
                 if (allowSetupOnTarget)
                 {
                     chosenSkill = setupSkill;
@@ -3369,7 +3808,9 @@ public sealed class UnifiedCombatService
                 && (activeNear > 0 || (triggerOrConsume.Rule.RequiresTargetFrozen && primary.IsFrozen)))
             {
                 var trigSyn = usableSynergies[triggerOrConsume];
-                bool distOk = (trigSyn.MinDist <= 0f || primaryDist >= trigSyn.MinDist)
+                var trigMaxR = triggerOrConsume.Rule.MaxRange > 0f ? triggerOrConsume.Rule.MaxRange : effMaxRange;
+                bool distOk = primaryDist <= trigMaxR + 1.5f
+                    && (trigSyn.MinDist <= 0f || primaryDist >= trigSyn.MinDist)
                     && (trigSyn.MaxDist <= 0f || primaryDist <= trigSyn.MaxDist);
                 if (distOk)
                 {
@@ -3395,10 +3836,36 @@ public sealed class UnifiedCombatService
         {
             if (vs.State is SkillBindingState.Confirmed or SkillBindingState.RecommendedUnverified)
             {
-                if (preferPureFireMinionKite
-                    && MatchesSkillToken(vs, "chaos_bolt", "chaos bolt"))
+                if (isAzarianBossFight)
                 {
-                    candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "minion_kite_skip_chaos_bolt_filler"));
+                    // Pure Arsonist + Raging Spirits minion kiting: ONLY cast fast 500ms Flame Wall (R -> 6-10 Lv-9
+                    // Raging Spirits + Arsonist bomb ignition); skip slow E/T/Q/RMB casts that self-rooted into -827HP!
+                    var hasDeployedSnipers = snap.CharacterMemory?.DeployedObjects?.Any(d =>
+                        d.SkillName.Contains("Sniper", StringComparison.OrdinalIgnoreCase)) == true;
+                    var isAllowedAzarianCast = IsFlameWallSkill(vs)
+                        || (IsSniperGasCommandSkill(vs) && hasDeployedSnipers);
+                    if (!isAllowedAzarianCast)
+                    {
+                        candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "azarian_pure_minion_kite_skip"));
+                        continue;
+                    }
+                    if (!azarianSafeFlameWallWindow)
+                    {
+                        candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "azarian_wait_safe_cast_window"));
+                        continue;
+                    }
+                    if (IsFlameWallSkill(vs) && (azarianFlameWallOnThrottle || activeRagingSpirits >= 10))
+                    {
+                        candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "azarian_flame_wall_cadence_orbit"));
+                        continue;
+                    }
+                }
+
+                if (preferPureFireMinionKite
+                    && (MatchesSkillToken(vs, "chaos_bolt", "chaos bolt")
+                        || (isAzarianBossFight && MatchesSkillToken(vs, "frost_bomb", "frost bomb"))))
+                {
+                    candidates.Add(new CombatCandidateRecord(vs.Rule.Role, CombatDecisionKind.Attack, vs.Rule.Key, primaryName, vs.Rule.Name, false, "minion_kite_skip_slow_filler"));
                     continue;
                 }
 
@@ -3419,9 +3886,11 @@ public sealed class UnifiedCombatService
                     : ResolveEffectiveSynergy(vs, hasContagionPair, hasSpearGasPair, hasFlameGasPair);
 
                 // Suppress redundant Setup casts when active anchors near/on target already satisfy MaxSetups
+                // Exception: Flame Wall on Raging Spirits summoners generates 2 SRS per cast up to 10 active skulls!
                 if (chosenSkill is null
                     && string.Equals(effSyn.Role, "Setup", StringComparison.OrdinalIgnoreCase)
-                    && !string.IsNullOrWhiteSpace(effSyn.Group))
+                    && !string.IsNullOrWhiteSpace(effSyn.Group)
+                    && !(IsFlameWallSkill(vs) && hasRagingSpiritsBuff && activeRagingSpirits < 8))
                 {
                     int maxS = effSyn.MaxSetups > 0 ? effSyn.MaxSetups : 1;
                     int actNear = effSyn.SameTargetOnly
@@ -3470,7 +3939,7 @@ public sealed class UnifiedCombatService
                 && (hpPct < effKiteHp || nearestMobDist < 14f)
                 && primaryDist <= MathF.Max(readyOutOfRangeRange + 6f, 52f);
 
-            if (needApproachForReadySkill && !holdMinionBackline && !suppressApproachForWolfFog)
+            if (needApproachForReadySkill && !holdMinionBackline && !suppressApproachForWolfFog && !suppressApproachForAzarianMidfield)
             {
                 if (!spec.AllowChase)
                 {
@@ -3529,23 +3998,80 @@ public sealed class UnifiedCombatService
                 }
             }
 
+            // NEVER freeze in WaitCooldownOrMana|no_castable_skill during Azarian (V39 Att 3 froze 57/120 ticks!):
+            // Whenever all skills are on cadence/cooldown, immediately keep sweeping at ~85 deg/s inside the safe octagon!
+            if (azarianFixture is { } azNoSkillFix)
+            {
+                var rSide = session.AzarianRailSide;
+                var tSign = session.AzarianTubeSidestepSign;
+                var idleSweep = azNoSkillFix.PlanCentralRailMove(
+                    snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                    azarianBossWindingUp, effHazardMargin, ref rSide, ref tSign, azarianChargeDirs);
+                session.AzarianRailSide = rSide;
+                session.AzarianTubeSidestepSign = tSign;
+                var (ax, ay) = NavigatorService.ComputeSafeScreenPoint(snap, idleSweep.TargetGrid.X, idleSweep.TargetGrid.Y);
+                var actId = ++session.ActionSeq;
+                var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ax, ay, 200,
+                    new StrictActionIntent(actId, primary.Id, "azarian_idle_sweep", null, "azarian_idle_sweep", idleSweep.Reason),
+                    intentSink, ensureFocused, dryRun, "azarian_idle_sweep", ct, actId,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedAzIdle);
+                if (dRes.Accepted)
+                {
+                    session.LastOrbitUtc = now;
+                    session.LastStutterStrafeUtc = now;
+                    session.AttacksSinceLastStrafe = 0;
+                    TrackMoveCommandForWatchdog(session, snap, now, idleSweep.TargetGrid);
+                    return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
+                        $"azarian_idle_sweep({idleSweep.Reason},to={idleSweep.TargetGrid.X:F0},{idleSweep.TargetGrid.Y:F0})",
+                        "azarian_idle_sweep", primary.Id, primaryName, primaryDist, dRes, hazardState, preemptedAzIdle ? 8 : 8, moved: true);
+                }
+            }
+
             if (minionsActivelyEngaging)
             {
                 if (preferPureFireMinionKite)
                 {
-                    var holdOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
-                        snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
-                        session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
-                        unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
-                        safeZoneTarget: safeZoneGoal,
-                        safeArenaMap: session.SafeArenaMap,
-                        continuousArenaKite: true,
-                        cliffHazardPoints: cliffTurrets);
+                    TacticalMovePlan holdOrb;
+                    if (azarianFixture is { } azHoldFix)
+                    {
+                        var rSide = session.AzarianRailSide;
+                        var tSign = session.AzarianTubeSidestepSign;
+                        holdOrb = azHoldFix.PlanCentralRailMove(
+                            snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                            azarianBossWindingUp, effHazardMargin, ref rSide, ref tSign, azarianChargeDirs);
+                        session.AzarianRailSide = rSide;
+                        session.AzarianTubeSidestepSign = tSign;
+                    }
+                    else
+                    {
+                        var holdSafeTarget = isAzarianBossFight ? null : safeZoneGoal;
+                        holdOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                            snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                            session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                            unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                            safeZoneTarget: holdSafeTarget,
+                            safeArenaMap: session.SafeArenaMap,
+                            continuousArenaKite: true,
+                            cliffHazardPoints: cliffTurrets);
+                        if (holdOrb.Kind != PositioningMoveKind.OrbitStrafe)
+                        {
+                            session.OrbitSign = -session.OrbitSign;
+                            holdOrb = TacticalPositioningEngine.PlanSafeOrbitStrafe(
+                                snap.PlayerGrid, snap.Terrain, hazards, monsterCoords, primary.Grid,
+                                session.OrbitSign, effRangePolicy, profile.Evasion, keepoutPoints,
+                                unpulledMobPositions: unpulledMapMobs, arenaOriginPos: arenaOriginGrid,
+                                safeZoneTarget: holdSafeTarget,
+                                safeArenaMap: session.SafeArenaMap,
+                                continuousArenaKite: true,
+                                cliffHazardPoints: cliffTurrets);
+                        }
+                    }
                     if (holdOrb.Kind == PositioningMoveKind.OrbitStrafe)
                     {
                         var (hx, hy) = NavigatorService.ComputeSafeScreenPoint(snap, holdOrb.TargetGrid.X, holdOrb.TargetGrid.Y);
                         var actId = ++session.ActionSeq;
-                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, hx, hy, 175,
+                        var holdMoveMs = isAzarianBossFight ? 200 : 175;
+                        var dRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, hx, hy, holdMoveMs,
                             new StrictActionIntent(actId, primary.Id, "minion_pure_kite_orbit", null, "minion_pure_kite_orbit", holdOrb.Reason),
                             intentSink, ensureFocused, dryRun, "minion_pure_kite_orbit", ct, actId,
                             runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedHold);
@@ -3557,7 +4083,7 @@ public sealed class UnifiedCombatService
                             TrackMoveCommandForWatchdog(session, snap, now, holdOrb.TargetGrid);
                             return Finish(true, CombatDecisionKind.OrbitStrafe, CombatEncounterOutcome.InProgress, "LMB",
                                 $"minion_pure_kite_orbit({holdOrb.Reason})", "minion_pure_kite_orbit", primary.Id, primaryName, primaryDist,
-                                dRes, hazardState, preemptedHold ? 16 : 35, moved: true);
+                                dRes, hazardState, preemptedHold ? 8 : (isAzarianBossFight ? 8 : 35), moved: true);
                         }
                     }
                 }
@@ -3577,7 +4103,7 @@ public sealed class UnifiedCombatService
         var rule = chosenSkill.Rule;
         var holdMs = spec.OverrideHoldMs ?? (rule.HoldMs > 0 ? rule.HoldMs : 80);
 
-        if (IsLiveGameRuntime(runtime, arbiter) && !dryRun && now < session.CastLockUntilUtc
+        if (useLiveCastLock && !dryRun && now < session.CastLockUntilUtc
             && !(primaryIsBossLike && primaryDist < 26f))
         {
             var waitMs = Math.Clamp((int)(session.CastLockUntilUtc - now).TotalMilliseconds, 16, 65);
@@ -3638,6 +4164,24 @@ public sealed class UnifiedCombatService
         var ruleMaxRange = rule.MaxRange > 0f ? rule.MaxRange : effMaxRange;
         if (primaryDist > ruleMaxRange + 1.5f)
         {
+            if (spec.AllowChase && !suppressApproachForFullArenaKite && !suppressApproachForWolfFog && !suppressApproachForAzarianMidfield)
+            {
+                var stepTo = snap.PlayerGrid + NumVec2.Normalize(primary.Grid - snap.PlayerGrid) * MathF.Min(12f, primaryDist - ruleMaxRange + 3f);
+                var (ax, ay) = NavigatorService.ComputeSafeScreenPoint(snap, stepTo.X, stepTo.Y);
+                var actIdRange = ++session.ActionSeq;
+                var appRes = DispatchPreemptibleMoveClick(arbiter, InputPriority.Combat, ax, ay, 110,
+                    new StrictActionIntent(actIdRange, primary.Id, "approach_for_skill_range", null, "approach_for_skill_range",
+                        $"range_close({primaryDist:F1}>{ruleMaxRange:F1})"),
+                    intentSink, ensureFocused, dryRun, "approach_for_skill_range", ct, actIdRange,
+                    runtime, world, session, effHazardMargin, playerHpCur, 0, out var preemptedRng);
+                if (appRes.Accepted)
+                {
+                    TrackMoveCommandForWatchdog(session, snap, now, stepTo);
+                    return Finish(true, CombatDecisionKind.Approach, CombatEncounterOutcome.InProgress, "LMB",
+                        $"approach_for_skill_range({primaryDist:F1}>{ruleMaxRange:F1})", "approach_for_skill_range",
+                        primary.Id, primaryName, primaryDist, appRes, hazardState, preemptedRng ? 16 : 35, moved: true);
+                }
+            }
             var rangeRes = new ActionDispatchResult(false, ActionDispatchOutcome.RejectedOffScreen, "acquisition_out_of_range");
             return Finish(false, CombatDecisionKind.Attack, CombatEncounterOutcome.InProgress, rule.Key,
                 $"acquisition_out_of_range({primaryDist:F1}>{ruleMaxRange:F1})", "none", primary.Id, primaryName, primaryDist, rangeRes, hazardState, 35);
@@ -3700,7 +4244,17 @@ public sealed class UnifiedCombatService
         if (chosenOverlapAnchor is null && isFlameWallPlacement && primaryDist >= 10f)
         {
             var dirToTarget = NumVec2.Normalize(primary.Grid - snap.PlayerGrid);
-            if (primaryDist > 26f)
+            if (hasRagingSpiritsBuff && !hasFlameGasPair)
+            {
+                // Live-verified on G2_4_3 Azarian (inc_20261229_064248): placing Flame Wall 12 cells in front of
+                // the player at bd=45..60 spawns Raging Spirits 40+ cells away (wasting half their lifespan flying
+                // -> 8 DPS when rag=0 vs 338 DPS when rag=4 on the Boss!). Without Sniper Gas Arrow synergy,
+                // drop Flame Wall directly on the Boss's front edge (within 42 cells) so all 5 Raging Spirits
+                // spawn right in the Boss's face and burn immediately!
+                var dropDist = MathF.Min(MathF.Max(6f, primaryDist - 3.5f), 34f);
+                baseAimGrid = snap.PlayerGrid + dirToTarget * dropDist;
+            }
+            else if (primaryDist > 26f)
             {
                 // Place Flame Wall 12..14 cells directly in front of the player along the Boss vector so Sniper
                 // Gas Arrows & Chaos Bolts pass right through the wall and ignite/detonate at 36..54 cells without
@@ -3842,7 +4396,7 @@ public sealed class UnifiedCombatService
             session.ConsecutiveKitesWithoutCast = 0;
             session.AttacksSinceLastStrafe++;
             session.SkillLastUsedUtc[rule.Key] = now;
-            if (isLiveRuntime)
+            if (useLiveCastLock)
             {
                 var castLockMs = ResolveCastLockMs(snap.CharacterMemory, chosenSkill, isFlameWallPlacement);
                 if (castLockMs > 0)
@@ -5552,6 +6106,10 @@ public sealed class UnifiedCombatService
             return MathF.Min(margin, 2.0f);
         if (isStaticCircle && !string.IsNullOrEmpty(h.ShortName) && h.ShortName.Contains("FireWake", StringComparison.OrdinalIgnoreCase))
             return MathF.Min(margin, 2.8f);
+        // Azarian virtual perimeter border already encodes its exact inner safety offset in WorldModel.cs;
+        // adding full +7.5f Boss hazard margin inflated it 21.5 cells into safe floor (66/120 ticks in V34!).
+        if (!string.IsNullOrEmpty(h.ShortName) && h.ShortName.Equals("ForsakenSonBurningWallEdge", StringComparison.OrdinalIgnoreCase))
+            return 0.5f;
         return margin;
     }
 
@@ -5706,7 +6264,9 @@ public sealed class UnifiedCombatService
         for (int i = 0; i < entities.Count; i++)
         {
             var e = entities[i];
-            if (!IsUnwalkableCliffMonster(snap.Terrain, e))
+            var isAzarianCenser = e.Metadata is not null
+                && e.Metadata.Contains("ForsakenSonCenser", StringComparison.OrdinalIgnoreCase);
+            if (!isAzarianCenser && !IsUnwalkableCliffMonster(snap.Terrain, e))
                 continue;
             if (NumVec2.DistanceSquared(e.Grid, snap.PlayerGrid) > maxDistSq)
                 continue;
@@ -5729,6 +6289,8 @@ public sealed class UnifiedCombatService
 
     private static int ResolveCastLockMs(CharacterMemorySnapshot? charMem, VerifiedSkillSlot skill, bool isFlameWallPlacement)
     {
+        var isKeyDotOrSummonCast = isFlameWallPlacement
+            || MatchesSkillToken(skill, "contagion", "essence_drain", "essence drain");
         if (charMem is not null)
         {
             var compactName = skill.Rule.Name.Replace(" ", "", StringComparison.Ordinal);
@@ -5736,10 +6298,20 @@ public sealed class UnifiedCombatService
                 ?? (MatchesSkillToken(skill, "arsonist") ? charMem.FindSkillByName("Arsonist") : null)
                 ?? (MatchesSkillToken(skill, "sniper") ? charMem.FindSkillByName("Sniper") : null);
             if (memSkill is { CastTimeMs: > 0 })
-                return Math.Clamp((int)MathF.Round(memSkill.CastTimeMs * 0.78f), 180, 620);
+            {
+                if (isFlameWallPlacement)
+                    return Math.Clamp((int)MathF.Round(memSkill.CastTimeMs * 1.04f), 460, 560);
+                return isKeyDotOrSummonCast
+                    ? Math.Clamp((int)MathF.Round(memSkill.CastTimeMs * 0.94f), 420, 640)
+                    : Math.Clamp((int)MathF.Round(memSkill.CastTimeMs * 0.80f), 220, 540);
+            }
         }
 
-        if (isFlameWallPlacement || MatchesSkillToken(skill, "contagion", "essence_drain", "essence drain", "chaos_bolt", "chaos bolt", "arsonist"))
+        if (isFlameWallPlacement)
+            return 520;
+        if (isKeyDotOrSummonCast)
+            return 490;
+        if (MatchesSkillToken(skill, "chaos_bolt", "chaos bolt", "arsonist"))
             return 400;
         return 260;
     }
@@ -5957,7 +6529,8 @@ public sealed class UnifiedCombatService
         CombatSessionState session,
         float hazardMargin,
         int prevHpCur,
-        uint ignoreHazardId)
+        uint ignoreHazardId,
+        long pollVMs = 0)
     {
         if (!fresh.InGame || fresh.Vitals is { IsDead: true })
             return true;
@@ -5965,6 +6538,11 @@ public sealed class UnifiedCombatService
             return true;
         if (prevHpCur > 0 && fresh.Vitals is { } fv && fv.HpCur < prevHpCur - 2)
             return true;
+
+        // V54 (live-verified V53 Att 2 ct[1427]->frame[119] -173HP): update VelocityTracker with fresh entities
+        // during hold preemption so newly erupted Flame Fan / BossEffectWave / BossCharge threats preempt in <=16ms!
+        if (pollVMs > 0 && fresh.Entities is { Count: > 0 })
+            ObserveEntities(fresh, pollVMs, session);
 
         if (TryFindActiveWolfFogCenter(fresh) is { } fogCenter)
         {
@@ -5994,6 +6572,8 @@ public sealed class UnifiedCombatService
             if (ignoreHazardId != 0 && h.EntityId == ignoreHazardId)
                 continue;
             if (IsMatureStaticChilledPool(h))
+                continue;
+            if (!string.IsNullOrEmpty(h.ShortName) && h.ShortName.Equals("ForsakenSonBurningWallEdge", StringComparison.OrdinalIgnoreCase))
                 continue;
             var effMargin = ResolveEffectiveTriggerMargin(h, hazardMargin);
             if (WorldModel.ComputeHazardClearance(fresh.PlayerGrid, h) <= effMargin)
@@ -6131,6 +6711,42 @@ public sealed class UnifiedCombatService
                     return true;
             }
             return false;
+        }
+
+        // Tangential spiral approach for ranged minion summoners: never walk dead-straight radially (0 deg)
+        // into a stationary Boss firing frontal waves (V21 f#224 -351HP / V23 f#186-187 -307HP)!
+        if (primaryDist > stopDist + 5f && primaryDist <= 85f)
+        {
+            var playerSp = snap.PlayerGrid;
+            var toT = targetGrid - playerSp;
+            var tDist = toT.Length();
+            if (tDist > 6f)
+            {
+                var baseDir = toT / tDist;
+                var sign = session.OrbitSign >= 0 ? 1f : -1f;
+                var stepLen = MathF.Min(maxStep, MathF.Max(8f, tDist - stopDist));
+                ReadOnlySpan<float> spiralAngles = [0.62f * sign, -0.62f * sign]; // ~36 deg diagonal inward spiral
+                for (int si = 0; si < spiralAngles.Length; si++)
+                {
+                    var c = MathF.Cos(spiralAngles[si]);
+                    var s = MathF.Sin(spiralAngles[si]);
+                    var dirSp = new NumVec2(baseDir.X * c - baseDir.Y * s, baseDir.X * s + baseDir.Y * c);
+                    var candSp = playerSp + dirSp * stepLen;
+                    var gx = (int)MathF.Round(candSp.X);
+                    var gy = (int)MathF.Round(candSp.Y);
+                    if (snap.Terrain is not null && !snap.Terrain.IsWalkable(gx, gy))
+                        continue;
+                    if (snap.Terrain is not null && !AStarPathfinder.HasLineOfSight(
+                            snap.Terrain.Walkable, snap.Terrain.Width, snap.Terrain.Height,
+                            (int)MathF.Round(playerSp.X), (int)MathF.Round(playerSp.Y), gx, gy))
+                        continue;
+                    if (ViolatesFloor(candSp, meleeFloor))
+                        continue;
+                    if (ComputeSegmentHazardClearance(playerSp, candSp, hazards, hazardMargin) < 1.5f)
+                        continue;
+                    return candSp;
+                }
+            }
         }
 
         if (!ViolatesFloor(goal, meleeFloor))
@@ -6495,19 +7111,27 @@ public sealed class UnifiedCombatService
                 inp.MouseDown(MouseButton.Left);
                 down = true;
 
-                var remaining = Math.Max(20, holdMs);
-                while (remaining > 0)
+                // V54: Track true wall-clock elapsed ms instead of subtracting slice from remaining
+                // (Windows 15.6ms timer ticks inflated 11x WaitOne(20) into 356ms blind holds on V53 Att 2!).
+                var targetHoldMs = Math.Max(20, holdMs);
+                var holdStartTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (true)
                 {
-                    var slice = Math.Min(20, remaining);
+                    var elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(holdStartTs).TotalMilliseconds;
+                    var remainingMs = targetHoldMs - elapsedMs;
+                    if (remainingMs <= 0.5)
+                        break;
+                    var slice = Math.Clamp((int)Math.Ceiling(remainingMs), 1, 14);
                     if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(slice);
                     else Thread.Sleep(slice);
                     ct.ThrowIfCancellationRequested();
-                    remaining -= slice;
 
-                    if (remaining > 0)
+                    var postElapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(holdStartTs).TotalMilliseconds;
+                    if (postElapsedMs < targetHoldMs - 1.0)
                     {
                         var fresh = runtime.GetSnapshot();
-                        if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, ignoreHazardId))
+                        var pollVMs = session.LastTickVMs + Math.Max(1L, (long)Math.Round(postElapsedMs));
+                        if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, ignoreHazardId, pollVMs))
                         {
                             localPreempted = true;
                             session.PreemptedMovesCount++;
@@ -6618,19 +7242,24 @@ public sealed class UnifiedCombatService
                     keyDown = true;
                 }
 
-                // Closed-loop visual servoing (~83Hz, 12ms slices): continuously track target 3D centroid / intercept
-                // while skill button/key is held, and preempt early if an urgent hazard/modal appears.
-                var remaining = Math.Max(16, holdMs);
-                while (remaining > 0)
+                // Closed-loop visual servoing (~64-83Hz, wall-clock bounded): continuously track target 3D centroid /
+                // intercept while skill button/key is held, and preempt early if an urgent hazard/modal appears.
+                var targetCastHoldMs = Math.Max(16, holdMs);
+                var castStartTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (true)
                 {
-                    var slice = Math.Min(12, remaining);
+                    var elapsedCastMs = System.Diagnostics.Stopwatch.GetElapsedTime(castStartTs).TotalMilliseconds;
+                    var remainingCastMs = targetCastHoldMs - elapsedCastMs;
+                    if (remainingCastMs <= 0.5)
+                        break;
+                    var slice = Math.Clamp((int)Math.Ceiling(remainingCastMs), 1, 12);
                     if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(slice);
                     else Thread.Sleep(slice);
                     ct.ThrowIfCancellationRequested();
-                    remaining -= slice;
 
                     var fresh = runtime.GetSnapshot();
-                    if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, 0))
+                    var pollVMs = session.LastTickVMs + Math.Max(1L, (long)Math.Round(System.Diagnostics.Stopwatch.GetElapsedTime(castStartTs).TotalMilliseconds));
+                    if (ShouldPreemptForUrgentThreat(fresh, world, session, hazardMargin, prevHpCur, 0, pollVMs))
                     {
                         localPreempted = true;
                         break;
